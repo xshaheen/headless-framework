@@ -64,7 +64,7 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
             NextCronOccurrence? next = null;
             if (index < existingCount)
             {
-                var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+                var occurrence = new CronJobOccurrenceEntity
                 {
                     Id = Guid.NewGuid(),
                     CronJobId = definition.Id,
@@ -107,7 +107,7 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
         var previousLease = reclaimExpiredOwner
             ? new RowLeaseSnapshot(1, RowLeaseState.Active, FixedInstants.LongPast, "expired-owner@1", 0)
             : default;
-        await db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
+        await db.Set<CronJobOccurrenceEntity>()
             .Where(x => existingIds.Contains(x.Id))
             .ExecuteUpdateAsync(
                 setters =>
@@ -121,7 +121,7 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
                 ct
             );
 
-        CronJobOccurrenceEntity<CronJobEntity>[] claims;
+        CronJobOccurrenceEntity[] claims;
         using (capture.Window())
         {
             claims = await provider.QueueCronJobOccurrencesAsync((_ScheduledAt, [.. dispatches]), ct).ToArrayAsync(ct);
@@ -136,9 +136,7 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
         claims.Should().HaveCount(batchSize);
         claims.Should().Equal(dispatches, (claim, dispatch) => claim.CronJobId == dispatch.Id);
 
-        var stored = await db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
-            .AsNoTracking()
-            .ToDictionaryAsync(x => x.Id, ct);
+        var stored = await db.Set<CronJobOccurrenceEntity>().AsNoTracking().ToDictionaryAsync(x => x.Id, ct);
         foreach (var claim in claims)
         {
             var existing = existingIds.Contains(claim.Id);
@@ -201,7 +199,7 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
         await using var db = await firstHost
             .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
             .CreateDbContextAsync(ct);
-        (await db.Set<CronJobOccurrenceEntity<CronJobEntity>>().CountAsync(ct)).Should().Be(definitions.Length);
+        (await db.Set<CronJobOccurrenceEntity>().CountAsync(ct)).Should().Be(definitions.Length);
     }
 
     /// <summary>

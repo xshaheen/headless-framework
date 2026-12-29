@@ -272,9 +272,9 @@ public abstract class SqlServerPeekTestsBase<TFixture>(TFixture fixture, bool re
     /// a peek that names no level of its own would fail on such a connection.
     /// </summary>
     [Theory]
-    [InlineData(nameof(IJobPersistenceProvider<,>.GetEarliestTimeJobsAsync))]
-    [InlineData(nameof(IJobPersistenceProvider<,>.GetEarliestAvailableCronOccurrenceAsync))]
-    [InlineData(nameof(IJobPersistenceProvider<,>.GetNextWorkflowDeadlineAsync))]
+    [InlineData(nameof(IJobPersistenceProvider.GetEarliestTimeJobsAsync))]
+    [InlineData(nameof(IJobPersistenceProvider.GetEarliestAvailableCronOccurrenceAsync))]
+    [InlineData(nameof(IJobPersistenceProvider.GetNextWorkflowDeadlineAsync))]
     public async Task peek_runs_on_a_pooled_connection_an_earlier_transaction_left_serializable(string peek)
     {
         var ct = AbortToken;

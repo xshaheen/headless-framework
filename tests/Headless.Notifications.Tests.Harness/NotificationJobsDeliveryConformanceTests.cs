@@ -31,7 +31,7 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
     protected abstract void ConfigureContext(DbContextOptionsBuilder options);
 
     protected abstract void ConfigureJobsStore(
-        JobsOptionsBuilder<TimeJobEntity, CronJobEntity> jobs,
+        JobsOptionsBuilder jobs,
         Action<CoordinationOptions> configureCoordination
     );
 

@@ -20,8 +20,6 @@ namespace Tests.Chains;
 /// </summary>
 public sealed class GateParityMatrixTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
     // Every run condition: the six parent-terminal-gated ones, plus the two that are intentionally NOT gated
     // (InProgress runs concurrently, null is unconditional).
     public static readonly RunCondition?[] AllConditions =
@@ -181,7 +179,7 @@ public sealed class GateParityMatrixTests : TestBase
         }
     }
 
-    private static (IQueryable<FakeTimeJob> Child, IQueryable<FakeTimeJob> All, Guid ChildId) _Build(
+    private static (IQueryable<TimeJobEntity> Child, IQueryable<TimeJobEntity> All, Guid ChildId) _Build(
         RunCondition? condition,
         JobStatus parentStatus,
         string? parentSelectedDecisionPath = null,
@@ -191,14 +189,14 @@ public sealed class GateParityMatrixTests : TestBase
         var parentId = Guid.NewGuid();
         var childId = Guid.NewGuid();
 
-        var parent = new FakeTimeJob
+        var parent = new TimeJobEntity
         {
             Id = parentId,
             Function = "parent",
             Status = parentStatus,
             SelectedDecisionPath = parentSelectedDecisionPath,
         };
-        var child = new FakeTimeJob
+        var child = new TimeJobEntity
         {
             Id = childId,
             Function = "child",
@@ -209,8 +207,8 @@ public sealed class GateParityMatrixTests : TestBase
             DecisionPath = childDecisionPath,
         };
 
-        var all = new List<FakeTimeJob> { parent, child }.AsQueryable();
-        var childOnly = new List<FakeTimeJob> { child }.AsQueryable();
+        var all = new List<TimeJobEntity> { parent, child }.AsQueryable();
+        var childOnly = new List<TimeJobEntity> { child }.AsQueryable();
         return (childOnly, all, childId);
     }
 }

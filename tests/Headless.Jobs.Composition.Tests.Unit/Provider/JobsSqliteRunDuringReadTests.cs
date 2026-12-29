@@ -21,7 +21,7 @@ public sealed class JobsSqliteRunDuringReadTests : TestBase
         // given
         await using var file = new SqliteFileBeingRead();
         await using var services = await _BuildServicesAsync(file);
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var job = new TimeJobEntity { Id = Guid.NewGuid(), Function = "f" };
         await store.AddTimeJobsAsync([job], AbortToken);
         var claimed = await store.AcquireImmediateTimeJobsAsync([job.Id], AbortToken);

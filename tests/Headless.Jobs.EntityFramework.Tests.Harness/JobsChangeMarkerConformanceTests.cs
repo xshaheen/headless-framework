@@ -295,7 +295,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
             var resumed = await store.ResumeCronJobAsync(
                 definition.Id,
                 paused!.ScheduleRevision,
-                anchor => new CronJobOccurrenceEntity<CronJobEntity>
+                anchor => new CronJobOccurrenceEntity
                 {
                     Id = Guid.NewGuid(),
                     CronJobId = definition.Id,
@@ -492,7 +492,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                 writerHost.Services,
                 async (_, unitOfWork, _, _, innerCt) =>
                 {
-                    (await unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(enlisted, innerCt)).Should().NotBeNull();
+                    (await unitOfWork.TimeJobs.AddAsync(enlisted, innerCt)).Should().NotBeNull();
 
                     // real-wait: the overlap window is measured on the database's change-stamp clock, so the enlisted row's stamp has to age past it while another write moves the readers on; no host clock moves the database's
                     await Task.Delay(overlap * 3, innerCt);
@@ -544,7 +544,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
             Request = [],
             ScheduledAt = FixedInstants.FarFuture,
         };
-        var writerManager = writerHost.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var writerManager = writerHost.Services.GetRequiredService<ITimeJobManager>();
         var created = await writerManager.ScheduleKeyedAsync(key, first, cancellationToken: ct);
         created.Disposition.Should().Be(JobScheduleDisposition.Created);
         var firstId = created.RunId!.Value;
@@ -621,9 +621,12 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                 writerHost.Services,
                 async (_, unitOfWork, _, _, innerCt) =>
                 {
-                    var replaced = await unitOfWork
-                        .TimeJobs<TimeJobEntity>()
-                        .ScheduleKeyedAsync(key, second, expectedGeneration: 1, cancellationToken: innerCt);
+                    var replaced = await unitOfWork.TimeJobs.ScheduleKeyedAsync(
+                        key,
+                        second,
+                        expectedGeneration: 1,
+                        cancellationToken: innerCt
+                    );
                     replaced.Disposition.Should().Be(JobScheduleDisposition.Replaced);
                     replaced.RunId.Should().Be(second.Id);
 
@@ -660,10 +663,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
 
     #region Helpers
 
-    private async Task _RunAsync(
-        string nodeId,
-        Func<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>, string, CancellationToken, Task> scenario
-    )
+    private async Task _RunAsync(string nodeId, Func<IJobPersistenceProvider, string, CancellationToken, Task> scenario)
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(nodeId, ct);

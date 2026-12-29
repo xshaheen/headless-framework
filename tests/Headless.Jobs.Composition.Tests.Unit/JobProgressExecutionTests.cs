@@ -98,8 +98,8 @@ public sealed class JobProgressExecutionTests : TestBase
     {
         private readonly ServiceProvider _services;
         private readonly FakeTimeProvider _time;
-        private readonly JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _store;
-        private readonly InternalJobsManager<TimeJobEntity, CronJobEntity> _manager;
+        private readonly JobsInMemoryPersistenceProvider _store;
+        private readonly InternalJobsManager _manager;
         private readonly SchedulerOptionsBuilder _options;
         private readonly TimeJobEntity _job;
         private int _progressWrites;
@@ -107,8 +107,8 @@ public sealed class JobProgressExecutionTests : TestBase
         private Harness(
             ServiceProvider services,
             FakeTimeProvider time,
-            JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-            InternalJobsManager<TimeJobEntity, CronJobEntity> manager,
+            JobsInMemoryPersistenceProvider store,
+            InternalJobsManager manager,
             SchedulerOptionsBuilder options,
             TimeJobEntity job,
             IJobsNotificationHubSender hub
@@ -133,15 +133,15 @@ public sealed class JobProgressExecutionTests : TestBase
             registrations.AddSingleton<TimeProvider>(time);
             registrations.AddHeadlessGuidGenerator();
             var services = registrations.BuildServiceProvider();
-            var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services);
+            var store = new JobsInMemoryPersistenceProvider(services);
             var options = new SchedulerOptionsBuilder();
             var hub = Substitute.For<IJobsNotificationHubSender>();
-            var manager = new InternalJobsManager<TimeJobEntity, CronJobEntity>(
+            var manager = new InternalJobsManager(
                 store,
                 time,
                 hub,
                 new CronScheduleCache(TimeZoneInfo.Utc),
-                NullLogger<InternalJobsManager<TimeJobEntity, CronJobEntity>>.Instance,
+                NullLogger<InternalJobsManager>.Instance,
                 JobsRequestSerializationOptions.Default,
                 services.GetRequiredService<IGuidGenerator>(),
                 services,

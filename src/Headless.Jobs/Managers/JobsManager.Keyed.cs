@@ -6,14 +6,12 @@ using Headless.UnitOfWork;
 
 namespace Headless.Jobs.Managers;
 
-internal sealed partial class JobsManager<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobsManager
 {
     // Called only by JobsManagerFacade, which passes the unit it was bound with (null for the autonomous receiver).
     internal async Task<JobScheduleResult> ScheduleKeyedTimeJobAsync(
         JobKey key,
-        TTimeJob entity,
+        TimeJobEntity entity,
         long? expectedGeneration,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken

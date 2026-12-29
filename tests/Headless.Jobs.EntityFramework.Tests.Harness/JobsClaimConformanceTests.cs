@@ -82,7 +82,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             .ContractVersion.Should()
             .Be("2");
 
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = definitionId,
@@ -177,7 +177,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             storedCron.Retries.Should().Be(edit.Retries);
             storedCron.CorrelationId.Should().Be("root");
             storedCron.CausationId.Should().Be("parent");
-            var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+            var occurrence = new CronJobOccurrenceEntity
             {
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,
@@ -206,7 +206,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             CorrelationId = "business-root",
             CausationId = "business-cause",
         };
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
@@ -271,7 +271,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         )
         {
             await context
-                .Set<CronJobOccurrenceEntity<CronJobEntity>>()
+                .Set<CronJobOccurrenceEntity>()
                 .Where(x => x.Id == occurrence.Id)
                 .ExecuteUpdateAsync(
                     setters =>
@@ -339,14 +339,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         await using var context = await host
             .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
             .CreateDbContextAsync(ct);
-        foreach (
-            var type in new[]
-            {
-                typeof(TimeJobEntity),
-                typeof(CronJobEntity),
-                typeof(CronJobOccurrenceEntity<CronJobEntity>),
-            }
-        )
+        foreach (var type in new[] { typeof(TimeJobEntity), typeof(CronJobEntity), typeof(CronJobOccurrenceEntity) })
         {
             var entity = context.Model.FindEntityType(type)!;
             entity.FindProperty("Function")!.GetMaxLength().Should().Be(JobContract.NameMaxLength);
@@ -657,7 +650,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         var claimed = await _WhileOtherTreesAreHeldAsync(
             tree,
             () =>
-                JobsSubtreeLeaseWalk.LeaseNonTimedDescendantsAsync<TimeJobEntity>(
+                JobsSubtreeLeaseWalk.LeaseNonTimedDescendantsAsync(
                     dbContext,
                     [new JobsGrantedRow(tree.Id, lease.Generation, lease.ExpiresAt!.Value, lease.TakeoverCount)],
                     lease.Holder!,
@@ -1010,7 +1003,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         }
 
         var seamCalls = 0;
-        var cas = new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
+        var cas = new EfCoreCasJobsClaimStrategy<JobsDbContext>(
             host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>(),
             host.Services.GetRequiredService<TimeProvider>(),
             host.Services.GetRequiredService<IGuidGenerator>(),
@@ -1449,9 +1442,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         var scheduledAt = FixedInstants.FarFuture;
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        Task<CronJobOccurrenceEntity<CronJobEntity>[]> createAsync(
-            IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence
-        ) =>
+        Task<CronJobOccurrenceEntity[]> createAsync(IJobPersistenceProvider persistence) =>
             _AfterGateAsync(gate.Task, () =>
                 persistence
                     .QueueCronJobOccurrencesAsync(
@@ -1532,7 +1523,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
 
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            async Task<TimeJobEntity[]> claimAsync(IJobPersistenceProvider<TimeJobEntity, CronJobEntity> p)
+            async Task<TimeJobEntity[]> claimAsync(IJobPersistenceProvider p)
             {
                 await gate.Task.Bounded();
                 return await p.QueueTimeJobsAsync([peeked], ct).ToArrayAsync(ct);
@@ -1596,11 +1587,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             var secondPeek = (await second.GetTimeJobByIdAsync(job.Id, ct))!;
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            async Task<int> claimAsync(
-                string node,
-                IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
-                TimeJobEntity peek
-            )
+            async Task<int> claimAsync(string node, IJobPersistenceProvider persistence, TimeJobEntity peek)
             {
                 conflicts.Claimant.Value = node;
                 await gate.Task.Bounded();
@@ -1901,8 +1888,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         DateTimeOffset? ScheduledAt = null
     );
 
-    private sealed class FilteredJobsDbContext(DbContextOptions<FilteredJobsDbContext> options)
-        : JobsDbContext<TimeJobEntity, CronJobEntity>(options)
+    private sealed class FilteredJobsDbContext(DbContextOptions<FilteredJobsDbContext> options) : JobsDbContext(options)
     {
         public const string HiddenFunction = "hidden-by-filter";
 

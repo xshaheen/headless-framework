@@ -101,16 +101,16 @@ public sealed class JobsManagerRemovalNotificationTests : TestBase
 
     private Sut _Create()
     {
-        var persistence = Substitute.For<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = Substitute.For<IJobPersistenceProvider>();
         var notification = Substitute.For<IJobsNotificationHubSender>();
-        var logger = new CapturingLogger<JobsManager<TimeJobEntity, CronJobEntity>>();
+        var logger = new CapturingLogger<JobsManager>();
         var signals = new JobsPostCommitSignalService(
             TestActivationBarrier.Opened(),
             TimeProvider.System,
             NullLogger<JobsPostCommitSignalService>.Instance
         );
         _signals.Add(signals);
-        var manager = new JobsManager<TimeJobEntity, CronJobEntity>(
+        var manager = new JobsManager(
             persistence,
             Substitute.For<IJobsHostScheduler>(),
             TimeProvider.System,
@@ -124,17 +124,17 @@ public sealed class JobsManagerRemovalNotificationTests : TestBase
             logger
         );
 
-        var facade = new JobsManagerFacade<TimeJobEntity, CronJobEntity>(manager);
+        var facade = new JobsManagerFacade(manager);
 
         return new Sut(persistence, notification, logger, facade, facade);
     }
 
     private sealed record Sut(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Persistence,
+        IJobPersistenceProvider Persistence,
         IJobsNotificationHubSender Notification,
-        CapturingLogger<JobsManager<TimeJobEntity, CronJobEntity>> Logger,
-        ITimeJobManager<TimeJobEntity> TimeJobs,
-        ICronJobManager<CronJobEntity> CronJobs
+        CapturingLogger<JobsManager> Logger,
+        ITimeJobManager TimeJobs,
+        ICronJobManager CronJobs
     );
 
     private sealed class CapturingLogger<T> : ILogger<T>

@@ -24,11 +24,11 @@ internal enum CoordinatedContextValidation
 
 /// <summary>
 /// Narrow seam for writing job rows inside the caller's active unit of work. It is deliberately separate from
-/// <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}" />: only the relational (EF Core) provider implements
+/// <see cref="IJobPersistenceProvider" />: only the relational (EF Core) provider implements
 /// it, so the in-memory provider needs no throwing stub and the public persistence contract is unchanged. The
 /// manager discovers it by pattern-match (<c>persistenceProvider is ICoordinatedJobWriter</c>); a joinable
 /// relational unit of work active while the provider is <em>not</em> an
-/// <see cref="ICoordinatedJobWriter{TTimeJob,TCronJob}" /> is a mis-wire and fails loud.
+/// <see cref="ICoordinatedJobWriter" /> is a mis-wire and fails loud.
 /// </summary>
 /// <remarks>
 /// Implementations write rows <b>only</b> — no immediate dispatch, scheduler restart, notification, or cache
@@ -38,9 +38,7 @@ internal enum CoordinatedContextValidation
 /// is owned by the provider; the manager runs it from the post-commit worker rather than letting it fire on a
 /// pre-commit snapshot.
 /// </remarks>
-internal interface ICoordinatedJobWriter<in TTimeJob, in TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal interface ICoordinatedJobWriter
 {
     /// <summary>Validates actual configured database compatibility and exact live caller handles before middleware.</summary>
     void ValidateContext(
@@ -53,7 +51,7 @@ internal interface ICoordinatedJobWriter<in TTimeJob, in TCronJob>
     /// observes the live reservation's job ID. The result remains provisional until outer commit.
     /// </summary>
     Task<JobIdempotencyEnqueueResult> WriteIdempotentTimeJobAsync(
-        TTimeJob job,
+        TimeJobEntity job,
         string idempotencyKey,
         TimeSpan idempotencyTtl,
         TimeJobDueTimeSeeder? seeder,
@@ -64,7 +62,7 @@ internal interface ICoordinatedJobWriter<in TTimeJob, in TCronJob>
     /// <summary>Executes keyed scheduling inside the caller transaction. The result remains provisional until outer commit.</summary>
     Task<KeyedJobWriteResult> WriteKeyedTimeJobAsync(
         JobKey key,
-        TTimeJob job,
+        TimeJobEntity job,
         long? expectedGeneration,
         IRelationalUnitOfWorkResource relationalResource,
         CancellationToken cancellationToken = default
@@ -90,7 +88,7 @@ internal interface ICoordinatedJobWriter<in TTimeJob, in TCronJob>
     /// Without one, no clock is read and the rows' due times are stored as given.
     /// </remarks>
     Task<TimeJobDueTimeSeedResult> WriteTimeJobsAsync(
-        TTimeJob[] jobs,
+        TimeJobEntity[] jobs,
         TimeJobDueTimeSeeder? seeder,
         IRelationalUnitOfWorkResource relationalResource,
         CancellationToken cancellationToken = default
@@ -103,8 +101,8 @@ internal interface ICoordinatedJobWriter<in TTimeJob, in TCronJob>
     /// </summary>
     Task<TimeJobDueTimeSeedResult> WriteWorkflowAsync(
         JobWorkflowInstanceEntity instance,
-        TTimeJob root,
-        TTimeJob completionJob,
+        TimeJobEntity root,
+        TimeJobEntity completionJob,
         IReadOnlyList<JobCompensationDescriptorEntity> staticCompensations,
         TimeSpan? deadlineDuration,
         TimeJobDueTimeSeeder? seeder,
@@ -134,7 +132,7 @@ internal interface ICoordinatedJobWriter<in TTimeJob, in TCronJob>
     /// never re-derive a projection from its own clock.
     /// </remarks>
     Task<CronSchedulePositionSeedResult> WriteCronJobsAsync(
-        TCronJob[] jobs,
+        CronJobEntity[] jobs,
         CronSchedulePositionSeeder seeder,
         IRelationalUnitOfWorkResource relationalResource,
         CancellationToken cancellationToken = default

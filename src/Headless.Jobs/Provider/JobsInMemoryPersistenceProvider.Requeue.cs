@@ -5,9 +5,7 @@ namespace Headless.Jobs.Provider;
 // Operator requeue for the in-memory provider: a Failed, Cancelled, or Skipped time job or cron occurrence returns to
 // Idle under the same locks that keyed scheduling and cron materialization hold, so the refusal checks stay true until
 // the write lands.
-internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobsInMemoryPersistenceProvider
 {
     public Task<JobRequeueOutcome> RequeueTimeJobAsync(
         Guid jobId,

@@ -147,25 +147,23 @@ public sealed class JobsManagerDeleteResultTests : TestBase
         await notification.DidNotReceive().RemoveCronJobNotifyAsync(Arg.Any<Guid>());
     }
 
-    private (
-        ITimeJobManager<TimeJobEntity> Manager,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Provider,
-        IJobsHostScheduler Scheduler
-    ) _CreateManager(Guid? executingJobId = null)
+    private (ITimeJobManager Manager, IJobPersistenceProvider Provider, IJobsHostScheduler Scheduler) _CreateManager(
+        Guid? executingJobId = null
+    )
     {
         var (timeJobs, _, provider, scheduler, _) = _CreateManagers(executingJobId);
         return (timeJobs, provider, scheduler);
     }
 
     private (
-        ITimeJobManager<TimeJobEntity> TimeJobs,
-        ICronJobManager<CronJobEntity> CronJobs,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Provider,
+        ITimeJobManager TimeJobs,
+        ICronJobManager CronJobs,
+        IJobPersistenceProvider Provider,
         IJobsHostScheduler Scheduler,
         IJobsNotificationHubSender Notification
     ) _CreateManagers(Guid? executingJobId = null)
     {
-        var provider = Substitute.For<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var provider = Substitute.For<IJobPersistenceProvider>();
         var scheduler = Substitute.For<IJobsHostScheduler>();
         var notification = Substitute.For<IJobsNotificationHubSender>();
         var executionContext = new JobsExecutionContext();
@@ -193,7 +191,7 @@ public sealed class JobsManagerDeleteResultTests : TestBase
         );
         _workers.Add(signals);
 
-        var manager = new JobsManager<TimeJobEntity, CronJobEntity>(
+        var manager = new JobsManager(
             provider,
             scheduler,
             TimeProvider.System,
@@ -204,11 +202,11 @@ public sealed class JobsManagerDeleteResultTests : TestBase
             new CronScheduleCache(TimeZoneInfo.Utc),
             signals,
             functionRegistry,
-            NullLogger<JobsManager<TimeJobEntity, CronJobEntity>>.Instance
+            NullLogger<JobsManager>.Instance
         );
 
         // Delete/Update never touch unit-of-work coordination, so the autonomous facade (no unit) is enough.
-        var facade = new JobsManagerFacade<TimeJobEntity, CronJobEntity>(manager);
+        var facade = new JobsManagerFacade(manager);
 
         return (facade, facade, provider, scheduler, notification);
     }

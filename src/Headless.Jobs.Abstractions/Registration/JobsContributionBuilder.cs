@@ -11,9 +11,7 @@ namespace Headless.Jobs;
 /// never calls <c>AddHeadlessJobs</c> itself.
 /// </summary>
 /// <remarks>
-/// Not generic over the job entity types, unlike the options of <c>AddHeadlessJobs</c>, so a module can contribute
-/// without knowing which entity types its host chose. A host that has contributions and never calls
-/// <c>AddHeadlessJobs</c> does not start.
+/// A host that has contributions and never calls <c>AddHeadlessJobs</c> does not start.
 /// </remarks>
 public sealed class JobsContributionBuilder
 {

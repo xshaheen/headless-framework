@@ -44,9 +44,8 @@ public sealed class InMemoryExecutionTimeoutConformanceTests : TestBase
                 host.Services,
                 (wfId, deadlineAt, _) =>
                 {
-                    var store =
-                        (JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)
-                            host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+                    var store = (JobsInMemoryPersistenceProvider)
+                        host.Services.GetRequiredService<IJobPersistenceProvider>();
                     store.SetWorkflowDeadlineAtForTest(wfId, deadlineAt);
                     host.Services.GetService<IJobsHostScheduler>()?.RestartIfNeeded(deadlineAt);
                     return Task.CompletedTask;

@@ -88,13 +88,13 @@ public class PostgreSqlJobsCoordinationFixture
 
     public ISqlDialect Dialect => PostgreSqlDialect.Instance;
 
-    public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder)
+    public void ConfigureClaims(JobsEfCoreOptionBuilder builder)
     {
         builder.UsePostgreSqlClaims();
     }
 
     public void ConfigureApplicationJobs<TContext>(
-        JobsOptionsBuilder<TimeJobEntity, CronJobEntity> builder,
+        JobsOptionsBuilder builder,
         Action<CoordinationOptions> configureCoordination
     )
         where TContext : DbContext

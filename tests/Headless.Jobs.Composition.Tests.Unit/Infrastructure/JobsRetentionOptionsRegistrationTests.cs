@@ -139,10 +139,10 @@ public sealed class JobsRetentionOptionsRegistrationTests
             .GetSection("Headless:Jobs:Retention");
     }
 
-    private static JobsRetentionOptions _Resolve(Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>> configure)
+    private static JobsRetentionOptions _Resolve(Action<JobsOptionsBuilder> configure)
     {
         var services = new ServiceCollection();
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(configure);
+        services.AddHeadlessJobs(configure);
         using var provider = services.BuildServiceProvider();
 
         return provider.GetRequiredService<IOptions<JobsRetentionOptions>>().Value;

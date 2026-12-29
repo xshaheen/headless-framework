@@ -48,16 +48,16 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public virtual async Task keyed_retry_restores_candidate_and_custom_properties(bool replace)
+    public virtual async Task keyed_retry_restores_candidate_properties(bool replace)
     {
         var saves = new ArmedSaves();
         var fault = _FailFirstArmedSave(saves, static context =>
         {
-            var row = context.ChangeTracker.Entries<RetryTimeJob>().Single().Entity;
+            var row = context.ChangeTracker.Entries<TimeJobEntity>().Single().Entity;
             // Mutations after the first durable write must not contaminate the replacement attempt.
             row.Request![0] = 99;
             row.RetryDelays![0] = TimeSpan.FromSeconds(99);
-            row.CustomLabel = "failed-attempt";
+            row.Description = "failed-attempt";
         });
         await using var host = await _CreateRetryHostAsync(fault);
         var store = _RetryStore(host);
@@ -80,16 +80,16 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         candidate.Generation.Should().Be(result.Generation);
         candidate.Request.Should().Equal(1, 2, 3);
         candidate.RetryDelays.Should().Equal(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
-        candidate.CustomLabel.Should().Be("consumer-value");
+        candidate.Description.Should().Be("consumer-value");
 
         await using var context = await _CreateRetryContextAsync(host);
-        var stored = await context.Set<RetryTimeJob>().SingleAsync(row => row.Id == result.RunId, AbortToken);
+        var stored = await context.Set<TimeJobEntity>().SingleAsync(row => row.Id == result.RunId, AbortToken);
         stored.Request.Should().Equal(1, 2, 3);
         stored.RetryDelays.Should().Equal(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
-        stored.CustomLabel.Should().Be("consumer-value");
+        stored.Description.Should().Be("consumer-value");
         stored.IntentFingerprint.Should().Be(candidate.IntentFingerprint);
-        (await context.Set<RetryTimeJob>().CountAsync(AbortToken)).Should().Be(replace ? 2 : 1);
-        (await context.Set<RetryTimeJob>().CountAsync(row => row.IsCurrentGeneration == true, AbortToken))
+        (await context.Set<TimeJobEntity>().CountAsync(AbortToken)).Should().Be(replace ? 2 : 1);
+        (await context.Set<TimeJobEntity>().CountAsync(row => row.IsCurrentGeneration == true, AbortToken))
             .Should()
             .Be(1);
     }
@@ -127,7 +127,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         candidate.Generation.Should().BeNull();
 
         await using var context = await _CreateRetryContextAsync(host);
-        var rows = await context.Set<RetryTimeJob>().ToListAsync(AbortToken);
+        var rows = await context.Set<TimeJobEntity>().ToListAsync(AbortToken);
         var originalRows = operation is "schedule" ? 0 : 1;
         var insertedRows = afterCommit && operation is not "cancel" ? 1 : 0;
         rows.Should().HaveCount(originalRows + insertedRows);
@@ -194,7 +194,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         await using var context = await _CreateRetryContextAsync(host);
         var stored = shape is "cron" or "seeded-cron"
             ? await context.Set<CronJobEntity>().CountAsync(AbortToken)
-            : await context.Set<RetryTimeJob>().CountAsync(AbortToken);
+            : await context.Set<TimeJobEntity>().CountAsync(AbortToken);
         stored.Should().Be(afterCommit ? 2 : 0);
     }
 
@@ -217,7 +217,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         inserted.Should().Be(2);
         saves.Contexts.Should().HaveCount(2, "each attempt inserts through its own context");
         await using var context = await _CreateRetryContextAsync(host);
-        var stored = await context.Set<RetryTimeJob>().ToListAsync(AbortToken);
+        var stored = await context.Set<TimeJobEntity>().ToListAsync(AbortToken);
         stored.Should().HaveCount(2);
         stored.Single(row => row.Id == child.Id).ParentId.Should().Be(root.Id);
     }
@@ -236,10 +236,10 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         var saves = new ArmedSaves();
         var fault = _FailFirstArmedSave(saves, static context =>
         {
-            foreach (var entry in context.ChangeTracker.Entries<RetryTimeJob>())
+            foreach (var entry in context.ChangeTracker.Entries<TimeJobEntity>())
             {
                 entry.Entity.Request![0] = 99;
-                entry.Entity.CustomLabel = "failed-attempt";
+                entry.Entity.Description = "failed-attempt";
             }
 
             foreach (var entry in context.ChangeTracker.Entries<JobWorkflowInstanceEntity>())
@@ -283,7 +283,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
                         [root],
                         (job, storeNow) =>
                         {
-                            dueTimesSeen.Add(((RetryTimeJob)job).ScheduledAt);
+                            dueTimesSeen.Add(((TimeJobEntity)job).ScheduledAt);
                             return storeNow;
                         },
                         AbortToken
@@ -306,7 +306,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         // then
         saves.Contexts.Should().HaveCount(2, "each attempt inserts through its own context");
         await using var context = await _CreateRetryContextAsync(host);
-        var storedJobs = await context.Set<RetryTimeJob>().ToListAsync(AbortToken);
+        var storedJobs = await context.Set<TimeJobEntity>().ToListAsync(AbortToken);
         var storedCrons = await context.Set<CronJobEntity>().ToListAsync(AbortToken);
         storedJobs
             .Should()
@@ -316,7 +316,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
                 : 0
             );
         storedJobs.Should().AllSatisfy(row => row.Request.Should().Equal(1, 2, 3));
-        storedJobs.Should().AllSatisfy(row => row.CustomLabel.Should().Be("consumer-value"));
+        storedJobs.Should().AllSatisfy(row => row.Description.Should().Be("consumer-value"));
         var storedWorkflows = await context.Set<JobWorkflowInstanceEntity>().ToListAsync(AbortToken);
         storedWorkflows.Should().HaveCount(shape is "workflow" ? 1 : 0);
         storedWorkflows.Should().AllSatisfy(row => row.Name.Should().Be("retry-workflow"));
@@ -332,42 +332,9 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         }
 
         // The caller's own entities carry what was stored.
-        root.CustomLabel.Should().Be("consumer-value");
+        root.Description.Should().Be("consumer-value");
         root.Request.Should().Equal(1, 2, 3);
         cron.Request.Should().Equal(1, 2, 3);
-    }
-
-    [Fact]
-    public virtual async Task ordinary_insert_replay_restores_the_custom_entities_a_job_reaches()
-    {
-        // given: a target mapped as a shared-type entity (one CLR type, several tables), which only its navigation can
-        // name, an owned type, and a list a converter stores in one column
-        var saves = new ArmedSaves();
-        var fault = _FailFirstArmedSave(saves, static context =>
-        {
-            var row = context.ChangeTracker.Entries<RetryTimeJob>().Single().Entity;
-            row.Probe!.Label = "failed-attempt";
-            row.Contact!.Name = "failed-attempt";
-            row.Labels.Add("failed-attempt");
-        });
-        await using var host = await _CreateRetryHostAsync(fault);
-        var job = _RetryCandidate();
-        job.Probe = new RetryProbe { Label = "consumer-value" };
-        job.Contact = new RetryContact { Name = "consumer-value" };
-        job.Labels = ["consumer-value"];
-        saves.Armed = true;
-
-        // when
-        await _RetryStore(host).AddTimeJobsAsync([job], AbortToken);
-
-        // then
-        saves.Contexts.Should().HaveCount(2, "each attempt inserts through its own context");
-        await using var context = await _CreateRetryContextAsync(host);
-        var stored = await context.Set<RetryTimeJob>().Include(row => row.Probe).SingleAsync(AbortToken);
-        stored.Probe.Should().NotBeNull("the replay still links the job to the entity it reaches");
-        stored.Probe!.Label.Should().Be("consumer-value");
-        stored.Contact!.Name.Should().Be("consumer-value");
-        stored.Labels.Should().Equal("consumer-value");
     }
 
     private Task<StartedJobsHost> _CreateNativeRetryHostAsync(string nodeId) =>
@@ -376,7 +343,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         );
 
     private Task<StartedJobsHost> _CreateRetryHostAsync(IInterceptor interceptor) =>
-        _CreateSchemaHostAsync<RetryJobsDbContext>(() => _BuildRetryHost(interceptor));
+        _CreateSchemaHostAsync<JobsDbContext>(() => _BuildRetryHost(interceptor));
 
     private async Task<StartedJobsHost> _CreateSchemaHostAsync<TContext>(Func<IHost> buildHost)
         where TContext : DbContext
@@ -395,11 +362,11 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         }
     }
 
-    private static IJobPersistenceProvider<RetryTimeJob, CronJobEntity> _RetryStore(StartedJobsHost host) =>
-        host.Services.GetRequiredService<IJobPersistenceProvider<RetryTimeJob, CronJobEntity>>();
+    private static IJobPersistenceProvider _RetryStore(StartedJobsHost host) =>
+        host.Services.GetRequiredService<IJobPersistenceProvider>();
 
-    private static Task<RetryJobsDbContext> _CreateRetryContextAsync(StartedJobsHost host) =>
-        host.Services.GetRequiredService<IDbContextFactory<RetryJobsDbContext>>().CreateDbContextAsync(AbortToken);
+    private static Task<JobsDbContext> _CreateRetryContextAsync(StartedJobsHost host) =>
+        host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>().CreateDbContextAsync(AbortToken);
 
     private static async Task _SeedRetryRowsAsync(StartedJobsHost host, params object[] rows)
     {
@@ -414,13 +381,13 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
         );
         builder.Services.AddHeadlessCoordination(Fixture.ConfigureCoordination);
-        builder.Services.AddHeadlessJobs<RetryTimeJob, CronJobEntity>(options =>
+        builder.Services.AddHeadlessJobs(options =>
         {
             options.DisableBackgroundServices();
             options.DefaultFailurePolicy<NoRetryFailurePolicy>().AddModule<CoordinatedJobsModule>();
             options.UseEntityFramework(ef =>
                 ef.UsePortableClaims(Fixture.Dialect)
-                    .UseJobsDbContext<RetryJobsDbContext>(db =>
+                    .UseJobsDbContext<JobsDbContext>(db =>
                     {
                         Fixture.ConfigureStore(db);
                         db.ReplaceService<IExecutionStrategyFactory, KeyedRetryStrategyFactory>()
@@ -432,7 +399,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         return builder.Build();
     }
 
-    private static RetryTimeJob _RetryCandidate() =>
+    private static TimeJobEntity _RetryCandidate() =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -441,7 +408,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             ScheduledAt = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero).AddTicks(7),
             Request = [1, 2, 3],
             RetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)],
-            CustomLabel = "consumer-value",
+            Description = "consumer-value",
         };
 
     private static CronJobEntity _CronCandidate() =>
@@ -455,10 +422,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     private static CronSchedulePositionSeed _PositionSeed(DateTimeOffset storeNow) =>
         new() { ReconciledThrough = storeNow, NextDueAt = storeNow.AddHours(1) };
 
-    private static Task<TimeJobDueTimeSeedResult> _AddWorkflowAsync(
-        IJobPersistenceProvider<RetryTimeJob, CronJobEntity> store,
-        RetryTimeJob root
-    )
+    private static Task<TimeJobDueTimeSeedResult> _AddWorkflowAsync(IJobPersistenceProvider store, TimeJobEntity root)
     {
         root.WorkflowId = root.Id;
         var completion = _RetryCandidate();
@@ -480,49 +444,6 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             seeder: null,
             AbortToken
         );
-    }
-
-    private sealed class RetryTimeJob : TimeJobEntity<RetryTimeJob>
-    {
-        public string CustomLabel { get; set; } = "";
-
-        public List<string> Labels { get; set; } = [];
-
-        public RetryContact? Contact { get; set; }
-
-        public RetryProbe? Probe { get; set; }
-    }
-
-    private sealed class RetryContact
-    {
-        public required string Name { get; set; }
-    }
-
-    private sealed class RetryProbe
-    {
-        public Guid Id { get; set; }
-
-        public required string Label { get; set; }
-    }
-
-    private sealed class RetryJobsDbContext(DbContextOptions<RetryJobsDbContext> options)
-        : JobsDbContext<RetryTimeJob, CronJobEntity>(options)
-    {
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            const string probe = "RetryProbe";
-            // Before the base call, or the model would first discover the type as an ordinary entity.
-            modelBuilder
-                .SharedTypeEntity<RetryProbe>(probe)
-                // The table name the fixtures already drop after the job table.
-                .ToTable("ApplicationProbe", HeadlessStorageDefaults.Schema);
-            base.OnModelCreating(modelBuilder);
-            modelBuilder.Entity<RetryTimeJob>(job =>
-            {
-                job.OwnsOne(row => row.Contact);
-                job.HasOne(probe, nameof(RetryTimeJob.Probe)).WithMany().HasForeignKey("ProbeId");
-            });
-        }
     }
 
     public sealed class KeyedTransientFailureException : Exception;

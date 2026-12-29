@@ -18,13 +18,13 @@ public static class SetupPostgreSqlJobsEntityFramework
 {
     /// <summary>
     /// The GUID ordering every PostgreSQL-backed Jobs row is keyed with — the single place this package declares it.
-    /// Consumed by <see cref="PostgreSqlJobsClaimStrategy{TDbContext,TTimeJob,TCronJob}"/> through keyed injection and
+    /// Consumed by <see cref="PostgreSqlJobsClaimStrategy{TDbContext}"/> through keyed injection and
     /// by the shared EF persistence provider (occurrence materialization) through the builder. PostgreSQL compares
     /// <c>uuid</c> in plain byte order, so UUIDv7's leading timestamp keeps index inserts at the right edge.
     /// </summary>
     internal const SequentialGuidType GuidGeneratorKey = SequentialGuidType.Version7;
 
-    extension(JobsOptionsBuilder<TimeJobEntity, CronJobEntity> builder)
+    extension(JobsOptionsBuilder builder)
     {
         /// <summary>
         /// Stores jobs in the registered application context and configures PostgreSQL claims,
@@ -43,7 +43,7 @@ public static class SetupPostgreSqlJobsEntityFramework
         /// <c>Use*</c> provider method on it.
         /// </param>
         /// <param name="modelConfiguration">How the jobs model is added to the application context.</param>
-        public JobsOptionsBuilder<TimeJobEntity, CronJobEntity> UsePostgreSql<TContext>(
+        public JobsOptionsBuilder UsePostgreSql<TContext>(
             Action<HeadlessCoordinationSetupBuilder> configureCoordination,
             ConfigurationType modelConfiguration = ConfigurationType.UseModelCustomizer
         )
@@ -105,20 +105,18 @@ public static class SetupPostgreSqlJobsEntityFramework
             : null;
 #pragma warning restore EF1001
 
-    extension<TTimeJob, TCronJob>(JobsEfCoreOptionBuilder<TTimeJob, TCronJob> builder)
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
+    extension(JobsEfCoreOptionBuilder builder)
     {
         /// <summary>
         /// Uses PostgreSQL atomic, skip-locked claims for the Jobs Entity Framework persistence provider.
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
         /// <exception cref="InvalidOperationException">A claim strategy has already been selected.</exception>
-        public JobsEfCoreOptionBuilder<TTimeJob, TCronJob> UsePostgreSqlClaims()
+        public JobsEfCoreOptionBuilder UsePostgreSqlClaims()
         {
             Argument.IsNotNull(builder);
             builder.UseClaimStrategy(
-                typeof(PostgreSqlJobsClaimStrategy<,,>),
+                typeof(PostgreSqlJobsClaimStrategy<>),
                 GuidGeneratorKey,
                 PostgreSqlDialect.Instance
             );

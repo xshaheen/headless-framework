@@ -27,8 +27,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class TimeJobDeleteCascadeTests : TestBase
 {
-    private sealed class FakeCronJob : CronJobEntity;
-
     private static readonly DateTimeOffset _Now = new(2026, 08, 02, 12, 00, 00, TimeSpan.Zero);
 
     /// <summary>
@@ -216,7 +214,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a" });
         await using var serviceProvider = services.BuildServiceProvider();
-        var sut = new JobsInMemoryPersistenceProvider<TimeJobEntity, FakeCronJob>(serviceProvider);
+        var sut = new JobsInMemoryPersistenceProvider(serviceProvider);
         var chain = _LinearChain(depth: 4);
         var survivor = _LinearChain(depth: 2);
         await sut.AddTimeJobsAsync(chain, AbortToken);
@@ -253,7 +251,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
 
             var services = new ServiceCollection()
                 .AddEntityFrameworkSqlite()
-                .AddSingleton(new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>())
+                .AddSingleton(new JobsEfCoreOptionBuilder())
                 .AddSingleton(new JobsStorageOptions())
                 .AddSingleton(new JobsSqlDialect(SqliteDialect.Instance))
                 .BuildServiceProvider();
@@ -274,7 +272,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
 
         public int ContextCreationCount => _dbContextFactory?.CreateCount ?? 0;
 
-        public JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> CreateProvider(
+        public JobsEfCorePersistenceProvider<JobsDbContext> CreateProvider(
             TimeProvider? timeProvider = null,
             ILogger? logger = null
         )
@@ -294,7 +292,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
                 ownerIdentity,
                 schedulerOptions,
                 cache: null,
-                new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
+                new EfCoreCasJobsClaimStrategy<JobsDbContext>(
                     dbContextFactory,
                     timeProvider,
                     new SequentialGuidGenerator(SequentialGuidType.Version7),
@@ -343,7 +341,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
     // Seeds one four-level chain on a provider wired with a capturing logger — the scaffolding every retry-pipeline
     // scenario shares, so each test keeps only the seam behavior that distinguishes it.
     private static async Task<(
-        JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> Sut,
+        JobsEfCorePersistenceProvider<JobsDbContext> Sut,
         TimeJobEntity[] Chain,
         CapturingLogger Logger
     )> _SeedChainAsync(EfFixture fixture, TimeProvider? timeProvider = null)
@@ -355,12 +353,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
         return (sut, chain, logger);
     }
 
-    private static async Task _AssertRowsRemainAsync<TTimeJob, TCronJob>(
-        IJobPersistenceProvider<TTimeJob, TCronJob> sut,
-        IEnumerable<TTimeJob> jobs
-    )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
+    private static async Task _AssertRowsRemainAsync(IJobPersistenceProvider sut, IEnumerable<TimeJobEntity> jobs)
     {
         foreach (var job in jobs)
         {
@@ -368,12 +361,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
         }
     }
 
-    private static async Task _AssertRowsDeletedAsync<TTimeJob, TCronJob>(
-        IJobPersistenceProvider<TTimeJob, TCronJob> sut,
-        IEnumerable<TTimeJob> jobs
-    )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
+    private static async Task _AssertRowsDeletedAsync(IJobPersistenceProvider sut, IEnumerable<TimeJobEntity> jobs)
     {
         foreach (var job in jobs)
         {

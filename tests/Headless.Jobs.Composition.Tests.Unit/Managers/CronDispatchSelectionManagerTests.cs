@@ -25,10 +25,6 @@ namespace Tests.Managers;
 /// </remarks>
 public sealed class CronDispatchSelectionManagerTests : TestBase
 {
-    public sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    public sealed class FakeCronJob : CronJobEntity;
-
     private const string _NodeA = "node-a";
     private static readonly DateTimeOffset _Now = new(2026, 07, 26, 12, 00, 00, TimeSpan.Zero);
 
@@ -155,7 +151,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         await provider.InsertCronJobsAsync([due], AbortToken);
         await provider.AddTimeJobsAsync(
             [
-                new FakeTimeJob
+                new TimeJobEntity
                 {
                     Id = Guid.NewGuid(),
                     Function = "time-dispatch",
@@ -586,10 +582,10 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
             );
     }
 
-    private static (
-        InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider
-    ) _Create(TimeProvider? storeTime = null, TimeProvider? nodeTime = null)
+    private static (InternalJobsManager Manager, JobsInMemoryPersistenceProvider Provider) _Create(
+        TimeProvider? storeTime = null,
+        TimeProvider? nodeTime = null
+    )
     {
         storeTime ??= new FakeTimeProvider(_Now);
         nodeTime ??= storeTime;
@@ -601,13 +597,13 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         services.AddSingleton(new JobsFunctionTagBound(JobFunctionRegistryBuilder.Build([], [], [])));
         var sp = services.BuildServiceProvider();
 
-        var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp);
-        var manager = new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+        var provider = new JobsInMemoryPersistenceProvider(sp);
+        var manager = new InternalJobsManager(
             provider,
             nodeTime,
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             sp.GetRequiredService<IGuidGenerator>(),
             sp,
@@ -621,9 +617,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
     /// A second node over the SAME store. Its node-local suppression set is its own and starts empty, which is the
     /// property the fleet half of #830 rests on.
     /// </summary>
-    private static InternalJobsManager<FakeTimeJob, FakeCronJob> _Node(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider
-    )
+    private static InternalJobsManager _Node(JobsInMemoryPersistenceProvider provider)
     {
         var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
@@ -634,12 +628,12 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         services.AddSingleton(new JobsFunctionTagBound(JobFunctionRegistryBuilder.Build([], [], [])));
         var sp = services.BuildServiceProvider();
 
-        return new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+        return new InternalJobsManager(
             provider,
             time,
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             sp.GetRequiredService<IGuidGenerator>(),
             sp,
@@ -647,7 +641,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         );
     }
 
-    private static FakeTimeJob _TimeJob(DateTimeOffset scheduledAt) =>
+    private static TimeJobEntity _TimeJob(DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -659,7 +653,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
             Request = [],
         };
 
-    private static FakeCronJob _Definition(DateTimeOffset nextDue, bool isPaused = false) =>
+    private static CronJobEntity _Definition(DateTimeOffset nextDue, bool isPaused = false) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -675,7 +669,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
             UpdatedAt = _Now.AddMinutes(-1),
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(Guid definitionId, DateTimeOffset scheduledAt) =>
+    private static CronJobOccurrenceEntity _Occurrence(Guid definitionId, DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),

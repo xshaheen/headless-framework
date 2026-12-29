@@ -394,13 +394,11 @@ public sealed class JobsTraceLinkTests : TestBase
 
         public IJobScheduler Scheduler => _provider.GetRequiredService<IJobScheduler>();
 
-        public ITimeJobManager<TimeJobEntity> TimeJobs =>
-            _provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        public ITimeJobManager TimeJobs => _provider.GetRequiredService<ITimeJobManager>();
 
         public DateTimeOffset Now => _time.GetUtcNow();
 
-        private IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store =>
-            _provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        private IJobPersistenceProvider _Store => _provider.GetRequiredService<IJobPersistenceProvider>();
 
         public static Harness Create(bool failing = false)
         {
@@ -464,10 +462,10 @@ public sealed class JobsTraceLinkTests : TestBase
             return stored!;
         }
 
-        public async Task<CronJobOccurrenceEntity<CronJobEntity>[]> OccurrencesAsync() =>
+        public async Task<CronJobOccurrenceEntity[]> OccurrencesAsync() =>
             await _Store.GetAllCronJobOccurrencesAsync(predicate: null, AbortToken);
 
-        public JobsDashboardBackend<TimeJobEntity, CronJobEntity> DashboardBackend(List<JobExecutionState> dispatched)
+        public JobsDashboardBackend DashboardBackend(List<JobExecutionState> dispatched)
         {
             var dispatcher = Substitute.For<IJobsDispatcher>();
             dispatcher.IsEnabled.Returns(true);
@@ -480,9 +478,7 @@ public sealed class JobsTraceLinkTests : TestBase
                 .Returns(Task.CompletedTask)
                 .AndDoes(call => dispatched.AddRange(call.Arg<JobExecutionState[]>()));
 
-            return new JobsDashboardBackend<TimeJobEntity, CronJobEntity>(
-                new DispatcherOverride(_provider, dispatcher)
-            );
+            return new JobsDashboardBackend(new DispatcherOverride(_provider, dispatcher));
         }
 
         public ValueTask DisposeAsync() => _provider.DisposeAsync();

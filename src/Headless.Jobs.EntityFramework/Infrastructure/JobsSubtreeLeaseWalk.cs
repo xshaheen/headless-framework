@@ -42,7 +42,7 @@ internal static class JobsSubtreeLeaseWalk
     /// frontier commits, so an aborted walk can release already-granted descendants.
     /// </param>
     /// <param name="cancellationToken">Token observed between frontier statements.</param>
-    public static async Task<Dictionary<Guid, Dictionary<Guid, long>>> LeaseNonTimedDescendantsAsync<TTimeJob>(
+    public static async Task<Dictionary<Guid, Dictionary<Guid, long>>> LeaseNonTimedDescendantsAsync(
         DbContext context,
         IReadOnlyCollection<JobsGrantedRow> roots,
         string owner,
@@ -53,19 +53,18 @@ internal static class JobsSubtreeLeaseWalk
         Dictionary<Guid, Dictionary<Guid, long>>? claimedByRoot = null,
         CancellationToken cancellationToken = default
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
     {
-        var table = JobsLeaseRows.TimeJobs<TTimeJob>(context);
-        var columns = JobsLeaseGrant.Columns<TTimeJob>(context);
-        var indexes = JobsRowSet.For<TTimeJob>(context);
+        var table = JobsLeaseRows.TimeJobs(context);
+        var columns = JobsLeaseGrant.Columns<TimeJobEntity>(context);
+        var indexes = JobsRowSet.For<TimeJobEntity>(context);
         // Discovery runs after the roots' leases are granted, so a read that waits for rows of another tree spends those
         // leases while it waits.
-        var jobsByParent = JobsSqlDialects.Seeking<TTimeJob>(
+        var jobsByParent = JobsSqlDialects.Seeking(
             context,
             columns.Table,
             indexes.Index(nameof(TimeJobEntity.ParentId))
         );
-        var jobsById = JobsSqlDialects.Seeking<TTimeJob>(context, columns.Table, indexes.KeyIndex);
+        var jobsById = JobsSqlDialects.Seeking(context, columns.Table, indexes.KeyIndex);
         claimedByRoot ??= [];
         var rootGenerations = new Dictionary<Guid, long>(roots.Count);
 
@@ -161,7 +160,7 @@ internal static class JobsSubtreeLeaseWalk
                 // child rescheduled, re-parented, or started since must not be claimed as an in-tree continuation. The
                 // root fence refuses the whole level once the walk outlived the root's lease or another attempt took
                 // the root, so a stale walk never splits a tree between two claims.
-                var set = JobsRowSet.For<TTimeJob>(context);
+                var set = JobsRowSet.For<TimeJobEntity>(context);
                 var status = set.Column(nameof(TimeJobEntity.Status));
                 var rootParameter = set.Parameter(nameof(TimeJobEntity.Id), rootId);
                 var generationParameter = set.LeaseParameter(
@@ -181,7 +180,7 @@ internal static class JobsSubtreeLeaseWalk
                 set.DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
 
                 var granted = await JobsLeaseGrant
-                    .GrantAsync<TTimeJob>(
+                    .GrantAsync<TimeJobEntity>(
                         table,
                         context,
                         set,
@@ -228,17 +227,16 @@ internal static class JobsSubtreeLeaseWalk
     /// slides nothing, and only a live lease of the same holder slides, so a descendant another claim took is left
     /// alone. A timed descendant is claimed on its own and is never slid.
     /// </remarks>
-    public static async Task SlideClaimedDescendantsAsync<TTimeJob>(
+    public static async Task SlideClaimedDescendantsAsync(
         DbContext context,
         FencedRow<Guid> node,
         string owner,
         int maxChainDepth,
         CancellationToken cancellationToken
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
     {
-        var table = JobsLeaseRows.TimeJobs<TTimeJob>(context);
-        var columns = JobsLeaseGrant.Columns<TTimeJob>(context);
+        var table = JobsLeaseRows.TimeJobs(context);
+        var columns = JobsLeaseGrant.Columns<TimeJobEntity>(context);
         var dialect = table.Dialect;
         var connection = JobsLeaseRows.Connection(context);
         var openedHere = connection.State != ConnectionState.Open;
@@ -254,7 +252,7 @@ internal static class JobsSubtreeLeaseWalk
 
             for (var depth = 1; frontier.Count != 0 && depth < maxChainDepth; depth++)
             {
-                var set = JobsRowSet.For<TTimeJob>(context);
+                var set = JobsRowSet.For<TimeJobEntity>(context);
                 var nodeParameter = set.Parameter(nameof(TimeJobEntity.Id), node.Key);
                 var generationParameter = set.LeaseParameter(nameof(RowLeaseSnapshot.Generation), node.Generation);
                 var holderParameter = set.LeaseParameter(nameof(RowLeaseSnapshot.Holder), owner);

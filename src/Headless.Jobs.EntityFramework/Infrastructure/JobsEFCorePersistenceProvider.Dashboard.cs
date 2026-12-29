@@ -13,10 +13,8 @@ namespace Headless.Jobs.Infrastructure;
 // Dashboard reads and Operation scope reads. Each is one query per table; the members that span both tables are the
 // interface's default methods, which merge these. Eligibility comes from JobRequeueRules, the same predicates the
 // requeue writes use.
-internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob, TCronJob>
+internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
     where TDbContext : DbContext
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     private const int _CorrelationBatchSize = 100;
 
@@ -159,12 +157,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return ExecuteReadWithDeadlockRetryAsync(
             async (dbContext, ct) =>
                 await _ProjectTimeJobs(
-                        dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob().Where(x => x.Id == id)
+                        dbContext.Set<TimeJobEntity>().AsNoTracking().WhereVisibleTimeJob().Where(x => x.Id == id)
                     )
                     .SingleOrDefaultAsync(ct)
                     .ConfigureAwait(false)
                 ?? await _ProjectOccurrences(
-                        dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking().Where(x => x.Id == id)
+                        dbContext.Set<CronJobOccurrenceEntity>().AsNoTracking().Where(x => x.Id == id)
                     )
                     .SingleOrDefaultAsync(ct)
                     .ConfigureAwait(false),
@@ -204,7 +202,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         kind == JobRunKind.TimeJob
                             ? await _ProjectTimeJobs(
                                     dbContext
-                                        .Set<TTimeJob>()
+                                        .Set<TimeJobEntity>()
                                         .AsNoTracking()
                                         .WhereVisibleTimeJob()
                                         .Where(x => chunk.Contains(x.Id))
@@ -213,7 +211,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 .ConfigureAwait(false)
                             : await _ProjectOccurrences(
                                     dbContext
-                                        .Set<CronJobOccurrenceEntity<TCronJob>>()
+                                        .Set<CronJobOccurrenceEntity>()
                                         .AsNoTracking()
                                         .Where(x => chunk.Contains(x.Id))
                                 )
@@ -232,17 +230,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         );
     }
 
-    public Task<CronJobOccurrenceEntity<TCronJob>?> GetCronJobOccurrenceByIdAsync(
+    public Task<CronJobOccurrenceEntity?> GetCronJobOccurrenceByIdAsync(
         Guid id,
         CancellationToken cancellationToken = default
     )
     {
         return ExecuteReadWithDeadlockRetryAsync(
             (dbContext, ct) =>
-                dbContext
-                    .Set<CronJobOccurrenceEntity<TCronJob>>()
-                    .AsNoTracking()
-                    .SingleOrDefaultAsync(x => x.Id == id, ct),
+                dbContext.Set<CronJobOccurrenceEntity>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct),
             cancellationToken
         );
     }
@@ -480,7 +475,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             {
                 if (kind == JobRunKind.TimeJob)
                 {
-                    var jobs = dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob();
+                    var jobs = dbContext.Set<TimeJobEntity>().AsNoTracking().WhereVisibleTimeJob();
                     var finished = jobs.Where(x => x.ExecutedAt >= from && x.ExecutedAt < to);
                     var succeeded = await finished
                         .CountAsync(x => x.Status == JobStatus.Succeeded || x.Status == JobStatus.DueDone, ct)
@@ -506,7 +501,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     return new JobRunWindowFigures(succeeded, failed, late);
                 }
 
-                var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking();
+                var occurrences = dbContext.Set<CronJobOccurrenceEntity>().AsNoTracking();
                 var finishedOccurrences = occurrences.Where(x => x.ExecutedAt >= from && x.ExecutedAt < to);
                 var occurrencesSucceeded = await finishedOccurrences
                     .CountAsync(x => x.Status == JobStatus.Succeeded || x.Status == JobStatus.DueDone, ct)
@@ -644,7 +639,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 if (kind == JobRunKind.TimeJob)
                 {
                     return await dbContext
-                        .Set<TTimeJob>()
+                        .Set<TimeJobEntity>()
                         .AsNoTracking()
                         .WhereVisibleTimeJob()
                         .GroupBy(x => x.Function)
@@ -665,7 +660,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 }
 
                 return await dbContext
-                    .Set<CronJobOccurrenceEntity<TCronJob>>()
+                    .Set<CronJobOccurrenceEntity>()
                     .AsNoTracking()
                     .GroupBy(x => x.Function)
                     .Select(group => new JobFunctionStats
@@ -693,12 +688,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<CronJobLastRun>>(
             async (dbContext, ct) =>
             {
-                var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking();
+                var occurrences = dbContext.Set<CronJobOccurrenceEntity>().AsNoTracking();
 
                 // One query: each cron job takes the first of its started or ended occurrences in the run list's
                 // descending order, scheduled time and then identifier, so a cron job with none yields no row.
                 return await dbContext
-                    .Set<TCronJob>()
+                    .Set<CronJobEntity>()
                     .AsNoTracking()
                     .SelectMany(cronJob =>
                         occurrences
@@ -723,9 +718,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         );
     }
 
-    private static IQueryable<TTimeJob> _TimeJobRuns(TDbContext dbContext, JobRunQuery query)
+    private static IQueryable<TimeJobEntity> _TimeJobRuns(TDbContext dbContext, JobRunQuery query)
     {
-        var jobs = dbContext.Set<TTimeJob>();
+        var jobs = dbContext.Set<TimeJobEntity>();
         var rows = jobs.AsNoTracking().WhereVisibleTimeJob();
 
         if (!query.IncludesTimeJobs)
@@ -792,12 +787,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return rows;
     }
 
-    private static IQueryable<CronJobOccurrenceEntity<TCronJob>> _OccurrenceRuns(
-        TDbContext dbContext,
-        JobRunQuery query
-    )
+    private static IQueryable<CronJobOccurrenceEntity> _OccurrenceRuns(TDbContext dbContext, JobRunQuery query)
     {
-        var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>();
+        var occurrences = dbContext.Set<CronJobOccurrenceEntity>();
         var rows = occurrences.AsNoTracking();
 
         if (!query.IncludesCronJobOccurrences)
@@ -861,7 +853,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return rows;
     }
 
-    private static IQueryable<TTimeJob> _TimeJobScope(TDbContext dbContext, JobOperationScope scope)
+    private static IQueryable<TimeJobEntity> _TimeJobScope(TDbContext dbContext, JobOperationScope scope)
     {
         var rows = _TimeJobRuns(dbContext, scope.Query);
         var highWater = scope.HighWaterMark;
@@ -870,7 +862,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return scope.Kind switch
         {
             JobOperationKind.Requeue => rows.Where(x => x.ChangedAt <= highWater)
-                .Where(JobRequeueRules.RequeueableTimeJob(dbContext.Set<TTimeJob>())),
+                .Where(JobRequeueRules.RequeueableTimeJob(dbContext.Set<TimeJobEntity>())),
             // A running job keeps advancing its marker as it reports progress, so cancel freezes on creation.
             // Undo jobs are immutable to individual operator cancel/delete commands.
             JobOperationKind.Cancel => rows.Where(x =>
@@ -923,10 +915,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         };
     }
 
-    private static IQueryable<CronJobOccurrenceEntity<TCronJob>> _OccurrenceScope(
-        TDbContext dbContext,
-        JobOperationScope scope
-    )
+    private static IQueryable<CronJobOccurrenceEntity> _OccurrenceScope(TDbContext dbContext, JobOperationScope scope)
     {
         var rows = _OccurrenceRuns(dbContext, scope.Query);
         var highWater = scope.HighWaterMark;
@@ -934,7 +923,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return scope.Kind switch
         {
             JobOperationKind.Requeue => rows.Where(x => x.ChangedAt <= highWater)
-                .Where(JobRequeueRules.RequeueableCronJobOccurrence<TCronJob>()),
+                .Where(JobRequeueRules.RequeueableCronJobOccurrence()),
             // Occurrences take no cancel request.
             JobOperationKind.Cancel => rows.Where(_ => false),
             JobOperationKind.Delete => rows.Where(x => x.ChangedAt <= highWater && x.Status != JobStatus.InProgress),
@@ -1050,7 +1039,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return Expression.Field(Expression.Constant(new StrongBox<TValue>(value)), nameof(StrongBox<>.Value));
     }
 
-    private static IQueryable<JobRunSummary> _ProjectTimeJobs(IQueryable<TTimeJob> rows)
+    private static IQueryable<JobRunSummary> _ProjectTimeJobs(IQueryable<TimeJobEntity> rows)
     {
         return rows.Select(x => new JobRunSummary
         {
@@ -1100,7 +1089,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         });
     }
 
-    private static IQueryable<JobRunSummary> _ProjectOccurrences(IQueryable<CronJobOccurrenceEntity<TCronJob>> rows)
+    private static IQueryable<JobRunSummary> _ProjectOccurrences(IQueryable<CronJobOccurrenceEntity> rows)
     {
         return rows.Select(x => new JobRunSummary
         {
@@ -1226,7 +1215,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 var rows =
                     kind == JobRunKind.TimeJob
                         ? await dbContext
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .AsNoTracking()
                             .WhereVisibleTimeJob()
                             .Where(x => x.Status == JobStatus.InProgress && x.Lease.Holder != null)
@@ -1235,7 +1224,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             .ToArrayAsync(ct)
                             .ConfigureAwait(false)
                         : await dbContext
-                            .Set<CronJobOccurrenceEntity<TCronJob>>()
+                            .Set<CronJobOccurrenceEntity>()
                             .AsNoTracking()
                             .Where(x => x.Status == JobStatus.InProgress && x.Lease.Holder != null)
                             .GroupBy(x => x.Lease.Holder!)

@@ -36,7 +36,7 @@ public static class JobsModelNaming
         var builder = new DbContextOptionsBuilder<NamingProbeDbContext>();
         useProvider(builder);
         builder
-            .ReplaceService<IModelCustomizer, JobsModelCustomizer<TimeJobEntity, CronJobEntity>>()
+            .ReplaceService<IModelCustomizer, JobsModelCustomizer>()
             .UseApplicationServiceProvider(provider)
             // EF caches the model per context type; a private internal provider keeps each provider's model apart.
             .EnableServiceProviderCaching(false);

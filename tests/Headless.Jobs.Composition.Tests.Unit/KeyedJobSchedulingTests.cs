@@ -14,14 +14,14 @@ public sealed class KeyedJobSchedulingTests : TestBase
     public async Task in_memory_executes_the_shared_provider_matrix()
     {
         await using var provider = _Services().BuildServiceProvider();
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
         await JobsKeyedSchedulingScenarios.RunAsync(store, AbortToken);
         await using var model = new ParentMappingContext(
             new DbContextOptionsBuilder<ParentMappingContext>().UseSqlite("Data Source=:memory:").Options
         );
         await JobsKeyedSchedulingScenarios.RunParentAttachmentRejectionsAsync(
             store,
-            provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>(),
+            provider.GetRequiredService<ITimeJobManager>(),
             (job, parentId) => model.Entry(job).Property(row => row.ParentId).CurrentValue = parentId,
             AbortToken
         );
@@ -51,7 +51,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder) =>
             modelBuilder.ApplyConfiguration(
-                new TimeJobConfigurations<TimeJobEntity>(
+                new TimeJobConfigurations(
                     HeadlessStorageDefaults.Schema,
                     HeadlessStorageNaming.ForProvider(Database.ProviderName)
                 )
@@ -259,12 +259,12 @@ public sealed class KeyedJobSchedulingTests : TestBase
         (await scheduler.CancelKeyedAsync(new JobKeyScope("deadline"), key, 1, AbortToken))
             .Disposition.Should()
             .Be(JobScheduleDisposition.StaleGeneration);
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
         var persisted = await store.GetTimeJobByIdAsync(replaced.RunId!.Value, AbortToken);
         persisted!.ScheduledAt!.Value.UtcTicks.Should().Be(due.AddMinutes(1).UtcTicks / 10 * 10);
         var dto = JobsKeyedSchedulingScenarios.Candidate([9]);
         dto.Id = persisted.Id;
-        var manager = provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var manager = provider.GetRequiredService<ITimeJobManager>();
         var update = await manager.UpdateAsync(dto, AbortToken);
         update.IsSucceeded.Should().BeFalse();
     }
@@ -340,7 +340,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
             var key = new JobKey("policy");
             var due = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero).AddTicks(9);
             var created = await scheduler.ScheduleKeyedAsync<DeadlineJob>(key, due, cancellationToken: AbortToken);
-            var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = provider.GetRequiredService<IJobPersistenceProvider>();
             var persisted = await store.GetTimeJobByIdAsync(created.RunId!.Value, AbortToken);
             persisted!.Retries.Should().Be(2);
             persisted.ScheduledAt.Should().Be(due.AddMinutes(1).AddTicks(1));
@@ -399,7 +399,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
         services.AddLogging();
         services.AddHeadlessJobs(options => options.DisableBackgroundServices());
         await using var provider = services.BuildServiceProvider();
-        var persistence = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = provider.GetRequiredService<IJobPersistenceProvider>();
         var jobs = Enumerable
             .Range(0, 8)
             .Select(_ => new TimeJobEntity

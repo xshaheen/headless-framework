@@ -160,7 +160,7 @@ public sealed class JobsInMemoryRetentionTests : TestBase
 
     private sealed class Backend : IJobsRetentionBackend, IJobsWorkflowRetentionBackend
     {
-        private readonly JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _provider;
+        private readonly JobsInMemoryPersistenceProvider _provider;
 
         public Backend()
         {
@@ -168,15 +168,13 @@ public sealed class JobsInMemoryRetentionTests : TestBase
             services.AddSingleton<TimeProvider>(Clock);
             services.AddHeadlessGuidGenerator();
             services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a" });
-            _provider = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(
-                services.BuildServiceProvider()
-            );
+            _provider = new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
             Store = _provider;
         }
 
         public FakeTimeProvider Clock { get; } = new(_Now);
 
-        public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store { get; }
+        public IJobPersistenceProvider Store { get; }
 
         public DateTimeOffset Now => _Now;
 

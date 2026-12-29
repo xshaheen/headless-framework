@@ -1634,7 +1634,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         DateTimeOffset? editAnchor = null;
         resumed.Expression = "0 */10 * * * *";
         var edited = await persistence.UpdateCronJobsAtomicallyAsync(
-            [new CronJobAtomicUpdate<CronJobEntity>(resumed, resumed.ScheduleRevision, anchor =>
+            [new CronJobAtomicUpdate(resumed, resumed.ScheduleRevision, anchor =>
                 {
                     editAnchor = anchor;
                     return _CronOccurrence(definition.Id, JobStatus.Idle, anchor.AddMinutes(10));
@@ -1666,13 +1666,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         metadataEdit.Id = definition.Id;
         metadataEdit.Description = "metadata-only";
         var metadataResult = await persistence.UpdateCronJobsAtomicallyAsync(
-            [
-                new CronJobAtomicUpdate<CronJobEntity>(
-                    metadataEdit,
-                    ExpectedScheduleRevision: 2,
-                    NextOccurrenceFactory: null
-                ),
-            ],
+            [new CronJobAtomicUpdate(metadataEdit, ExpectedScheduleRevision: 2, NextOccurrenceFactory: null)],
             operationTime,
             ct
         );
@@ -1690,7 +1684,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         scheduleEdit.Expression = "0 */5 * * * *";
         var replacement = _CronOccurrence(definition.Id, JobStatus.Idle, operationTime.AddMinutes(5));
         var scheduleResult = await persistence.UpdateCronJobsAtomicallyAsync(
-            [new CronJobAtomicUpdate<CronJobEntity>(scheduleEdit, ExpectedScheduleRevision: 2, _ => replacement)],
+            [new CronJobAtomicUpdate(scheduleEdit, ExpectedScheduleRevision: 2, _ => replacement)],
             operationTime,
             ct
         );
@@ -1722,7 +1716,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         pausedEdit.Expression = "0 */10 * * * *";
         var pausedResult = await persistence.UpdateCronJobsAtomicallyAsync(
             [
-                new CronJobAtomicUpdate<CronJobEntity>(
+                new CronJobAtomicUpdate(
                     pausedEdit,
                     ExpectedScheduleRevision: paused!.ScheduleRevision,
                     NextOccurrenceFactory: null
@@ -1756,12 +1750,8 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         second.Description = "second-updated";
         var result = await persistence.UpdateCronJobsAtomicallyAsync(
             [
-                new CronJobAtomicUpdate<CronJobEntity>(first, ExpectedScheduleRevision: 0, NextOccurrenceFactory: null),
-                new CronJobAtomicUpdate<CronJobEntity>(
-                    second,
-                    ExpectedScheduleRevision: 0,
-                    NextOccurrenceFactory: null
-                ),
+                new CronJobAtomicUpdate(first, ExpectedScheduleRevision: 0, NextOccurrenceFactory: null),
+                new CronJobAtomicUpdate(second, ExpectedScheduleRevision: 0, NextOccurrenceFactory: null),
             ],
             FixedInstants.LongPast,
             ct
@@ -2086,7 +2076,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             UpdatedAt = FixedInstants.LongPast,
         };
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _CronOccurrence(
+    private static CronJobOccurrenceEntity _CronOccurrence(
         Guid cronJobId,
         JobStatus status,
         DateTimeOffset scheduledAt

@@ -142,7 +142,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
     }
 
     private static async Task<(Guid Job, RowLeaseSnapshot Lease)> _StartAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         bool cancel,
         CancellationToken cancellationToken
     )
@@ -153,7 +153,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
     }
 
     private static async Task<(Guid Job, RowLeaseSnapshot Lease)> _ClaimAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid jobId,
         bool cancel,
         CancellationToken cancellationToken
@@ -206,7 +206,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
     }
 
     private async Task _AddOccurrencesAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid cronJobId,
         JobStatus status,
         int count,
@@ -219,7 +219,7 @@ public abstract class JobsDashboardDeletesConformanceTests<TFixture>(TFixture fi
         var hour = new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, 0, 0, TimeSpan.Zero);
         var occurrences = Enumerable
             .Range(0, count)
-            .Select(_ => new CronJobOccurrenceEntity<CronJobEntity>
+            .Select(_ => new CronJobOccurrenceEntity
             {
                 Id = Guid.NewGuid(),
                 CronJobId = cronJobId,

@@ -9,7 +9,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Headless.Jobs.Infrastructure;
 
 // Durable workflow step results and per-job checkpoints stored in JobValues.
-internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TCronJob>
+internal abstract partial class BasePersistenceProvider<TDbContext>
 {
     private const int _ValueDeleteBatchSize = 1000;
 
@@ -35,7 +35,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             async (dbContext, ct) =>
             {
                 var reader = await dbContext
-                    .Set<TTimeJob>()
+                    .Set<TimeJobEntity>()
                     .AsNoTracking()
                     .Where(x => x.Id == readerJobId && x.WorkflowId != null && x.WorkflowId == workflowId)
                     .Select(x => new
@@ -71,7 +71,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 if (reader.CompensationForStepId is { } compensatedStepId)
                 {
                     var compensatedStep = await dbContext
-                        .Set<TTimeJob>()
+                        .Set<TimeJobEntity>()
                         .AsNoTracking()
                         .Where(x => x.Id == compensatedStepId && x.WorkflowId != null && x.WorkflowId == workflowId)
                         .Select(x => new
@@ -108,7 +108,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 // Uses the filtered (WorkflowId, ResultName) index. Take up to 2 so a fan-out group (JoinId != null)
                 // is detected and refused for scalar reads without scanning the whole group.
                 var producers = await dbContext
-                    .Set<TTimeJob>()
+                    .Set<TimeJobEntity>()
                     .AsNoTracking()
                     .Where(x =>
                         x.WorkflowId != null
@@ -174,7 +174,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             async (dbContext, ct) =>
             {
                 var reader = await dbContext
-                    .Set<TTimeJob>()
+                    .Set<TimeJobEntity>()
                     .AsNoTracking()
                     .Where(x => x.Id == readerJobId && x.WorkflowId != null && x.WorkflowId == workflowId)
                     .Select(x => new
@@ -200,7 +200,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 if (reader.CompensationForStepId is { } compensatedStepId)
                 {
                     var compensatedStep = await dbContext
-                        .Set<TTimeJob>()
+                        .Set<TimeJobEntity>()
                         .AsNoTracking()
                         .Where(x => x.Id == compensatedStepId && x.WorkflowId != null && x.WorkflowId == workflowId)
                         .Select(x => new { x.Id, x.ParentId })
@@ -217,7 +217,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 }
 
                 var targetJoinId = await dbContext
-                    .Set<TTimeJob>()
+                    .Set<TimeJobEntity>()
                     .AsNoTracking()
                     .Where(x =>
                         x.WorkflowId != null
@@ -257,7 +257,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     );
 
                 var query =
-                    from branch in dbContext.Set<TTimeJob>().AsNoTracking()
+                    from branch in dbContext.Set<TimeJobEntity>().AsNoTracking()
                     where
                         branch.WorkflowId != null
                         && branch.WorkflowId == workflowId
@@ -405,23 +405,17 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     if (ownerKind == JobValueOwnerKind.CronJobOccurrence)
                     {
                         var set = JobsRowSet
-                            .For<CronJobOccurrenceEntity<TCronJob>>(dbContext)
-                            .DatabaseNow(nameof(CronJobOccurrenceEntity<>.UpdatedAt));
+                            .For<CronJobOccurrenceEntity>(dbContext)
+                            .DatabaseNow(nameof(CronJobOccurrenceEntity.UpdatedAt));
                         ownsRow = await JobsClaimedWrite
-                            .WriteRunningAsync(
-                                JobsLeaseRows.CronOccurrences<TCronJob>(dbContext),
-                                dbContext,
-                                row,
-                                set,
-                                ct
-                            )
+                            .WriteRunningAsync(JobsLeaseRows.CronOccurrences(dbContext), dbContext, row, set, ct)
                             .ConfigureAwait(false);
                     }
                     else
                     {
-                        var set = JobsRowSet.For<TTimeJob>(dbContext).DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+                        var set = JobsRowSet.For<TimeJobEntity>(dbContext).DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
                         ownsRow = await JobsClaimedWrite
-                            .WriteRunningAsync(JobsLeaseRows.TimeJobs<TTimeJob>(dbContext), dbContext, row, set, ct)
+                            .WriteRunningAsync(JobsLeaseRows.TimeJobs(dbContext), dbContext, row, set, ct)
                             .ConfigureAwait(false);
                     }
 
@@ -665,7 +659,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         // Load only (Id, ParentId) for this workflow in one indexed query so deep chains never pay N round trips.
         var nodes = await dbContext
-            .Set<TTimeJob>()
+            .Set<TimeJobEntity>()
             .AsNoTracking()
             .Where(x => x.WorkflowId != null && x.WorkflowId == workflowId)
             .Select(x => new { x.Id, x.ParentId })

@@ -14,9 +14,7 @@ namespace Headless.Jobs.Managers;
 // fail-loud checks, the synchronous OnCompleted callback that hands post-commit work to the hosted worker, and
 // the signal kinds it hands over. The main JobsManager partial holds the add-job flow that routes through this seam.
 // The core takes IUnitOfWork? as an explicit argument — it never resolves an ambient coordinator itself.
-internal sealed partial class JobsManager<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobsManager
 {
     private const string _ReplayPreventedReason =
         "A job scheduled through unit.Jobs joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (a RunAsync block) to keep the save replayable.";
@@ -25,7 +23,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     private readonly record struct CoordinatedJobContext(
         IUnitOfWork UnitOfWork,
         CapturedRelationalResource Relational,
-        ICoordinatedJobWriter<TTimeJob, TCronJob> Writer,
+        ICoordinatedJobWriter Writer,
         CoordinatedContextValidation Validation
     );
 
@@ -132,9 +130,9 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
             _original.RollbackAsync(cancellationToken);
     }
 
-    private ICoordinatedJobWriter<TTimeJob, TCronJob> _RequireCoordinatedWriter()
+    private ICoordinatedJobWriter _RequireCoordinatedWriter()
     {
-        if (persistenceProvider is ICoordinatedJobWriter<TTimeJob, TCronJob> writer)
+        if (persistenceProvider is ICoordinatedJobWriter writer)
         {
             return writer;
         }
@@ -185,10 +183,10 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     }
 
     // A coordinated time-job write inserts each entity with its whole chain, so every node of the tree is re-stamped.
-    private static Guid[] _WrittenTimeJobIds(IEnumerable<TTimeJob> entities)
+    private static Guid[] _WrittenTimeJobIds(IEnumerable<TimeJobEntity> entities)
     {
         var ids = new List<Guid>();
-        var pending = new Stack<TTimeJob>(entities);
+        var pending = new Stack<TimeJobEntity>(entities);
 
         while (pending.TryPop(out var job))
         {
@@ -207,7 +205,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     // stream. A failed re-stamp never withholds the dispatch and scheduler wake: the inner side effects still run, and
     // the re-stamp failure is rethrown afterwards for the worker to log against the job scope.
     private sealed record ChangeMarkerRestampSignal(
-        ICoordinatedJobWriter<TTimeJob, TCronJob> Writer,
+        ICoordinatedJobWriter Writer,
         JobChangeKind Kind,
         Guid[] Ids,
         JobsPostCommitSignal Inner,
@@ -281,7 +279,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     // The due decision runs when the worker picks the signal up, not at enqueue: a commit can land long after the
     // write, and a job that became due meanwhile must be acquired now rather than scheduled. A relative root is judged
     // by the monotonic time elapsed since its write returned, an absolute one against the worker's clock.
-    private sealed record TimeJobsCommittedSignal(JobsManager<TTimeJob, TCronJob> Manager, TimeJobDue[] Jobs)
+    private sealed record TimeJobsCommittedSignal(JobsManager Manager, TimeJobDue[] Jobs)
         : JobsPostCommitSignal(Jobs is [var single] ? single.Id.ToString() : $"time batch ({Jobs.Length})")
     {
         public override async Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
@@ -301,9 +299,9 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     }
 
     private sealed record CronJobsCommittedSignal(
-        JobsManager<TTimeJob, TCronJob> Manager,
-        ICoordinatedJobWriter<TTimeJob, TCronJob> Writer,
-        TCronJob[] Entities,
+        JobsManager Manager,
+        ICoordinatedJobWriter Writer,
+        CronJobEntity[] Entities,
         DateTimeOffset? PersistedEarliestNextDueAt,
         string Scope
     ) : JobsPostCommitSignal(Scope)
@@ -325,8 +323,8 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     // zone set, which tolerates a stale entry), so a dropped or abandoned invalidation costs at most the entry's
     // expiry, while an inline one would let a stalled cache hold the caller's commit.
     private async Task _RunCommittedCronJobsSideEffectsAsync(
-        ICoordinatedJobWriter<TTimeJob, TCronJob> writer,
-        TCronJob[] entities,
+        ICoordinatedJobWriter writer,
+        CronJobEntity[] entities,
         DateTimeOffset? persistedEarliestNextDueAt,
         string jobScope,
         CancellationToken cancellationToken
@@ -359,8 +357,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         }
     }
 
-    private sealed record ScheduleChangedSignal(JobsManager<TTimeJob, TCronJob> Manager, string RunId)
-        : JobsPostCommitSignal(RunId)
+    private sealed record ScheduleChangedSignal(JobsManager Manager, string RunId) : JobsPostCommitSignal(RunId)
     {
         public override Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
         {

@@ -86,9 +86,9 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
         cron.FindPrimaryKey()!.GetName().Should().Be("pk_cron_jobs");
         cron.IndexNames().Should().Contain("ix_cron_jobs_function_expression");
 
-        var occurrence = _Model.FindEntityType(typeof(CronJobOccurrenceEntity<CronJobEntity>))!;
+        var occurrence = _Model.FindEntityType(typeof(CronJobOccurrenceEntity))!;
         occurrence.GetTableName().Should().Be("cron_job_occurrences");
-        occurrence.ColumnName(nameof(CronJobOccurrenceEntity<>.CronJobId)).Should().Be("cron_job_id");
+        occurrence.ColumnName(nameof(CronJobOccurrenceEntity.CronJobId)).Should().Be("cron_job_id");
         occurrence.FindPrimaryKey()!.GetName().Should().Be("pk_cron_job_occurrences");
         occurrence
             .GetForeignKeys()
@@ -206,11 +206,11 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
             db => db.UseNpgsql("Host=localhost;Database=model_only"),
             modelBuilder =>
                 modelBuilder
-                    .Entity<CronJobOccurrenceEntity<CronJobEntity>>()
+                    .Entity<CronJobOccurrenceEntity>()
                     .Property(x => x.Status)
                     .HasColumnName("occurrence_status")
         );
-        var occurrence = model.FindEntityType(typeof(CronJobOccurrenceEntity<CronJobEntity>))!;
+        var occurrence = model.FindEntityType(typeof(CronJobOccurrenceEntity))!;
 
         string? filterOf(string indexName) =>
             occurrence
@@ -241,7 +241,7 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
                     .Property(x => x.State)
                     .HasColumnName("job_lease_state");
                 modelBuilder
-                    .Entity<CronJobOccurrenceEntity<CronJobEntity>>()
+                    .Entity<CronJobOccurrenceEntity>()
                     .ComplexProperty(x => x.Lease)
                     .Property(x => x.State)
                     .HasColumnName("occurrence_lease_state");
@@ -249,7 +249,7 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
         );
 
         var timeJob = model.FindEntityType(typeof(TimeJobEntity))!;
-        var occurrence = model.FindEntityType(typeof(CronJobOccurrenceEntity<CronJobEntity>))!;
+        var occurrence = model.FindEntityType(typeof(CronJobOccurrenceEntity))!;
 
         timeJob
             .GetIndexes()

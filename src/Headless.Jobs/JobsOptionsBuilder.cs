@@ -14,11 +14,7 @@ namespace Headless.Jobs;
 /// extension (e.g., <c>UseEntityFramework</c>) and passed to optional add-ons such as <c>AddDashboard</c>.
 /// The <c>[Job]</c> classes of a project arrive with <c>services.AddModule&lt;MyApp.OrdersModule&gt;()</c>, not here.
 /// </summary>
-/// <typeparam name="TTimeJob">The application's concrete time job entity type.</typeparam>
-/// <typeparam name="TCronJob">The application's concrete cron job entity type.</typeparam>
-public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+public sealed class JobsOptionsBuilder : IJobsOptionsSeeding
 {
     private readonly JobsExecutionContext _tickerExecutionContext;
     private readonly List<string> _runOnly = [];
@@ -39,7 +35,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// </remarks>
     /// <typeparam name="TModule">The module to add.</typeparam>
     /// <returns>This builder, for chaining.</returns>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> AddModule<TModule>()
+    public JobsOptionsBuilder AddModule<TModule>()
         where TModule : IJobsModule
     {
         Services.AddJobsModuleContribution<TModule>();
@@ -61,7 +57,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentException"><paramref name="identity"/> is empty or whitespace.</exception>
     /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> Tune(string identity, Action<JobTuningBuilder> configure)
+    public JobsOptionsBuilder Tune(string identity, Action<JobTuningBuilder> configure)
     {
         Services.AddJobTuning(identity, configure);
         return this;
@@ -83,7 +79,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <exception cref="ArgumentException">
     /// <paramref name="identities"/> is empty, or an entry is blank or misplaces <c>*</c>.
     /// </exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> RunOnly(params string[] identities)
+    public JobsOptionsBuilder RunOnly(params string[] identities)
     {
         Argument.IsNotNullOrEmpty(identities);
         var validated = identities.Select(JobsRunFilter.ValidateEntry).ToArray();
@@ -104,7 +100,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <typeparam name="TPolicy">The policy type; it is built once, during this call.</typeparam>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentException">The policy's retry counts or delays are out of range.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> DefaultFailurePolicy<TPolicy>()
+    public JobsOptionsBuilder DefaultFailurePolicy<TPolicy>()
         where TPolicy : FailurePolicy, new()
     {
         _defaultFailurePolicy = FailurePolicyDefinition.Create<TPolicy>();
@@ -120,7 +116,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The policy's retry counts or delays are out of range.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> DefaultFailurePolicy(Action<FailurePolicyBuilder> configure)
+    public JobsOptionsBuilder DefaultFailurePolicy(Action<FailurePolicyBuilder> configure)
     {
         _defaultFailurePolicy = FailurePolicyDefinition.Create(configure);
         return this;
@@ -140,7 +136,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="timeout"/> is zero, negative, infinite, or exceeds 30 days.
     /// </exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> DefaultTimeout(TimeSpan? timeout)
+    public JobsOptionsBuilder DefaultTimeout(TimeSpan? timeout)
     {
         _defaultTimeout = timeout is { } value ? JobContract.ValidateExecutionTimeout(value) : null;
         return this;
@@ -156,7 +152,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <exception cref="ArgumentException">
     /// The options set retries or retry delays, contain invalid settings, or carry invocation metadata.
     /// </exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureDefaults(JobOptions options)
+    public JobsOptionsBuilder ConfigureDefaults(JobOptions options)
     {
         _jobDefaults = JobOptionsRules.Snapshot(options);
         return this;
@@ -170,7 +166,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <exception cref="ArgumentException">
     /// The authored policy sets retries or retry delays, contains invalid settings, or carries invocation metadata.
     /// </exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureDefaults(Action<JobOptionsBuilder> configure)
+    public JobsOptionsBuilder ConfigureDefaults(Action<JobOptionsBuilder> configure)
     {
         Argument.IsNotNull(configure);
         var builder = new JobOptionsBuilder();
@@ -189,7 +185,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <exception cref="ArgumentException">
     /// The options set retries or retry delays, contain invalid settings, or carry invocation metadata.
     /// </exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureJob<TRequest>(JobOptions options)
+    public JobsOptionsBuilder ConfigureJob<TRequest>(JobOptions options)
     {
         _jobOptionsByRequest[typeof(TRequest)] = JobOptionsRules.Snapshot(options);
         return this;
@@ -207,7 +203,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <exception cref="ArgumentException">
     /// The authored policy sets retries or retry delays, contains invalid settings, or carries invocation metadata.
     /// </exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureJob<TRequest>(Action<JobOptionsBuilder> configure)
+    public JobsOptionsBuilder ConfigureJob<TRequest>(Action<JobOptionsBuilder> configure)
     {
         Argument.IsNotNull(configure);
         var builder = new JobOptionsBuilder();
@@ -227,7 +223,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="retention"/> is not positive or exceeds <see cref="int.MaxValue"/> seconds.</exception>
     /// <exception cref="ArgumentException"><paramref name="retention"/> contains fractional seconds.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> SetWorkflowRetention(TimeSpan retention)
+    public JobsOptionsBuilder SetWorkflowRetention(TimeSpan retention)
     {
         if (
             retention <= TimeSpan.Zero
@@ -258,7 +254,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <param name="maxBytes">Positive maximum size in bytes before optional compression.</param>
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBytes"/> is not positive.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> SetMaxJobValueBytes(int maxBytes)
+    public JobsOptionsBuilder SetMaxJobValueBytes(int maxBytes)
     {
         SchedulerOptions.MaxJobValueBytes = Argument.IsPositive(maxBytes);
         return this;
@@ -272,7 +268,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <param name="lifetime">Positive, finite, non-overflowing lifetime.</param>
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="lifetime"/> is not positive, finite, or overflows.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> SetSignalEarlyReplyLifetime(TimeSpan lifetime)
+    public JobsOptionsBuilder SetSignalEarlyReplyLifetime(TimeSpan lifetime)
     {
         SchedulerOptions.SignalEarlyReplyLifetime = JobContract.ValidateWaitTimeout(lifetime, nameof(lifetime));
         return this;
@@ -285,7 +281,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <param name="retention">Positive, finite, non-overflowing retention duration.</param>
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="retention"/> is not positive, finite, or overflows.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> SetSignalTombstoneRetention(TimeSpan retention)
+    public JobsOptionsBuilder SetSignalTombstoneRetention(TimeSpan retention)
     {
         SchedulerOptions.SignalTombstoneRetention = JobContract.ValidateWaitTimeout(retention, nameof(retention));
         return this;
@@ -299,7 +295,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <param name="timeout">Positive, finite, non-overflowing timeout duration.</param>
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is not positive, finite, or overflows.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> SetDefaultCompensationAttemptTimeout(TimeSpan timeout)
+    public JobsOptionsBuilder SetDefaultCompensationAttemptTimeout(TimeSpan timeout)
     {
         SchedulerOptions.DefaultCompensationAttemptTimeout = JobContract.ValidateWaitTimeout(timeout, nameof(timeout));
         return this;
@@ -313,7 +309,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <param name="grace">Positive, finite, non-overflowing grace duration.</param>
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="grace"/> is not positive, finite, or overflows.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> SetWorkflowCancellationGrace(TimeSpan grace)
+    public JobsOptionsBuilder SetWorkflowCancellationGrace(TimeSpan grace)
     {
         SchedulerOptions.WorkflowCancellationGrace = JobContract.ValidateWaitTimeout(grace, nameof(grace));
         return this;
@@ -327,7 +323,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <param name="grace">Positive, finite, non-overflowing grace duration.</param>
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="grace"/> is not positive, finite, or overflows.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> SetWorkflowDispatchGrace(TimeSpan grace)
+    public JobsOptionsBuilder SetWorkflowDispatchGrace(TimeSpan grace)
     {
         SchedulerOptions.WorkflowDispatchGrace = JobContract.ValidateWaitTimeout(grace, nameof(grace));
         return this;
@@ -360,7 +356,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <param name="configure">A delegate that mutates the storage options.</param>
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureStorage(Action<JobsStorageOptions> configure)
+    public JobsOptionsBuilder ConfigureStorage(Action<JobsStorageOptions> configure)
     {
         Argument.IsNotNull(configure);
         Services.Configure(configure);
@@ -376,7 +372,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <param name="configuration">The <c>Headless:Jobs:Storage</c> configuration section.</param>
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is null.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureStorage(IConfiguration configuration)
+    public JobsOptionsBuilder ConfigureStorage(IConfiguration configuration)
     {
         Argument.IsNotNull(configuration);
         Services.Configure<JobsStorageOptions>(configuration);
@@ -392,7 +388,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <param name="configure">A delegate that mutates the retention options.</param>
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureRetention(Action<JobsRetentionOptions> configure)
+    public JobsOptionsBuilder ConfigureRetention(Action<JobsRetentionOptions> configure)
     {
         Argument.IsNotNull(configure);
         Services.Configure(configure);
@@ -409,7 +405,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <param name="configuration">The <c>Headless:Jobs:Retention</c> configuration section.</param>
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is null.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureRetention(IConfiguration configuration)
+    public JobsOptionsBuilder ConfigureRetention(IConfiguration configuration)
     {
         Argument.IsNotNull(configuration);
         Services.Configure<JobsRetentionOptions>(configuration);
@@ -508,7 +504,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// </summary>
     /// <param name="configure">Action that mutates the retry options.</param>
     /// <returns>This builder for method chaining.</returns>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureRetries(Action<JobsRetryOptions> configure)
+    public JobsOptionsBuilder ConfigureRetries(Action<JobsRetryOptions> configure)
     {
         Argument.IsNotNull(configure);
         configure(RetryOptions);
@@ -522,9 +518,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// </summary>
     /// <param name="schedulerOptionsBuilder">Action that mutates the scheduler options.</param>
     /// <returns>This builder for method chaining.</returns>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureScheduler(
-        Action<SchedulerOptionsBuilder>? schedulerOptionsBuilder
-    )
+    public JobsOptionsBuilder ConfigureScheduler(Action<SchedulerOptionsBuilder>? schedulerOptionsBuilder)
     {
         schedulerOptionsBuilder?.Invoke(SchedulerOptions);
         return this;
@@ -547,7 +541,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// </remarks>
     /// <param name="configure">Action that mutates the serializer options.</param>
     /// <returns>This builder for method chaining.</returns>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureRequestJsonOptions(Action<JsonSerializerOptions>? configure)
+    public JobsOptionsBuilder ConfigureRequestJsonOptions(Action<JsonSerializerOptions>? configure)
     {
         RequestJsonSerializerOptions ??= new JsonSerializerOptions();
         configure?.Invoke(RequestJsonSerializerOptions);
@@ -559,7 +553,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// When not called, requests are stored as plain UTF-8 JSON bytes.
     /// </summary>
     /// <returns>This builder for method chaining.</returns>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> UseGZipCompression()
+    public JobsOptionsBuilder UseGZipCompression()
     {
         return UseGZipCompression(JobsRequestSerializationOptions.DefaultMaxDecompressedRequestBytes);
     }
@@ -568,7 +562,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// Enables GZip compression for stored requests and limits the expanded payload accepted during reads.
     /// </summary>
     /// <param name="maxDecompressedBytes">Maximum expanded request size in bytes.</param>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> UseGZipCompression(int maxDecompressedBytes)
+    public JobsOptionsBuilder UseGZipCompression(int maxDecompressedBytes)
     {
         RequestGZipCompressionEnabled = true;
         RequestGZipMaxDecompressedBytes = Argument.IsPositive(maxDecompressedBytes);
@@ -585,7 +579,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <c>ScheduleRecurringAsync</c> are never touched.
     /// </remarks>
     /// <returns>This builder for method chaining.</returns>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> IgnoreSeedDefinedCronJobs()
+    public JobsOptionsBuilder IgnoreSeedDefinedCronJobs()
     {
         SeedDefinedCronJobs = false;
         return this;
@@ -624,7 +618,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> or <paramref name="cronExpression"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="key"/> or <paramref name="cronExpression"/> is empty or whitespace.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> SeedRecurringJob<TArgs>(
+    public JobsOptionsBuilder SeedRecurringJob<TArgs>(
         string key,
         TArgs request,
         string cronExpression,
@@ -653,7 +647,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> or <paramref name="cronExpression"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="key"/> or <paramref name="cronExpression"/> is empty or whitespace.</exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> SeedRecurringJob<TJob>(
+    public JobsOptionsBuilder SeedRecurringJob<TJob>(
         string key,
         string cronExpression,
         RecurringJobOptions? options = null
@@ -681,7 +675,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <paramref name="owner"/> is empty or whitespace, or contains <c>:</c>, which would let one owner's marker prefix
     /// match another owner's rows.
     /// </exception>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> SeedOwner(string owner)
+    public JobsOptionsBuilder SeedOwner(string owner)
     {
         SeedOwnerName = JobsSeedId.ValidateOwner(owner);
         return this;
@@ -693,7 +687,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// for scheduling; all dispatching is handled by a separate worker process.
     /// </summary>
     /// <returns>This builder for method chaining.</returns>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> DisableBackgroundServices()
+    public JobsOptionsBuilder DisableBackgroundServices()
     {
         RegisterBackgroundServices = false;
         return this;
@@ -712,7 +706,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <see cref="InvalidOperationException"/> when background services stay on.
     /// </remarks>
     /// <returns>This builder for method chaining.</returns>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> DisableStartupInitialization()
+    public JobsOptionsBuilder DisableStartupInitialization()
     {
         RegisterStartupInitializer = false;
         return this;
@@ -730,7 +724,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// Async factory that receives <c>ITimeJobManager</c> and enqueues initial time jobs.
     /// </param>
     /// <returns>This builder for method chaining.</returns>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> UseJobsSeeder(Func<ITimeJobManager<TTimeJob>, Task>? timeSeeder)
+    public JobsOptionsBuilder UseJobsSeeder(Func<ITimeJobManager, Task>? timeSeeder)
     {
         if (timeSeeder == null)
         {
@@ -739,7 +733,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
 
         TimeSeederAction = async sp =>
         {
-            var manager = sp.GetRequiredService<ITimeJobManager<TTimeJob>>();
+            var manager = sp.GetRequiredService<ITimeJobManager>();
             await timeSeeder(manager).ConfigureAwait(false);
         };
 
@@ -759,7 +753,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// Async factory that receives <c>ICronJobManager</c> and writes cron job definitions.
     /// </param>
     /// <returns>This builder for method chaining.</returns>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> UseJobsSeeder(Func<ICronJobManager<TCronJob>, Task>? cronSeeder)
+    public JobsOptionsBuilder UseJobsSeeder(Func<ICronJobManager, Task>? cronSeeder)
     {
         if (cronSeeder == null)
         {
@@ -768,7 +762,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
 
         CronSeederAction = async sp =>
         {
-            var manager = sp.GetRequiredService<ICronJobManager<TCronJob>>();
+            var manager = sp.GetRequiredService<ICronJobManager>();
             await cronSeeder(manager).ConfigureAwait(false);
         };
 
@@ -781,9 +775,9 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <param name="timeSeeder">Seeder for time jobs.</param>
     /// <param name="cronSeeder">Seeder for cron job definitions.</param>
     /// <returns>This builder for method chaining.</returns>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> UseJobsSeeder(
-        Func<ITimeJobManager<TTimeJob>, Task> timeSeeder,
-        Func<ICronJobManager<TCronJob>, Task> cronSeeder
+    public JobsOptionsBuilder UseJobsSeeder(
+        Func<ITimeJobManager, Task> timeSeeder,
+        Func<ICronJobManager, Task> cronSeeder
     )
     {
         UseJobsSeeder(timeSeeder);
@@ -799,7 +793,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// A type implementing <c>IJobExceptionHandler</c> that is registered in the DI container.
     /// </typeparam>
     /// <returns>This builder for method chaining.</returns>
-    public JobsOptionsBuilder<TTimeJob, TCronJob> SetExceptionHandler<
+    public JobsOptionsBuilder SetExceptionHandler<
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THandler
     >()
         where THandler : IJobExceptionHandler
@@ -1115,7 +1109,7 @@ public sealed class SchedulerOptionsBuilder
 
     /// <summary>
     /// Default bounded lifetime for a single compensation undo attempt. Defaults to 5 minutes. Configured through
-    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetDefaultCompensationAttemptTimeout"/>.
+    /// <see cref="JobsOptionsBuilder.SetDefaultCompensationAttemptTimeout"/>.
     /// </summary>
     internal TimeSpan DefaultCompensationAttemptTimeout { get; set; } =
         JobValueLimits.DefaultCompensationAttemptTimeout;
@@ -1123,39 +1117,39 @@ public sealed class SchedulerOptionsBuilder
     /// <summary>
     /// Grace period enforced on the store clock after <c>CancelRequestedAt</c> before lease renewal is refused and the
     /// attempt is reclaimed as <see cref="JobStatus.Cancelled"/>. Defaults to 2 minutes. Configured through
-    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetWorkflowCancellationGrace"/>.
+    /// <see cref="JobsOptionsBuilder.SetWorkflowCancellationGrace"/>.
     /// </summary>
     internal TimeSpan WorkflowCancellationGrace { get; set; } = JobValueLimits.DefaultWorkflowCancellationGrace;
 
     /// <summary>
     /// Dispatch grace enforced on the store clock after <c>EligibleAt</c> for unclaimed workflow members (forward and
     /// undo; waits exempt). Defaults to 10 minutes. Configured through
-    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetWorkflowDispatchGrace"/>.
+    /// <see cref="JobsOptionsBuilder.SetWorkflowDispatchGrace"/>.
     /// </summary>
     internal TimeSpan WorkflowDispatchGrace { get; set; } = JobValueLimits.DefaultWorkflowDispatchGrace;
 
     /// <summary>
     /// Lifetime of an unmatched early signal reply before expiry. Defaults to 24 hours. Configured through
-    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetSignalEarlyReplyLifetime"/>.
+    /// <see cref="JobsOptionsBuilder.SetSignalEarlyReplyLifetime"/>.
     /// </summary>
     internal TimeSpan SignalEarlyReplyLifetime { get; set; } = JobValueLimits.DefaultSignalEarlyReplyLifetime;
 
     /// <summary>
     /// Retention duration for a detached closed or consumed signal key tombstone after workflow deletion. Defaults to
-    /// 30 days. Configured through <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetSignalTombstoneRetention"/>.
+    /// 30 days. Configured through <see cref="JobsOptionsBuilder.SetSignalTombstoneRetention"/>.
     /// </summary>
     internal TimeSpan SignalTombstoneRetention { get; set; } = JobValueLimits.DefaultSignalTombstoneRetention;
 
     /// <summary>
     /// Maximum uncompressed UTF-8 JSON size in bytes for any single step result or checkpoint. Defaults to 64 KiB
-    /// (<c>65536</c> bytes). Configured through <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetMaxJobValueBytes"/>.
+    /// (<c>65536</c> bytes). Configured through <see cref="JobsOptionsBuilder.SetMaxJobValueBytes"/>.
     /// </summary>
     internal int MaxJobValueBytes { get; set; } = JobValueLimits.DefaultMaxJobValueBytes;
 
     /// <summary>
     /// Configured workflow retention duration in whole seconds stamped on workflows enqueued by this host, or
     /// <see langword="null"/> when retention purging is disabled. Configured through
-    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetWorkflowRetention"/>.
+    /// <see cref="JobsOptionsBuilder.SetWorkflowRetention"/>.
     /// </summary>
     internal int? WorkflowRetentionSeconds { get; set; }
 

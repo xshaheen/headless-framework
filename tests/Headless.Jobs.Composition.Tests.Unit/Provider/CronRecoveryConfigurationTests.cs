@@ -16,10 +16,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class CronRecoveryConfigurationTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _Owner = "node-a@incarnation";
     private static readonly DateTimeOffset _Now = new(2026, 7, 26, 12, 0, 0, TimeSpan.Zero);
 
@@ -115,7 +111,7 @@ public sealed class CronRecoveryConfigurationTests : TestBase
         overridden.OnMissedRun = MissedRunPolicy.Skip;
         overridden.MissedRunGraceSeconds = 900;
         var updated = await provider.UpdateCronJobsAtomicallyAsync(
-            [new CronJobAtomicUpdate<FakeCronJob>(overridden, created.ScheduleRevision, NextOccurrenceFactory: null)],
+            [new CronJobAtomicUpdate(overridden, created.ScheduleRevision, NextOccurrenceFactory: null)],
             _Now,
             AbortToken
         );
@@ -167,7 +163,7 @@ public sealed class CronRecoveryConfigurationTests : TestBase
         var overridden = _Clone(created);
         overridden.OnMissedRun = MissedRunPolicy.Skip;
         await provider.UpdateCronJobsAtomicallyAsync(
-            [new CronJobAtomicUpdate<FakeCronJob>(overridden, created.ScheduleRevision, NextOccurrenceFactory: null)],
+            [new CronJobAtomicUpdate(overridden, created.ScheduleRevision, NextOccurrenceFactory: null)],
             _Now,
             AbortToken
         );
@@ -237,7 +233,7 @@ public sealed class CronRecoveryConfigurationTests : TestBase
         registration.MissedRunGraceSeconds.Should().BeNull();
     }
 
-    private static FakeCronJob _Clone(FakeCronJob source) =>
+    private static CronJobEntity _Clone(CronJobEntity source) =>
         new()
         {
             Id = source.Id,
@@ -258,12 +254,12 @@ public sealed class CronRecoveryConfigurationTests : TestBase
             UpdatedAt = source.UpdatedAt,
         };
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
+    private static JobsInMemoryPersistenceProvider _Create()
     {
         var services = new ServiceCollection();
         services.AddHeadlessGuidGenerator();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _Owner });
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 }

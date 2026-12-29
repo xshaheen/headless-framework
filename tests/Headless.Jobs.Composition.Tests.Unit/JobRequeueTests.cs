@@ -418,13 +418,10 @@ public sealed class JobRequeueTests : TestBase
 
     #endregion
 
-    private static JobScheduler<TimeJobEntity, CronJobEntity> _Scheduler(
-        IInternalJobManager internalManager,
-        IJobsHostScheduler hostScheduler
-    ) =>
+    private static JobScheduler _Scheduler(IInternalJobManager internalManager, IJobsHostScheduler hostScheduler) =>
         new(
-            Substitute.For<ITimeJobManager<TimeJobEntity>>(),
-            Substitute.For<ICronJobManager<CronJobEntity>>(),
+            Substitute.For<ITimeJobManager>(),
+            Substitute.For<ICronJobManager>(),
             JobFunctionRegistryBuilder.Build([], [], []),
             internalManager,
             hostScheduler,
@@ -432,20 +429,14 @@ public sealed class JobRequeueTests : TestBase
             JobSchedulingPolicies.Empty
         );
 
-    private static (
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> Store,
-        FakeTimeProvider Time
-    ) _Create()
+    private static (JobsInMemoryPersistenceProvider Store, FakeTimeProvider Time) _Create()
     {
         var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(time);
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _Owner });
-        return (
-            new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services.BuildServiceProvider()),
-            time
-        );
+        return (new JobsInMemoryPersistenceProvider(services.BuildServiceProvider()), time);
     }
 
     private static TimeJobEntity _FailedJob() =>
@@ -468,11 +459,7 @@ public sealed class JobRequeueTests : TestBase
 
     // A keyed row reaches Failed only by executing, which this store test does not drive; the stored row is edited in
     // place instead, the same way the keyed storage tests reach the store's private state.
-    private async Task<Guid> _FailedKeyedAsync(
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        string key,
-        bool isCurrent
-    )
+    private async Task<Guid> _FailedKeyedAsync(JobsInMemoryPersistenceProvider store, string key, bool isCurrent)
     {
         var scheduled = await store.ScheduleKeyedTimeJobAsync(
             new JobKey(key),
@@ -482,7 +469,7 @@ public sealed class JobRequeueTests : TestBase
         var id = scheduled.RunId!.Value;
         var rows =
             (ConcurrentDictionary<Guid, TimeJobEntity>)
-                typeof(JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)
+                typeof(JobsInMemoryPersistenceProvider)
                     .GetField("_timeJobs", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
                     .GetValue(store)!;
         var failed = rows[id].Clone();
@@ -506,14 +493,14 @@ public sealed class JobRequeueTests : TestBase
             UpdatedAt = _Now.AddDays(-1),
         };
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(
+    private static CronJobOccurrenceEntity _Occurrence(
         CronJobEntity definition,
         DateTimeOffset scheduledAt,
         JobStatus status
     )
     {
         var claimed = status is JobStatus.Queued or JobStatus.InProgress or JobStatus.Failed;
-        return new CronJobOccurrenceEntity<CronJobEntity>
+        return new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,

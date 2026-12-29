@@ -24,7 +24,7 @@ public sealed class PostgreSqlTestClockTests(ClockedJobsFixture fixture) : TestB
             runBackgroundServices: true
         );
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, AbortToken);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
         var delay = TimeSpan.FromSeconds(17);
         var retry = TimeSpan.FromSeconds(23);
         var job = new TimeJobEntity

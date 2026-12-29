@@ -64,7 +64,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         definition.IsPaused = true;
         definition.ScheduleRevision = 3;
         await _SeedRetryRowsAsync(host, definition);
-        List<CronJobOccurrenceEntity<CronJobEntity>> built = [];
+        List<CronJobOccurrenceEntity> built = [];
         saves.Armed = true;
 
         var resumed = await _RetryStore(host)
@@ -83,10 +83,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         resumed.ScheduleRevision.Should().Be(4);
 
         await using var context = await _CreateRetryContextAsync(host);
-        var occurrence = await context
-            .Set<CronJobOccurrenceEntity<CronJobEntity>>()
-            .AsNoTracking()
-            .SingleAsync(AbortToken);
+        var occurrence = await context.Set<CronJobOccurrenceEntity>().AsNoTracking().SingleAsync(AbortToken);
         occurrence.Id.Should().Be(built[^1].Id);
         occurrence.ScheduledAt.Should().BeCloseTo(resumed.NextDueAt, TimeSpan.FromMicroseconds(1));
         _ShouldAttachUnchanged(context, [definition]);
@@ -109,13 +106,13 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         edited.Id = stored.Id;
         edited.Expression = "0 */10 * * * *";
         edited.ScheduleRevision = 5;
-        List<CronJobOccurrenceEntity<CronJobEntity>> built = [];
+        List<CronJobOccurrenceEntity> built = [];
         saves.Armed = true;
 
         var result = await _RetryStore(host)
             .UpdateCronJobsAtomicallyAsync(
                 [
-                    new CronJobAtomicUpdate<CronJobEntity>(edited, ExpectedScheduleRevision: 5, anchor =>
+                    new CronJobAtomicUpdate(edited, ExpectedScheduleRevision: 5, anchor =>
                         _BuildReplayOccurrence(edited, anchor.AddMinutes(10), built)
                     ),
                 ],
@@ -135,10 +132,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         row.ScheduleRevision.Should().Be(6);
         row.NextDueAt.Should().BeCloseTo(edited.NextDueAt, TimeSpan.FromMicroseconds(1));
 
-        var occurrences = await context
-            .Set<CronJobOccurrenceEntity<CronJobEntity>>()
-            .AsNoTracking()
-            .ToListAsync(AbortToken);
+        var occurrences = await context.Set<CronJobOccurrenceEntity>().AsNoTracking().ToListAsync(AbortToken);
         occurrences.Should().HaveCount(2, "the pending occurrence is superseded once and one replacement is written");
         occurrences.Single(x => x.Id == pending.Id).Status.Should().Be(JobStatus.Skipped);
         var replacement = occurrences.Single(x => x.Id != pending.Id);
@@ -161,15 +155,15 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         };
     }
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _BuildReplayOccurrence(
+    private static CronJobOccurrenceEntity _BuildReplayOccurrence(
         CronJobEntity definition,
         DateTimeOffset scheduledAt,
-        List<CronJobOccurrenceEntity<CronJobEntity>> built
+        List<CronJobOccurrenceEntity> built
     )
     {
         // A fresh instance per call, carrying the caller's definition, as the manager's occurrence factory builds it.
         var now = FixedInstants.LongPast;
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,

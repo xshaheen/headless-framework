@@ -3,8 +3,7 @@
 namespace Headless.Jobs;
 
 /// <summary>
-/// The Jobs reads a dashboard module needs, closed over the host's entity types, so a module registered without type
-/// arguments reaches the store, scheduler, and function registry <c>AddHeadlessJobs&lt;TTimeJob, TCronJob&gt;</c>
+/// The Jobs reads a dashboard module needs to reach the store, scheduler, and function registry <c>AddHeadlessJobs</c>
 /// configured. <see cref="IJobsDashboardWriter"/> holds every call that changes state.
 /// </summary>
 /// <remarks>

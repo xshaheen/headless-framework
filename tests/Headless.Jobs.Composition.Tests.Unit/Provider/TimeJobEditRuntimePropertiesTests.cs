@@ -18,10 +18,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class TimeJobEditRuntimePropertiesTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
 
     // Scheduling captures these once; an edit keeps them as well, though they are not run state.
@@ -83,7 +79,7 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
     public async Task should_keep_exactly_the_guard_runtime_properties_and_lineage_when_an_edit_lands()
     {
         var provider = _CreateProvider();
-        var job = new FakeTimeJob
+        var job = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -116,7 +112,7 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
 
     private static IEnumerable<PropertyInfo> _VariableProperties()
     {
-        return typeof(FakeTimeJob)
+        return typeof(TimeJobEntity)
             .GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(property =>
                 property.GetSetMethod(nonPublic: true) is not null
@@ -157,13 +153,13 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
         return candidate;
     }
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _CreateProvider()
+    private static JobsInMemoryPersistenceProvider _CreateProvider()
     {
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a" });
 
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 }

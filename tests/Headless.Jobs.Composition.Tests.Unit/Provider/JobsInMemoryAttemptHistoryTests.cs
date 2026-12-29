@@ -16,10 +16,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class JobsInMemoryAttemptHistoryTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _Owner = "node-a@1";
     private static readonly DateTimeOffset _Now = new(2026, 11, 5, 12, 0, 0, TimeSpan.Zero);
     private readonly FakeTimeProvider _time = new(_Now);
@@ -114,7 +110,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
     public async Task should_not_fabricate_cancelled_attempt_when_graceful_stop_releases_cancelled_member_without_opened_attempt()
     {
         var store = _Create();
-        var job = new FakeTimeJob
+        var job = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fanout.step",
@@ -142,7 +138,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
     public async Task should_not_fabricate_cancelled_attempt_when_reclaiming_expired_queued_cancelled_member()
     {
         var store = _Create();
-        var job = new FakeTimeJob
+        var job = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fanout.queued",
@@ -168,7 +164,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
     public async Task should_insert_cancelled_attempt_when_reschedule_retry_settles_cancelled_member_without_opened_attempt()
     {
         var store = _Create();
-        var job = new FakeTimeJob
+        var job = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fanout.retry.cancelled",
@@ -363,14 +359,14 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
     }
 
     private static Task<bool> _OpenTimeJobAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> store,
+        JobsInMemoryPersistenceProvider store,
         Guid id,
         long generation = 1,
         string owner = _Owner
     ) => store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(id, generation), owner, _Now, AbortToken);
 
     private static Task<bool> _OpenOccurrenceAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> store,
+        JobsInMemoryPersistenceProvider store,
         Guid id,
         long generation = 1,
         string owner = _Owner
@@ -382,10 +378,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
             AbortToken
         );
 
-    private async Task<TimeJobAttemptEntity> _OnlyAttemptAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> store,
-        Guid id
-    )
+    private async Task<TimeJobAttemptEntity> _OnlyAttemptAsync(JobsInMemoryPersistenceProvider store, Guid id)
     {
         var attempts = await store.GetTimeJobAttemptsAsync(id, AbortToken);
         var attempt = attempts.Should().ContainSingle().Subject;
@@ -394,7 +387,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         return attempt;
     }
 
-    private JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
+    private JobsInMemoryPersistenceProvider _Create()
     {
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(_time);
@@ -403,16 +396,16 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
             new SchedulerOptionsBuilder { NodeId = "node-a", LeaseDuration = TimeSpan.FromMinutes(5) }
         );
 
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 
-    private async Task<FakeTimeJob> _AddRunningTimeJobAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> store,
+    private async Task<TimeJobEntity> _AddRunningTimeJobAsync(
+        JobsInMemoryPersistenceProvider store,
         bool lapsed,
         NodeDeathPolicy policy
     )
     {
-        var job = new FakeTimeJob
+        var job = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -427,19 +420,19 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         return job;
     }
 
-    private async Task<CronJobOccurrenceEntity<FakeCronJob>> _AddRunningOccurrenceAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> store,
+    private async Task<CronJobOccurrenceEntity> _AddRunningOccurrenceAsync(
+        JobsInMemoryPersistenceProvider store,
         bool lapsed,
         NodeDeathPolicy policy
     )
     {
-        var cronJob = new FakeCronJob
+        var cronJob = new CronJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
             Expression = "* * * * *",
         };
-        var occurrence = new CronJobOccurrenceEntity<FakeCronJob>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             Status = JobStatus.InProgress,

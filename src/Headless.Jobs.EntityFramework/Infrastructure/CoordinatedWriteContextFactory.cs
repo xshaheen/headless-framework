@@ -7,7 +7,7 @@ namespace Headless.Jobs.Infrastructure;
 
 /// <summary>
 /// Shared validation for the coordinated-write DbContext constructor contract. Lives outside
-/// <see cref="JobsEfCorePersistenceProvider{TDbContext,TTimeJob,TCronJob}" /> on purpose: the persistence provider
+/// <see cref="JobsEfCorePersistenceProvider{TDbContext}" /> on purpose: the persistence provider
 /// caches the compiled constructor delegate in a static field initializer, so touching that type to validate the
 /// constructor would surface a missing ctor as a <see cref="TypeInitializationException" /> wrapping the authored
 /// message. Registration calls <see cref="RequireOptionsConstructor{TContext}" /> here first, so a misconfigured

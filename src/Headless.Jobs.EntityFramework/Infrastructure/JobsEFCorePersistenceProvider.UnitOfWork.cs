@@ -6,12 +6,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
 
-internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob, TCronJob>
+internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
     where TDbContext : DbContext
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
-    void ICoordinatedJobWriter<TTimeJob, TCronJob>.ValidateContext(
+    void ICoordinatedJobWriter.ValidateContext(
         IRelationalUnitOfWorkResource relationalResource,
         CoordinatedContextValidation validation
     ) => _ValidateRelationalResource(relationalResource, validation);
@@ -26,7 +24,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             case CoordinatedContextValidation.Keyed:
                 _RequireKeyedSavepoints(context);
-                JobsKeyedModelConfiguration.ValidateOrdinalScope<TTimeJob>(context);
+                JobsKeyedModelConfiguration.ValidateOrdinalScope(context);
                 break;
 
             case CoordinatedContextValidation.Idempotency:
@@ -102,9 +100,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
     }
 
-    async Task<KeyedJobWriteResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.WriteKeyedTimeJobAsync(
+    async Task<KeyedJobWriteResult> ICoordinatedJobWriter.WriteKeyedTimeJobAsync(
         JobKey key,
-        TTimeJob job,
+        TimeJobEntity job,
         long? expectedGeneration,
         IRelationalUnitOfWorkResource relationalResource,
         CancellationToken cancellationToken
@@ -122,7 +120,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return writeResult with { Result = writeResult.Result with { IsProvisional = true } };
     }
 
-    async Task<JobScheduleResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.CancelKeyedTimeJobAsync(
+    async Task<JobScheduleResult> ICoordinatedJobWriter.CancelKeyedTimeJobAsync(
         JobKeyScope scope,
         JobKey key,
         long expectedGeneration,
@@ -142,8 +140,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return result with { IsProvisional = true };
     }
 
-    async Task<JobIdempotencyEnqueueResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.WriteIdempotentTimeJobAsync(
-        TTimeJob job,
+    async Task<JobIdempotencyEnqueueResult> ICoordinatedJobWriter.WriteIdempotentTimeJobAsync(
+        TimeJobEntity job,
         string idempotencyKey,
         TimeSpan idempotencyTtl,
         TimeJobDueTimeSeeder? seeder,
@@ -163,7 +161,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return result with { IsProvisional = true };
     }
 
-    async Task<JobSignalSendResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.WriteWorkflowSignalAsync(
+    async Task<JobSignalSendResult> ICoordinatedJobWriter.WriteWorkflowSignalAsync(
         JobSignalSendRequest request,
         IRelationalUnitOfWorkResource relationalResource,
         CancellationToken cancellationToken

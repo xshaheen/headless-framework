@@ -74,9 +74,9 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
         cron.FindPrimaryKey()!.GetName().Should().Be("PK_CronJobs");
         cron.IndexNames().Should().Contain("IX_CronJobs_Function_Expression");
 
-        var occurrence = _Model.FindEntityType(typeof(CronJobOccurrenceEntity<CronJobEntity>))!;
+        var occurrence = _Model.FindEntityType(typeof(CronJobOccurrenceEntity))!;
         occurrence.GetTableName().Should().Be("CronJobOccurrences");
-        occurrence.ColumnName(nameof(CronJobOccurrenceEntity<>.CronJobId)).Should().Be("CronJobId");
+        occurrence.ColumnName(nameof(CronJobOccurrenceEntity.CronJobId)).Should().Be("CronJobId");
         occurrence
             .GetForeignKeys()
             .Single()
@@ -169,11 +169,11 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
             db => db.UseSqlServer("Server=localhost;Database=model_only"),
             modelBuilder =>
                 modelBuilder
-                    .Entity<CronJobOccurrenceEntity<CronJobEntity>>()
+                    .Entity<CronJobOccurrenceEntity>()
                     .Property(x => x.Status)
                     .HasColumnName("occurrence_status")
         );
-        var occurrence = model.FindEntityType(typeof(CronJobOccurrenceEntity<CronJobEntity>))!;
+        var occurrence = model.FindEntityType(typeof(CronJobOccurrenceEntity))!;
 
         string? filterOf(string indexName) =>
             occurrence
@@ -204,7 +204,7 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
                     .Property(x => x.State)
                     .HasColumnName("job_lease_state");
                 modelBuilder
-                    .Entity<CronJobOccurrenceEntity<CronJobEntity>>()
+                    .Entity<CronJobOccurrenceEntity>()
                     .ComplexProperty(x => x.Lease)
                     .Property(x => x.State)
                     .HasColumnName("occurrence_lease_state");
@@ -212,7 +212,7 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
         );
 
         var timeJob = model.FindEntityType(typeof(TimeJobEntity))!;
-        var occurrence = model.FindEntityType(typeof(CronJobOccurrenceEntity<CronJobEntity>))!;
+        var occurrence = model.FindEntityType(typeof(CronJobOccurrenceEntity))!;
 
         timeJob
             .GetIndexes()

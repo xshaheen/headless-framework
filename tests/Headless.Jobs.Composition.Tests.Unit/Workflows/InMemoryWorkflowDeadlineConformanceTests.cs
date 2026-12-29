@@ -56,9 +56,7 @@ public sealed class InMemoryWorkflowDeadlineConformanceTests : TestBase
         bool wake
     )
     {
-        var store =
-            (JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)
-                services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = (JobsInMemoryPersistenceProvider)services.GetRequiredService<IJobPersistenceProvider>();
         store.SetWorkflowDeadlineAtForTest(workflowId, deadlineAt);
         if (wake)
         {
@@ -92,7 +90,7 @@ public sealed class InMemoryWorkflowDeadlineConformanceTests : TestBase
         try
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var peek = await store.GetNextWorkflowDeadlineAsync(AbortToken);
             var storeNow = peek.StoreNow!.Value;
 

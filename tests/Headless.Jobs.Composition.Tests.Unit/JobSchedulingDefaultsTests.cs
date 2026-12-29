@@ -362,7 +362,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
     public async Task fluent_configuration_snapshots_replacement_policies_and_isolates_hosts()
     {
         JobOptionsBuilder? retained = null;
-        JobsOptionsBuilder<TimeJobEntity, CronJobEntity>? captured = null;
+        JobsOptionsBuilder? captured = null;
         var callbackCount = 0;
         await using var host = _CreateHost(options =>
         {
@@ -517,7 +517,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        JobsOptionsBuilder<TimeJobEntity, CronJobEntity>? captured = null;
+        JobsOptionsBuilder? captured = null;
         services.AddHeadlessJobs(options =>
         {
             captured = options;
@@ -546,9 +546,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         );
         await using var provider = services.BuildServiceProvider();
         var id = await provider.GetRequiredService<IJobScheduler>().EnqueueAsync(new Request(), AbortToken);
-        var stored = await provider
-            .GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>()
-            .GetTimeJobByIdAsync(id, AbortToken);
+        var stored = await provider.GetRequiredService<IJobPersistenceProvider>().GetTimeJobByIdAsync(id, AbortToken);
         stored!.OnNodeDeath.Should().Be(NodeDeathPolicy.Skip);
 
         var canonical = new JobFunctionDescriptor(_Requestless.FunctionName, null, "%Cron%", JobPriority.Normal, 0);
@@ -679,10 +677,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         }
     }
 
-    private static HostHarness _CreateHost(
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>> configure,
-        TimeProvider? clock = null
-    )
+    private static HostHarness _CreateHost(Action<JobsOptionsBuilder> configure, TimeProvider? clock = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -707,8 +702,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
 
         public IJobScheduler Scheduler => Provider.GetRequiredService<IJobScheduler>();
 
-        public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store =>
-            Provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        public IJobPersistenceProvider Store => Provider.GetRequiredService<IJobPersistenceProvider>();
 
         public async Task<TimeJobEntity> GetTimeJobAsync(Guid id) => (await Store.GetTimeJobByIdAsync(id, AbortToken))!;
 
@@ -766,9 +760,9 @@ public sealed class JobSchedulingDefaultsTests : TestBase
     {
         public IJobScheduler Scheduler { get; }
 
-        public ITimeJobManager<TimeJobEntity> Time { get; } = Substitute.For<ITimeJobManager<TimeJobEntity>>();
+        public ITimeJobManager Time { get; } = Substitute.For<ITimeJobManager>();
 
-        public ICronJobManager<CronJobEntity> Cron { get; } = Substitute.For<ICronJobManager<CronJobEntity>>();
+        public ICronJobManager Cron { get; } = Substitute.For<ICronJobManager>();
 
         public TimeJobEntity? LastTimeJob { get; private set; }
 
@@ -780,7 +774,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
                 .ReturnsForAnyArgs(c => LastTimeJob = c.Arg<TimeJobEntity>());
             Cron.AddAsync(default!, AbortToken).ReturnsForAnyArgs(c => c.Arg<CronJobEntity>());
 
-            Scheduler = new JobScheduler<TimeJobEntity, CronJobEntity>(
+            Scheduler = new JobScheduler(
                 Time,
                 Cron,
                 type => type == typeof(Request) ? _Typed : null,

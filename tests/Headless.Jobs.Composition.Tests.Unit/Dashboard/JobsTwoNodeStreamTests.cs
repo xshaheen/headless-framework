@@ -35,7 +35,7 @@ public sealed class JobsTwoNodeStreamTests : TestBase
         // given
         var reads = new ChangeReadObserver();
         await using var nodeA = await _StartAsync(sharedStore: null, reads.Wrap);
-        var store = nodeA.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = nodeA.Services.GetRequiredService<IJobPersistenceProvider>();
         await using var nodeB = await _StartAsync(store);
         var job = JobsModuleNode.IdleJob(_time.GetUtcNow());
         await store.AddTimeJobsAsync([job], AbortToken);
@@ -98,8 +98,8 @@ public sealed class JobsTwoNodeStreamTests : TestBase
     }
 
     private async Task<WebApplication> _StartAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? sharedStore,
-        Func<JobsDashboardBackend<TimeJobEntity, CronJobEntity>, IJobsDashboardReaderWriter>? backend = null
+        IJobPersistenceProvider? sharedStore,
+        Func<JobsDashboardBackend, IJobsDashboardReaderWriter>? backend = null
     )
     {
         var builder = WebApplication.CreateSlimBuilder(
@@ -191,7 +191,7 @@ public sealed class JobsTwoNodeStreamTests : TestBase
 
         public Task StartCursorRead => _startCursorRead.Task;
 
-        public IJobsDashboardReaderWriter Wrap(JobsDashboardBackend<TimeJobEntity, CronJobEntity> inner)
+        public IJobsDashboardReaderWriter Wrap(JobsDashboardBackend inner)
         {
             return InterceptedJobsDashboardBackend.Wrap(inner, (method, _, proceed) =>
                 method switch

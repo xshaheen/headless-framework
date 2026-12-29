@@ -54,8 +54,7 @@ public sealed class PostgreSqlClusterFixture : ClusterStoreFixture
     public override void UseStore(DbContextOptionsBuilder db, string connectionString) =>
         db.UseNpgsql(connectionString);
 
-    public override void UseClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> ef) =>
-        ef.UsePostgreSqlClaims();
+    public override void UseClaims(JobsEfCoreOptionBuilder ef) => ef.UsePostgreSqlClaims();
 
     public override void UseCoordination(HeadlessCoordinationSetupBuilder setup, string connectionString) =>
         setup.UsePostgreSql(connectionString);
@@ -115,8 +114,7 @@ public sealed class PostgreSqlClusterFixture : ClusterStoreFixture
 
         public ISqlDialect Dialect => PostgreSqlDialect.Instance;
 
-        public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder) =>
-            builder.UsePostgreSqlClaims();
+        public void ConfigureClaims(JobsEfCoreOptionBuilder builder) => builder.UsePostgreSqlClaims();
 
         public DbConnection CreateConnection() => new NpgsqlConnection(connectionString);
 

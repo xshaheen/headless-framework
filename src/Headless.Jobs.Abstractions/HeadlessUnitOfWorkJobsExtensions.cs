@@ -40,23 +40,25 @@ public static class HeadlessUnitOfWorkJobsExtensions
         }
 
         /// <summary>Gets the time-job entity writes bound to this unit; see <see cref="Jobs" />.</summary>
-        /// <typeparam name="TTimeJob">The host's time-job entity type.</typeparam>
-        public UnitOfWorkTimeJobs<TTimeJob> TimeJobs<TTimeJob>()
-            where TTimeJob : TimeJobEntity<TTimeJob>, new()
+        public UnitOfWorkTimeJobs TimeJobs
         {
-            var manager = _Feature(unitOfWork).BindTimeJobs<TTimeJob>(unitOfWork);
+            get
+            {
+                var manager = _Feature(unitOfWork).BindTimeJobs(unitOfWork);
 
-            return unitOfWork.GetOrAdd(manager, static (_, manager) => new UnitOfWorkTimeJobs<TTimeJob>(manager));
+                return unitOfWork.GetOrAdd(manager, static (_, manager) => new UnitOfWorkTimeJobs(manager));
+            }
         }
 
         /// <summary>Gets the cron-job entity writes bound to this unit; see <see cref="Jobs" />.</summary>
-        /// <typeparam name="TCronJob">The host's cron-job entity type.</typeparam>
-        public UnitOfWorkCronJobs<TCronJob> CronJobs<TCronJob>()
-            where TCronJob : CronJobEntity, new()
+        public UnitOfWorkCronJobs CronJobs
         {
-            var manager = _Feature(unitOfWork).BindCronJobs<TCronJob>(unitOfWork);
+            get
+            {
+                var manager = _Feature(unitOfWork).BindCronJobs(unitOfWork);
 
-            return unitOfWork.GetOrAdd(manager, static (_, manager) => new UnitOfWorkCronJobs<TCronJob>(manager));
+                return unitOfWork.GetOrAdd(manager, static (_, manager) => new UnitOfWorkCronJobs(manager));
+            }
         }
     }
 

@@ -14,7 +14,7 @@ public sealed class SqlServerNotificationJobsDeliveryConformanceTests(SqlServerN
         options.UseSqlServer(Fixture.PooledConnectionString);
 
     protected override void ConfigureJobsStore(
-        JobsOptionsBuilder<TimeJobEntity, CronJobEntity> jobs,
+        JobsOptionsBuilder jobs,
         Action<CoordinationOptions> configureCoordination
     ) =>
         jobs.UseSqlServer<NotificationJobsDbContext>(coordination =>

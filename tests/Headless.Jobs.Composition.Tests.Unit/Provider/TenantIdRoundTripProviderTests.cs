@@ -12,18 +12,14 @@ namespace Tests.Provider;
 /// <summary>
 /// The in-memory provider persists <see cref="Headless.Jobs.BaseJobEntity.TenantId"/> and
 /// re-materializes it through every storage projection — the clone/hierarchy path (<c>_CloneTicker</c> via
-/// <see cref="JobsInMemoryPersistenceProvider{TTimeJob,TCronJob}.GetTimeJobByIdAsync"/>) and the pickup projection
+/// <see cref="JobsInMemoryPersistenceProvider.GetTimeJobByIdAsync"/>) and the pickup projection
 /// (<c>_ForQueueTimeJobs</c>) at all three chain levels, including the timed-out re-queue path (<see
-/// cref="JobsInMemoryPersistenceProvider{TTimeJob,TCronJob}.QueueTimedOutTimeJobsAsync"/>). This is the
+/// cref="JobsInMemoryPersistenceProvider.QueueTimedOutTimeJobsAsync"/>). This is the
 /// RetryCount-class regression guard: a projection that drops a per-node field silently restores system scope after
 /// pickup.
 /// </summary>
 public sealed class TenantIdRoundTripProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _NodeA = "node-a";
     private const string _RootTenant = "tenant-root";
     private const string _ChildTenant = "tenant-child";
@@ -32,7 +28,7 @@ public sealed class TenantIdRoundTripProviderTests : TestBase
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
     private static readonly TimeSpan _Lease = TimeSpan.FromMinutes(5);
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
+    private static JobsInMemoryPersistenceProvider _Create()
     {
         var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
@@ -40,13 +36,13 @@ public sealed class TenantIdRoundTripProviderTests : TestBase
         services.AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7));
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = _Lease });
         var sp = services.BuildServiceProvider();
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp);
+        return new JobsInMemoryPersistenceProvider(sp);
     }
 
     // A root that the timed-out fallback sweep will claim: Idle + unowned, ScheduledAt well past the 1s window.
-    private static FakeTimeJob _RootTimeJob(DateTimeOffset scheduledAt)
+    private static TimeJobEntity _RootTimeJob(DateTimeOffset scheduledAt)
     {
-        return new FakeTimeJob
+        return new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -58,9 +54,9 @@ public sealed class TenantIdRoundTripProviderTests : TestBase
     }
 
     // A chain descendant: null ScheduledAt so it is materialized as part of the parent's hierarchy projection.
-    private static FakeTimeJob _DescendantTimeJob(string tenantId)
+    private static TimeJobEntity _DescendantTimeJob(string tenantId)
     {
-        return new FakeTimeJob
+        return new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",

@@ -82,16 +82,14 @@ internal sealed class JobsDashboardEventNotifier(
     public Task UpdateCronOccurrenceAsync(Guid groupId, object occurrence) =>
         _Row(JobChangeKind.CronJobOccurrence, occurrence, affectsAttention: true);
 
-    public Task UpdateTimeJobFromExecutionState<TTimeJobEntity>(JobExecutionState executionState)
-        where TTimeJobEntity : TimeJobEntity<TTimeJobEntity>, new()
+    public Task UpdateTimeJobFromExecutionState(JobExecutionState executionState)
     {
         return JobContract.IsWorkflowCompletionFunction(executionState.FunctionName)
             ? Task.CompletedTask
             : _Id(JobChangeKind.TimeJob, executionState.JobId, _AffectsAttention(executionState));
     }
 
-    public Task UpdateCronOccurrenceFromExecutionState<TCronJobEntity>(JobExecutionState executionState)
-        where TCronJobEntity : CronJobEntity, new()
+    public Task UpdateCronOccurrenceFromExecutionState(JobExecutionState executionState)
     {
         return _Id(JobChangeKind.CronJobOccurrence, executionState.JobId, _AffectsAttention(executionState));
     }

@@ -16,10 +16,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class CronOverlapPolicyProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _Owner = "node-a@incarnation";
     private static readonly DateTimeOffset _Now = new(2026, 7, 26, 17, 30, 0, TimeSpan.Zero);
 
@@ -154,10 +150,10 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
         var created = (await provider.GetCronJobsAsync(predicate: null, AbortToken)).Single();
         created.OnOverlap.Should().Be(CronOverlapPolicy.Skip);
 
-        var overridden = (FakeCronJob)created.Clone();
+        var overridden = (CronJobEntity)created.Clone();
         overridden.OnOverlap = CronOverlapPolicy.Allow;
         var updated = await provider.UpdateCronJobsAtomicallyAsync(
-            [new CronJobAtomicUpdate<FakeCronJob>(overridden, created.ScheduleRevision, NextOccurrenceFactory: null)],
+            [new CronJobAtomicUpdate(overridden, created.ScheduleRevision, NextOccurrenceFactory: null)],
             _Now,
             AbortToken
         );
@@ -179,11 +175,11 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
     )
     {
         var (provider, definition) = await _SetupAsync(policy, previousStatus: JobStatus.InProgress);
-        var edited = (FakeCronJob)definition.Clone();
+        var edited = (CronJobEntity)definition.Clone();
         edited.Expression = "0 30 * * * *";
 
         var updated = await provider.UpdateCronJobsAtomicallyAsync(
-            [new CronJobAtomicUpdate<FakeCronJob>(edited, definition.ScheduleRevision, _NextAt(definition.Id, _Next))],
+            [new CronJobAtomicUpdate(edited, definition.ScheduleRevision, _NextAt(definition.Id, _Next))],
             _Now,
             AbortToken
         );
@@ -238,10 +234,11 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
         stored.SkippedReason.Should().Contain("overlap policy");
     }
 
-    private static async Task<(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
-        FakeCronJob Definition
-    )> _SetupAsync(CronOverlapPolicy policy, JobStatus? previousStatus = null, bool isPaused = false)
+    private static async Task<(JobsInMemoryPersistenceProvider Provider, CronJobEntity Definition)> _SetupAsync(
+        CronOverlapPolicy policy,
+        JobStatus? previousStatus = null,
+        bool isPaused = false
+    )
     {
         var provider = _Create();
         var definition = _Definition(policy);
@@ -255,10 +252,7 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
         return (provider, definition);
     }
 
-    private static async Task<(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
-        FakeCronJob Definition
-    )> _SetupOutageAsync()
+    private static async Task<(JobsInMemoryPersistenceProvider Provider, CronJobEntity Definition)> _SetupOutageAsync()
     {
         var provider = _Create();
         var definition = _Definition(CronOverlapPolicy.Skip);
@@ -268,16 +262,13 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
         return (provider, definition);
     }
 
-    private static Task<CronJobOccurrenceEntity<FakeCronJob>[]> _OccurrencesAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+    private static Task<CronJobOccurrenceEntity[]> _OccurrencesAsync(
+        JobsInMemoryPersistenceProvider provider,
         Guid definitionId
     ) => provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == definitionId, AbortToken);
 
-    private static Func<DateTimeOffset, CronJobOccurrenceEntity<FakeCronJob>?> _NextAt(
-        Guid definitionId,
-        DateTimeOffset at
-    ) =>
-        _ => new CronJobOccurrenceEntity<FakeCronJob>
+    private static Func<DateTimeOffset, CronJobOccurrenceEntity?> _NextAt(Guid definitionId, DateTimeOffset at) =>
+        _ => new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = definitionId,
@@ -287,7 +278,7 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
             UpdatedAt = _Now,
         };
 
-    private static CronScheduleMaterialization _Materialization(FakeCronJob definition) =>
+    private static CronScheduleMaterialization _Materialization(CronJobEntity definition) =>
         new()
         {
             Advance = new CronScheduleAdvance
@@ -303,7 +294,7 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
             ScheduledAt = _Due,
         };
 
-    private static CronRecoveryRequest _Recovery(FakeCronJob definition, DateTimeOffset[]? missedInstants = null) =>
+    private static CronRecoveryRequest _Recovery(CronJobEntity definition, DateTimeOffset[]? missedInstants = null) =>
         new()
         {
             CronJobId = definition.Id,
@@ -324,16 +315,16 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
             AuditAt = _Now,
         };
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
+    private static JobsInMemoryPersistenceProvider _Create()
     {
         var services = new ServiceCollection();
         services.AddHeadlessGuidGenerator();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _Owner });
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 
-    private static FakeCronJob _Definition(CronOverlapPolicy policy) =>
+    private static CronJobEntity _Definition(CronOverlapPolicy policy) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -349,7 +340,7 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
             UpdatedAt = _Now.AddHours(-4),
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
+    private static CronJobOccurrenceEntity _Occurrence(
         Guid definitionId,
         DateTimeOffset scheduledAt,
         JobStatus status

@@ -67,7 +67,7 @@ public sealed class ReceiverRuleTests : TestBase
         [typeof(IPermissionManager), typeof(ISettingManager), typeof(IFeatureManager)];
 
     public static TheoryData<Type> JobReceivers =>
-        [typeof(IJobScheduler), typeof(ITimeJobManager<>), typeof(ICronJobManager<>)];
+        [typeof(IJobScheduler), typeof(ITimeJobManager), typeof(ICronJobManager)];
 
     [Theory]
     [MemberData(nameof(Receivers))]

@@ -11,8 +11,7 @@ namespace Headless.Jobs.Infrastructure;
 
 internal static class MappingExtensions
 {
-    internal static TCronJob ProjectCronJob<TCronJob>(JobManagerDispatchContext item, string owner)
-        where TCronJob : CronJobEntity, new()
+    internal static CronJobEntity ProjectCronJob(JobManagerDispatchContext item, string owner)
     {
         return new()
         {
@@ -28,20 +27,18 @@ internal static class MappingExtensions
         };
     }
 
-    public static Expression<Func<TCronJob, CronJobEntity>> ForCronJobExpressions<TCronJob>()
-        where TCronJob : CronJobEntity, new()
+    public static Expression<Func<CronJobEntity, CronJobEntity>> ForCronJobExpressions()
     {
-        return CronJobProjections<TCronJob>.Expressions;
+        return CronJobProjections.Expressions;
     }
 
     // A single node projected flat (no nested children). A recursive .Select projection is not EF-translatable,
     // so deep hydration claims the id-set to depth, reloads these flat rows, and rebuilds the tree by ParentId in
     // memory (AttachNonTimedDescendantsAsync). Carries the full pickup field set — dropping RetryCount (or any field)
     // from any pickup path silently resets state after restart, a regression that shipped once.
-    internal static Expression<Func<TTimeJob, TimeJobEntity>> ForFlatTimeJob<TTimeJob>()
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
+    internal static Expression<Func<TimeJobEntity, TimeJobEntity>> ForFlatTimeJob()
     {
-        return TimeJobProjections<TTimeJob>.Flat;
+        return TimeJobProjections.Flat;
     }
 
     /// <summary>
@@ -51,13 +48,12 @@ internal static class MappingExtensions
     /// through non-timed children. The tree is rebuilt by <c>ParentId</c> in memory because a recursive EF projection
     /// is not translatable.
     /// </summary>
-    internal static async Task AttachNonTimedDescendantsAsync<TTimeJob>(
-        IQueryable<TTimeJob> source,
+    internal static async Task AttachNonTimedDescendantsAsync(
+        IQueryable<TimeJobEntity> source,
         IReadOnlyCollection<TimeJobEntity> roots,
         int maxChainDepth,
         CancellationToken cancellationToken
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
     {
         if (roots.Count == 0)
         {
@@ -81,7 +77,7 @@ internal static class MappingExtensions
                     && x.ScheduledAt == null
                     && x.Function != JobContract.WorkflowWaitFunction
                 )
-                .Select(ForFlatTimeJob<TTimeJob>())
+                .Select(ForFlatTimeJob())
                 .ToArrayAsync(cancellationToken)
                 .ConfigureAwait(false);
 
@@ -130,34 +126,26 @@ internal static class MappingExtensions
         }
     }
 
-    internal static Expression<Func<TCronJobOccurrence, CronJobOccurrenceEntity<TCronJob>>> ForQueueCronJobOccurrence<
-        TCronJobOccurrence,
-        TCronJob
-    >()
-        where TCronJobOccurrence : CronJobOccurrenceEntity<TCronJob>, new()
-        where TCronJob : CronJobEntity, new()
+    internal static Expression<Func<CronJobOccurrenceEntity, CronJobOccurrenceEntity>> ForQueueCronJobOccurrence()
     {
-        return CronOccurrenceProjections<TCronJobOccurrence, TCronJob>.Queue;
+        return CronOccurrenceProjections.Queue;
     }
 
     internal static Expression<
-        Func<TCronJobOccurrence, CronJobOccurrenceEntity<TCronJob>>
-    > ForLatestQueuedCronJobOccurrence<TCronJobOccurrence, TCronJob>()
-        where TCronJobOccurrence : CronJobOccurrenceEntity<TCronJob>, new()
-        where TCronJob : CronJobEntity, new()
+        Func<CronJobOccurrenceEntity, CronJobOccurrenceEntity>
+    > ForLatestQueuedCronJobOccurrence()
     {
-        return CronOccurrenceProjections<TCronJobOccurrence, TCronJob>.LatestQueued;
+        return CronOccurrenceProjections.LatestQueued;
     }
 
     /// <summary>
     /// Writes an advance's schedule position, and its evaluation fingerprint when it carries one, so every path that
     /// moves a projection records the rules that produced it in the same statement.
     /// </summary>
-    internal static void SetCronSchedulePosition<TCronJob>(
-        this UpdateSettersBuilder<TCronJob> setters,
+    internal static void SetCronSchedulePosition(
+        this UpdateSettersBuilder<CronJobEntity> setters,
         CronScheduleAdvance advance
     )
-        where TCronJob : CronJobEntity
     {
         // Plain locals, so the setter expressions capture DateTimeOffset and string values rather than property accesses on
         // the record that EF would have to translate.
@@ -180,11 +168,10 @@ internal static class MappingExtensions
     /// Records the rules a new projection was derived under and clears any defer state the old rules caused, since a
     /// definition that evaluates under current rules is no longer stale.
     /// </summary>
-    internal static void SetCronEvaluationFingerprint<TCronJob>(
-        this UpdateSettersBuilder<TCronJob> setters,
+    internal static void SetCronEvaluationFingerprint(
+        this UpdateSettersBuilder<CronJobEntity> setters,
         string fingerprint
     )
-        where TCronJob : CronJobEntity
     {
         setters
             .SetProperty(x => x.EvaluationFingerprint, fingerprint)
@@ -201,11 +188,10 @@ internal static class MappingExtensions
     /// against the same lease. An abandonment takes the work over from a holder whose lease lapsed, so it adds one to the
     /// count, as <see cref="RowLeaseRules.AbandonIfExpired"/> does. Any other end clears it.
     /// </remarks>
-    internal static UpdateSettersBuilder<TTimeJob> EndLease<TTimeJob>(
-        this UpdateSettersBuilder<TTimeJob> setters,
+    internal static UpdateSettersBuilder<TimeJobEntity> EndLease(
+        this UpdateSettersBuilder<TimeJobEntity> setters,
         RowLeaseState state
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>
     {
         setters.SetProperty(x => x.Lease.State, x => x.Lease.State == RowLeaseState.Active ? state : x.Lease.State);
 
@@ -224,10 +210,9 @@ internal static class MappingExtensions
     /// Revokes ownership and clears the lease holder and expiry during a forward workflow retry without rewinding
     /// <see cref="RowLeaseSnapshot.Generation"/>, so late writes from prior attempts are still fenced out.
     /// </summary>
-    internal static UpdateSettersBuilder<TTimeJob> ResetLeaseForWorkflowRetry<TTimeJob>(
-        this UpdateSettersBuilder<TTimeJob> setters
+    internal static UpdateSettersBuilder<TimeJobEntity> ResetLeaseForWorkflowRetry(
+        this UpdateSettersBuilder<TimeJobEntity> setters
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>
     {
         return setters
             .SetProperty(x => x.Lease.State, x => x.Lease.Generation > 0 ? RowLeaseState.Revoked : RowLeaseState.Idle)
@@ -243,10 +228,9 @@ internal static class MappingExtensions
     /// when its parent ends in the other terminal state. A root, a timed row, and a descendant whose run condition the
     /// gate does not hold keep their scheduled time, because the gate would not stop them running before the parent.
     /// </summary>
-    internal static UpdateSettersBuilder<TTimeJob> StampUntimedChainDescendant<TTimeJob>(
-        this UpdateSettersBuilder<TTimeJob> setters
+    internal static UpdateSettersBuilder<TimeJobEntity> StampUntimedChainDescendant(
+        this UpdateSettersBuilder<TimeJobEntity> setters
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>
     {
         return setters.SetProperty(
             x => x.ScheduledAt,
@@ -266,12 +250,11 @@ internal static class MappingExtensions
         );
     }
 
-    /// <inheritdoc cref="EndLease{TTimeJob}(UpdateSettersBuilder{TTimeJob},RowLeaseState)"/>
-    internal static UpdateSettersBuilder<CronJobOccurrenceEntity<TCronJob>> EndLease<TCronJob>(
-        this UpdateSettersBuilder<CronJobOccurrenceEntity<TCronJob>> setters,
+    /// <inheritdoc cref="EndLease(UpdateSettersBuilder{TimeJobEntity},RowLeaseState)"/>
+    internal static UpdateSettersBuilder<CronJobOccurrenceEntity> EndLease(
+        this UpdateSettersBuilder<CronJobOccurrenceEntity> setters,
         RowLeaseState state
     )
-        where TCronJob : CronJobEntity
     {
         setters.SetProperty(x => x.Lease.State, x => x.Lease.State == RowLeaseState.Active ? state : x.Lease.State);
 
@@ -290,22 +273,21 @@ internal static class MappingExtensions
     /// Renders the columns <paramref name="functionContext"/> updates on a cron occurrence, for the lease transition
     /// that writes them. Releasing the lock is the transition's job, not an assignment.
     /// </summary>
-    internal static JobsRowSet CronOccurrenceWrite<TCronJob>(DbContext context, JobExecutionState functionContext)
-        where TCronJob : CronJobEntity
+    internal static JobsRowSet CronOccurrenceWrite(DbContext context, JobExecutionState functionContext)
     {
-        var set = JobsRowSet.For<CronJobOccurrenceEntity<TCronJob>>(context);
+        var set = JobsRowSet.For<CronJobOccurrenceEntity>(context);
         var propsToUpdate = functionContext.PropertiesToUpdate;
 
         if (propsToUpdate.Contains(nameof(JobExecutionState.Status)))
         {
-            set.Value(nameof(CronJobOccurrenceEntity<>.Status), functionContext.Status);
+            set.Value(nameof(CronJobOccurrenceEntity.Status), functionContext.Status);
 
             if (functionContext.Status == JobStatus.Skipped)
             {
                 // A user-code skip is the occurrence's own verdict on its instant: it ran and chose not to act.
                 // Nothing is owed, so the row accounts for the instant.
-                set.Value(nameof(CronJobOccurrenceEntity<>.SkippedReason), functionContext.ExceptionDetails)
-                    .Value(nameof(CronJobOccurrenceEntity<>.Disposition), CronOccurrenceDisposition.Accounted);
+                set.Value(nameof(CronJobOccurrenceEntity.SkippedReason), functionContext.ExceptionDetails)
+                    .Value(nameof(CronJobOccurrenceEntity.Disposition), CronOccurrenceDisposition.Accounted);
             }
         }
 
@@ -313,12 +295,12 @@ internal static class MappingExtensions
 
         if (propsToUpdate.Contains(nameof(JobExecutionState.ScheduledAt)))
         {
-            set.Value(nameof(CronJobOccurrenceEntity<>.ScheduledAt), functionContext.ScheduledAt);
+            set.Value(nameof(CronJobOccurrenceEntity.ScheduledAt), functionContext.ScheduledAt);
         }
 
         // Every write stamps UpdatedAt from the database clock; an occurrence's UpdatedAt otherwise freezes at its
         // last claim for the whole run.
-        set.DatabaseNow(nameof(CronJobOccurrenceEntity<>.UpdatedAt));
+        set.DatabaseNow(nameof(CronJobOccurrenceEntity.UpdatedAt));
 
         return set;
     }
@@ -327,14 +309,13 @@ internal static class MappingExtensions
     /// Renders the columns <paramref name="functionContext"/> updates on a time job, for the lease transition that
     /// writes them. Releasing the lock is the transition's job, not an assignment.
     /// </summary>
-    internal static JobsRowSet TimeJobWrite<TTimeJob>(
+    internal static JobsRowSet TimeJobWrite(
         DbContext context,
         JobExecutionState functionContext,
         DateTimeOffset? sqliteStoreNow = null
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>
     {
-        var set = JobsRowSet.For<TTimeJob>(context);
+        var set = JobsRowSet.For<TimeJobEntity>(context);
         var boundSqliteNow =
             sqliteStoreNow is { } now
             && string.Equals(context.Database.ProviderName, JobsSqlDialects.Sqlite, StringComparison.Ordinal)
@@ -455,10 +436,9 @@ internal static class MappingExtensions
     // A C# expression lambda builds a new tree each time it runs, and each member it names allocates the declaring
     // type's whole property array, so a wide projection costs about 50 KB per call. These capture nothing, so one tree
     // per entity type serves every query.
-    private static class TimeJobProjections<TTimeJob>
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
+    private static class TimeJobProjections
     {
-        public static readonly Expression<Func<TTimeJob, TimeJobEntity>> Flat = e => new TimeJobEntity
+        public static readonly Expression<Func<TimeJobEntity, TimeJobEntity>> Flat = e => new TimeJobEntity
         {
             Id = e.Id,
             Function = e.Function,
@@ -509,10 +489,9 @@ internal static class MappingExtensions
         };
     }
 
-    private static class CronJobProjections<TCronJob>
-        where TCronJob : CronJobEntity, new()
+    private static class CronJobProjections
     {
-        public static readonly Expression<Func<TCronJob, CronJobEntity>> Expressions = e => new CronJobEntity
+        public static readonly Expression<Func<CronJobEntity, CronJobEntity>> Expressions = e => new CronJobEntity
         {
             Id = e.Id,
             Expression = e.Expression,
@@ -532,12 +511,10 @@ internal static class MappingExtensions
         };
     }
 
-    private static class CronOccurrenceProjections<TCronJobOccurrence, TCronJob>
-        where TCronJobOccurrence : CronJobOccurrenceEntity<TCronJob>, new()
-        where TCronJob : CronJobEntity, new()
+    private static class CronOccurrenceProjections
     {
-        public static readonly Expression<Func<TCronJobOccurrence, CronJobOccurrenceEntity<TCronJob>>> Queue =
-            e => new CronJobOccurrenceEntity<TCronJob>
+        public static readonly Expression<Func<CronJobOccurrenceEntity, CronJobOccurrenceEntity>> Queue =
+            e => new CronJobOccurrenceEntity
             {
                 Id = e.Id,
                 CreatedAt = e.CreatedAt,
@@ -562,7 +539,7 @@ internal static class MappingExtensions
                 // The native claims return this projection, and the run fences its settling writes on the lease the
                 // claim granted, so the generation and holder must survive it.
                 Lease = e.Lease,
-                CronJob = new TCronJob
+                CronJob = new CronJobEntity
                 {
                     Id = e.CronJob.Id,
                     Function = e.CronJob.Function,
@@ -576,8 +553,8 @@ internal static class MappingExtensions
                 },
             };
 
-        public static readonly Expression<Func<TCronJobOccurrence, CronJobOccurrenceEntity<TCronJob>>> LatestQueued =
-            e => new CronJobOccurrenceEntity<TCronJob>
+        public static readonly Expression<Func<CronJobOccurrenceEntity, CronJobOccurrenceEntity>> LatestQueued =
+            e => new CronJobOccurrenceEntity
             {
                 Id = e.Id,
                 CreatedAt = e.CreatedAt,
@@ -602,7 +579,7 @@ internal static class MappingExtensions
                 RetryCount = e.RetryCount,
                 // See the sibling projection — the recovery stamp must survive this read too.
                 RecoveredFrom = e.RecoveredFrom,
-                CronJob = new TCronJob
+                CronJob = new CronJobEntity
                 {
                     Id = e.CronJob.Id,
                     Function = e.CronJob.Function,

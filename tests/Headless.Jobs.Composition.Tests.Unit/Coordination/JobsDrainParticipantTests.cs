@@ -97,8 +97,8 @@ public sealed class JobsDrainParticipantTests : TestBase
         notClaiming.AddSingleton<INodeMembership>(Substitute.For<INodeMembership>());
 
         // when
-        claiming.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(o => o.UseEntityFramework());
-        notClaiming.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(o =>
+        claiming.AddHeadlessJobs(o => o.UseEntityFramework());
+        notClaiming.AddHeadlessJobs(o =>
         {
             o.DisableBackgroundServices();
             o.UseEntityFramework();

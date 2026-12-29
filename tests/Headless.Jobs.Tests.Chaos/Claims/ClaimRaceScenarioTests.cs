@@ -75,7 +75,7 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
 
             // Rows exist before any node starts, so every node's first poll plans a wake for them.
             var start = (await _StoreUtcNowAsync(ct)).AddSeconds(20);
-            var timeJobs = hosts[0].Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+            var timeJobs = hosts[0].Services.GetRequiredService<ITimeJobManager>();
             var rows = Enumerable
                 .Range(0, rowCount)
                 .Select(i => new TimeJobEntity
@@ -101,7 +101,7 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
             }
 
             using var stopMutating = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var store = hosts[0].Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = hosts[0].Services.GetRequiredService<IJobPersistenceProvider>();
             var mutators = new Task[_Mutators];
 
             for (var m = 0; m < _Mutators; m++)
@@ -188,8 +188,8 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
     // Reads a row near the claim frontier, records its lease, and sends it straight back with a new description: the stale entity an
     // operator's edit would carry, run-state columns included.
     private static async Task _MutateAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        ITimeJobManager<TimeJobEntity> manager,
+        IJobPersistenceProvider store,
+        ITimeJobManager manager,
         ClaimLedger ledger,
         Guid[] ids,
         int seed,
@@ -277,7 +277,7 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
         CancellationToken ct
     )
     {
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
         List<ClaimFinalRow> finals = [];
 
         foreach (var chunk in ids.Chunk(500))

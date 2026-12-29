@@ -69,11 +69,11 @@ public sealed class PostgreSqlCompensationConformanceTests(PostgreSqlJobsCoordin
             var db = await host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>().CreateDbContextAsync(ct)
         )
         {
-            productionSelectSql = Headless.Jobs.Infrastructure.JobsEfCorePersistenceProvider<
-                JobsDbContext,
-                TimeJobEntity,
-                CronJobEntity
-            >.BuildDispatchGraceCandidateSelectSql(db, maxBatchSize: 50);
+            productionSelectSql =
+                Headless.Jobs.Infrastructure.JobsEfCorePersistenceProvider<JobsDbContext>.BuildDispatchGraceCandidateSelectSql(
+                    db,
+                    maxBatchSize: 50
+                );
         }
 
         await using var conn = new NpgsqlConnection(Fixture.ConnectionString);

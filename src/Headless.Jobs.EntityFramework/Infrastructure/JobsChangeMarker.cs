@@ -98,10 +98,9 @@ internal static class JobsChangeMarker
     }
 
     /// <summary>Chains the change-marker stamp onto a cron occurrence update's setters.</summary>
-    internal static UpdateSettersBuilder<CronJobOccurrenceEntity<TCronJob>> SetChangedAt<TCronJob>(
-        this UpdateSettersBuilder<CronJobOccurrenceEntity<TCronJob>> setters
+    internal static UpdateSettersBuilder<CronJobOccurrenceEntity> SetChangedAt(
+        this UpdateSettersBuilder<CronJobOccurrenceEntity> setters
     )
-        where TCronJob : CronJobEntity
     {
         return setters.SetProperty(x => x.ChangedAt, x => Next(x.ChangedAt));
     }
@@ -122,12 +121,10 @@ internal static class JobsChangeMarker
     /// The model never writes the marker from a tracked entity (an insert takes the column default), so a tracked
     /// update leaves it unchanged; the follow-up statement runs on the same connection and transaction as the save.
     /// </remarks>
-    internal static async Task<int> SaveChangesAndStampAsync<TTimeJob, TCronJob>(
+    internal static async Task<int> SaveChangesAndStampAsync(
         this DbContext dbContext,
         CancellationToken cancellationToken
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
     {
         List<Guid>? timeJobs = null;
         List<Guid>? cronJobs = null;
@@ -143,13 +140,13 @@ internal static class JobsChangeMarker
 
             switch (entry.Entity)
             {
-                case TTimeJob timeJob:
+                case TimeJobEntity timeJob:
                     (timeJobs ??= []).Add(timeJob.Id);
                     break;
-                case TCronJob cronJob:
+                case CronJobEntity cronJob:
                     (cronJobs ??= []).Add(cronJob.Id);
                     break;
-                case CronJobOccurrenceEntity<TCronJob> occurrence:
+                case CronJobOccurrenceEntity occurrence:
                     (occurrences ??= []).Add(occurrence.Id);
                     break;
                 case JobWorkflowInstanceEntity instance:
@@ -172,7 +169,7 @@ internal static class JobsChangeMarker
         if (timeJobs is not null)
         {
             await dbContext
-                .Set<TTimeJob>()
+                .Set<TimeJobEntity>()
                 .Where(x => timeJobs.Contains(x.Id))
                 .ExecuteUpdateAsync(setters => setters.SetChangedAt(), cancellationToken)
                 .ConfigureAwait(false);
@@ -181,7 +178,7 @@ internal static class JobsChangeMarker
         if (cronJobs is not null)
         {
             await dbContext
-                .Set<TCronJob>()
+                .Set<CronJobEntity>()
                 .Where(x => cronJobs.Contains(x.Id))
                 .ExecuteUpdateAsync(setters => setters.SetChangedAt(), cancellationToken)
                 .ConfigureAwait(false);
@@ -190,7 +187,7 @@ internal static class JobsChangeMarker
         if (occurrences is not null)
         {
             await dbContext
-                .Set<CronJobOccurrenceEntity<TCronJob>>()
+                .Set<CronJobOccurrenceEntity>()
                 .Where(x => occurrences.Contains(x.Id))
                 .ExecuteUpdateAsync(setters => setters.SetChangedAt(), cancellationToken)
                 .ConfigureAwait(false);

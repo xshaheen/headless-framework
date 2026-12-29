@@ -28,12 +28,7 @@ public static class JobsDistributedLockExtensions
     /// Jobs-private keyed-DI key so it never conflicts with any application-level <see cref="IDistributedLock"/>.
     /// Last-wins: calling this (or its factory overload) more than once replaces any prior Jobs lock registration.
     /// </remarks>
-    public static JobsOptionsBuilder<TTimeJob, TCronJob> UseDistributedLock<TTimeJob, TCronJob>(
-        this JobsOptionsBuilder<TTimeJob, TCronJob> builder,
-        IDistributedLock provider
-    )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
+    public static JobsOptionsBuilder UseDistributedLock(this JobsOptionsBuilder builder, IDistributedLock provider)
     {
         Argument.IsNotNull(builder);
         Argument.IsNotNull(provider);
@@ -51,12 +46,10 @@ public static class JobsDistributedLockExtensions
     /// <param name="builder">The Jobs options builder.</param>
     /// <param name="factory">A factory that receives the <see cref="IServiceProvider"/> and returns the lock provider.</param>
     /// <remarks>See the instance overload for the correctness/optimization contract.</remarks>
-    public static JobsOptionsBuilder<TTimeJob, TCronJob> UseDistributedLock<TTimeJob, TCronJob>(
-        this JobsOptionsBuilder<TTimeJob, TCronJob> builder,
+    public static JobsOptionsBuilder UseDistributedLock(
+        this JobsOptionsBuilder builder,
         Func<IServiceProvider, IDistributedLock> factory
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
     {
         Argument.IsNotNull(builder);
         Argument.IsNotNull(factory);

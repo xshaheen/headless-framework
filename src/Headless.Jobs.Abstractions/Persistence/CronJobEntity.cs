@@ -123,7 +123,7 @@ public class CronJobEntity : BaseJobEntity
 
     /// <summary>
     /// Policy applied to this cron job's occurrences when their owning node dies. Propagated to each
-    /// generated <see cref="CronJobOccurrenceEntity{TCronJob}"/> at materialization. Defaults to <see cref="NodeDeathPolicy.Retry"/>.
+    /// generated <see cref="CronJobOccurrenceEntity"/> at materialization. Defaults to <see cref="NodeDeathPolicy.Retry"/>.
     /// </summary>
     public virtual NodeDeathPolicy OnNodeDeath { get; set; } = NodeDeathPolicy.Retry;
 }

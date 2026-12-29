@@ -6,7 +6,7 @@ namespace Headless.Jobs;
 
 /// <summary>
 /// Outcome of registering a dynamic workflow compensation via
-/// <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.RegisterWorkflowCompensationAsync"/>.
+/// <see cref="IJobPersistenceProvider.RegisterWorkflowCompensationAsync"/>.
 /// </summary>
 public enum JobCompensationRegistrationOutcome
 {
@@ -30,7 +30,7 @@ public enum JobCompensationRegistrationOutcome
 }
 
 /// <summary>
-/// Validated request passed to <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.RegisterWorkflowCompensationAsync"/>.
+/// Validated request passed to <see cref="IJobPersistenceProvider.RegisterWorkflowCompensationAsync"/>.
 /// </summary>
 public sealed record JobCompensationRegistrationRequest
 {
@@ -95,7 +95,7 @@ public sealed record JobCompensationRegistrationRequest
     public required int MaxWorkflowCompensationBytes { get; init; }
 }
 
-/// <summary>Result of <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.RegisterWorkflowCompensationAsync"/>.</summary>
+/// <summary>Result of <see cref="IJobPersistenceProvider.RegisterWorkflowCompensationAsync"/>.</summary>
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct JobCompensationRegistrationResult
 {

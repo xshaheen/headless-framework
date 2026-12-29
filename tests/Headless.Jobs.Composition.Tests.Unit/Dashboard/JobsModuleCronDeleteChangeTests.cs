@@ -80,17 +80,12 @@ public sealed class JobsModuleCronDeleteChangeTests : TestBase
         node.Published.For(cronJob.Id).Should().BeEmpty();
     }
 
-    private async Task _AddOccurrencesAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        Guid cronJobId,
-        JobStatus status,
-        int count
-    )
+    private async Task _AddOccurrencesAsync(IJobPersistenceProvider store, Guid cronJobId, JobStatus status, int count)
     {
         var now = _time.GetUtcNow();
         var occurrences = Enumerable
             .Range(0, count)
-            .Select(index => new CronJobOccurrenceEntity<CronJobEntity>
+            .Select(index => new CronJobOccurrenceEntity
             {
                 Id = Guid.NewGuid(),
                 CronJobId = cronJobId,

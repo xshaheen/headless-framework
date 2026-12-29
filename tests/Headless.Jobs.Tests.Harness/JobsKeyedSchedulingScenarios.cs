@@ -7,10 +7,7 @@ namespace Tests;
 /// <summary>The same durable operation matrix runs against memory, PostgreSQL, and SQL Server.</summary>
 public static class JobsKeyedSchedulingScenarios
 {
-    public static async Task RunAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        CancellationToken cancellationToken
-    )
+    public static async Task RunAsync(IJobPersistenceProvider store, CancellationToken cancellationToken)
     {
         var key = new JobKey("invoice-42");
         var scope = new JobKeyScope("deadline");
@@ -178,8 +175,8 @@ public static class JobsKeyedSchedulingScenarios
     }
 
     public static async Task RunParentAttachmentRejectionsAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        ITimeJobManager<TimeJobEntity> manager,
+        IJobPersistenceProvider store,
+        ITimeJobManager manager,
         Action<TimeJobEntity, Guid> setMappedParent,
         CancellationToken cancellationToken
     )
@@ -211,7 +208,7 @@ public static class JobsKeyedSchedulingScenarios
     }
 
     public static async Task RunClaimRacesAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Func<TimeJobEntity, Task<bool>> claim,
         CancellationToken cancellationToken
     )
@@ -273,7 +270,7 @@ public static class JobsKeyedSchedulingScenarios
     }
 
     public static async Task RunLegacyMutationRacesAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         CancellationToken cancellationToken
     )
     {

@@ -21,16 +21,12 @@ namespace Tests.Managers;
 /// </summary>
 public sealed class TimedDescendantReconcileManagerTests : TestBase
 {
-    public sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    public sealed class FakeCronJob : CronJobEntity;
-
     private const string _NodeA = "node-a";
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
 
     private static (
-        InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
+        InternalJobsManager Manager,
+        JobsInMemoryPersistenceProvider Provider,
         IJobsHostScheduler Scheduler
     ) _Create()
     {
@@ -43,13 +39,13 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
         services.AddSingleton(scheduler);
         var sp = services.BuildServiceProvider();
 
-        var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp);
-        var manager = new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+        var provider = new JobsInMemoryPersistenceProvider(sp);
+        var manager = new InternalJobsManager(
             provider,
             time,
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             sp.GetRequiredService<IGuidGenerator>(),
             sp,
@@ -59,7 +55,7 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
         return (manager, provider, scheduler);
     }
 
-    private static FakeTimeJob _Parent(JobStatus status) =>
+    private static TimeJobEntity _Parent(JobStatus status) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -68,7 +64,7 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
             ScheduledAt = _Now.AddMinutes(-1),
         };
 
-    private static FakeTimeJob _TimedChild(Guid parentId, RunCondition condition, DateTimeOffset scheduledAt) =>
+    private static TimeJobEntity _TimedChild(Guid parentId, RunCondition condition, DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -79,7 +75,7 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
             ScheduledAt = scheduledAt,
         };
 
-    private static FakeTimeJob _NonTimedChild(Guid parentId, RunCondition condition) =>
+    private static TimeJobEntity _NonTimedChild(Guid parentId, RunCondition condition) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -167,19 +163,19 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA });
         var sp = services.BuildServiceProvider();
 
-        var provider = Substitute.For<IJobPersistenceProvider<FakeTimeJob, FakeCronJob>>();
+        var provider = Substitute.For<IJobPersistenceProvider>();
         var jobId = Guid.NewGuid();
         provider.RequestTimeJobCancellationAsync(jobId, Arg.Any<CancellationToken>()).Returns(true);
         provider
             .ApplyParentTerminalRunConditionsAsync(Arg.Any<Guid?>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidOperationException("post-commit reconcile boom"));
 
-        var manager = new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+        var manager = new InternalJobsManager(
             provider,
             time,
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             sp.GetRequiredService<IGuidGenerator>(),
             sp,

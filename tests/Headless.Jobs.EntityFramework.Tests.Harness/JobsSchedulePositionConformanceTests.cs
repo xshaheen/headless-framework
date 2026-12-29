@@ -827,7 +827,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     // ---------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// A definition created through <c>ICronJobManager</c> is positioned by the write itself, anchored on the store's
+    /// A definition created through <c>ICronJobManager is positioned by the write itself, anchored on the store's
     /// instant — not left unpositioned for whichever node sees it first to anchor at THAT moment.
     /// </summary>
     /// <remarks>
@@ -916,8 +916,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         var beforeInsert = await fixture.ReadStoreUtcNowAsync(ct);
         await fixture.RunCoordinatedTransactionAsync(
             host.Services,
-            async (_, unitOfWork, _, _, innerCt) =>
-                _ = await unitOfWork.CronJobs<CronJobEntity>().AddAsync(definition, innerCt),
+            async (_, unitOfWork, _, _, innerCt) => _ = await unitOfWork.CronJobs.AddAsync(definition, innerCt),
             ct
         );
         var afterInsert = await fixture.ReadStoreUtcNowAsync(ct);
@@ -953,7 +952,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             host.Services,
             async (_, unitOfWork, connection, transaction, innerCt) =>
             {
-                var manager = unitOfWork.CronJobs<CronJobEntity>();
+                var manager = unitOfWork.CronJobs;
 
                 // The value an EF-translated DateTime.UtcNow resolves to inside this transaction. On PostgreSQL it
                 // is pinned here for the transaction's whole life; reading it first is what makes the assertion
@@ -1056,13 +1055,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
 
     private async Task _RunWithCronAsync(
         string nodeId,
-        Func<
-            IJobPersistenceProvider<TimeJobEntity, CronJobEntity>,
-            Guid,
-            CronSchedulePosition,
-            CancellationToken,
-            Task
-        > scenario,
+        Func<IJobPersistenceProvider, Guid, CronSchedulePosition, CancellationToken, Task> scenario,
         bool isPaused = false,
         long scheduleRevision = 0L,
         int reconciledThroughOffsetSeconds = 0,

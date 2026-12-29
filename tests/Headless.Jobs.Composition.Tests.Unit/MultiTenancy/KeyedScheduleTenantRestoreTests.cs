@@ -34,7 +34,7 @@ public sealed class KeyedScheduleTenantRestoreTests : TestBase
     [Fact]
     public async Task a_failed_keyed_schedule_restores_the_tenant_the_pipeline_captured()
     {
-        var persistence = Substitute.For<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = Substitute.For<IJobPersistenceProvider>();
         persistence
             .ScheduleKeyedTimeJobAsync(
                 Arg.Any<JobKey>(),
@@ -47,7 +47,7 @@ public sealed class KeyedScheduleTenantRestoreTests : TestBase
         var entity = _Job();
 
         var act = () =>
-            ((ITimeJobManager<TimeJobEntity>)manager).ScheduleKeyedAsync(
+            ((ITimeJobManager)manager).ScheduleKeyedAsync(
                 new JobKey("invoice-1"),
                 entity,
                 cancellationToken: AbortToken
@@ -60,7 +60,7 @@ public sealed class KeyedScheduleTenantRestoreTests : TestBase
     [Fact]
     public async Task a_successful_keyed_schedule_keeps_the_tenant_the_pipeline_captured()
     {
-        var persistence = Substitute.For<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = Substitute.For<IJobPersistenceProvider>();
         persistence
             .ScheduleKeyedTimeJobAsync(
                 Arg.Any<JobKey>(),
@@ -77,7 +77,7 @@ public sealed class KeyedScheduleTenantRestoreTests : TestBase
         var manager = _CreateManager(persistence);
         var entity = _Job();
 
-        await ((ITimeJobManager<TimeJobEntity>)manager).ScheduleKeyedAsync(
+        await ((ITimeJobManager)manager).ScheduleKeyedAsync(
             new JobKey("invoice-2"),
             entity,
             cancellationToken: AbortToken
@@ -86,9 +86,7 @@ public sealed class KeyedScheduleTenantRestoreTests : TestBase
         entity.TenantId.Should().Be(_CapturedTenant);
     }
 
-    private JobsManagerFacade<TimeJobEntity, CronJobEntity> _CreateManager(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence
-    )
+    private JobsManagerFacade _CreateManager(IJobPersistenceProvider persistence)
     {
         var dispatcher = Substitute.For<IJobsDispatcher>();
         dispatcher.IsEnabled.Returns(false);
@@ -99,7 +97,7 @@ public sealed class KeyedScheduleTenantRestoreTests : TestBase
         );
         _workers.Add(signals);
 
-        var manager = new JobsManager<TimeJobEntity, CronJobEntity>(
+        var manager = new JobsManager(
             persistence,
             Substitute.For<IJobsHostScheduler>(),
             TimeProvider.System,
@@ -110,10 +108,10 @@ public sealed class KeyedScheduleTenantRestoreTests : TestBase
             new CronScheduleCache(TimeZoneInfo.Utc),
             signals,
             _Registry(),
-            Substitute.For<ILogger<JobsManager<TimeJobEntity, CronJobEntity>>>()
+            Substitute.For<ILogger<JobsManager>>()
         );
 
-        return new JobsManagerFacade<TimeJobEntity, CronJobEntity>(manager);
+        return new JobsManagerFacade(manager);
     }
 
     // Stands in for the tenancy middleware: it captures a tenant onto the entity, as an ambient capture does.

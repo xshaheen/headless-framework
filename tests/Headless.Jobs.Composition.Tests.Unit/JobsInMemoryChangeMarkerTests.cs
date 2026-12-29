@@ -104,7 +104,7 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
         var resumed = await store.ResumeCronJobAsync(
             definition.Id,
             paused!.ScheduleRevision,
-            anchor => new CronJobOccurrenceEntity<CronJobEntity>
+            anchor => new CronJobOccurrenceEntity
             {
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,
@@ -119,7 +119,7 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
             .Should()
             .BeAfter(updatedMarker, "the resume");
 
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
@@ -250,7 +250,7 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
         JobChangeCursor.TryParse(null, out _).Should().BeFalse();
     }
 
-    private static (IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store, SettableTimeProvider Clock) _Create()
+    private static (IJobPersistenceProvider Store, SettableTimeProvider Clock) _Create()
     {
         var clock = new SettableTimeProvider { Now = _Now };
         var services = new ServiceCollection();
@@ -258,14 +258,11 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _Owner });
 
-        return (
-            new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services.BuildServiceProvider()),
-            clock
-        );
+        return (new JobsInMemoryPersistenceProvider(services.BuildServiceProvider()), clock);
     }
 
     private static async Task<Dictionary<Guid, DateTimeOffset>> _MarkersAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         JobChangeKind kind
     )
     {

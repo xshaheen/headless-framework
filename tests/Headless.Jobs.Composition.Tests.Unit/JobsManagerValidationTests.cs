@@ -22,11 +22,9 @@ public sealed class JobsManagerValidationTests : TestBase
     private const string _Unregistered = "Cannot find a registered job with identity unknown-fn";
 
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
-    private readonly IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _persistence = Substitute.For<
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-    >();
+    private readonly IJobPersistenceProvider _persistence = Substitute.For<IJobPersistenceProvider>();
     private readonly JobsPostCommitSignalService _signals;
-    private readonly JobsManagerFacade<TimeJobEntity, CronJobEntity> _manager;
+    private readonly JobsManagerFacade _manager;
 
     public JobsManagerValidationTests()
     {
@@ -35,8 +33,8 @@ public sealed class JobsManagerValidationTests : TestBase
             _time,
             Substitute.For<ILogger<JobsPostCommitSignalService>>()
         );
-        _manager = new JobsManagerFacade<TimeJobEntity, CronJobEntity>(
-            new JobsManager<TimeJobEntity, CronJobEntity>(
+        _manager = new JobsManagerFacade(
+            new JobsManager(
                 _persistence,
                 Substitute.For<IJobsHostScheduler>(),
                 _time,
@@ -62,14 +60,14 @@ public sealed class JobsManagerValidationTests : TestBase
                     [],
                     []
                 ),
-                Substitute.For<ILogger<JobsManager<TimeJobEntity, CronJobEntity>>>()
+                Substitute.For<ILogger<JobsManager>>()
             )
         );
     }
 
-    private ITimeJobManager<TimeJobEntity> TimeJobs => _manager;
+    private ITimeJobManager TimeJobs => _manager;
 
-    private ICronJobManager<CronJobEntity> CronJobs => _manager;
+    private ICronJobManager CronJobs => _manager;
 
     protected override ValueTask DisposeAsyncCore()
     {

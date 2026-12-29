@@ -30,7 +30,7 @@ public static class JobsWorkflowDeadlineScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
 
         // 1a. Deadline passes before a delayed root is due, with no armed undos -> Failed (Cause: Deadline).
         {
@@ -290,7 +290,7 @@ public static class JobsWorkflowDeadlineScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
 
         // 2a. Completion store-error backoff neither spins nor starves other expired workflows.
         {
@@ -740,7 +740,7 @@ public static class JobsWorkflowDeadlineScenarios
     }
 
     private static async Task<DateTimeOffset> _ExpireDeadlineNowAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Func<Guid, DateTimeOffset, CancellationToken, Task> setWorkflowDeadlineAtAsync,
         Guid workflowId,
         CancellationToken ct
@@ -753,7 +753,7 @@ public static class JobsWorkflowDeadlineScenarios
     }
 
     private static async Task _SetDeadlineStrictlyAfterStepExecutedAndWaitPastAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Func<Guid, DateTimeOffset, CancellationToken, Task> setWorkflowDeadlineAtAsync,
         Guid workflowId,
         Guid stepId,
@@ -767,17 +767,14 @@ public static class JobsWorkflowDeadlineScenarios
         await _WaitForStoreClockPastAsync(store, deadlineAfterExec, ct);
     }
 
-    private static async Task<DateTimeOffset> _GetStoreUtcNowAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        CancellationToken ct
-    )
+    private static async Task<DateTimeOffset> _GetStoreUtcNowAsync(IJobPersistenceProvider store, CancellationToken ct)
     {
         var peek = await store.GetNextWorkflowDeadlineAsync(ct);
         return peek.StoreNow!.Value;
     }
 
     private static async Task _WaitForStoreClockPastAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         DateTimeOffset targetUtc,
         CancellationToken ct
     )
@@ -816,7 +813,7 @@ public static class JobsWorkflowDeadlineScenarios
     }
 
     private static async Task<TimeJobEntity> _ClaimWorkflowStepAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid workflowId,
         CancellationToken ct
     )
@@ -827,7 +824,7 @@ public static class JobsWorkflowDeadlineScenarios
     }
 
     private static async Task _SetStatusAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         TimeJobEntity claimed,
         JobStatus status,
         CancellationToken ct
@@ -850,7 +847,7 @@ public static class JobsWorkflowDeadlineScenarios
     }
 
     private static async Task _RunReadyCompletionAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid workflowId,
         CancellationToken ct
     )
@@ -869,7 +866,7 @@ public static class JobsWorkflowDeadlineScenarios
     }
 
     private static async Task _ClaimAndCompleteExpiredAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid workflowId,
         CancellationToken ct
     )
@@ -880,7 +877,7 @@ public static class JobsWorkflowDeadlineScenarios
     }
 
     private static async Task _ClearCompletionBackoffAndFinishAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid workflowId,
         CancellationToken ct
     )
@@ -916,7 +913,7 @@ public static class JobsWorkflowDeadlineScenarios
     /// Verifies deadline + retention interaction across in-memory and relational stores:
     /// a workflow past its deadline that is still <c>Running</c> or <c>Compensating</c> is never purged,
     /// while a workflow that ends <c>Failed</c> or <c>Compensated</c> due to its deadline stamps
-    /// <c>PurgeAfter</c> and is deleted by <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.PurgeExpiredWorkflowsAsync"/>
+    /// <c>PurgeAfter</c> and is deleted by <see cref="IJobPersistenceProvider.PurgeExpiredWorkflowsAsync"/>
     /// once retention elapses. Requires host retention configured to 1 second.
     /// </summary>
     public static async Task DeadlineRetentionScenariosAsync(
@@ -926,7 +923,7 @@ public static class JobsWorkflowDeadlineScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
 
         // 1. Running past deadline -> never purged; after deadline Failed finalization -> PurgeAfter stamped & purged.
         {

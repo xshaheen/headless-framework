@@ -74,7 +74,7 @@ public sealed class JobExecutionState
     public bool RequireNotCancelRequested { get; set; }
 
     /// <summary>
-    /// When <see langword="true"/>, the store refreshes <see cref="TimeJobEntity{TTicker}.AttemptStartedAt"/> to the
+    /// When <see langword="true"/>, the store refreshes <see cref="TimeJobEntity.AttemptStartedAt"/> to the
     /// store clock on an already-<see cref="JobStatus.InProgress"/> row so an in-process retry starts a fresh undo
     /// attempt timeout window without re-entering the initial start guard.
     /// </summary>
@@ -92,24 +92,24 @@ public sealed class JobExecutionState
     /// </summary>
     public JoinPolicy? JoinPolicy { get; set; }
 
-    /// <summary>Optional display label of this workflow step, carried from <see cref="TimeJobEntity{TTicker}.StepName"/>.</summary>
+    /// <summary>Optional display label of this workflow step, carried from <see cref="TimeJobEntity.StepName"/>.</summary>
     public string? StepName { get; set; }
 
-    /// <summary>Bound output key name of this workflow step, carried from <see cref="TimeJobEntity{TTicker}.ResultName"/>.</summary>
+    /// <summary>Bound output key name of this workflow step, carried from <see cref="TimeJobEntity.ResultName"/>.</summary>
     public string? ResultName { get; set; }
 
-    /// <summary>Bound output key version of this workflow step, carried from <see cref="TimeJobEntity{TTicker}.ResultVersion"/>.</summary>
+    /// <summary>Bound output key version of this workflow step, carried from <see cref="TimeJobEntity.ResultVersion"/>.</summary>
     public string? ResultVersion { get; set; }
 
     /// <summary>
     /// Declared decision path name when this row is the root of a decision path, carried from
-    /// <see cref="TimeJobEntity{TTicker}.DecisionPath"/>.
+    /// <see cref="TimeJobEntity.DecisionPath"/>.
     /// </summary>
     public string? DecisionPath { get; set; }
 
     /// <summary>
     /// Frozen declared decision path names when this row is a decider step, carried from
-    /// <see cref="TimeJobEntity{TTicker}.DeclaredDecisionPaths"/>.
+    /// <see cref="TimeJobEntity.DeclaredDecisionPaths"/>.
     /// </summary>
     public string[]? DeclaredDecisionPaths { get; set; }
 

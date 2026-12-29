@@ -3,30 +3,28 @@
 namespace Headless.Jobs;
 
 /// <summary>
-/// Adds time jobs inside one unit of work, returned by <c>unit.TimeJobs&lt;TTimeJob&gt;()</c>. A row written through it
+/// Adds time jobs inside one unit of work, returned by <c>unit.TimeJobs</c>. A row written through it
 /// exists only when that unit commits.
 /// </summary>
 /// <remarks>
-/// Update and delete always commit on their own, so they stay on the injected <see cref="ITimeJobManager{TTimeJob}" />:
+/// Update and delete always commit on their own, so they stay on the injected <see cref="ITimeJobManager" />:
 /// call them after the unit commits. One binding per unit, kept as unit-local state; it owns nothing to dispose.
 /// </remarks>
-/// <typeparam name="TTimeJob">The host's time-job entity type.</typeparam>
-public sealed class UnitOfWorkTimeJobs<TTimeJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>
+public sealed class UnitOfWorkTimeJobs
 {
-    private readonly ITimeJobManager<TTimeJob> _manager;
+    private readonly ITimeJobManager _manager;
 
-    internal UnitOfWorkTimeJobs(ITimeJobManager<TTimeJob> manager) => _manager = manager;
+    internal UnitOfWorkTimeJobs(ITimeJobManager manager) => _manager = manager;
 
-    /// <inheritdoc cref="ITimeJobManager{TTimeJob}.ScheduleKeyedAsync(JobKey, TTimeJob, long?, CancellationToken)"/>
+    /// <inheritdoc cref="ITimeJobManager.ScheduleKeyedAsync(JobKey, TimeJobEntity, long?, CancellationToken)"/>
     public Task<JobScheduleResult> ScheduleKeyedAsync(
         JobKey key,
-        TTimeJob entity,
+        TimeJobEntity entity,
         long? expectedGeneration = null,
         CancellationToken cancellationToken = default
     ) => _manager.ScheduleKeyedAsync(key, entity, expectedGeneration, cancellationToken);
 
-    /// <inheritdoc cref="ITimeJobManager{TTimeJob}.CancelKeyedAsync(JobKeyScope, JobKey, long, CancellationToken)"/>
+    /// <inheritdoc cref="ITimeJobManager.CancelKeyedAsync(JobKeyScope, JobKey, long, CancellationToken)"/>
     public Task<JobScheduleResult> CancelKeyedAsync(
         JobKeyScope scope,
         JobKey key,
@@ -34,32 +32,37 @@ public sealed class UnitOfWorkTimeJobs<TTimeJob>
         CancellationToken cancellationToken = default
     ) => _manager.CancelKeyedAsync(scope, key, expectedGeneration, cancellationToken);
 
-    /// <inheritdoc cref="ITimeJobManager{TTimeJob}.AddAsync(TTimeJob, CancellationToken)"/>
-    public Task<TTimeJob> AddAsync(TTimeJob entity, CancellationToken cancellationToken = default) =>
+    /// <inheritdoc cref="ITimeJobManager.AddAsync(TimeJobEntity, CancellationToken)"/>
+    public Task<TimeJobEntity> AddAsync(TimeJobEntity entity, CancellationToken cancellationToken = default) =>
         _manager.AddAsync(entity, cancellationToken);
 
-    /// <inheritdoc cref="ITimeJobManager{TTimeJob}.AddIdempotentAsync(TTimeJob, string, TimeSpan, CancellationToken)"/>
-    public Task<TTimeJob> AddIdempotentAsync(
-        TTimeJob entity,
+    /// <inheritdoc cref="ITimeJobManager.AddIdempotentAsync(TimeJobEntity, string, TimeSpan, CancellationToken)"/>
+    public Task<TimeJobEntity> AddIdempotentAsync(
+        TimeJobEntity entity,
         string idempotencyKey,
         TimeSpan idempotencyTtl,
         CancellationToken cancellationToken = default
     ) => _manager.AddIdempotentAsync(entity, idempotencyKey, idempotencyTtl, cancellationToken);
 
-    /// <inheritdoc cref="ITimeJobManager{TTimeJob}.AddAsync(TTimeJob, TimeSpan, CancellationToken)"/>
-    public Task<TTimeJob> AddAsync(TTimeJob entity, TimeSpan delay, CancellationToken cancellationToken = default) =>
-        _manager.AddAsync(entity, delay, cancellationToken);
+    /// <inheritdoc cref="ITimeJobManager.AddAsync(TimeJobEntity, TimeSpan, CancellationToken)"/>
+    public Task<TimeJobEntity> AddAsync(
+        TimeJobEntity entity,
+        TimeSpan delay,
+        CancellationToken cancellationToken = default
+    ) => _manager.AddAsync(entity, delay, cancellationToken);
 
-    /// <inheritdoc cref="ITimeJobManager{TTimeJob}.AddIdempotentAsync(TTimeJob, string, TimeSpan, TimeSpan, CancellationToken)"/>
-    public Task<TTimeJob> AddIdempotentAsync(
-        TTimeJob entity,
+    /// <inheritdoc cref="ITimeJobManager.AddIdempotentAsync(TimeJobEntity, string, TimeSpan, TimeSpan, CancellationToken)"/>
+    public Task<TimeJobEntity> AddIdempotentAsync(
+        TimeJobEntity entity,
         string idempotencyKey,
         TimeSpan idempotencyTtl,
         TimeSpan delay,
         CancellationToken cancellationToken = default
     ) => _manager.AddIdempotentAsync(entity, idempotencyKey, idempotencyTtl, delay, cancellationToken);
 
-    /// <inheritdoc cref="ITimeJobManager{TTimeJob}.AddBatchAsync(List{TTimeJob}, CancellationToken)"/>
-    public Task<List<TTimeJob>> AddBatchAsync(List<TTimeJob> entities, CancellationToken cancellationToken = default) =>
-        _manager.AddBatchAsync(entities, cancellationToken);
+    /// <inheritdoc cref="ITimeJobManager.AddBatchAsync(List{TimeJobEntity}, CancellationToken)"/>
+    public Task<List<TimeJobEntity>> AddBatchAsync(
+        List<TimeJobEntity> entities,
+        CancellationToken cancellationToken = default
+    ) => _manager.AddBatchAsync(entities, cancellationToken);
 }

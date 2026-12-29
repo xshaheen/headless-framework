@@ -60,7 +60,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             .Be(afterCommit ? JobStatus.Cancelled : JobStatus.Idle);
     }
 
-    private static async Task<(RetryTimeJob Job, CronJobEntity Definition)> _SeedStoreRetryRowsAsync(
+    private static async Task<(TimeJobEntity Job, CronJobEntity Definition)> _SeedStoreRetryRowsAsync(
         StartedJobsHost host
     )
     {

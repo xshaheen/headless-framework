@@ -227,7 +227,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         // Updates bypass the schedule middleware, so the cron system-scope rule must hold on the
         // update paths too — otherwise providers diverge on whether the tenant lands.
         var (manager, persistence) = _CreateManager(ambient: null);
-        var cronManager = (ICronJobManager<CronJobEntity>)manager;
+        var cronManager = (ICronJobManager)manager;
         var cron = new CronJobEntity
         {
             Function = _Function,
@@ -242,7 +242,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         await persistence
             .DidNotReceive()
             .UpdateCronJobsAtomicallyAsync(
-                Arg.Any<CronJobAtomicUpdate<CronJobEntity>[]>(),
+                Arg.Any<CronJobAtomicUpdate[]>(),
                 Arg.Any<DateTimeOffset>(),
                 Arg.Any<CancellationToken>()
             );
@@ -474,17 +474,14 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         };
     }
 
-    private (
-        ITimeJobManager<TimeJobEntity> Manager,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Persistence
-    ) _CreateManager(
+    private (ITimeJobManager Manager, IJobPersistenceProvider Persistence) _CreateManager(
         string? ambient,
         bool rejectCrossTenant = false,
         bool requireTenant = false,
         Action<BaseJobEntity>? mutateTenantInMiddleware = null
     )
     {
-        var persistence = Substitute.For<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = Substitute.For<IJobPersistenceProvider>();
         var tenant = Substitute.For<ICurrentTenant>();
         tenant.Id.Returns(ambient);
         var dispatcher = Substitute.For<IJobsDispatcher>();
@@ -497,7 +494,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         );
         _workers.Add(signals);
 
-        var manager = new JobsManager<TimeJobEntity, CronJobEntity>(
+        var manager = new JobsManager(
             persistence,
             Substitute.For<IJobsHostScheduler>(),
             TimeProvider.System,
@@ -508,7 +505,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
             new CronScheduleCache(TimeZoneInfo.Utc),
             signals,
             _Registry(mutateTenantInMiddleware),
-            Substitute.For<ILogger<JobsManager<TimeJobEntity, CronJobEntity>>>(),
+            Substitute.For<ILogger<JobsManager>>(),
             currentTenant: tenant,
             tenancyOptions: Options.Create(
                 new JobsTenancyOptions
@@ -521,7 +518,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
 
         // These scenarios exercise ambient-tenant validation on the Add path through the autonomous facade (no
         // unit) — the "no unit of work" branch of the guarantee matrix.
-        var facade = new JobsManagerFacade<TimeJobEntity, CronJobEntity>(manager);
+        var facade = new JobsManagerFacade(manager);
 
         return (facade, persistence);
     }

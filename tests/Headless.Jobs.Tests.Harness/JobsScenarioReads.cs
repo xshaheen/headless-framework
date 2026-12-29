@@ -43,7 +43,7 @@ public static class JobsScenarioReads
     /// repeated a bounded number of times.
     /// </summary>
     public static async Task<TimeJobEntity?> ReadAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid id,
         CancellationToken cancellationToken
     )
@@ -63,7 +63,7 @@ public static class JobsScenarioReads
     }
 
     public static async Task<TimeJobEntity> WaitForTerminalAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid id,
         TimeSpan budget,
         CancellationToken cancellationToken

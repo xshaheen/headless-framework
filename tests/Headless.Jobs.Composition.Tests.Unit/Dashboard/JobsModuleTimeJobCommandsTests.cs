@@ -28,7 +28,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
     {
         // given
         await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         var (job, _) = await _StartAsync(store, cancel: true);
         using var client = JobsDashboardHttpHost.Client(app);
         var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
@@ -88,7 +88,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
     public async Task should_refuse_a_force_delete_with_the_stores_outcome_when_the_job_finished_after_the_read()
     {
         // given: the job is running with cancel requested when the rules read it, and finishes before the delete lands
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? store = null;
+        IJobPersistenceProvider? store = null;
         RowLeaseSnapshot lease = default;
         Guid job = default;
         await using var node = _CreateInterceptedNode(nameof(IJobsDashboardWriter.ForceDeleteTimeJobAsync), () =>
@@ -152,7 +152,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
     public async Task should_refuse_a_cron_delete_when_an_occurrence_started_after_the_read_and_keep_everything()
     {
         // given: no occurrence runs when the rules read the job, and one starts before the delete lands
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? store = null;
+        IJobPersistenceProvider? store = null;
         var cronJob = JobsModuleNode.CronJob();
         await using var node = _CreateInterceptedNode(nameof(IJobsDashboardWriter.DeleteCronJobAsync), () =>
             _AddOccurrencesAsync(store!, cronJob.Id, JobStatus.InProgress, 1).GetAwaiter().GetResult()
@@ -486,7 +486,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
     {
         // given
         await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         var job = JobsModuleNode.FailedJob(_time.GetUtcNow());
         await store.AddTimeJobsAsync([job], AbortToken);
         var cronJob = JobsModuleNode.CronJob();
@@ -529,10 +529,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
             })
         );
 
-    private async Task<Guid> _AddChainStepAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        bool failed
-    )
+    private async Task<Guid> _AddChainStepAsync(IJobPersistenceProvider store, bool failed)
     {
         var now = _time.GetUtcNow();
         var root = failed ? JobsModuleNode.FailedJob(now) : JobsModuleNode.IdleJob(now);
@@ -568,10 +565,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         ];
     }
 
-    private async Task<(Guid Job, RowLeaseSnapshot Lease)> _StartAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        bool cancel
-    )
+    private async Task<(Guid Job, RowLeaseSnapshot Lease)> _StartAsync(IJobPersistenceProvider store, bool cancel)
     {
         var job = JobsModuleNode.IdleJob(_time.GetUtcNow());
         await store.AddTimeJobsAsync([job], AbortToken);
@@ -590,7 +584,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         return (job.Id, claimed.Lease);
     }
 
-    private async Task<Guid> _SeedAsync(IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store, string shape)
+    private async Task<Guid> _SeedAsync(IJobPersistenceProvider store, string shape)
     {
         var now = _time.GetUtcNow();
 
@@ -651,11 +645,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         }
     }
 
-    private static async Task _CompleteAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        Guid job,
-        RowLeaseSnapshot lease
-    )
+    private static async Task _CompleteAsync(IJobPersistenceProvider store, Guid job, RowLeaseSnapshot lease)
     {
         var completion = new JobExecutionState
         {
@@ -668,17 +658,12 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         (await store.UpdateTimeJobAsync(completion, AbortToken)).Should().Be(1);
     }
 
-    private async Task _AddOccurrencesAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        Guid cronJobId,
-        JobStatus status,
-        int count
-    )
+    private async Task _AddOccurrencesAsync(IJobPersistenceProvider store, Guid cronJobId, JobStatus status, int count)
     {
         var now = _time.GetUtcNow();
         var occurrences = Enumerable
             .Range(0, count)
-            .Select(index => new CronJobOccurrenceEntity<CronJobEntity>
+            .Select(index => new CronJobOccurrenceEntity
             {
                 Id = Guid.NewGuid(),
                 CronJobId = cronJobId,

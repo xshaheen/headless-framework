@@ -50,7 +50,7 @@ public sealed class CronFireLog
 
 /// <summary>
 /// The hand-written job catalog of the scheduling scenarios: a fixed set of functions with no cron of their own, so a
-/// scenario creates each recurring definition at runtime through <see cref="ICronJobManager{TCronJob}"/> (expression
+/// scenario creates each recurring definition at runtime through <see cref="ICronJobManager"/> (expression
 /// and zone included) and attributes every run to its definition by function name.
 /// </summary>
 public sealed class SchedulingChaosJobsModule : IJobsModule

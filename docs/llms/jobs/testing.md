@@ -243,7 +243,7 @@ builder.Services.AddHeadlessJobs(options =>
 - The host still runs dead-owner recovery, so rows left by dead nodes are still released.
 - The post-commit worker still runs, so `unit.Jobs` writes still notify the dashboard.
 
-**Verify:** schedule through `IJobScheduler`, then assert the row exists through `ITimeJobManager<TimeJobEntity>` or your `DbContext`, with status `Idle`.
+**Verify:** schedule through `IJobScheduler`, then assert the row exists through `ITimeJobManager` or your `DbContext`, with status `Idle`.
 
 ## Integration hosts
 

@@ -26,7 +26,7 @@ public sealed class JobsStartupInitializationTests : TestBase
         var services = new ServiceCollection();
 
         // when
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(jobs => jobs.DisableBackgroundServices());
+        services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices());
 
         // then
         _HostedServiceTypes(services).Should().Contain(typeof(JobsInitializationHostedService));
@@ -40,8 +40,8 @@ public sealed class JobsStartupInitializationTests : TestBase
         var withoutLoops = new ServiceCollection();
 
         // when
-        withLoops.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(_ => { });
-        withoutLoops.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(jobs => jobs.DisableBackgroundServices());
+        withLoops.AddHeadlessJobs(_ => { });
+        withoutLoops.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices());
 
         // then
         _WarmupTypes(withLoops).Should().ContainSingle().Which.Should().Be<JobsActivationWarmup>();
@@ -54,7 +54,7 @@ public sealed class JobsStartupInitializationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(jobs => jobs.DisableBackgroundServices());
+        services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices());
         await using var provider = services.BuildServiceProvider();
         var barrier = provider.GetRequiredService<JobsActivationBarrier>();
         var initializer = provider.GetServices<IHostedService>().OfType<JobsInitializationHostedService>().Single();
@@ -74,9 +74,7 @@ public sealed class JobsStartupInitializationTests : TestBase
         services.AddLogging();
 
         // when
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(jobs =>
-            jobs.DisableBackgroundServices().DisableStartupInitialization()
-        );
+        services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices().DisableStartupInitialization());
 
         // then
         _HostedServiceTypes(services).Should().NotContain(typeof(JobsInitializationHostedService));
@@ -97,8 +95,7 @@ public sealed class JobsStartupInitializationTests : TestBase
         var services = new ServiceCollection();
 
         // when
-        var act = () =>
-            services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(jobs => jobs.DisableStartupInitialization());
+        var act = () => services.AddHeadlessJobs(jobs => jobs.DisableStartupInitialization());
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*requires DisableBackgroundServices()*");
@@ -112,9 +109,7 @@ public sealed class JobsStartupInitializationTests : TestBase
         services.AddSingleton(Substitute.For<INodeMembership>());
 
         // when
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(jobs =>
-            jobs.DisableBackgroundServices().UseEntityFramework()
-        );
+        services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices().UseEntityFramework());
 
         // then
         var hosted = _HostedServiceTypes(services);
@@ -130,7 +125,7 @@ public sealed class JobsStartupInitializationTests : TestBase
         services.AddSingleton(Substitute.For<INodeMembership>());
 
         // when
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(jobs =>
+        services.AddHeadlessJobs(jobs =>
             jobs.DisableBackgroundServices().DisableStartupInitialization().UseEntityFramework()
         );
 
@@ -147,7 +142,7 @@ public sealed class JobsStartupInitializationTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(jobs =>
+        services.AddHeadlessJobs(jobs =>
             jobs.DisableBackgroundServices()
                 .DisableStartupInitialization()
                 .AddModule<BillingJobsModule>()
@@ -174,7 +169,7 @@ public sealed class JobsStartupInitializationTests : TestBase
         services.AddHeadlessCoordination(setup => setup.DisableMembershipHeartbeat().UsePostgreSql(_ConnectionString));
 
         // when
-        var act = () => services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(jobs => jobs.UseEntityFramework());
+        var act = () => services.AddHeadlessJobs(jobs => jobs.UseEntityFramework());
 
         // then
         act.Should()
@@ -190,10 +185,7 @@ public sealed class JobsStartupInitializationTests : TestBase
         services.AddHeadlessCoordination(setup => setup.DisableMembershipHeartbeat().UsePostgreSql(_ConnectionString));
 
         // when
-        var act = () =>
-            services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(jobs =>
-                jobs.DisableBackgroundServices().UseEntityFramework()
-            );
+        var act = () => services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices().UseEntityFramework());
 
         // then
         act.Should().NotThrow();

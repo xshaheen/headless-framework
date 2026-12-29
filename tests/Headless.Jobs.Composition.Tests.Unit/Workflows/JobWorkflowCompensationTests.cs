@@ -342,7 +342,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
             await db.Database.EnsureCreatedAsync(AbortToken);
         }
 
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
 
         // 1. Enqueue with static compensation -> arm -> register dynamic -> fail -> CompleteWorkflow -> publish undo.
@@ -517,7 +517,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
         }
 
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var correlation = Guid.NewGuid().ToString("N");
 
         // 1. SQLite initial undo lease grant is clamped to AttemptTimeout (1s) even with a 5-min LeaseDuration before any renewal.
@@ -715,7 +715,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
             .BuildServiceProvider();
 
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var correlation = Guid.NewGuid().ToString("N");
 
         var builder = JobWorkflow
@@ -789,7 +789,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
             .BuildServiceProvider();
 
         var dbFactory = services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         await using (var db = await dbFactory.CreateDbContextAsync(AbortToken))
         {
             await db.Database.EnsureCreatedAsync(AbortToken);

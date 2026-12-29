@@ -32,7 +32,7 @@ public static class JobsDecisionScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var correlation = Guid.NewGuid().ToString("N");
         var probe = DecisionTestModule.RegisterRun(correlation);
 
@@ -100,7 +100,7 @@ public static class JobsDecisionScenarios
     public static async Task TimedDecisionPathsGateAndPruneSubtreeAsync(IServiceProvider services, CancellationToken ct)
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var timeProvider = services.GetRequiredService<TimeProvider>();
         var correlation = Guid.NewGuid().ToString("N");
         var probe = DecisionTestModule.RegisterRun(correlation);
@@ -155,7 +155,7 @@ public static class JobsDecisionScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var correlation = Guid.NewGuid().ToString("N");
         var probe = DecisionTestModule.RegisterRun(correlation);
 
@@ -206,7 +206,7 @@ public static class JobsDecisionScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var correlation = Guid.NewGuid().ToString("N");
         var probe = DecisionTestModule.RegisterRun(correlation);
 
@@ -258,7 +258,7 @@ public static class JobsDecisionScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
 
         // Case 1: Outer chooses Approve -> inner decider chooses InnerFast -> InnerSlow pruned.
         var corr1 = Guid.NewGuid().ToString("N");
@@ -303,7 +303,7 @@ public static class JobsDecisionScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var withRetries = new JobOptions { Retries = 3 };
 
         // 1. Unknown choice -> fails fatally (InvalidDecision) without retrying; Catch handles it; paths pruned.
@@ -388,7 +388,7 @@ public static class JobsDecisionScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var timeProvider = services.GetRequiredService<TimeProvider>();
         var correlation = Guid.NewGuid().ToString("N");
         var probe = DecisionTestModule.RegisterRun(correlation);
@@ -434,7 +434,7 @@ public static class JobsDecisionScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var correlation = Guid.NewGuid().ToString("N");
 
         var builder = JobWorkflow.Named("decision-stranded").Start(new DecisionArgs(correlation, "choose-approve"));
@@ -538,7 +538,7 @@ public static class JobsDecisionScenarios
         CancellationToken ct
     )
     {
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
         var now = services.GetRequiredService<TimeProvider>().GetUtcNow();
 
         // Simulate a crash mid-cascade inside a workflow: root is already Skipped, while 5 Idle descendants across
@@ -799,7 +799,7 @@ public static class JobsDecisionScenarios
 
     private static async Task _AssertInvalidDecisionFailsWithoutRetryAsync(
         IJobScheduler scheduler,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         string action,
         JobOptions deciderOptions,
         CancellationToken ct
@@ -873,7 +873,7 @@ public static class JobsDecisionScenarios
     }
 
     private static async Task<IReadOnlyList<TimeJobEntity>> _LoadWorkflowStepsAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid workflowId,
         CancellationToken ct
     )

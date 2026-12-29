@@ -113,7 +113,7 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
         try
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
 
             // Test ReclaimStalledTimeJobsAsync on Retry, MarkFailed, and Skip policies with CancelRequested = true.
             var stalledWorkflows = new List<Guid>();
@@ -187,7 +187,7 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
         try
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
 
             var wfId = await scheduler.EnqueueAsync(
                 JobWorkflow.Start(new WorkflowStepArgs("runonly", "r")).Build(),
@@ -232,7 +232,7 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
         try
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
 
             var builder = JobWorkflow.Start(new WorkflowStepArgs("skip-join", "start"));
             builder
@@ -316,7 +316,7 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
         try
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
 
             var wfId = await scheduler.EnqueueAsync(
                 JobWorkflow.Start(new WorkflowStepArgs("lost-release", "r")).Build(),
@@ -369,7 +369,7 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
         try
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
 
             // 1. Mismatched untimed child stranded Idle after parent Succeeded -> reclaim skips it -> workflow ends Succeeded.
             var mismatchedBuilder = JobWorkflow.Start(new WorkflowStepArgs("stranded-skip", "root"));
@@ -448,7 +448,7 @@ public sealed class InMemoryWorkflowInstanceTests : TestBase
     }
 
     private static async Task _CompleteRowAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         TimeJobEntity row,
         JobStatus status,
         CancellationToken ct

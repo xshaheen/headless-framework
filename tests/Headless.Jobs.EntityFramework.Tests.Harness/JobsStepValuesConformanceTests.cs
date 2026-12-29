@@ -115,7 +115,7 @@ public abstract class JobsStepValuesConformanceTests<TFixture>(TFixture fixture)
         await using var host = await _StartStoppedHostAsync("sv-atomic-fault", AbortToken, fault);
 
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
         var now = host.Services.GetRequiredService<TimeProvider>().GetUtcNow();
 
         var corr = Guid.NewGuid().ToString("N");

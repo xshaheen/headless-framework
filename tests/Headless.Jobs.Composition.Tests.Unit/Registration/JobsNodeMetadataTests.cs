@@ -80,14 +80,12 @@ public sealed class JobsNodeMetadataTests : TestBase
         JobsNodeMetadata.ReadMaxConcurrency(metadata).Should().BeNull();
     }
 
-    private static IReadOnlyDictionary<string, string> _Metadata(
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>> configure
-    )
+    private static IReadOnlyDictionary<string, string> _Metadata(Action<JobsOptionsBuilder> configure)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(Substitute.For<INodeMembership>());
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(jobs =>
+        services.AddHeadlessJobs(jobs =>
         {
             jobs.AddModule<BillingJobsModule>().AddModule<OrdersJobsModule>();
             configure(jobs);

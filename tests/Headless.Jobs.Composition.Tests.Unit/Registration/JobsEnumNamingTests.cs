@@ -53,10 +53,7 @@ public sealed class JobsEnumNamingTests : TestBase
         return JobsHelper.ReadJobRequest<NamedRequest>(stored, options);
     }
 
-    private static JobsRequestSerializationOptions _Options(
-        bool named,
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? configure = null
-    )
+    private static JobsRequestSerializationOptions _Options(bool named, Action<JobsOptionsBuilder>? configure = null)
     {
         var services = new ServiceCollection();
         services.AddHeadlessJobs(configure);

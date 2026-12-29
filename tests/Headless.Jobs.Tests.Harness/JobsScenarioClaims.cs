@@ -14,7 +14,7 @@ public static class JobsScenarioClaims
     /// because the sweep refuses it for that first second.
     /// </summary>
     public static async Task<TimeJobEntity> ClaimDueAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Func<TimeJobEntity, bool> match,
         CancellationToken cancellationToken
     )

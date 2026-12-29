@@ -15,10 +15,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioBackend
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     /// <summary>Whole seconds, matching the relational backends: PostgreSQL truncates to microseconds.</summary>
     private static readonly DateTimeOffset _Now = new(2026, 8, 15, 9, 0, 0, TimeSpan.Zero);
 
@@ -39,11 +35,11 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
         services.AddHeadlessGuidGenerator();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a@incarnation" });
-        var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        var provider = new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
 
         // The definition's projection IS instant 0 of the grid, and its watermark sits an hour before it.
         var firstInstant = _Now.AddHours(-8);
-        var definition = new FakeCronJob
+        var definition = new CronJobEntity
         {
             Id = Guid.NewGuid(),
             Function = scenarioName,
@@ -67,8 +63,8 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
     }
 
     private sealed class World(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
-        FakeCronJob definition,
+        JobsInMemoryPersistenceProvider provider,
+        CronJobEntity definition,
         DateTimeOffset firstInstant
     ) : ICronRecoveryScenarioWorld
     {
@@ -86,7 +82,7 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
             CancellationToken cancellationToken
         )
         {
-            var occurrence = new CronJobOccurrenceEntity<FakeCronJob>
+            var occurrence = new CronJobOccurrenceEntity
             {
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,

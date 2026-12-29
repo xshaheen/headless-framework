@@ -180,7 +180,7 @@ public sealed class JobExecutionTimeoutResolutionTests : TestBase
     }
 
     private static ServiceProvider _Provider(
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? configure = null,
+        Action<JobsOptionsBuilder>? configure = null,
         IConfiguration? configuration = null
     )
     {

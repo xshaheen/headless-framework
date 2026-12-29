@@ -15,7 +15,7 @@ public sealed class KeyedJobPolicyTests : TestBase
     public async Task independently_configured_schedulers_observe_the_winning_policy(string source)
     {
         await using var first = _Host(0, source);
-        var store = first.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = first.GetRequiredService<IJobPersistenceProvider>();
         await using var second = _Host(1, source, store);
         await JobsKeyedPolicyScenarios.RunAsync(
             first.GetRequiredService<IJobScheduler>(),
@@ -27,11 +27,7 @@ public sealed class KeyedJobPolicyTests : TestBase
         );
     }
 
-    private static ServiceProvider _Host(
-        int host,
-        string source,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? store = null
-    )
+    private static ServiceProvider _Host(int host, string source, IJobPersistenceProvider? store = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();

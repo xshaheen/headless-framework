@@ -26,8 +26,8 @@ public sealed class JobsManagerScheduledTimeTests : TestBase
     private static readonly DateTimeOffset _SevenUtc = new(2027, 1, 10, 7, 0, 0, TimeSpan.Zero);
 
     private readonly JobsPostCommitSignalService _signals;
-    private readonly JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _store;
-    private readonly ITimeJobManager<TimeJobEntity> _manager;
+    private readonly JobsInMemoryPersistenceProvider _store;
+    private readonly ITimeJobManager _manager;
 
     public JobsManagerScheduledTimeTests()
     {
@@ -36,14 +36,14 @@ public sealed class JobsManagerScheduledTimeTests : TestBase
         services.AddSingleton<TimeProvider>(time);
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a" });
-        _store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services.BuildServiceProvider());
+        _store = new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
         _signals = new JobsPostCommitSignalService(
             TestActivationBarrier.Opened(),
             time,
             NullLogger<JobsPostCommitSignalService>.Instance
         );
-        _manager = new JobsManagerFacade<TimeJobEntity, CronJobEntity>(
-            new JobsManager<TimeJobEntity, CronJobEntity>(
+        _manager = new JobsManagerFacade(
+            new JobsManager(
                 _store,
                 Substitute.For<IJobsHostScheduler>(),
                 time,
@@ -69,7 +69,7 @@ public sealed class JobsManagerScheduledTimeTests : TestBase
                     [],
                     []
                 ),
-                NullLogger<JobsManager<TimeJobEntity, CronJobEntity>>.Instance
+                NullLogger<JobsManager>.Instance
             )
         );
     }

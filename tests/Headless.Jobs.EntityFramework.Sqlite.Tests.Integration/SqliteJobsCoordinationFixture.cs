@@ -105,8 +105,7 @@ public sealed class SqliteJobsCoordinationFixture
         StrategyOwnedTransactions.Require(db, static dependencies => new NonRetryingExecutionStrategy(dependencies));
     }
 
-    public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder) =>
-        builder.UsePortableClaims(Dialect);
+    public void ConfigureClaims(JobsEfCoreOptionBuilder builder) => builder.UsePortableClaims(Dialect);
 
     public DbConnection CreateConnection() => new SqliteConnection(ConnectionString);
 

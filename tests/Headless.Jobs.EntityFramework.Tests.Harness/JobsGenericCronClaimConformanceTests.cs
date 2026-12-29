@@ -30,7 +30,7 @@ public abstract class JobsGenericCronClaimConformanceTests<TFixture>(TFixture fi
 
         try
         {
-            var provider = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var provider = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var definition = new CronJobEntity
             {
                 Id = Guid.NewGuid(),
@@ -43,7 +43,7 @@ public abstract class JobsGenericCronClaimConformanceTests<TFixture>(TFixture fi
                 OnNodeDeath = NodeDeathPolicy.Retry,
             };
             await provider.InsertCronJobsAsync([definition], ct);
-            var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+            var occurrence = new CronJobOccurrenceEntity
             {
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,
@@ -58,7 +58,7 @@ public abstract class JobsGenericCronClaimConformanceTests<TFixture>(TFixture fi
             var previousLease = reclaimExpiredOwner
                 ? new RowLeaseSnapshot(1, RowLeaseState.Active, FixedInstants.LongPast, "expired-owner@1", 0)
                 : default;
-            await db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
+            await db.Set<CronJobOccurrenceEntity>()
                 .Where(x => x.Id == occurrence.Id)
                 .ExecuteUpdateAsync(
                     setters =>
@@ -92,7 +92,7 @@ public abstract class JobsGenericCronClaimConformanceTests<TFixture>(TFixture fi
                 .ToArrayAsync(ct);
 
             var claimed = claims.Should().ContainSingle().Subject;
-            var stored = await db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
+            var stored = await db.Set<CronJobOccurrenceEntity>()
                 .AsNoTracking()
                 .SingleAsync(x => x.Id == occurrence.Id, ct);
             stored.Status.Should().Be(JobStatus.Queued);

@@ -6,9 +6,7 @@ using Headless.Fencing;
 
 namespace Headless.Jobs.Provider;
 
-internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobsInMemoryPersistenceProvider
 {
     private readonly JobsClusterConcurrency _clusterConcurrency;
 
@@ -89,10 +87,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return remaining > 0;
     }
 
-    private bool _IsSlotCandidate(TTimeJob row) =>
+    private bool _IsSlotCandidate(TimeJobEntity row) =>
         _clusterConcurrency.HasLimits && _HasActiveSlotLease(row.Status, row.Lease.State);
 
-    private bool _IsSlotCandidate(CronJobOccurrenceEntity<TCronJob> row) =>
+    private bool _IsSlotCandidate(CronJobOccurrenceEntity row) =>
         _clusterConcurrency.HasLimits && _HasActiveSlotLease(row.Status, row.Lease.State);
 
     private static bool _HasActiveSlotLease(JobStatus status, RowLeaseState state) =>
@@ -210,14 +208,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private bool _TryAddCronOccurrence(Guid id, CronJobOccurrenceEntity<TCronJob> row) =>
+    private bool _TryAddCronOccurrence(Guid id, CronJobOccurrenceEntity row) =>
         _TryAddSlotRow(_cronOccurrences, _cronOccurrenceSlotCandidates, id, row, _IsSlotCandidate(row));
 
-    private bool _TryUpdateCronOccurrence(
-        Guid id,
-        CronJobOccurrenceEntity<TCronJob> row,
-        CronJobOccurrenceEntity<TCronJob> expected
-    ) =>
+    private bool _TryUpdateCronOccurrence(Guid id, CronJobOccurrenceEntity row, CronJobOccurrenceEntity expected) =>
         _TryUpdateSlotRow(
             _cronOccurrences,
             _cronOccurrenceSlotCandidates,
@@ -228,7 +222,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             _IsSlotCandidate(row)
         );
 
-    private void _SetCronOccurrence(Guid id, CronJobOccurrenceEntity<TCronJob> row)
+    private void _SetCronOccurrence(Guid id, CronJobOccurrenceEntity row)
     {
         if (!_clusterConcurrency.HasLimits)
         {

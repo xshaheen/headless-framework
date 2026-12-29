@@ -35,7 +35,7 @@ public sealed class JobsRunTimeFilterTests : TestBase
         await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
         using var client = JobsDashboardHttpHost.Client(app);
         var cookie = await JobsDashboardHttpHost.SignInAsync(client, "viewer", AbortToken);
-        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider>();
         var run = JobsModuleNode.IdleJob(_time.GetUtcNow());
         run.ScheduledAt = _time.GetUtcNow();
         run.CorrelationId = "order-42";

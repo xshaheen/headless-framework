@@ -93,11 +93,7 @@ public sealed class JobsModelCustomizerSchemaTests : TestBase
 
         context.Model.FindEntityType(typeof(TimeJobEntity))!.GetSchema().Should().Be(_CustomSchema);
         context.Model.FindEntityType(typeof(CronJobEntity))!.GetSchema().Should().Be(_CustomSchema);
-        context
-            .Model.FindEntityType(typeof(CronJobOccurrenceEntity<CronJobEntity>))!
-            .GetSchema()
-            .Should()
-            .Be(_CustomSchema);
+        context.Model.FindEntityType(typeof(CronJobOccurrenceEntity))!.GetSchema().Should().Be(_CustomSchema);
     }
 
     [Fact]
@@ -114,7 +110,7 @@ public sealed class JobsModelCustomizerSchemaTests : TestBase
             .Should()
             .Contain("IX_CronJobs_Function_Expression");
         context
-            .Model.FindEntityType(typeof(CronJobOccurrenceEntity<CronJobEntity>))!
+            .Model.FindEntityType(typeof(CronJobOccurrenceEntity))!
             .GetIndexes()
             .Select(index => index.GetDatabaseName())
             .Should()
@@ -133,7 +129,7 @@ public sealed class JobsModelCustomizerSchemaTests : TestBase
             {
                 typeof(TimeJobEntity),
                 typeof(CronJobEntity),
-                typeof(CronJobOccurrenceEntity<CronJobEntity>),
+                typeof(CronJobOccurrenceEntity),
                 typeof(JobIdempotencyReservationEntity),
             }
         )
@@ -172,7 +168,7 @@ public sealed class JobsModelCustomizerSchemaTests : TestBase
 
         var options = new DbContextOptionsBuilder<ConsumerDbContext>()
             .UseSqlite("Data Source=:memory:")
-            .ReplaceService<IModelCustomizer, JobsModelCustomizer<TimeJobEntity, CronJobEntity>>()
+            .ReplaceService<IModelCustomizer, JobsModelCustomizer>()
             .UseApplicationServiceProvider(provider)
             // EF keys its model cache on the context type, so without a private internal provider every case here
             // would assert against whichever schema the first-built model happened to use.
@@ -246,16 +242,12 @@ public sealed class JobsModelCustomizerSchemaTests : TestBase
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
+            modelBuilder.ApplyConfiguration(new TimeJobConfigurations(_CustomSchema, StorageNamingStyle.PascalCase));
+            modelBuilder.ApplyConfiguration(new CronJobConfigurations(_CustomSchema, StorageNamingStyle.PascalCase));
             modelBuilder.ApplyConfiguration(
-                new TimeJobConfigurations<TimeJobEntity>(_CustomSchema, StorageNamingStyle.PascalCase)
+                new CronJobOccurrenceConfigurations(_CustomSchema, StorageNamingStyle.PascalCase)
             );
-            modelBuilder.ApplyConfiguration(
-                new CronJobConfigurations<CronJobEntity>(_CustomSchema, StorageNamingStyle.PascalCase)
-            );
-            modelBuilder.ApplyConfiguration(
-                new CronJobOccurrenceConfigurations<CronJobEntity>(_CustomSchema, StorageNamingStyle.PascalCase)
-            );
-            modelBuilder.FinalizeJobsModel<TimeJobEntity>(this);
+            modelBuilder.FinalizeJobsModel(this);
         }
     }
 }

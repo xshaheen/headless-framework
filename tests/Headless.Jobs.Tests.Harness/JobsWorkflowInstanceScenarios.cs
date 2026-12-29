@@ -271,7 +271,7 @@ public static class JobsWorkflowInstanceScenarios
     )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var manager = services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var manager = services.GetRequiredService<ITimeJobManager>();
         var store = _Store(services);
         var farFuture = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
@@ -624,8 +624,8 @@ public static class JobsWorkflowInstanceScenarios
         return result ?? throw new InvalidOperationException($"Workflow {workflowId} was not found.");
     }
 
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IServiceProvider services) =>
-        services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    private static IJobPersistenceProvider _Store(IServiceProvider services) =>
+        services.GetRequiredService<IJobPersistenceProvider>();
 }
 
 public sealed record WorkflowStepArgs(string Correlation, string Tag);

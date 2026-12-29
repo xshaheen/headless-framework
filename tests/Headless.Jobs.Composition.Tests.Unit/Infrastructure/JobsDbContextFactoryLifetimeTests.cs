@@ -69,9 +69,9 @@ public sealed class JobsDbContextFactoryLifetimeTests : TestBase
 
     private static void _AddJobs(ServiceCollection services)
     {
-        var builder = new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>();
+        var builder = new JobsEfCoreOptionBuilder();
         builder.UsePortableClaims(SqliteDialect.Instance);
-        ServiceBuilder.UseJobsDbContext<TestJobsDbContext, TimeJobEntity, CronJobEntity>(builder, _UseSqlite);
+        ServiceBuilder.UseJobsDbContext<TestJobsDbContext>(builder, _UseSqlite);
         builder.ConfigureServices(services);
     }
 
@@ -100,6 +100,5 @@ public sealed class JobsDbContextFactoryLifetimeTests : TestBase
         return failures;
     }
 
-    private sealed class TestJobsDbContext(DbContextOptions<TestJobsDbContext> options)
-        : JobsDbContext<TimeJobEntity, CronJobEntity>(options);
+    private sealed class TestJobsDbContext(DbContextOptions<TestJobsDbContext> options) : JobsDbContext(options);
 }

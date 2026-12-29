@@ -27,7 +27,7 @@ public sealed class JobWorkflowTestHarnessBuilder
 
     private DateTimeOffset _startTime = _DefaultStartTime;
     private readonly List<Action<IServiceCollection>> _serviceConfigurators = [];
-    private readonly List<Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>> _jobsConfigurators = [];
+    private readonly List<Action<JobsOptionsBuilder>> _jobsConfigurators = [];
     private readonly List<Action<JobsCatalogBuilder>> _inlineRegistrations = [];
 
     // The policy of an inline job that states none, or null when the harness's own default covers it. Set by Build.
@@ -49,9 +49,7 @@ public sealed class JobWorkflowTestHarnessBuilder
     }
 
     /// <summary>Configures the Jobs host options (for example <c>SetMaxJobValueBytes</c>, <c>DefaultFailurePolicy</c>, or <c>AddModule</c>).</summary>
-    public JobWorkflowTestHarnessBuilder ConfigureJobs(
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>> configure
-    )
+    public JobWorkflowTestHarnessBuilder ConfigureJobs(Action<JobsOptionsBuilder> configure)
     {
         Argument.IsNotNull(configure);
         _jobsConfigurators.Add(configure);

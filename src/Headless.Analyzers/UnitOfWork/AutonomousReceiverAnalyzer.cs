@@ -123,15 +123,14 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var receiverDisplay = _ReceiverText(rule, accessor, extendedType, model, syntax.SpanStart);
         var enlistedMember = ReceiverRule.EnlistedMember(member);
         var isRenamed = !string.Equals(enlistedMember, member, StringComparison.Ordinal);
         var properties = ImmutableDictionary.CreateBuilder<string, string?>(StringComparer.Ordinal);
         properties[UnitProperty] = unit.Text;
 
-        if (match.Enlisted is { } enlisted && _CanRewrite(rule, enlisted, enlistedMember, extendedType, model, syntax))
+        if (match.Enlisted is { } enlisted && _CanRewrite(enlisted, enlistedMember, model, syntax))
         {
-            properties[ReceiverProperty] = receiverDisplay;
+            properties[ReceiverProperty] = accessor;
 
             if (isRenamed)
             {
@@ -145,7 +144,7 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
                 syntax.GetLocation(),
                 properties.ToImmutable(),
                 unit.Text,
-                unit.Text + "." + receiverDisplay + (isRenamed ? "." + enlistedMember : string.Empty)
+                unit.Text + "." + accessor + (isRenamed ? "." + enlistedMember : string.Empty)
             )
         );
     }
@@ -170,32 +169,14 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
         return null;
     }
 
-    private static string _ReceiverText(
-        ReceiverRule rule,
-        string accessor,
-        INamedTypeSymbol extendedType,
-        SemanticModel model,
-        int position
-    )
-    {
-        if (rule.AccessorShape == AccessorShape.Property || extendedType.TypeArguments.Length == 0)
-        {
-            return accessor;
-        }
-
-        return accessor + "<" + extendedType.TypeArguments[0].ToMinimalDisplayString(model, position) + ">()";
-    }
-
     /// <summary>
     /// Whether the same call binds on the enlisted receiver: the call's own arguments, with its receiver replaced by an
     /// expression of the enlisted type and its member by the enlisted one. An overload the enlisted receiver lacks, such
     /// as the <c>PublishOptions</c> overload, fails to bind and gets the diagnostic without a fix.
     /// </summary>
     private static bool _CanRewrite(
-        ReceiverRule rule,
         INamedTypeSymbol enlisted,
         string enlistedMember,
-        INamedTypeSymbol extendedType,
         SemanticModel model,
         InvocationExpressionSyntax call
     )
@@ -205,17 +186,8 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
-        if (
-            rule.AccessorShape == AccessorShape.GenericMethod
-            && (extendedType.TypeArguments.Length == 0 || !_SatisfiesNewConstraint(extendedType.TypeArguments[0]))
-        )
-        {
-            return false;
-        }
-
-        var enlistedType = enlisted.IsGenericType ? enlisted.Construct([.. extendedType.TypeArguments]) : enlisted;
         var typedReceiver = SyntaxFactory.ParseExpression(
-            "((" + enlistedType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ")null!)"
+            "((" + enlisted.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ")null!)"
         );
         var rewritten = call.WithExpression(
             memberAccess
@@ -226,65 +198,6 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
         return model
                 .GetSpeculativeSymbolInfo(call.SpanStart, rewritten, SpeculativeBindingOption.BindAsExpression)
                 .Symbol is IMethodSymbol;
-    }
-
-    /// <summary>
-    /// Whether a type argument satisfies the <c>new()</c> constraint the generic Jobs accessors add over the manager
-    /// interfaces: a concrete type with a public parameterless constructor and no <see langword="required"/> member left unset.
-    /// </summary>
-    private static bool _SatisfiesNewConstraint(ITypeSymbol type)
-    {
-        if (type is ITypeParameterSymbol parameter)
-        {
-            return parameter.HasConstructorConstraint || parameter.HasValueTypeConstraint;
-        }
-
-        if (type is not INamedTypeSymbol { IsAbstract: false } named)
-        {
-            return false;
-        }
-
-        var constructor = named.InstanceConstructors.FirstOrDefault(candidate =>
-            candidate.Parameters.Length == 0 && candidate.DeclaredAccessibility == Accessibility.Public
-        );
-
-        if (constructor is null)
-        {
-            return false;
-        }
-
-        if (
-            constructor
-                .GetAttributes()
-                .Any(attribute =>
-                    string.Equals(
-                        attribute.AttributeClass?.Name,
-                        "SetsRequiredMembersAttribute",
-                        StringComparison.Ordinal
-                    )
-                )
-        )
-        {
-            return true;
-        }
-
-        for (
-            ITypeSymbol? current = named;
-            current is not null && current.SpecialType != SpecialType.System_Object;
-            current = current.BaseType
-        )
-        {
-            if (
-                current
-                    .GetMembers()
-                    .Any(member => member is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true })
-            )
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     /// <summary>A rule with its receiver type, and its enlisted type when the rule names one the compilation references.</summary>

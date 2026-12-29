@@ -14,10 +14,8 @@ namespace Headless.Jobs.Infrastructure;
 // Idempotent enqueue for the relational provider: the same kernel as keyed scheduling — transaction-owned
 // advisory lock on the reservation identity, store statement clock for expiry, insert-or-observe inside one
 // transaction — so PostgreSQL and SQL Server share identical semantics with no per-backend SQL.
-internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob, TCronJob>
+internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
     where TDbContext : DbContext
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     // Large enough that a steady stream of unique keys drains in a few statements per interval, small enough that one
     // statement's locks and log volume stay short.
@@ -27,7 +25,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     private const int _IdempotencySweepMaxBatches = 100;
 
     public async Task<JobIdempotencyEnqueueResult> AddIdempotentTimeJobAsync(
-        TTimeJob job,
+        TimeJobEntity job,
         string idempotencyKey,
         TimeSpan idempotencyTtl,
         TimeJobDueTimeSeeder? seeder,
@@ -163,7 +161,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     // The supplied-context kernel also serves a caller-owned transaction; it never commits or starts a transaction.
     private async Task<JobIdempotencyEnqueueResult> _AddIdempotentAsync(
         TDbContext context,
-        TTimeJob job,
+        TimeJobEntity job,
         string idempotencyKey,
         TimeSpan idempotencyTtl,
         TimeJobDueTimeSeeder? seeder,
@@ -249,8 +247,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             TimeJobDueTimeSeeding.Apply([job], seeder, now);
         }
 
-        await context.Set<TTimeJob>().AddAsync(job, cancellationToken).ConfigureAwait(false);
-        await context.SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken).ConfigureAwait(false);
+        await context.Set<TimeJobEntity>().AddAsync(job, cancellationToken).ConfigureAwait(false);
+        await context.SaveChangesAndStampAsync(cancellationToken).ConfigureAwait(false);
         return new JobIdempotencyEnqueueResult(job.Id, Created: true) { StoreNow = seeder is null ? null : now };
     }
 }

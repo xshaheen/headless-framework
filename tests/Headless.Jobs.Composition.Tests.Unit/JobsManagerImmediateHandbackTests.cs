@@ -25,7 +25,7 @@ public sealed class JobsManagerImmediateHandbackTests : TestBase
     private readonly IJobsHostScheduler _scheduler = Substitute.For<IJobsHostScheduler>();
     private readonly IJobsDispatcher _dispatcher = Substitute.For<IJobsDispatcher>();
     private readonly JobsPostCommitSignalService _signals;
-    private readonly ITimeJobManager<TimeJobEntity> _manager;
+    private readonly ITimeJobManager _manager;
 
     public JobsManagerImmediateHandbackTests()
     {
@@ -36,9 +36,9 @@ public sealed class JobsManagerImmediateHandbackTests : TestBase
             Substitute.For<ILogger<JobsPostCommitSignalService>>()
         );
         var guids = new SequentialGuidGenerator(SequentialGuidType.Version7);
-        _manager = new JobsManagerFacade<TimeJobEntity, CronJobEntity>(
-            new JobsManager<TimeJobEntity, CronJobEntity>(
-                new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(_Services(_time)),
+        _manager = new JobsManagerFacade(
+            new JobsManager(
+                new JobsInMemoryPersistenceProvider(_Services(_time)),
                 _scheduler,
                 _time,
                 guids,
@@ -63,7 +63,7 @@ public sealed class JobsManagerImmediateHandbackTests : TestBase
                     [],
                     []
                 ),
-                Substitute.For<ILogger<JobsManager<TimeJobEntity, CronJobEntity>>>()
+                Substitute.For<ILogger<JobsManager>>()
             )
         );
     }
@@ -108,12 +108,8 @@ public sealed class JobsManagerImmediateHandbackTests : TestBase
             Function = _Function,
             Expression = "0 0 12 * * *",
         };
-        await provider
-            .GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>()
-            .InsertCronJobsAsync([definition], AbortToken);
-        var dashboard = new JobsDashboardBackend<TimeJobEntity, CronJobEntity>(
-            new Substitutes(provider, _dispatcher, _scheduler)
-        );
+        await provider.GetRequiredService<IJobPersistenceProvider>().InsertCronJobsAsync([definition], AbortToken);
+        var dashboard = new JobsDashboardBackend(new Substitutes(provider, _dispatcher, _scheduler));
 
         await dashboard.RunCronJobNowAsync(definition.Id, AbortToken);
 

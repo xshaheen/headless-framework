@@ -356,7 +356,7 @@ internal static class JobsClaimedWrite
     /// <summary>
     /// Slides the lease of a running row forward by <paramref name="duration"/> from the database clock, in one
     /// statement that <see cref="JobsLeaseStatement"/> commits, and optionally reads
-    /// <see cref="TimeJobEntity{TTicker}.CancelRequested"/> from the updated row.
+    /// <see cref="TimeJobEntity.CancelRequested"/> from the updated row.
     /// </summary>
     /// <remarks>
     /// Every running job renews on each cadence, so the renewal is a single fenced <c>UPDATE</c> rather than a probe

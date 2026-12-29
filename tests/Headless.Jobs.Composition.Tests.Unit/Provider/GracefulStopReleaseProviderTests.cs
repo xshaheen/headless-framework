@@ -17,10 +17,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class GracefulStopReleaseProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _Owner = "node-a@1";
     private const string _Peer = "node-b@1";
     private const string _Reason = "interrupted by host shutdown";
@@ -298,7 +294,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         stored.Lease.Holder.Should().Be(_Peer);
     }
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create(FakeTimeProvider? clock = null)
+    private static JobsInMemoryPersistenceProvider _Create(FakeTimeProvider? clock = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(clock ?? new FakeTimeProvider(_Now));
@@ -306,12 +302,12 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         services.AddSingleton(
             new SchedulerOptionsBuilder { NodeId = "node-a", LeaseDuration = TimeSpan.FromMinutes(5) }
         );
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 
-    private static FakeTimeJob _TimeJob(JobStatus status, string? owner, NodeDeathPolicy policy, int retryCount = 0)
+    private static TimeJobEntity _TimeJob(JobStatus status, string? owner, NodeDeathPolicy policy, int retryCount = 0)
     {
-        return new FakeTimeJob
+        return new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -324,20 +320,20 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         };
     }
 
-    private async Task<CronJobOccurrenceEntity<FakeCronJob>> _AddOccurrenceAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+    private async Task<CronJobOccurrenceEntity> _AddOccurrenceAsync(
+        JobsInMemoryPersistenceProvider provider,
         JobStatus status,
         string owner,
         NodeDeathPolicy policy
     )
     {
-        var cronJob = new FakeCronJob
+        var cronJob = new CronJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
             Expression = "* * * * *",
         };
-        var occurrence = new CronJobOccurrenceEntity<FakeCronJob>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             Status = status,
@@ -355,8 +351,8 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         return occurrence;
     }
 
-    private static async Task<CronJobOccurrenceEntity<FakeCronJob>> _OccurrenceAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+    private static async Task<CronJobOccurrenceEntity> _OccurrenceAsync(
+        JobsInMemoryPersistenceProvider provider,
         Guid id
     )
     {
@@ -367,8 +363,8 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
     private static long _GenerationHeldBy(string? owner) =>
         string.Equals(owner, _Peer, StringComparison.Ordinal) ? _ClaimGeneration + 1 : _ClaimGeneration;
 
-    private static FencedRow<Guid> _Claimed(FakeTimeJob job) => JobsLeaseTables.TimeJob(job.Id, _ClaimGeneration);
+    private static FencedRow<Guid> _Claimed(TimeJobEntity job) => JobsLeaseTables.TimeJob(job.Id, _ClaimGeneration);
 
-    private static FencedRow<Guid> _Claimed(CronJobOccurrenceEntity<FakeCronJob> occurrence) =>
+    private static FencedRow<Guid> _Claimed(CronJobOccurrenceEntity occurrence) =>
         JobsLeaseTables.CronOccurrence(occurrence.Id, _ClaimGeneration);
 }

@@ -445,11 +445,7 @@ public sealed class JobsDistributedLockGuardTests : TestBase
         services.AddSingleton(new CronScheduleCache(TimeZoneInfo.Utc));
         var executionContext = new JobsExecutionContext();
         var schedulerOptions = new SchedulerOptionsBuilder { UseStorageLock = useStorageLock };
-        var builder = new JobsOptionsBuilder<TimeJobEntity, CronJobEntity>(
-            executionContext,
-            schedulerOptions,
-            services
-        );
+        var builder = new JobsOptionsBuilder(executionContext, schedulerOptions, services);
         if (configuredOwner is not null)
         {
             builder.SeedOwner(configuredOwner);

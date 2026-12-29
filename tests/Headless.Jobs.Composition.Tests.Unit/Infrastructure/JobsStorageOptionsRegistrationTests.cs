@@ -87,12 +87,12 @@ public sealed class JobsStorageOptionsRegistrationTests
             .GetSection("Headless:Jobs:Storage");
     }
 
-    private static ServiceProvider _BuildProvider(Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>> configure)
+    private static ServiceProvider _BuildProvider(Action<JobsOptionsBuilder> configure)
     {
         var services = new ServiceCollection();
         // The durable store requires a membership provider that is not the null fallback; nothing here starts it.
         services.AddSingleton(Substitute.For<INodeMembership>());
-        services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>(jobs =>
+        services.AddHeadlessJobs(jobs =>
         {
             configure(jobs);
             jobs.UseEntityFramework();

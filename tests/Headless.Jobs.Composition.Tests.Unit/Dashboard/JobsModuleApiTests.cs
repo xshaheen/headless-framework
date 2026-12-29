@@ -911,7 +911,7 @@ public sealed class JobsModuleApiTests : TestBase
         return [buckets[0] with { Counts = null }, .. buckets.Skip(1)];
     }
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(
+    private static CronJobOccurrenceEntity _Occurrence(
         CronJobEntity cronJob,
         JobStatus status,
         DateTimeOffset scheduledAt,
@@ -959,8 +959,7 @@ public sealed class JobsModuleApiTests : TestBase
     {
         public WebApplication App { get; } = app;
 
-        public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store =>
-            App.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        public IJobPersistenceProvider Store => App.Services.GetRequiredService<IJobPersistenceProvider>();
 
         public Task<HttpResponseMessage> GetRawAsync(string path) =>
             JobsDashboardHttpHost.GetAsync(client, JobsDashboardHttpHost.Api + path, cookie, AbortToken);

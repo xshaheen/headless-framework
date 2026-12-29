@@ -20,7 +20,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
     private readonly HarnessStubRegistry _stubRegistry;
     private readonly HarnessLifecycleHook _lifecycleHook;
     private readonly IInternalJobManager _internalJobManager;
-    private readonly JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>? _inMemoryProvider;
+    private readonly JobsInMemoryPersistenceProvider? _inMemoryProvider;
     private readonly JobFunctionRegistry _functionRegistry;
     private readonly JobsExecutionTaskHandler _taskHandler;
     private readonly JobsExecutionCancellationRegistry _cancellationRegistry;
@@ -41,14 +41,13 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
 
         _internalJobManager = _serviceProvider.GetRequiredService<IInternalJobManager>();
         _inMemoryProvider =
-            _serviceProvider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>()
-            as JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>;
+            _serviceProvider.GetRequiredService<IJobPersistenceProvider>() as JobsInMemoryPersistenceProvider;
         _functionRegistry = _serviceProvider.GetRequiredService<JobFunctionRegistry>();
         _taskHandler = _serviceProvider.GetRequiredService<JobsExecutionTaskHandler>();
         _cancellationRegistry = _serviceProvider.GetRequiredService<JobsExecutionCancellationRegistry>();
         Scheduler = _serviceProvider.GetRequiredService<IJobScheduler>();
-        TimeJobs = _serviceProvider.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
-        CronJobs = _serviceProvider.GetRequiredService<ICronJobManager<CronJobEntity>>();
+        TimeJobs = _serviceProvider.GetRequiredService<ITimeJobManager>();
+        CronJobs = _serviceProvider.GetRequiredService<ICronJobManager>();
         StateObserver = _serviceProvider.GetRequiredService<JobStateObserver>();
         _lifecycleHook.AttachCrashCallback(SimulateCrash);
     }
@@ -65,11 +64,11 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
     /// <summary>The real <see cref="IJobScheduler"/> facade bound to the in-memory store.</summary>
     public IJobScheduler Scheduler { get; }
 
-    /// <summary>The real <see cref="ITimeJobManager{TTimeJob}"/> bound to the in-memory store.</summary>
-    public ITimeJobManager<TimeJobEntity> TimeJobs { get; }
+    /// <summary>The real <see cref="ITimeJobManager"/> bound to the in-memory store.</summary>
+    public ITimeJobManager TimeJobs { get; }
 
-    /// <summary>The real <see cref="ICronJobManager{TCronJob}"/> bound to the in-memory store.</summary>
-    public ICronJobManager<CronJobEntity> CronJobs { get; }
+    /// <summary>The real <see cref="ICronJobManager"/> bound to the in-memory store.</summary>
+    public ICronJobManager CronJobs { get; }
 
     /// <summary>Observer recording every committed job status transition.</summary>
     public JobStateObserver StateObserver { get; }
@@ -700,7 +699,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
     )
     {
         Ensure.NotDisposed(_disposed, this);
-        var provider = _serviceProvider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var provider = _serviceProvider.GetRequiredService<IJobPersistenceProvider>();
         return provider.GetWorkflowCompensationsAsync(
             workflowId,
             failedOnly,
@@ -720,7 +719,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
     public async Task<TimeJobEntity?> GetTimeJobAsync(Guid jobId, CancellationToken cancellationToken = default)
     {
         Ensure.NotDisposed(_disposed, this);
-        var provider = _serviceProvider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var provider = _serviceProvider.GetRequiredService<IJobPersistenceProvider>();
         return await provider.GetTimeJobByIdAsync(jobId, cancellationToken).ConfigureAwait(false);
     }
 
@@ -775,8 +774,8 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
 
     /// <summary>
     /// Returns all non-internal <see cref="JobStatus.Skipped"/> steps belonging to workflow
-    /// <paramref name="workflowId"/>, ordered by ID, with each row's <see cref="TimeJobEntity{TTicker}.SkippedReason"/>
-    /// populated and <see cref="TimeJobEntity{TTicker}.DecisionPath"/> set for decision path roots (or
+    /// <paramref name="workflowId"/>, ordered by ID, with each row's <see cref="TimeJobEntity.SkippedReason"/>
+    /// populated and <see cref="TimeJobEntity.DecisionPath"/> set for decision path roots (or
     /// <see langword="null"/> for deeper descendants).
     /// </summary>
     public async Task<IReadOnlyList<TimeJobEntity>> GetSkippedWorkflowStepsAsync(
@@ -796,7 +795,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
     )
     {
         Ensure.NotDisposed(_disposed, this);
-        var provider = _serviceProvider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var provider = _serviceProvider.GetRequiredService<IJobPersistenceProvider>();
         var roots = await provider
             .GetTimeJobsAsync(
                 x => x.WorkflowId == workflowId && x.Function != JobContract.WorkflowCompletionFunction,

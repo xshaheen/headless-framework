@@ -44,7 +44,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("lease-fencing-twice", ct);
         var persistence = host.Persistence;
-        var immediate = (IJobImmediateAdmission<CronJobEntity>)persistence;
+        var immediate = (IJobImmediateAdmission)persistence;
         var id = Guid.NewGuid();
         await fixture.SeedTimeJobAsync(
             id,
@@ -283,7 +283,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
     private async Task _AssertTimeJobSweepFencesCompletionAsync(
         string nodeId,
         string prefix,
-        Func<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>, CancellationToken, Task<JobReclaimCounts>> sweep,
+        Func<IJobPersistenceProvider, CancellationToken, Task<JobReclaimCounts>> sweep,
         CancellationToken ct
     )
     {
@@ -310,7 +310,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
     private async Task _AssertOccurrenceSweepFencesCompletionAsync(
         string nodeId,
         string prefix,
-        Func<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>, CancellationToken, Task<JobReclaimCounts>> sweep,
+        Func<IJobPersistenceProvider, CancellationToken, Task<JobReclaimCounts>> sweep,
         CancellationToken ct
     )
     {
@@ -356,7 +356,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
     }
 
     private async Task _AssertTimeJobCompletionRefusedAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        IJobPersistenceProvider persistence,
         Guid id,
         JobStatus swept,
         CancellationToken ct
@@ -371,7 +371,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
     }
 
     private async Task _AssertOccurrenceCompletionRefusedAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        IJobPersistenceProvider persistence,
         Guid id,
         JobStatus swept,
         CancellationToken ct

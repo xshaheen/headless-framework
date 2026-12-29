@@ -398,10 +398,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
 
     #region Helpers
 
-    private async Task _RunAsync(
-        string nodeId,
-        Func<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>, string, CancellationToken, Task> scenario
-    )
+    private async Task _RunAsync(string nodeId, Func<IJobPersistenceProvider, string, CancellationToken, Task> scenario)
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(nodeId, ct);
@@ -471,7 +468,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
         );
 
     private static async Task _OpenTimeAttemptAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid id,
         string owner,
         long generation = 1,
@@ -489,7 +486,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
             .BeTrue();
 
     private static async Task _OpenOccurrenceAttemptAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid id,
         string owner,
         CancellationToken cancellationToken
@@ -506,7 +503,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
             .BeTrue();
 
     private static async Task<TimeJobAttemptEntity> _OnlyClosedAttemptAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid id,
         CancellationToken cancellationToken
     )

@@ -23,15 +23,9 @@ public sealed class UnreadableJobRequestTests : TestBase
     private static readonly DateTimeOffset _ScheduledAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly JobFunctionRegistry _Registry = JobFunctionRegistryBuilder.Build([], [], []);
 
-    private readonly IJobPersistenceProvider<FakeTimeJob, FakeCronJob> _store = Substitute.For<
-        IJobPersistenceProvider<FakeTimeJob, FakeCronJob>
-    >();
+    private readonly IJobPersistenceProvider _store = Substitute.For<IJobPersistenceProvider>();
     private readonly List<JobExhaustedContext> _exhausted = [];
     private int _attempts;
-
-    public sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    public sealed class FakeCronJob : CronJobEntity;
 
     public sealed record SampleRequest(int Value);
 
@@ -172,12 +166,12 @@ public sealed class UnreadableJobRequestTests : TestBase
     )
     {
         var clock = new FakeTimeProvider();
-        var reader = new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+        var reader = new InternalJobsManager(
             _store,
             clock,
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             new JobsRequestSerializationOptions { UseGZipCompression = gzip },
             Substitute.For<IGuidGenerator>(),
             Substitute.For<IServiceProvider>(),

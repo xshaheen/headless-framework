@@ -14,17 +14,15 @@ namespace Headless.Jobs.Infrastructure;
 internal static class JobsLeaseRows
 {
     /// <summary>The descriptor of the time-job table <paramref name="context"/> maps.</summary>
-    public static FencedRowTable<Guid> TimeJobs<TTimeJob>(DbContext context)
-        where TTimeJob : TimeJobEntity<TTimeJob>
+    public static FencedRowTable<Guid> TimeJobs(DbContext context)
     {
-        return context.FencedRowTable<TTimeJob, Guid>(static e => e.Lease, JobsSqlDialects.Resolve(context));
+        return context.FencedRowTable<TimeJobEntity, Guid>(static e => e.Lease, JobsSqlDialects.Resolve(context));
     }
 
     /// <summary>The descriptor of the cron-occurrence table <paramref name="context"/> maps.</summary>
-    public static FencedRowTable<Guid> CronOccurrences<TCronJob>(DbContext context)
-        where TCronJob : CronJobEntity
+    public static FencedRowTable<Guid> CronOccurrences(DbContext context)
     {
-        return context.FencedRowTable<CronJobOccurrenceEntity<TCronJob>, Guid>(
+        return context.FencedRowTable<CronJobOccurrenceEntity, Guid>(
             static e => e.Lease,
             JobsSqlDialects.Resolve(context)
         );

@@ -427,7 +427,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         var wf2Reader = wf2Steps.Single(x => x.Id != wf2Id);
         wf2Root.Status.Should().Be(JobStatus.Skipped);
 
-        var store = harness.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = harness.Services.GetRequiredService<IJobPersistenceProvider>();
         var skippedRead = await store.ReadWorkflowStepResultAsync(
             wf2Id,
             wf2Reader.Id,
@@ -622,7 +622,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         var overdueAt = harness.Clock.GetUtcNow().AddMinutes(-1);
         var cronId = Guid.NewGuid();
-        var store = harness.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = harness.Services.GetRequiredService<IJobPersistenceProvider>();
         await store.InsertCronJobsAsync(
             [
                 new CronJobEntity
@@ -638,7 +638,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         var occId = Guid.NewGuid();
         await store.InsertCronJobOccurrencesAsync(
             [
-                new CronJobOccurrenceEntity<CronJobEntity>
+                new CronJobOccurrenceEntity
                 {
                     Id = occId,
                     CronJobId = cronId,
@@ -762,7 +762,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             .Be(4, "pages 1,2 on attempt 1 + idempotent replay of page 2 and page 3 on attempt 2");
 
         // Checkpoints must be cleared atomically on success.
-        var store = harness.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = harness.Services.GetRequiredService<IJobPersistenceProvider>();
         (await store.GetJobCheckpointAsync(JobValueOwnerKind.TimeJob, jobId, _CursorKey.Name, AbortToken))
             .Should()
             .BeNull();
@@ -963,7 +963,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         var approveStepId = (await harness.GetWorkflowStepsAsync(wfId, AbortToken))
             .Single(static s => string.Equals(s.StepName, "approve-step", StringComparison.Ordinal))
             .Id;
-        var provider = harness.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var provider = harness.Services.GetRequiredService<IJobPersistenceProvider>();
         var preRetryResult = await provider.ReadWorkflowStepResultAsync(
             wfId,
             approveStepId,

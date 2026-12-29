@@ -7,13 +7,11 @@ using Headless.UnitOfWork;
 
 namespace Headless.Jobs;
 
-internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobScheduler : IJobScheduler
 {
-    private readonly ITimeJobManager<TTimeJob> _timeJobManager;
-    private readonly IWorkflowTimeJobManager<TTimeJob>? _workflowTimeJobManager;
-    private readonly ICronJobManager<TCronJob> _cronJobManager;
+    private readonly ITimeJobManager _timeJobManager;
+    private readonly IWorkflowTimeJobManager? _workflowTimeJobManager;
+    private readonly ICronJobManager _cronJobManager;
     private readonly IInternalJobManager _internalJobManager;
     private readonly IJobsHostScheduler _jobsHostScheduler;
     private readonly Func<Type, JobFunctionDescriptor?> _descriptorByRequestType;
@@ -32,15 +30,15 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
     private readonly JobSchedulingPolicies _policies;
 
     public JobScheduler(
-        ITimeJobManager<TTimeJob> timeJobManager,
-        ICronJobManager<TCronJob> cronJobManager,
+        ITimeJobManager timeJobManager,
+        ICronJobManager cronJobManager,
         JobFunctionRegistry functionRegistry,
         IInternalJobManager internalJobManager,
         IJobsHostScheduler jobsHostScheduler,
         JobsRequestSerializationOptions serializationOptions,
         JobSchedulingPolicies policies,
         SchedulerOptionsBuilder? schedulerOptions = null,
-        IWorkflowTimeJobManager<TTimeJob>? workflowTimeJobManager = null
+        IWorkflowTimeJobManager? workflowTimeJobManager = null
     )
         : this(
             timeJobManager,
@@ -66,8 +64,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         ) { }
 
     internal JobScheduler(
-        ITimeJobManager<TTimeJob> timeJobManager,
-        ICronJobManager<TCronJob> cronJobManager,
+        ITimeJobManager timeJobManager,
+        ICronJobManager cronJobManager,
         Func<Type, JobFunctionDescriptor?> descriptorByRequestType,
         Func<string, JobFunctionDescriptor?> descriptorByName,
         IInternalJobManager internalJobManager,
@@ -77,7 +75,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         int maxChainDepth = SchedulerOptionsBuilder.DefaultMaxChainDepth,
         JobSchedulingPolicies? policies = null,
         int maxFanOutWidth = SchedulerOptionsBuilder.DefaultMaxFanOutWidth,
-        IWorkflowTimeJobManager<TTimeJob>? workflowTimeJobManager = null,
+        IWorkflowTimeJobManager? workflowTimeJobManager = null,
         int maxWorkflowNodes = SchedulerOptionsBuilder.DefaultMaxWorkflowNodes,
         int maxDecisionPaths = SchedulerOptionsBuilder.DefaultMaxDecisionPaths,
         int maxJobValueBytes = JobValueLimits.DefaultMaxJobValueBytes,
@@ -88,7 +86,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
     )
     {
         _timeJobManager = Argument.IsNotNull(timeJobManager);
-        _workflowTimeJobManager = workflowTimeJobManager ?? (timeJobManager as IWorkflowTimeJobManager<TTimeJob>);
+        _workflowTimeJobManager = workflowTimeJobManager ?? (timeJobManager as IWorkflowTimeJobManager);
         _cronJobManager = Argument.IsNotNull(cronJobManager);
         _internalJobManager = Argument.IsNotNull(internalJobManager);
         _jobsHostScheduler = Argument.IsNotNull(jobsHostScheduler);
@@ -252,9 +250,9 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
 
         _EnsureWorkflowBounds(chain.Root);
 
-        // Map to a fresh TTimeJob tree on every call so re-enqueueing the same built chain yields independent trees;
+        // Map to a fresh TimeJobEntity tree on every call so re-enqueueing the same built chain yields independent trees;
         // workflow-capable managers persist the instance, tree, static descriptors, and completion row atomically.
-        var staticCompensations = new List<PendingStaticCompensation<TTimeJob>>();
+        var staticCompensations = new List<PendingStaticCompensation>();
         var totalCompensationBytes = 0L;
         var root = _BuildChainEntity(chain.Root, runCondition: null, staticCompensations, ref totalCompensationBytes);
         var persisted = _workflowTimeJobManager is { } workflowManager
@@ -567,7 +565,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         // Resolve returns a non-null record even for a null call, so the idempotency guard below reads a definite
         // value (the parameter stays nullable for the caller).
         var resolved = _policies.Resolve(descriptor, options);
-        var entity = new TTimeJob
+        var entity = new TimeJobEntity
         {
             Function = descriptor.FunctionName,
             ContractVersion = descriptor.ContractVersion,
@@ -623,7 +621,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
     )
     {
         var policy = _policies.ResolveRecurring(descriptor, options);
-        var entity = new TCronJob
+        var entity = new CronJobEntity
         {
             Function = descriptor.FunctionName,
             ContractVersion = descriptor.ContractVersion,
@@ -645,18 +643,18 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return persisted.Id;
     }
 
-    private TTimeJob _BuildChainEntity(
+    private TimeJobEntity _BuildChainEntity(
         JobWorkflowNode node,
         RunCondition? runCondition,
-        List<PendingStaticCompensation<TTimeJob>> staticCompensations,
+        List<PendingStaticCompensation> staticCompensations,
         ref long totalCompensationBytes
     )
     {
-        TTimeJob entity;
+        TimeJobEntity entity;
 
         if (node.IsWait)
         {
-            entity = new TTimeJob
+            entity = new TimeJobEntity
             {
                 Function = JobContract.WorkflowWaitFunction,
                 ContractVersion = JobContract.InitialVersion,
@@ -686,7 +684,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
                 );
             }
 
-            entity = new TTimeJob
+            entity = new TimeJobEntity
             {
                 Function = descriptor.FunctionName,
                 ContractVersion = descriptor.ContractVersion,
@@ -763,7 +761,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
                 var timeout = staticComp.Options?.AttemptTimeout ?? _defaultCompensationAttemptTimeout;
 
                 staticCompensations.Add(
-                    new PendingStaticCompensation<TTimeJob>(
+                    new PendingStaticCompensation(
                         entity,
                         new JobCompensationDescriptorEntity
                         {

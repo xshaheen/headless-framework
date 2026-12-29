@@ -14,17 +14,11 @@ namespace Tests.Managers;
 /// </summary>
 public sealed class InternalJobsManagerRequestTests : TestBase
 {
-    public sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    public sealed class FakeCronJob : CronJobEntity;
-
     private sealed record SampleRequest(int Value);
 
     private const string _Function = "typed-function";
 
-    private readonly IJobPersistenceProvider<FakeTimeJob, FakeCronJob> _provider = Substitute.For<
-        IJobPersistenceProvider<FakeTimeJob, FakeCronJob>
-    >();
+    private readonly IJobPersistenceProvider _provider = Substitute.For<IJobPersistenceProvider>();
 
     [Fact]
     public async Task should_read_only_the_time_job_payload_when_the_context_contract_matches()
@@ -80,7 +74,7 @@ public sealed class InternalJobsManagerRequestTests : TestBase
         };
     }
 
-    private InternalJobsManager<FakeTimeJob, FakeCronJob> _CreateManager(string registeredVersion)
+    private InternalJobsManager _CreateManager(string registeredVersion)
     {
         var descriptor = new JobFunctionDescriptor(
             _Function,
@@ -98,12 +92,12 @@ public sealed class InternalJobsManagerRequestTests : TestBase
         var services = Substitute.For<IServiceProvider>();
         services.GetService(typeof(JobFunctionRegistry)).Returns(registry);
 
-        return new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+        return new InternalJobsManager(
             _provider,
             new Microsoft.Extensions.Time.Testing.FakeTimeProvider(),
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             Substitute.For<IGuidGenerator>(),
             services,

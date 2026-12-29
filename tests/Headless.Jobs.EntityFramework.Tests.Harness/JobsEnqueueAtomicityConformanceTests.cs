@@ -73,7 +73,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
                 host.Services,
                 async (_, unitOfWork, connection, transaction, innerCt) =>
                 {
-                    var manager = unitOfWork.TimeJobs<TimeJobEntity>();
+                    var manager = unitOfWork.TimeJobs;
                     await using var scope = host.Services.CreateAsyncScope();
                     var caller = scope.ServiceProvider.GetRequiredService<ObservableJobsDbContext>();
                     caller.Database.SetDbConnection(connection, contextOwnsConnection: false);
@@ -169,7 +169,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
                     new CapstoneMessage(job.Id),
                     innerCt
                 );
-                await unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(job, innerCt);
+                await unitOfWork.TimeJobs.AddAsync(job, innerCt);
             },
             ct
         );
@@ -206,7 +206,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
             async (_, unitOfWork, connection, transaction, innerCt) =>
             {
                 await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                (await unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(_TimeJob(), innerCt)).Should().NotBeNull();
+                (await unitOfWork.TimeJobs.AddAsync(_TimeJob(), innerCt)).Should().NotBeNull();
                 scheduledId = await unitOfWork.Jobs.EnqueueAsync(request, options, innerCt);
 
                 scheduledId.Should().NotBeEmpty();
@@ -298,7 +298,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
             async (_, unitOfWork, connection, transaction, innerCt) =>
             {
                 await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                await unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(_TimeJob(), innerCt);
+                await unitOfWork.TimeJobs.AddAsync(_TimeJob(), innerCt);
                 (
                     await unitOfWork.Jobs.EnqueueAsync(
                         new CoordinatedFacadeRequest(Guid.NewGuid(), "facade rollback"),
@@ -333,7 +333,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
             host.Services,
             async (_, unitOfWork, _, _, innerCt) =>
             {
-                var manager = unitOfWork.TimeJobs<TimeJobEntity>();
+                var manager = unitOfWork.TimeJobs;
                 (await manager.AddAsync(_TimeJob(), innerCt)).Should().NotBeNull();
                 (await manager.AddAsync(_TimeJob(), innerCt)).Should().NotBeNull();
             },
@@ -356,9 +356,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
             host.Services,
             commit,
             async (_, unitOfWork, _, _, innerCt) =>
-                (await unitOfWork.TimeJobs<TimeJobEntity>().AddBatchAsync([_TimeJob(), _TimeJob()], innerCt))
-                    .Should()
-                    .HaveCount(2),
+                (await unitOfWork.TimeJobs.AddBatchAsync([_TimeJob(), _TimeJob()], innerCt)).Should().HaveCount(2),
             ct
         );
 
@@ -391,7 +389,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
             commit,
             async (_, unitOfWork, _, _, innerCt) =>
             {
-                var manager = unitOfWork.CronJobs<CronJobEntity>();
+                var manager = unitOfWork.CronJobs;
                 if (batch)
                 {
                     await manager.AddBatchAsync([_CronJob(), _CronJob()], innerCt);
@@ -472,7 +470,7 @@ public abstract class JobsEnqueueAtomicityConformanceTests<TFixture>(TFixture fi
     }
 
     private sealed class ObservableJobsDbContext(DbContextOptions<ObservableJobsDbContext> options)
-        : JobsDbContext<TimeJobEntity, CronJobEntity>(options)
+        : JobsDbContext(options)
     {
         public static SavePipelineObserver? Observer { get; set; }
 

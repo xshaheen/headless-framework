@@ -332,7 +332,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = _Lease });
         services.AddSingleton(clusterConcurrency);
         await using var sp = services.BuildServiceProvider();
-        var provider = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(sp);
+        var provider = new JobsInMemoryPersistenceProvider(sp);
 
         var limitedCron = new CronJobEntity
         {
@@ -348,7 +348,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
         };
         await provider.InsertCronJobsAsync([limitedCron, unlimitedCron], AbortToken);
 
-        var runningLimited = new CronJobOccurrenceEntity<CronJobEntity>
+        var runningLimited = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = limitedCron.Id,
@@ -358,7 +358,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
             Status = JobStatus.InProgress,
             Lease = TestLeases.Held(_NodeA, _Now.AddMinutes(5)),
         };
-        var dueLimited = new CronJobOccurrenceEntity<CronJobEntity>
+        var dueLimited = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = limitedCron.Id,
@@ -367,7 +367,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
             ScheduledAt = _Now,
             Status = JobStatus.Idle,
         };
-        var dueUnlimited = new CronJobOccurrenceEntity<CronJobEntity>
+        var dueUnlimited = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = unlimitedCron.Id,
@@ -394,7 +394,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = _Lease });
         await using var sp = services.BuildServiceProvider();
-        var provider = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(sp);
+        var provider = new JobsInMemoryPersistenceProvider(sp);
 
         var cronA = new CronJobEntity
         {
@@ -411,7 +411,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
             ScheduleRevision = 1,
         };
         await provider.InsertCronJobsAsync([cronA, cronB], AbortToken);
-        var overdueFirst = new CronJobOccurrenceEntity<CronJobEntity>
+        var overdueFirst = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cronA.Id,
@@ -420,7 +420,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
             ScheduledAt = _Now.AddSeconds(-20),
             Status = JobStatus.Idle,
         };
-        var overdueSecond = new CronJobOccurrenceEntity<CronJobEntity>
+        var overdueSecond = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cronB.Id,
@@ -463,7 +463,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = _Lease });
         await using var sp = services.BuildServiceProvider();
-        var provider = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(sp);
+        var provider = new JobsInMemoryPersistenceProvider(sp);
 
         var cron = new CronJobEntity
         {
@@ -472,7 +472,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
             Expression = "0 * * * * *",
         };
         await provider.InsertCronJobsAsync([cron], AbortToken);
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -520,7 +520,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = _Lease });
         await using var sp = services.BuildServiceProvider();
-        var provider = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(sp);
+        var provider = new JobsInMemoryPersistenceProvider(sp);
 
         var cron = new CronJobEntity
         {
@@ -529,7 +529,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
             Expression = "0 * * * * *",
         };
         await provider.InsertCronJobsAsync([cron], AbortToken);
-        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
@@ -618,10 +618,10 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
             services.AddHeadlessGuidGenerator();
             services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _NodeA, LeaseDuration = _Lease });
             _services = services.BuildServiceProvider();
-            Provider = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(_services);
+            Provider = new JobsInMemoryPersistenceProvider(_services);
         }
 
-        public JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> Provider { get; }
+        public JobsInMemoryPersistenceProvider Provider { get; }
 
         public CronJobEntity CronJob(bool isPaused) =>
             new()
@@ -632,7 +632,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
                 IsPaused = isPaused,
             };
 
-        public CronJobOccurrenceEntity<CronJobEntity> Occurrence(
+        public CronJobOccurrenceEntity Occurrence(
             CronJobEntity cron,
             JobStatus status,
             NodeDeathPolicy policy = NodeDeathPolicy.Retry,

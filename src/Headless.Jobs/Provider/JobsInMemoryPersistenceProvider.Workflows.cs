@@ -7,9 +7,7 @@ using Headless.Jobs.Internal;
 
 namespace Headless.Jobs.Provider;
 
-internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobsInMemoryPersistenceProvider
 {
     private readonly ConcurrentDictionary<Guid, JobWorkflowInstanceEntity> _workflowInstances = new();
     private readonly ConcurrentDictionary<Guid, ConcurrentDictionary<Guid, byte>> _workflowMembers = new();
@@ -35,7 +33,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private bool _WorkflowCompletionAllowsClaim(TTimeJob job)
+    private bool _WorkflowCompletionAllowsClaim(TimeJobEntity job)
     {
         if (!JobContract.IsWorkflowCompletionFunction(job.Function))
         {
@@ -70,8 +68,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     public Task<TimeJobDueTimeSeedResult> AddWorkflowAsync(
         JobWorkflowInstanceEntity instance,
-        TTimeJob root,
-        TTimeJob completionJob,
+        TimeJobEntity root,
+        TimeJobEntity completionJob,
         IReadOnlyList<JobCompensationDescriptorEntity> staticCompensations,
         TimeSpan? deadlineDuration,
         TimeJobDueTimeSeeder? seeder,
@@ -89,7 +87,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         lock (_keyedOperations)
         {
             JobIntentFingerprint.RejectOrdinaryMutation(root);
-            var flattened = new List<TTimeJob>();
+            var flattened = new List<TimeJobEntity>();
             _CollectSubtree(root, parentId: null, flattened);
             flattened.Add(completionJob);
 
@@ -427,7 +425,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             var now = _timeProvider.GetUtcNow();
-            var forwardMembers = new List<TTimeJob>();
+            var forwardMembers = new List<TimeJobEntity>();
             var forwardProjections = new List<WorkflowMemberProjection>();
             var hasUnfinished = false;
             var hasUnfinishedForward = false;
@@ -1038,7 +1036,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     private void _WriteSettledCompletionRowLocked(
-        TTimeJob completionJob,
+        TimeJobEntity completionJob,
         RowLeaseSnapshot settledLease,
         DateTimeOffset now
     )
@@ -1048,7 +1046,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     private bool _TryWriteSettledCompletionRowLocked(
-        TTimeJob completionJob,
+        TimeJobEntity completionJob,
         RowLeaseSnapshot settledLease,
         DateTimeOffset now
     )
@@ -1089,7 +1087,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult<DateTimeOffset?>(null);
             }
 
-            TTimeJob? completionJob = null;
+            TimeJobEntity? completionJob = null;
             foreach (var memberId in memberIds.Keys)
             {
                 if (
@@ -1488,7 +1486,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(result);
     }
 
-    private TTimeJob? _FindWorkflowCompletionLocked(Guid workflowId)
+    private TimeJobEntity? _FindWorkflowCompletionLocked(Guid workflowId)
     {
         if (!_workflowMembers.TryGetValue(workflowId, out var memberIds))
         {
@@ -1509,11 +1507,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return null;
     }
 
-    private static bool _CanClaimExpiredCompletion(TTimeJob completion, DateTimeOffset now) =>
+    private static bool _CanClaimExpiredCompletion(TimeJobEntity completion, DateTimeOffset now) =>
         completion.Status == JobStatus.Idle
         || (completion.Status == JobStatus.Queued && !_IsLeaseLive(completion.Lease, now));
 
-    private bool _WorkflowDeadlineAllowsClaim(TTimeJob job, DateTimeOffset now)
+    private bool _WorkflowDeadlineAllowsClaim(TimeJobEntity job, DateTimeOffset now)
     {
         if (
             job.WorkflowId is not { } workflowId

@@ -10,7 +10,7 @@ namespace Headless.Jobs.Infrastructure;
 // Attempt history: the open, the reads, and the helpers that close an attempt in the transaction of the write that
 // moves its run out of InProgress. A model without the attempt tables (a consumer-managed model that skipped
 // FinalizeJobsModel) keeps every write exactly as it was, autocommit and single-statement.
-internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TCronJob>
+internal abstract partial class BasePersistenceProvider<TDbContext>
 {
     private const int _MappingUnknown = 0;
     private const int _Mapped = 1;
@@ -49,7 +49,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 // that ends an expired lease closes the attempt it finds.
                 (dbContext, ct) =>
                     dbContext
-                        .Set<TTimeJob>()
+                        .Set<TimeJobEntity>()
                         .Where(x => x.Id == row.Key && x.Lease.Generation == row.Generation)
                         .WhereRunningBy(claimOwner)
                         .ExecuteUpdateAsync(setter => setter.SetChangedAt(), ct),
@@ -79,7 +79,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 startedAt,
                 (dbContext, ct) =>
                     dbContext
-                        .Set<CronJobOccurrenceEntity<TCronJob>>()
+                        .Set<CronJobOccurrenceEntity>()
                         .Where(x => x.Id == row.Key && x.Lease.Generation == row.Generation)
                         .WhereRunningBy(claimOwner)
                         .ExecuteUpdateAsync(setter => setter.SetChangedAt(), ct),
@@ -432,8 +432,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     {
         var read = rows switch
         {
-            IQueryable<TTimeJob> timeJobs => timeJobs.AsNoTracking().Select(x => new { x.Id, x.Lease.Holder }),
-            IQueryable<CronJobOccurrenceEntity<TCronJob>> occurrences => occurrences
+            IQueryable<TimeJobEntity> timeJobs => timeJobs.AsNoTracking().Select(x => new { x.Id, x.Lease.Holder }),
+            IQueryable<CronJobOccurrenceEntity> occurrences => occurrences
                 .AsNoTracking()
                 .Select(x => new { x.Id, x.Lease.Holder }),
             _ => throw new InvalidOperationException($"{typeof(TRun).Name} keeps no attempt history."),

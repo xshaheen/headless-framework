@@ -11,8 +11,8 @@ namespace Headless.Jobs;
 /// a facade that passes it into every coordinated write. A singleton that holds no unit of its own; the bound
 /// receivers are created once per unit and kept as unit-local state, so repeated reads allocate nothing.
 /// </summary>
-internal sealed class UnitOfWorkJobsFeature<TTimeJob, TCronJob>(
-    JobsManager<TTimeJob, TCronJob> core,
+internal sealed class UnitOfWorkJobsFeature(
+    JobsManager core,
     JobFunctionRegistry functionRegistry,
     IInternalJobManager internalJobManager,
     IJobsHostScheduler jobsHostScheduler,
@@ -20,8 +20,6 @@ internal sealed class UnitOfWorkJobsFeature<TTimeJob, TCronJob>(
     JobSchedulingPolicies policies,
     SchedulerOptionsBuilder? schedulerOptions = null
 ) : IUnitOfWorkJobs
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     public IJobScheduler Bind(IUnitOfWork unitOfWork)
     {
@@ -35,7 +33,7 @@ internal sealed class UnitOfWorkJobsFeature<TTimeJob, TCronJob>(
         );
     }
 
-    private JobScheduler<TTimeJob, TCronJob> _CreateScheduler(JobsManagerFacade<TTimeJob, TCronJob> facade) =>
+    private JobScheduler _CreateScheduler(JobsManagerFacade facade) =>
         new(
             facade,
             facade,
@@ -47,30 +45,22 @@ internal sealed class UnitOfWorkJobsFeature<TTimeJob, TCronJob>(
             schedulerOptions
         );
 
-    public ITimeJobManager<TRequested> BindTimeJobs<TRequested>(IUnitOfWork unitOfWork)
-        where TRequested : TimeJobEntity<TRequested>, new()
+    public ITimeJobManager BindTimeJobs(IUnitOfWork unitOfWork)
     {
         Argument.IsNotNull(unitOfWork);
 
-        return _Facade(unitOfWork) as ITimeJobManager<TRequested>
-            ?? throw new InvalidOperationException(
-                $"The Jobs host is registered with time-job entity '{typeof(TTimeJob).Name}', not '{typeof(TRequested).Name}'."
-            );
+        return _Facade(unitOfWork);
     }
 
-    public ICronJobManager<TRequested> BindCronJobs<TRequested>(IUnitOfWork unitOfWork)
-        where TRequested : CronJobEntity, new()
+    public ICronJobManager BindCronJobs(IUnitOfWork unitOfWork)
     {
         Argument.IsNotNull(unitOfWork);
 
-        return _Facade(unitOfWork) as ICronJobManager<TRequested>
-            ?? throw new InvalidOperationException(
-                $"The Jobs host is registered with cron-job entity '{typeof(TCronJob).Name}', not '{typeof(TRequested).Name}'."
-            );
+        return _Facade(unitOfWork);
     }
 
     // One facade per unit serves all three receivers: it implements both manager interfaces and the scheduler
     // wraps it.
-    private JobsManagerFacade<TTimeJob, TCronJob> _Facade(IUnitOfWork unitOfWork) =>
-        unitOfWork.GetOrAdd(core, static (unit, core) => new JobsManagerFacade<TTimeJob, TCronJob>(core, unit));
+    private JobsManagerFacade _Facade(IUnitOfWork unitOfWork) =>
+        unitOfWork.GetOrAdd(core, static (unit, core) => new JobsManagerFacade(core, unit));
 }

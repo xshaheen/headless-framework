@@ -26,7 +26,7 @@ public static class JobsJoinScenarios
     )
     {
         var store = _Store(services);
-        var manager = services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var manager = services.GetRequiredService<ITimeJobManager>();
 
         // given: start fans out to a fast branch and a held branch, joined under AllSucceeded
         var correlation = Guid.NewGuid().ToString("N");
@@ -85,7 +85,7 @@ public static class JobsJoinScenarios
     )
     {
         var store = _Store(services);
-        var manager = services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var manager = services.GetRequiredService<ITimeJobManager>();
 
         // given: one failing and one succeeding branch, joined under AllSucceeded with an on-failure child
         var correlation = Guid.NewGuid().ToString("N");
@@ -132,7 +132,7 @@ public static class JobsJoinScenarios
     )
     {
         var store = _Store(services);
-        var manager = services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var manager = services.GetRequiredService<ITimeJobManager>();
 
         // given: one failing and one succeeding branch, joined under AllCompleted
         var correlation = Guid.NewGuid().ToString("N");
@@ -178,7 +178,7 @@ public static class JobsJoinScenarios
     )
     {
         var store = _Store(services);
-        var manager = services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var manager = services.GetRequiredService<ITimeJobManager>();
 
         // given: a fan-out group due in an hour, so nothing runs while the edits are tried
         var branch = _Node(JoinJobsModule.SucceedingBranch, RunCondition.OnSuccess);
@@ -236,7 +236,7 @@ public static class JobsJoinScenarios
     )
     {
         var store = _Store(services);
-        var manager = services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var manager = services.GetRequiredService<ITimeJobManager>();
         var scheduler = services.GetRequiredService<IJobScheduler>();
 
         // given: start fans out to a fast branch and a held branch; the join has an on-success continuation
@@ -287,8 +287,8 @@ public static class JobsJoinScenarios
         }
     }
 
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IServiceProvider services) =>
-        services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    private static IJobPersistenceProvider _Store(IServiceProvider services) =>
+        services.GetRequiredService<IJobPersistenceProvider>();
 
     private static TimeJobEntity _Node(string function, RunCondition? runCondition, params TimeJobEntity[] children)
     {
@@ -305,7 +305,7 @@ public static class JobsJoinScenarios
     private static async Task _WaitAsync(
         Task signal,
         string failure,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid startId,
         CancellationToken cancellationToken
     )

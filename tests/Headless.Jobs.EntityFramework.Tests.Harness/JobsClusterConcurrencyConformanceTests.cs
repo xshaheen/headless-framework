@@ -175,7 +175,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         var overdue = FixedInstants.LongPast;
         await store.InsertCronJobOccurrencesAsync(
             [
-                .. definitions.Select(definition => new CronJobOccurrenceEntity<CronJobEntity>
+                .. definitions.Select(definition => new CronJobOccurrenceEntity
                 {
                     Id = Guid.NewGuid(),
                     CronJobId = definition.Id,
@@ -260,10 +260,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
             cancellationToken: cancellationToken
         );
 
-    private static async Task _ClaimEverythingAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        CancellationToken cancellationToken
-    )
+    private static async Task _ClaimEverythingAsync(IJobPersistenceProvider store, CancellationToken cancellationToken)
     {
         var peeked = await store.GetEarliestTimeJobsAsync(cancellationToken);
         await Task.WhenAll(
@@ -273,7 +270,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
     }
 
     private async Task<int> _LiveLeasesAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         string function,
         CancellationToken cancellationToken
     )

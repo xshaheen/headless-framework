@@ -33,7 +33,7 @@ public sealed class PostgreSqlCancellationProcessSmokeTests(PostgreSqlJobsCoordi
 
         try
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
             using var process = _StartProcess(jobId);
             var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
             var output = new StringBuilder();

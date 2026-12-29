@@ -7,9 +7,7 @@ using Headless.Jobs.Internal;
 
 namespace Headless.Jobs.Provider;
 
-internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobsInMemoryPersistenceProvider
 {
     // Guarded by _keyedOperations so signal key transitions, wait arming, wait claims, delivery, timeout, cancel,
     // pruning, and deletion observe one atomic snapshot. Secondary indexes keep cap checks, workflow completion,
@@ -391,7 +389,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // Cancels an expired/cancelled wait row via CAS before closing its signal key, skipping its children, and
     // waking workflow completion. Returns false on a CAS miss so callers retry from a fresh snapshot.
     private bool _TryCancelExpiredWaitAndReleaseCompletionLocked(
-        TTimeJob waitJob,
+        TimeJobEntity waitJob,
         JobSignalKeyEntity keyRow,
         DateTimeOffset now,
         List<Guid>? changedIds
@@ -1015,8 +1013,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // Returns any expired unmatched early replies replaced during reservation so the manager can report expiry.
     private List<ExpiredUnmatchedSignalReply> _ValidateAndReserveWorkflowSignalsLocked(
         Guid workflowId,
-        TTimeJob root,
-        List<TTimeJob> flattened,
+        TimeJobEntity root,
+        List<TimeJobEntity> flattened,
         DateTimeOffset now
     )
     {
@@ -1026,7 +1024,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             return [];
         }
 
-        var waits = new List<(SignalKeyId KeyId, TTimeJob Wait)>(validatedWaits.Count);
+        var waits = new List<(SignalKeyId KeyId, TimeJobEntity Wait)>(validatedWaits.Count);
         foreach (var node in validatedWaits)
         {
             waits.Add((_SignalKeyOf(node.TenantId, node.SignalName!, node.SignalOccurrence!), node));
@@ -1110,7 +1108,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // Must be called under _keyedOperations right after a parent settles Succeeded or DueDone.
     private DateTimeOffset? _ArmMatchingChildWaitsLocked(
         Guid parentId,
-        TTimeJob parent,
+        TimeJobEntity parent,
         DateTimeOffset now,
         List<Guid>? changedIds = null,
         List<DiscardedWaitEarlyReply>? discarded = null
@@ -1305,7 +1303,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     private bool _TryConsumeWaitSignalLocked(
-        TTimeJob waitJob,
+        TimeJobEntity waitJob,
         JobSignalKeyEntity keyRow,
         string version,
         string digest,
@@ -1359,7 +1357,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         earliestWake = null;
         var hasReleasedRunnable = false;
-        var onSuccessChildren = new List<TTimeJob>();
+        var onSuccessChildren = new List<TimeJobEntity>();
 
         // Skip OnFailure (Catch) subtrees BEFORE arming OnSuccess waits so a chained wait that immediately consumes
         // an early reply sees all non-runnable Catch branches already terminal when evaluating workflow completion.
@@ -1428,7 +1426,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     private DateTimeOffset? _TimeoutArmedWaitLocked(
-        TTimeJob waitJob,
+        TimeJobEntity waitJob,
         JobSignalKeyEntity keyRow,
         DateTimeOffset now,
         List<Guid>? changedIds,
@@ -1451,7 +1449,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     private bool _TryTimeoutArmedWaitLocked(
-        TTimeJob waitJob,
+        TimeJobEntity waitJob,
         JobSignalKeyEntity keyRow,
         DateTimeOffset now,
         List<Guid>? changedIds,
@@ -1525,7 +1523,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return true;
     }
 
-    private DateTimeOffset? _ReleaseWaitSuccessorLocked(TTimeJob child, DateTimeOffset now, List<Guid>? changedIds)
+    private DateTimeOffset? _ReleaseWaitSuccessorLocked(TimeJobEntity child, DateTimeOffset now, List<Guid>? changedIds)
     {
         // A join stays gated on its branches; only stamp due time now on non-join successors (or branches).
         var targetDue = child.ScheduledAt is { } existing && existing > now ? existing : now;

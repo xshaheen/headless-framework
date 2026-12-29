@@ -11,19 +11,14 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Headless.Jobs;
 
-/// <summary>The dashboard seam over the host's Jobs services, closed over its entity types.</summary>
-internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider services)
-    : IJobsDashboardReader,
-        IJobsDashboardWriter
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+/// <summary>The dashboard seam over the host's Jobs services.</summary>
+internal sealed class JobsDashboardBackend(IServiceProvider services) : IJobsDashboardReader, IJobsDashboardWriter
 {
     private readonly IServiceProvider _services = Argument.IsNotNull(services);
 
     // Resolved on first use: a dashboard module is built when the shell first reads its manifest, and none of these
     // services needs to exist before a request does.
-    private IJobPersistenceProvider<TTimeJob, TCronJob> Store =>
-        field ??= _services.GetRequiredService<IJobPersistenceProvider<TTimeJob, TCronJob>>();
+    private IJobPersistenceProvider Store => field ??= _services.GetRequiredService<IJobPersistenceProvider>();
 
     private JobFunctionRegistry Registry => field ??= _services.GetRequiredService<JobFunctionRegistry>();
 
@@ -40,8 +35,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         field ??= _services.GetRequiredService<JobsRequestSerializationOptions>();
 
     private ILogger Logger =>
-        field ??= _services.GetService<ILogger<JobsDashboardBackend<TTimeJob, TCronJob>>>()
-            ?? NullLogger<JobsDashboardBackend<TTimeJob, TCronJob>>.Instance;
+        field ??= _services.GetService<ILogger<JobsDashboardBackend>>() ?? NullLogger<JobsDashboardBackend>.Instance;
 
     public TimeZoneInfo SchedulerTimeZone => SchedulerOptions.SchedulerTimeZone;
 
@@ -69,7 +63,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         return row switch
         {
             BaseJobEntity entity => entity.Id,
-            CronJobOccurrenceEntity<TCronJob> occurrence => occurrence.Id,
+            CronJobOccurrenceEntity occurrence => occurrence.Id,
             _ => null,
         };
     }
@@ -647,7 +641,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         }
 
         var result = await _services
-            .GetRequiredService<ITimeJobManager<TTimeJob>>()
+            .GetRequiredService<ITimeJobManager>()
             .UpdateAsync(job, cancellationToken)
             .ConfigureAwait(false);
 
@@ -678,7 +672,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
 
         // The stored bytes are copied as they are: the copy runs the same request, never one re-serialized through
         // today's type. The keyed identity, chain links, and run state stay with the source.
-        var copy = new TTimeJob
+        var copy = new TimeJobEntity
         {
             Function = _RegisteredFunction(source.Function),
             ContractVersion = source.ContractVersion,
@@ -697,7 +691,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         // from the dashboard never re-stamps the operator's ambient culture while still running tenancy and validation.
         using var preserveCulture = JobCultureValidation.PreserveStoredCultureScope();
         var created = await _services
-            .GetRequiredService<ITimeJobManager<TTimeJob>>()
+            .GetRequiredService<ITimeJobManager>()
             .AddAsync(copy, cancellationToken)
             .ConfigureAwait(false);
 
@@ -753,7 +747,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         // Unlike an occurrence the scheduler generates, a run-now has a cause: the dashboard request. Its run links to it.
         using var activity = JobsDiagnostics.StartSchedule(JobType.CronJobOccurrence, function: null);
         var now = _services.GetRequiredService<TimeProvider>().GetUtcNow();
-        var occurrence = new CronJobOccurrenceEntity<TCronJob>
+        var occurrence = new CronJobOccurrenceEntity
         {
             Id = _services.GetRequiredService<IGuidGenerator>().Create(),
             Status = JobStatus.Idle,
@@ -780,7 +774,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         {
             // The occurrence is already committed; the claim uses CancellationToken.None so a cancelled request cannot
             // strand a committed lease. Dispatch keeps the caller's token and hands claims back on cancellation.
-            var acquired = Store is IJobImmediateAdmission<TCronJob> admission
+            var acquired = Store is IJobImmediateAdmission admission
                 ? await admission
                     .QueueImmediateCronOccurrencesAsync([occurrence.Id], CancellationToken.None)
                     .ConfigureAwait(false)
@@ -852,7 +846,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         cronJob.TimeZoneId = string.IsNullOrWhiteSpace(timeZoneId) ? null : timeZoneId;
 
         var result = await _services
-            .GetRequiredService<ICronJobManager<TCronJob>>()
+            .GetRequiredService<ICronJobManager>()
             .UpdateAsync(cronJob, cancellationToken)
             .ConfigureAwait(false);
 
@@ -865,7 +859,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
 
         var root = _BuildTimeJob(draft, isRoot: true);
         var created = await _services
-            .GetRequiredService<ITimeJobManager<TTimeJob>>()
+            .GetRequiredService<ITimeJobManager>()
             .AddAsync(root, cancellationToken)
             .ConfigureAwait(false);
 
@@ -876,7 +870,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
     {
         Argument.IsNotNull(draft);
 
-        var cronJob = new TCronJob
+        var cronJob = new CronJobEntity
         {
             Function = _RegisteredFunction(draft.Function),
             Expression = draft.Expression,
@@ -888,7 +882,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         };
 
         var created = await _services
-            .GetRequiredService<ICronJobManager<TCronJob>>()
+            .GetRequiredService<ICronJobManager>()
             .AddAsync(cronJob, cancellationToken)
             .ConfigureAwait(false);
 
@@ -918,9 +912,9 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         return _services.GetService<ILogTextMasker>()?.Mask(message) ?? message;
     }
 
-    private TTimeJob _BuildTimeJob(JobsDashboardTimeJobDraft draft, bool isRoot)
+    private TimeJobEntity _BuildTimeJob(JobsDashboardTimeJobDraft draft, bool isRoot)
     {
-        var job = new TTimeJob
+        var job = new TimeJobEntity
         {
             Function = _RegisteredFunction(draft.Function),
             ScheduledAt = draft.ScheduledAt,

@@ -148,13 +148,13 @@ public sealed class JobsInMemoryIdempotentInsertTests : TestBase
             Request = [],
         };
 
-    private static JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _CreateStore()
+    private static JobsInMemoryPersistenceProvider _CreateStore()
     {
         using var services = new ServiceCollection()
             .AddSingleton<TimeProvider>(new FakeTimeProvider(_Now))
             .AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7))
             .BuildServiceProvider();
 
-        return new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services);
+        return new JobsInMemoryPersistenceProvider(services);
     }
 }

@@ -64,8 +64,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
     {
         await using var host = await _StartStoppedHostAsync("retry-conc", AbortToken);
         var provider =
-            (JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>)
-                host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            (JobsEfCorePersistenceProvider<JobsDbContext>)host.Services.GetRequiredService<IJobPersistenceProvider>();
 
         await JobsWorkflowRetryScenarios.ConcurrencyAndAtomicityScenariosAsync(
             host.Services,
@@ -81,8 +80,8 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
     {
         var ct = AbortToken;
         await using var host = await _StartStoppedHostAsync("retry-sweep-guard", ct);
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var provider = (JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>)store;
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
+        var provider = (JobsEfCorePersistenceProvider<JobsDbContext>)store;
         var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
         var now = (await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value;
         var wfId = Guid.NewGuid();
@@ -476,7 +475,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
     }
 
     protected static async Task _SeedFailedRootWithIdleOnSuccessChildAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid wfId,
         Guid childId,
         Guid compId,

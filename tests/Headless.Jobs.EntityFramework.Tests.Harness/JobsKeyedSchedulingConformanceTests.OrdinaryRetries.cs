@@ -44,14 +44,14 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         var fault = _FailFirstArmedSave(saves, static context =>
         {
             // Fail after SQL succeeds so retry must undo the whole transaction and rebuild the graph.
-            foreach (var entry in context.ChangeTracker.Entries<RetryTimeJob>())
+            foreach (var entry in context.ChangeTracker.Entries<TimeJobEntity>())
             {
                 entry.Entity.Request![0] = 99;
                 entry.Entity.RetryDelays![0] = TimeSpan.FromSeconds(99);
-                entry.Entity.CustomLabel = "failed-attempt";
+                entry.Entity.Description = "failed-attempt";
             }
 
-            foreach (var entry in context.ChangeTracker.Entries<CronJobOccurrenceEntity<CronJobEntity>>())
+            foreach (var entry in context.ChangeTracker.Entries<CronJobOccurrenceEntity>())
             {
                 entry.Entity.Request![0] = 99;
                 entry.Entity.ScheduledAt = entry.Entity.ScheduledAt.AddHours(1);
@@ -62,7 +62,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         var newChild = _RetryCandidate();
         newChild.Id = Guid.Empty;
         newChild.Request = [4, 5];
-        newChild.CustomLabel = "edited-value";
+        newChild.Description = "edited-value";
         newChild.TenantId = "original-tenant";
         newChild.CorrelationId = "original-correlation";
         newChild.CausationId = "original-cause";
@@ -81,20 +81,20 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         await using var context = await _CreateRetryContextAsync(host);
         if (cron)
         {
-            var stored = await context.Set<CronJobOccurrenceEntity<CronJobEntity>>().SingleAsync(AbortToken);
+            var stored = await context.Set<CronJobOccurrenceEntity>().SingleAsync(AbortToken);
             stored.Request.Should().Equal(6, 7);
             stored.ScheduledAt.Should().Be(occurrence.ScheduledAt);
             occurrence.Request.Should().Equal(6, 7);
         }
         else
         {
-            var rows = await context.Set<RetryTimeJob>().ToListAsync(AbortToken);
+            var rows = await context.Set<TimeJobEntity>().ToListAsync(AbortToken);
             rows.Should().HaveCount(3);
             foreach (var row in rows)
             {
                 row.Request.Should().Equal(4, 5);
                 row.RetryDelays.Should().Equal(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
-                row.CustomLabel.Should().Be("edited-value");
+                row.Description.Should().Be("edited-value");
                 row.TenantId.Should().Be("original-tenant");
                 row.CorrelationId.Should().Be("original-correlation");
                 row.CausationId.Should().Be("original-cause");
@@ -126,28 +126,25 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         await using var context = await _CreateRetryContextAsync(host);
         if (cron)
         {
-            (await context.Set<CronJobOccurrenceEntity<CronJobEntity>>().CountAsync(AbortToken))
-                .Should()
-                .Be(afterCommit ? 1 : 0);
+            (await context.Set<CronJobOccurrenceEntity>().CountAsync(AbortToken)).Should().Be(afterCommit ? 1 : 0);
             occurrence.Request.Should().BeNull();
             occurrence.CronJob.Should().NotBeNull();
         }
         else
         {
-            var rows = await context.Set<RetryTimeJob>().ToListAsync(AbortToken);
+            var rows = await context.Set<TimeJobEntity>().ToListAsync(AbortToken);
             rows.Should().HaveCount(2);
             foreach (var row in rows)
             {
                 row.Request.Should().Equal(afterCommit ? [4, 5] : [1, 2, 3]);
-                row.CustomLabel.Should().Be(afterCommit ? "edited-value" : "consumer-value");
+                row.Description.Should().Be(afterCommit ? "edited-value" : "consumer-value");
             }
         }
     }
 
-    private static async Task<(
-        RetryTimeJob Job,
-        CronJobOccurrenceEntity<CronJobEntity> Occurrence
-    )> _SeedOrdinaryRetryAsync(StartedJobsHost host)
+    private static async Task<(TimeJobEntity Job, CronJobOccurrenceEntity Occurrence)> _SeedOrdinaryRetryAsync(
+        StartedJobsHost host
+    )
     {
         var job = _RetryCandidate();
         var child = _RetryCandidate();
@@ -164,7 +161,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         foreach (var row in new[] { job, child })
         {
             row.Request = [4, 5];
-            row.CustomLabel = "edited-value";
+            row.Description = "edited-value";
             row.TenantId = "replacement-tenant";
             row.CorrelationId = "replacement-correlation";
             row.CausationId = "replacement-cause";
@@ -182,7 +179,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             Request = [6, 7],
         };
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _OrdinaryRetryOccurrence(CronJobEntity definition) =>
+    private static CronJobOccurrenceEntity _OrdinaryRetryOccurrence(CronJobEntity definition) =>
         new()
         {
             Id = Guid.NewGuid(),

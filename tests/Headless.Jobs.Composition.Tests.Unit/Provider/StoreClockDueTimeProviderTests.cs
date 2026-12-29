@@ -103,7 +103,7 @@ public sealed class StoreClockDueTimeProviderTests : TestBase
         await connection.OpenAsync(AbortToken);
         await using var services = new ServiceCollection()
             .AddEntityFrameworkSqlite()
-            .AddSingleton(new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>())
+            .AddSingleton(new JobsEfCoreOptionBuilder())
             .AddSingleton(new JobsStorageOptions())
             .AddSingleton(new JobsSqlDialect(SqliteDialect.Instance))
             .BuildServiceProvider();
@@ -142,17 +142,17 @@ public sealed class StoreClockDueTimeProviderTests : TestBase
         };
     }
 
-    private static JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _InMemoryStore(TimeProvider clock)
+    private static JobsInMemoryPersistenceProvider _InMemoryStore(TimeProvider clock)
     {
         var services = new ServiceCollection()
             .AddSingleton(clock)
             .AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7))
             .BuildServiceProvider();
 
-        return new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services);
+        return new JobsInMemoryPersistenceProvider(services);
     }
 
-    private static JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> _SqliteStore(
+    private static JobsEfCorePersistenceProvider<JobsDbContext> _SqliteStore(
         DbContextOptions<JobsDbContext> options,
         TimeProvider hostClock
     )
@@ -170,13 +170,7 @@ public sealed class StoreClockDueTimeProviderTests : TestBase
             ownerIdentity,
             schedulerOptions,
             cache: null,
-            new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
-                contexts,
-                hostClock,
-                guids,
-                ownerIdentity,
-                schedulerOptions
-            ),
+            new EfCoreCasJobsClaimStrategy<JobsDbContext>(contexts, hostClock, guids, ownerIdentity, schedulerOptions),
             NullLogger.Instance
         );
     }

@@ -37,7 +37,7 @@ public abstract class JobsInProcessRetryConformanceTests<TFixture>(TFixture fixt
         try
         {
             // given: a job that throws on every attempt, with two retries that wait no time
-            var store = node.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = node.Services.GetRequiredService<IJobPersistenceProvider>();
             await store.AddTimeJobsAsync(
                 [
                     new TimeJobEntity
@@ -68,7 +68,7 @@ public abstract class JobsInProcessRetryConformanceTests<TFixture>(TFixture fixt
     }
 
     private static async Task<TimeJobEntity> _WaitForTerminalAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         Guid id,
         CancellationToken ct
     )

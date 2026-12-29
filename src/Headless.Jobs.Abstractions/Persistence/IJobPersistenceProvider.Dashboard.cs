@@ -8,9 +8,7 @@ namespace Headless.Jobs;
 // Operation scopes with their compare-and-set writes, Overview figures, per-function stats, and each cron job's last
 // run. A provider implements the per-table members; the members that span both tables are default methods built on
 // them.
-public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+public partial interface IJobPersistenceProvider
 {
     #region Dashboard reads
 
@@ -318,10 +316,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <remarks>The default throws.</remarks>
     /// <exception cref="NotSupportedException">The provider does not support dashboard reads.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<CronJobOccurrenceEntity<TCronJob>?> GetCronJobOccurrenceByIdAsync(
-        Guid id,
-        CancellationToken cancellationToken = default
-    )
+    Task<CronJobOccurrenceEntity?> GetCronJobOccurrenceByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         throw new NotSupportedException($"{GetType().Name} does not support Jobs dashboard reads.");
     }
@@ -666,7 +661,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <summary>
     /// Deletes a running time job whose cancellation was requested, only while it is still running with the request
     /// standing: a standalone, unkeyed, childless root that is <see cref="JobStatus.InProgress"/> with
-    /// <see cref="TimeJobEntity{TTicker}.CancelRequested"/> set. A chain is never removed in part, so a chain step and a
+    /// <see cref="TimeJobEntity.CancelRequested"/> set. A chain is never removed in part, so a chain step and a
     /// root with steps are refused.
     /// </summary>
     /// <param name="jobId">Identifier of the time job to delete.</param>
@@ -833,8 +828,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <remarks>
     /// An occurrence started or ended once its status is neither <see cref="JobStatus.Idle"/> nor
     /// <see cref="JobStatus.Queued"/>, so a waiting occurrence is never a last run, however late it is due. The latest
-    /// is the one with the greatest <see cref="CronJobOccurrenceEntity{TCronJob}.ScheduledAt"/>, the time the run
-    /// list orders by, because a run in progress has no <see cref="CronJobOccurrenceEntity{TCronJob}.ExecutedAt"/>
+    /// is the one with the greatest <see cref="CronJobOccurrenceEntity.ScheduledAt"/>, the time the run
+    /// list orders by, because a run in progress has no <see cref="CronJobOccurrenceEntity.ExecutedAt"/>
     /// yet; among occurrences of one scheduled time it is the one the store's identifier order puts last. A store
     /// answers with one query, never one per cron job. The member <see cref="GetCronJobLastRunsAsync"/> is built on.
     /// The default throws.

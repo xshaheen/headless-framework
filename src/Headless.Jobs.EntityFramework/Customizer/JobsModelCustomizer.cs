@@ -5,10 +5,8 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 
 namespace Headless.Jobs;
 
-internal sealed class JobsModelCustomizer<TTimeJob, TCronJob>(ModelCustomizerDependencies dependencies)
+internal sealed class JobsModelCustomizer(ModelCustomizerDependencies dependencies)
     : RelationalModelCustomizer(dependencies)
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     public override void Customize(ModelBuilder builder, DbContext context)
     {
@@ -21,9 +19,9 @@ internal sealed class JobsModelCustomizer<TTimeJob, TCronJob>(ModelCustomizerDep
         var style = JobsStorageNaming.StyleOf(context);
 
         var providerName = context.Database.ProviderName;
-        builder.ApplyConfiguration(new TimeJobConfigurations<TTimeJob>(schema, style, contractCollation, providerName));
-        builder.ApplyConfiguration(new CronJobConfigurations<TCronJob>(schema, style, contractCollation));
-        builder.ApplyConfiguration(new CronJobOccurrenceConfigurations<TCronJob>(schema, style, contractCollation));
+        builder.ApplyConfiguration(new TimeJobConfigurations(schema, style, contractCollation, providerName));
+        builder.ApplyConfiguration(new CronJobConfigurations(schema, style, contractCollation));
+        builder.ApplyConfiguration(new CronJobOccurrenceConfigurations(schema, style, contractCollation));
         JobsIdempotencyModelConfiguration.Configure(builder, schema, style, contractCollation);
         WorkflowInstanceConfigurations.Configure(builder, schema, style, contractCollation, providerName);
         JobValueConfigurations.Configure(builder, schema, style, contractCollation);
@@ -33,21 +31,16 @@ internal sealed class JobsModelCustomizer<TTimeJob, TCronJob>(ModelCustomizerDep
 
         base.Customize(builder, context);
         // Consumer OnModelCreating may rename any column. Build owned SQL only after those mappings have settled.
-        JobsKeyedModelConfiguration.Configure<TTimeJob>(builder, context);
-        JobsOccurrenceModelConfiguration.Configure(builder, typeof(CronJobOccurrenceEntity<TCronJob>), context);
+        JobsKeyedModelConfiguration.Configure(builder, context);
+        JobsOccurrenceModelConfiguration.Configure(builder, typeof(CronJobOccurrenceEntity), context);
         JobsAttemptModelConfiguration.Configure(
             builder,
-            typeof(TTimeJob),
-            typeof(CronJobOccurrenceEntity<TCronJob>),
+            typeof(TimeJobEntity),
+            typeof(CronJobOccurrenceEntity),
             schema,
             style
         );
-        JobsLeaseModelConfiguration.Configure(
-            builder,
-            typeof(TTimeJob),
-            typeof(CronJobOccurrenceEntity<TCronJob>),
-            context
-        );
+        JobsLeaseModelConfiguration.Configure(builder, typeof(TimeJobEntity), typeof(CronJobOccurrenceEntity), context);
         JobsInstantModelConfiguration.Configure(builder, context);
     }
 }

@@ -29,10 +29,6 @@ namespace Tests;
 /// </remarks>
 public sealed class JobsWakeClockDomainTests : TestBase
 {
-    public sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    public sealed class FakeCronJob : CronJobEntity;
-
     // The node lags the store by one hour. Every assertion below fails under node-clock arithmetic by exactly that.
     private static readonly DateTimeOffset _StoreNow = new(2026, 8, 15, 12, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset _NodeNow = new(2026, 8, 15, 11, 0, 0, TimeSpan.Zero);
@@ -105,7 +101,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
         services.AddSingleton(scheduler);
         await using var serviceProvider = services.BuildServiceProvider();
 
-        var persistence = Substitute.For<IJobPersistenceProvider<FakeTimeJob, FakeCronJob>>();
+        var persistence = Substitute.For<IJobPersistenceProvider>();
         var workflowId = Guid.NewGuid();
         var completionId = Guid.NewGuid();
         persistence
@@ -121,12 +117,12 @@ public sealed class JobsWakeClockDomainTests : TestBase
                     }
                 )
             );
-        var manager = new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+        var manager = new InternalJobsManager(
             persistence,
             aheadNodeTime,
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             serviceProvider.GetRequiredService<IGuidGenerator>(),
             serviceProvider,
@@ -511,10 +507,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
         await pass.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
     }
 
-    private static (
-        InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider
-    ) _CreateManager()
+    private static (InternalJobsManager Manager, JobsInMemoryPersistenceProvider Provider) _CreateManager()
     {
         // The in-memory provider IS the store, so its TimeProvider is the store clock; the manager gets a separate,
         // lagging node clock. Without that split there is no skew to observe and every assertion here is vacuous.
@@ -528,13 +521,13 @@ public sealed class JobsWakeClockDomainTests : TestBase
         services.AddSingleton(Substitute.For<IJobsHostScheduler>());
         var serviceProvider = services.BuildServiceProvider();
 
-        var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(serviceProvider);
-        var manager = new InternalJobsManager<FakeTimeJob, FakeCronJob>(
+        var provider = new JobsInMemoryPersistenceProvider(serviceProvider);
+        var manager = new InternalJobsManager(
             provider,
             nodeTime,
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<FakeTimeJob, FakeCronJob>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             serviceProvider.GetRequiredService<IGuidGenerator>(),
             serviceProvider,
@@ -544,7 +537,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
         return (manager, provider);
     }
 
-    private static FakeTimeJob _TimeJob(DateTimeOffset scheduledAt) =>
+    private static TimeJobEntity _TimeJob(DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -556,7 +549,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
             Request = [],
         };
 
-    private static FakeCronJob _CronDefinition() =>
+    private static CronJobEntity _CronDefinition() =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -564,7 +557,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
             Expression = "0 0 * * * *",
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _CronOccurrence(Guid cronJobId, DateTimeOffset scheduledAt) =>
+    private static CronJobOccurrenceEntity _CronOccurrence(Guid cronJobId, DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),

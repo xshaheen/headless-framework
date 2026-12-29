@@ -130,7 +130,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
         var builder = JobWorkflow.Start<RoutingJob>(_NodeNow.AddHours(1));
         builder.Root.Then<RoutingJob>();
         builder.Root.Catch<RoutingJob>();
-        var facade = new JobScheduler<TimeJobEntity, CronJobEntity>(
+        var facade = new JobScheduler(
             sut.Time,
             sut.Cron,
             registry,

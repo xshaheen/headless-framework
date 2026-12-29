@@ -147,9 +147,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         var isTimeJob = kind == JobRunKind.TimeJob;
         _ = isTimeJob ? await _SeedHistoryAsync(host, ct) : await SeedOccurrenceHistoryAsync(host, ct);
         await using var db = await _CreateDbContextAsync(host, ct);
-        var entity = db.Model.FindEntityType(
-            isTimeJob ? typeof(TimeJobEntity) : typeof(CronJobOccurrenceEntity<CronJobEntity>)
-        )!;
+        var entity = db.Model.FindEntityType(isTimeJob ? typeof(TimeJobEntity) : typeof(CronJobOccurrenceEntity))!;
         capture.Clear();
 
         var idle = await host.Persistence.CountJobRunRowsAsync(
@@ -277,7 +275,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
 
         await using var occurrenceCommand = occurrenceRead.CreateCommand(connection);
         var occurrencePlan = await ExplainAsync(occurrenceCommand, ct);
-        occurrencePlan.Should().Contain(_RetentionIndexName<CronJobOccurrenceEntity<CronJobEntity>>(db));
+        occurrencePlan.Should().Contain(_RetentionIndexName<CronJobOccurrenceEntity>(db));
         Sorts(occurrencePlan).Should().BeFalse("the index returns the oldest occurrences first; {0}", occurrencePlan);
 
         await using var jobCommand = jobRead.CreateCommand(connection);
@@ -356,11 +354,11 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         await connection.OpenAsync(ct);
         await PreferIndexAsync(connection, ct);
 
-        var initialSql = JobsEfCorePersistenceProvider<
-            JobsDbContext,
-            TimeJobEntity,
-            CronJobEntity
-        >.BuildWorkflowPurgeCandidateSelectSql(db, pageSize: 10, hasCursor: false);
+        var initialSql = JobsEfCorePersistenceProvider<JobsDbContext>.BuildWorkflowPurgeCandidateSelectSql(
+            db,
+            pageSize: 10,
+            hasCursor: false
+        );
         await using (var cmd = connection.CreateCommand())
         {
             cmd.CommandText = initialSql;
@@ -370,11 +368,11 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
             ScansTable(plan).Should().BeFalse("the purge probe must not scan live workflows; {0}", plan);
         }
 
-        var pagedSql = JobsEfCorePersistenceProvider<
-            JobsDbContext,
-            TimeJobEntity,
-            CronJobEntity
-        >.BuildWorkflowPurgeCandidateSelectSql(db, pageSize: 10, hasCursor: true);
+        var pagedSql = JobsEfCorePersistenceProvider<JobsDbContext>.BuildWorkflowPurgeCandidateSelectSql(
+            db,
+            pageSize: 10,
+            hasCursor: true
+        );
         await using var pagedCmd = connection.CreateCommand();
         pagedCmd.CommandText = pagedSql;
         JobsCoordinationFixtureExtensions.AddParameter(pagedCmd, "afterPurgeAfter", past.AddHours(1));
@@ -465,7 +463,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         CancellationToken ct
     )
     {
-        var mapping = TimeJobRelationalMapping.Create<JobsDbContext, TimeJobEntity>(db);
+        var mapping = TimeJobRelationalMapping.Create<JobsDbContext>(db);
         var parentHint = JobsSqlDialects.UsesReturning(db) ? "" : JobsSqlDialects.SqlServerSeekHint(mapping.IdIndex);
         var gate = includeTimedChildGate ? $"\n  {TimedChildGateSql.Build(mapping, parentHint)}" : string.Empty;
         var sql = fixture.Dialect.Render(
@@ -516,7 +514,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         {
             foreach (var finished in new[] { true, false })
             {
-                var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+                var occurrence = new CronJobOccurrenceEntity
                 {
                     Id = Guid.NewGuid(),
                     CronJobId = cronJobId,
@@ -527,7 +525,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
                     CreatedAt = past,
                     UpdatedAt = past,
                 };
-                db.Set<CronJobOccurrenceEntity<CronJobEntity>>().Add(occurrence);
+                db.Set<CronJobOccurrenceEntity>().Add(occurrence);
                 if (finished)
                 {
                     firstRuns.Add(occurrence.Id);
@@ -538,7 +536,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         await db.SaveChangesAsync(ct);
         foreach (var firstRun in firstRuns)
         {
-            await fixture.CopyRowAsync<CronJobOccurrenceEntity<CronJobEntity>>(
+            await fixture.CopyRowAsync<CronJobOccurrenceEntity>(
                 host,
                 firstRun,
                 Enumerable.Range(1, _OccurrencesPerCronJob - 1).Select(i => past.AddMinutes(i)),
@@ -549,16 +547,16 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         await _AnalyzeTableAsync(fixture.QualifiedCronJobOccurrencesTable, ct);
 
         return db
-            .Model.FindEntityType(typeof(CronJobOccurrenceEntity<CronJobEntity>))!
+            .Model.FindEntityType(typeof(CronJobOccurrenceEntity))!
             .GetIndexes()
             .Single(index =>
                 index
                     .Properties.Select(p => p.Name)
                     .Take(3)
                     .SequenceEqual([
-                        nameof(CronJobOccurrenceEntity<>.CronJobId),
-                        nameof(CronJobOccurrenceEntity<>.ScheduledAt),
-                        nameof(CronJobOccurrenceEntity<>.Id),
+                        nameof(CronJobOccurrenceEntity.CronJobId),
+                        nameof(CronJobOccurrenceEntity.ScheduledAt),
+                        nameof(CronJobOccurrenceEntity.Id),
                     ])
             )
             .GetDatabaseName()!;

@@ -13,13 +13,11 @@ namespace Headless.Jobs;
 
 internal static class ServiceBuilder
 {
-    internal static void UseApplicationDbContext<TContext, TTimeJob, TCronJob>(
-        JobsEfCoreOptionBuilder<TTimeJob, TCronJob> builder,
+    internal static void UseApplicationDbContext<TContext>(
+        JobsEfCoreOptionBuilder builder,
         ConfigurationType configurationType
     )
         where TContext : DbContext
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
     {
         builder.ConfigureServices = (services) =>
         {
@@ -42,10 +40,7 @@ internal static class ServiceBuilder
                 var newDescriptor = new ServiceDescriptor(
                     typeof(DbContextOptions<TContext>),
                     provider =>
-                        _UpdateDbContextOptionsService<TContext, TTimeJob, TCronJob>(
-                            provider,
-                            originalDescriptor.ImplementationFactory
-                        ),
+                        _UpdateDbContextOptionsService<TContext>(provider, originalDescriptor.ImplementationFactory),
                     originalDescriptor.Lifetime
                 );
 
@@ -101,20 +96,18 @@ internal static class ServiceBuilder
         };
     }
 
-    internal static void UseJobsDbContext<TContext, TTimeJob, TCronJob>(
-        JobsEfCoreOptionBuilder<TTimeJob, TCronJob> builder,
+    internal static void UseJobsDbContext<TContext>(
+        JobsEfCoreOptionBuilder builder,
         Action<DbContextOptionsBuilder> optionsAction
     )
-        where TContext : JobsDbContext<TTimeJob, TCronJob>
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
+        where TContext : JobsDbContext
     {
         builder.ConfigureServices = services =>
         {
             services.AddDbContext<TContext>(options =>
             {
                 optionsAction(options);
-                options.ReplaceService<IModelCustomizer, JobsModelCustomizer<TTimeJob, TCronJob>>();
+                options.ReplaceService<IModelCustomizer, JobsModelCustomizer>();
             });
 
             // Builds the options template the way the pooled factory does (apply the consumer's options action, then
@@ -124,7 +117,7 @@ internal static class ServiceBuilder
             {
                 var optionsBuilder = new DbContextOptionsBuilder<TContext>();
                 optionsAction.Invoke(optionsBuilder);
-                optionsBuilder.ReplaceService<IModelCustomizer, JobsModelCustomizer<TTimeJob, TCronJob>>();
+                optionsBuilder.ReplaceService<IModelCustomizer, JobsModelCustomizer>();
                 optionsBuilder.UseApplicationServiceProvider(sp);
                 return optionsBuilder.Options;
             }
@@ -138,14 +131,12 @@ internal static class ServiceBuilder
         };
     }
 
-    private static void _AddPersistenceProviderCore<TContext, TTimeJob, TCronJob>(
+    private static void _AddPersistenceProviderCore<TContext>(
         IServiceCollection services,
-        JobsEfCoreOptionBuilder<TTimeJob, TCronJob> builder,
+        JobsEfCoreOptionBuilder builder,
         Func<IServiceProvider, DbContextOptions<TContext>> coordinatedWriteOptionsFactory
     )
         where TContext : DbContext
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
     {
         services.AddSingleton(
             builder.Dialect
@@ -166,7 +157,7 @@ internal static class ServiceBuilder
             remedy: "Remove the application's IDbContextFactory<TContext> registration so Jobs registers its pooled singleton factory, or register it at the default singleton lifetime: AddDbContextFactory<TContext>() or AddPooledDbContextFactory<TContext>() for a plain DbContext, or AddHeadlessDbContext<TContext>() or AddHeadlessDbContextPool<TContext>() for a HeadlessDbContext."
         );
         services.AddHeadlessGuidGenerator();
-        services.AddStartupValidator<JobsClusterConcurrencyStartupValidator<TContext, TTimeJob, TCronJob>>();
+        services.AddStartupValidator<JobsClusterConcurrencyStartupValidator<TContext>>();
         _AddStorageHealthCheck<TContext>(services);
         // Fail loud at DI-build time when the context cannot back coordinated writes, rather than at first
         // coordinated write where the provider's static factory would surface it as a TypeInitializationException.
@@ -183,12 +174,9 @@ internal static class ServiceBuilder
                 : provider.GetRequiredService<IGuidGenerator>();
         }
 
-        var claimStrategyServiceType = typeof(IJobsClaimStrategy<TTimeJob, TCronJob>);
-        var claimStrategyImplementationType = builder.ClaimStrategyTypeDefinition?.MakeGenericType(
-            typeof(TContext),
-            typeof(TTimeJob),
-            typeof(TCronJob)
-        ) ?? typeof(EfCoreCasJobsClaimStrategy<TContext, TTimeJob, TCronJob>);
+        var claimStrategyServiceType = typeof(IJobsClaimStrategy);
+        var claimStrategyImplementationType = builder.ClaimStrategyTypeDefinition?.MakeGenericType(typeof(TContext))
+            ?? typeof(EfCoreCasJobsClaimStrategy<TContext>);
 
         if (!claimStrategyServiceType.IsAssignableFrom(claimStrategyImplementationType))
         {
@@ -200,7 +188,7 @@ internal static class ServiceBuilder
 
         if (
             claimStrategyImplementationType.IsGenericType
-            && claimStrategyImplementationType.GetGenericTypeDefinition() == typeof(EfCoreCasJobsClaimStrategy<,,>)
+            && claimStrategyImplementationType.GetGenericTypeDefinition() == typeof(EfCoreCasJobsClaimStrategy<>)
         )
         {
             services.AddSingleton(claimStrategyServiceType, provider =>
@@ -215,11 +203,7 @@ internal static class ServiceBuilder
             services.AddSingleton(claimStrategyServiceType, provider =>
             {
                 var nativeStrategy = provider.GetRequiredService(claimStrategyImplementationType);
-                var casStrategyType = typeof(EfCoreCasJobsClaimStrategy<,,>).MakeGenericType(
-                    typeof(TContext),
-                    typeof(TTimeJob),
-                    typeof(TCronJob)
-                );
+                var casStrategyType = typeof(EfCoreCasJobsClaimStrategy<>).MakeGenericType(typeof(TContext));
                 // The CAS strategy is the fallback half of the compatible pair, so it writes into the same
                 // backend as the native half and must key its rows the same way.
                 var casStrategy = ActivatorUtilities.CreateInstance(
@@ -227,32 +211,26 @@ internal static class ServiceBuilder
                     casStrategyType,
                     resolveGuidGenerator(provider)
                 );
-                var compatibleStrategyType = typeof(CompatibleJobsClaimStrategy<,,>).MakeGenericType(
-                    typeof(TContext),
-                    typeof(TTimeJob),
-                    typeof(TCronJob)
-                );
+                var compatibleStrategyType = typeof(CompatibleJobsClaimStrategy<>).MakeGenericType(typeof(TContext));
                 return ActivatorUtilities.CreateInstance(provider, compatibleStrategyType, nativeStrategy, casStrategy);
             });
         }
 
         // ICache is resolved with GetService (optional): cron-expression caching is enabled only when the host
         // application registers a default Headless.Caching provider; otherwise Jobs reads cron expressions from the DB.
-        services.AddSingleton<IJobPersistenceProvider<TTimeJob, TCronJob>>(
-            provider => new JobsEfCorePersistenceProvider<TContext, TTimeJob, TCronJob>(
-                provider.GetRequiredService<IDbContextFactory<TContext>>(),
-                coordinatedWriteOptionsFactory(provider),
-                provider.GetRequiredService<TimeProvider>(),
-                resolveGuidGenerator(provider),
-                provider.GetRequiredService<IJobsOwnerIdentity>(),
-                provider.GetRequiredService<SchedulerOptionsBuilder>(),
-                provider.GetService<ICache>(),
-                provider.GetRequiredService<IJobsClaimStrategy<TTimeJob, TCronJob>>(),
-                provider.GetRequiredService<ILogger<JobsEfCorePersistenceProvider<TContext, TTimeJob, TCronJob>>>(),
-                provider.GetService<JobsRunFilter>(),
-                provider.GetService<JobsClusterConcurrency>()
-            )
-        );
+        services.AddSingleton<IJobPersistenceProvider>(provider => new JobsEfCorePersistenceProvider<TContext>(
+            provider.GetRequiredService<IDbContextFactory<TContext>>(),
+            coordinatedWriteOptionsFactory(provider),
+            provider.GetRequiredService<TimeProvider>(),
+            resolveGuidGenerator(provider),
+            provider.GetRequiredService<IJobsOwnerIdentity>(),
+            provider.GetRequiredService<SchedulerOptionsBuilder>(),
+            provider.GetService<ICache>(),
+            provider.GetRequiredService<IJobsClaimStrategy>(),
+            provider.GetRequiredService<ILogger<JobsEfCorePersistenceProvider<TContext>>>(),
+            provider.GetService<JobsRunFilter>(),
+            provider.GetService<JobsClusterConcurrency>()
+        ));
     }
 
     // Probes through the same pooled factory the store reads and writes with, so the check fails exactly when the
@@ -304,18 +282,16 @@ internal static class ServiceBuilder
         public ValueTask DisposeAsync() => _scope.DisposeAsync();
     }
 
-    private static DbContextOptions<TContext> _UpdateDbContextOptionsService<TContext, TTimeJob, TCronJob>(
+    private static DbContextOptions<TContext> _UpdateDbContextOptionsService<TContext>(
         IServiceProvider serviceProvider,
         Func<IServiceProvider, object> oldFactory
     )
         where TContext : DbContext
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
     {
         var factory = (DbContextOptions<TContext>)oldFactory(serviceProvider);
 
         return new DbContextOptionsBuilder<TContext>(factory)
-            .ReplaceService<IModelCustomizer, JobsModelCustomizer<TTimeJob, TCronJob>>()
+            .ReplaceService<IModelCustomizer, JobsModelCustomizer>()
             .Options;
     }
 }

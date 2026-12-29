@@ -12,10 +12,6 @@ namespace Tests.Provider;
 
 public sealed class DurableCancellationProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _Owner = "node-a@incarnation";
     private static readonly DateTimeOffset _Now = new(2026, 07, 15, 10, 30, 00, TimeSpan.Zero);
 
@@ -141,7 +137,7 @@ public sealed class DurableCancellationProviderTests : TestBase
         persisted.CancelRequested.Should().BeTrue();
     }
 
-    private static (JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider, FakeTimeProvider Time) _Create()
+    private static (JobsInMemoryPersistenceProvider Provider, FakeTimeProvider Time) _Create()
     {
         var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
@@ -149,10 +145,10 @@ public sealed class DurableCancellationProviderTests : TestBase
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _Owner });
         var serviceProvider = services.BuildServiceProvider();
-        return (new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(serviceProvider), time);
+        return (new JobsInMemoryPersistenceProvider(serviceProvider), time);
     }
 
-    private static FakeTimeJob _Job(
+    private static TimeJobEntity _Job(
         JobStatus status,
         string? owner,
         DateTimeOffset? lockedUntil,

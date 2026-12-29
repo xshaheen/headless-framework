@@ -55,7 +55,7 @@ public sealed class SqlServerClusterFixture : ClusterStoreFixture
     public override void UseStore(DbContextOptionsBuilder db, string connectionString) =>
         db.UseSqlServer(connectionString);
 
-    public override void UseClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> ef) => ef.UseSqlServerClaims();
+    public override void UseClaims(JobsEfCoreOptionBuilder ef) => ef.UseSqlServerClaims();
 
     public override void UseCoordination(HeadlessCoordinationSetupBuilder setup, string connectionString) =>
         setup.UseSqlServer(connectionString);
@@ -111,8 +111,7 @@ public sealed class SqlServerClusterFixture : ClusterStoreFixture
 
         public ISqlDialect Dialect => SqlServerDialect.Instance;
 
-        public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder) =>
-            builder.UseSqlServerClaims();
+        public void ConfigureClaims(JobsEfCoreOptionBuilder builder) => builder.UseSqlServerClaims();
 
         public DbConnection CreateConnection() => new SqlConnection(connectionString);
 

@@ -7,9 +7,7 @@ using Headless.Jobs.Internal;
 
 namespace Headless.Jobs.Provider;
 
-internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobsInMemoryPersistenceProvider
 {
     // All collections below are guarded by _keyedOperations so multi-row workflow transitions publish atomically.
     private readonly Dictionary<Guid, List<JobCompensationDescriptorEntity>> _workflowCompensations = [];
@@ -171,7 +169,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private void _SyncDispatchGraceIndex(TTimeJob? job, Guid jobId)
+    private void _SyncDispatchGraceIndex(TimeJobEntity? job, Guid jobId)
     {
         lock (_dispatchGraceIndexLock)
         {
@@ -239,13 +237,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private static bool _IsInRetryBackoff(TTimeJob job, DateTimeOffset now) =>
+    private static bool _IsInRetryBackoff(TimeJobEntity job, DateTimeOffset now) =>
         job.RetryCount > 0 && job.ScheduledAt is { } due && due > now;
 
-    private static bool _IsIncompatibleBackedOff(TTimeJob job, DateTimeOffset now) =>
+    private static bool _IsIncompatibleBackedOff(TimeJobEntity job, DateTimeOffset now) =>
         job.IncompatibleBackoffUntil is { } until && until > now;
 
-    private static DateTimeOffset _ComputeEligibleAt(TTimeJob job, DateTimeOffset now)
+    private static DateTimeOffset _ComputeEligibleAt(TimeJobEntity job, DateTimeOffset now)
     {
         if (job.ScheduledAt is { } due)
         {
@@ -914,7 +912,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var descriptor = readyDescriptors[i];
             var stepName = _timeJobs.TryGetValue(descriptor.StepId, out var forwardStep) ? forwardStep.StepName : null;
             var undoJobId = _guidGenerator.Create();
-            var undoJob = new TTimeJob
+            var undoJob = new TimeJobEntity
             {
                 Id = undoJobId,
                 Function = descriptor.Function,
@@ -953,7 +951,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     private void _ReleaseCompletionForDrainLocked(
-        TTimeJob? completionJob,
+        TimeJobEntity? completionJob,
         Guid workflowId,
         FencedRow<Guid>? fencedCompletionRow,
         bool rearmForCompensation,
@@ -1001,7 +999,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     private void _SettleCompletionForDrainLocked(
-        TTimeJob? completionJob,
+        TimeJobEntity? completionJob,
         FencedRow<Guid>? fencedCompletionRow,
         DateTimeOffset now
     )
@@ -1028,7 +1026,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private void _RearmCompletionRowLocked(TTimeJob? completionJob, DateTimeOffset now)
+    private void _RearmCompletionRowLocked(TimeJobEntity? completionJob, DateTimeOffset now)
     {
         if (completionJob is null)
         {
@@ -1055,7 +1053,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private void _SettleCompletionRowDirectLocked(TTimeJob? completionJob, DateTimeOffset now)
+    private void _SettleCompletionRowDirectLocked(TimeJobEntity? completionJob, DateTimeOffset now)
     {
         if (completionJob is null)
         {
@@ -1107,7 +1105,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult(WorkflowRepairResult.Refused);
             }
 
-            var failedUndos = new List<TTimeJob>();
+            var failedUndos = new List<TimeJobEntity>();
             foreach (var descriptor in descriptors)
             {
                 if (
@@ -1405,7 +1403,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             var frontierSet = new HashSet<Guid>(plan.FrontierRootIds);
             var selectedSet = new HashSet<Guid>(plan.SelectedIds);
-            var stagedJobs = new List<(TTimeJob Original, TTimeJob Staged)>(plan.SelectedIds.Count + 2);
+            var stagedJobs = new List<(TimeJobEntity Original, TimeJobEntity Staged)>(plan.SelectedIds.Count + 2);
 
             for (var i = 0; i < plan.SelectedIds.Count; i++)
             {
@@ -1530,8 +1528,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         Guid workflowId,
         JobWorkflowInstanceEntity instance,
         DateTimeOffset now,
-        out TTimeJob? completionJob,
-        out Dictionary<Guid, TTimeJob> forwardById
+        out TimeJobEntity? completionJob,
+        out Dictionary<Guid, TimeJobEntity> forwardById
     )
     {
         completionJob = null;
@@ -1633,7 +1631,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return JobWorkflowOutcomeEvaluator.PlanRetry(retryMembers, signalStates);
     }
 
-    private static int _DepthInWorkflow(TTimeJob row, Dictionary<Guid, TTimeJob> forwardById)
+    private static int _DepthInWorkflow(TimeJobEntity row, Dictionary<Guid, TimeJobEntity> forwardById)
     {
         if (JobContract.IsWorkflowCompletionFunction(row.Function))
         {
@@ -1652,7 +1650,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     private static void _ClearRuntimeFieldsForWorkflowRetry(
-        TTimeJob row,
+        TimeJobEntity row,
         RowLeaseSnapshot previousLease,
         DateTimeOffset now
     )
@@ -1692,7 +1690,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         string? callerTenantId,
         bool rejectCrossTenant,
         out JobWorkflowInstanceEntity instance,
-        out TTimeJob? completionJob,
+        out TimeJobEntity? completionJob,
         out List<JobCompensationDescriptorEntity> descriptors
     )
     {
@@ -1744,7 +1742,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return true;
     }
 
-    private static bool _IsUndoFailed(TTimeJob undoJob) =>
+    private static bool _IsUndoFailed(TimeJobEntity undoJob) =>
         ChainRunConditionRules.IsTerminal(undoJob.Status)
         && undoJob.Status is not (JobStatus.Succeeded or JobStatus.DueDone);
 
@@ -1975,7 +1973,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // Returns the failed row with its workflow and the holder its last lease had, or null for a member that no longer
     // qualifies. A claim doesn't take _keyedOperations, so one can land between the read and the write: the row is then
     // read again instead of overwritten.
-    private (TTimeJob Failed, Guid WorkflowId, string? Holder)? _FailUnclaimedMemberLocked(
+    private (TimeJobEntity Failed, Guid WorkflowId, string? Holder)? _FailUnclaimedMemberLocked(
         Guid jobId,
         TimeSpan dispatchGrace,
         DateTimeOffset cutoff,
@@ -2147,7 +2145,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         );
     }
 
-    internal void MutateWorkflowMemberForTest(Guid workflowId, Action<TTimeJob> mutate)
+    internal void MutateWorkflowMemberForTest(Guid workflowId, Action<TimeJobEntity> mutate)
     {
         lock (_keyedOperations)
         {
@@ -2421,7 +2419,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             foreach (var d in query)
             {
-                TTimeJob? undoJob = null;
+                TimeJobEntity? undoJob = null;
                 if (d.UndoJobId is { } undoId)
                 {
                     _timeJobs.TryGetValue(undoId, out undoJob);

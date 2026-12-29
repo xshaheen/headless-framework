@@ -16,10 +16,6 @@ public sealed class HF2008JobsWithoutTwinTests : TestBase
         using Headless.UnitOfWork;
         using Microsoft.EntityFrameworkCore;
 
-        public sealed class ReportJob : TimeJobEntity<ReportJob>;
-
-        public sealed class NightlyJob : CronJobEntity;
-
         """;
 
     [Theory]
@@ -33,11 +29,11 @@ public sealed class HF2008JobsWithoutTwinTests : TestBase
     [InlineData("scheduler", "ResumeCronAsync", "id")]
     [InlineData("scheduler", "RequeueAsync", "id")]
     [InlineData("scheduler", "RequeueOccurrenceAsync", "id")]
-    [InlineData("timeJobs", "UpdateAsync", "new ReportJob()")]
+    [InlineData("timeJobs", "UpdateAsync", "new TimeJobEntity()")]
     [InlineData("timeJobs", "DeleteAsync", "id")]
     [InlineData("timeJobs", "UpdateBatchAsync", "[]")]
     [InlineData("timeJobs", "DeleteBatchAsync", "[]")]
-    [InlineData("cronJobs", "UpdateAsync", "new NightlyJob()")]
+    [InlineData("cronJobs", "UpdateAsync", "new CronJobEntity()")]
     [InlineData("cronJobs", "DeleteAsync", "id")]
     [InlineData("cronJobs", "UpdateBatchAsync", "[]")]
     [InlineData("cronJobs", "DeleteBatchAsync", "[]")]
@@ -94,8 +90,8 @@ public sealed class HF2008JobsWithoutTwinTests : TestBase
         + $$"""
             public sealed class Handler(
                 IJobScheduler scheduler,
-                ITimeJobManager<ReportJob> timeJobs,
-                ICronJobManager<NightlyJob> cronJobs,
+                ITimeJobManager timeJobs,
+                ICronJobManager cronJobs,
                 IUnitOfWorkFactory factory
             )
             {

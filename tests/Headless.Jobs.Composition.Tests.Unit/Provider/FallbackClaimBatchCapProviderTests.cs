@@ -13,16 +13,12 @@ namespace Tests.Provider;
 /// The in-memory fallback-claim sweep caps each pass at 100 rows (mirror of the durable providers'
 /// <c>Take(100)</c>), claiming the oldest by (ScheduledAt, Id) so a large idle backlog cannot be swept in one
 /// unbounded batch. Covers both the time-job path (<see
-/// cref="JobsInMemoryPersistenceProvider{TTimeJob,TCronJob}.QueueTimedOutTimeJobsAsync"/>) and the
+/// cref="JobsInMemoryPersistenceProvider.QueueTimedOutTimeJobsAsync"/>) and the
 /// cron-occurrence path (<see
-/// cref="JobsInMemoryPersistenceProvider{TTimeJob,TCronJob}.QueueTimedOutCronJobOccurrencesAsync"/>).
+/// cref="JobsInMemoryPersistenceProvider.QueueTimedOutCronJobOccurrencesAsync"/>).
 /// </summary>
 public sealed class FallbackClaimBatchCapProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _NodeA = "node-a";
 
     // Mirrors JobsInMemoryPersistenceProvider._MaxFallbackClaimBatchSize (private in the provider).
@@ -31,9 +27,7 @@ public sealed class FallbackClaimBatchCapProviderTests : TestBase
     private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
     private static readonly TimeSpan _Lease = TimeSpan.FromMinutes(5);
 
-    private static (JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider, FakeTimeProvider Time) _Create(
-        string nodeId = _NodeA
-    )
+    private static (JobsInMemoryPersistenceProvider Provider, FakeTimeProvider Time) _Create(string nodeId = _NodeA)
     {
         var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
@@ -41,13 +35,13 @@ public sealed class FallbackClaimBatchCapProviderTests : TestBase
         services.AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7));
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = nodeId, LeaseDuration = _Lease });
         var sp = services.BuildServiceProvider();
-        return (new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp), time);
+        return (new JobsInMemoryPersistenceProvider(sp), time);
     }
 
     // A fallback-claimable time job: Idle + unowned, with a ScheduledAt well past the 1s fallback window.
-    private static FakeTimeJob _FallbackTimeJob(DateTimeOffset scheduledAt)
+    private static TimeJobEntity _FallbackTimeJob(DateTimeOffset scheduledAt)
     {
-        return new FakeTimeJob
+        return new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "fn",
@@ -58,16 +52,16 @@ public sealed class FallbackClaimBatchCapProviderTests : TestBase
     }
 
     // A fallback-claimable cron occurrence: Idle + unowned, with a ScheduledAt well past the 1s fallback window.
-    private static CronJobOccurrenceEntity<FakeCronJob> _FallbackCronOccurrence(DateTimeOffset scheduledAt)
+    private static CronJobOccurrenceEntity _FallbackCronOccurrence(DateTimeOffset scheduledAt)
     {
-        return new CronJobOccurrenceEntity<FakeCronJob>
+        return new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             Status = JobStatus.Idle,
             OnNodeDeath = NodeDeathPolicy.Retry,
             ScheduledAt = scheduledAt,
             CronJobId = Guid.NewGuid(),
-            CronJob = new FakeCronJob { Function = "fn", Expression = "* * * * *" },
+            CronJob = new CronJobEntity { Function = "fn", Expression = "* * * * *" },
         };
     }
 
@@ -113,7 +107,7 @@ public sealed class FallbackClaimBatchCapProviderTests : TestBase
 
         await provider.InsertCronJobsAsync(
             [
-                .. occurrences.Select(x => new FakeCronJob
+                .. occurrences.Select(x => new CronJobEntity
                 {
                     Id = x.CronJobId,
                     Function = "fn",

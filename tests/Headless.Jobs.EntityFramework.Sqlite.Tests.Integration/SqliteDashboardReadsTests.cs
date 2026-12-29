@@ -65,7 +65,7 @@ public sealed class SqliteDashboardReadsTests(SqliteJobsCoordinationFixture fixt
         var occurrenceId = Guid.NewGuid();
         await store.InsertCronJobOccurrencesAsync(
             [
-                new CronJobOccurrenceEntity<CronJobEntity>
+                new CronJobOccurrenceEntity
                 {
                     Id = occurrenceId,
                     CronJobId = cronId,

@@ -14,19 +14,17 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Jobs.Managers;
 
-internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
-    IJobPersistenceProvider<TTimeJob, TCronJob> persistenceProvider,
+internal sealed partial class InternalJobsManager(
+    IJobPersistenceProvider persistenceProvider,
     TimeProvider timeProvider,
     IJobsNotificationHubSender notificationHubSender,
     CronScheduleCache cronScheduleCache,
-    ILogger<InternalJobsManager<TTimeJob, TCronJob>> logger,
+    ILogger<InternalJobsManager> logger,
     JobsRequestSerializationOptions serializationOptions,
     IGuidGenerator guidGenerator,
     IServiceProvider serviceProvider,
     SchedulerOptionsBuilder schedulerOptions
 ) : IInternalJobManager
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     // Monotonic timestamp of the last stranded-child sweep. long.MinValue means "never run", so the first poll after
     // startup always sweeps and a host that starts with an already-stranded child does not wait out an interval.
@@ -657,7 +655,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         JobManagerDispatchContext[] Items
     )?> _EarliestCronJobGroupAsync(
         CronDispatchCandidates? candidates,
-        CronJobOccurrenceEntity<TCronJob> earliestStored,
+        CronJobOccurrenceEntity earliestStored,
         CancellationToken cancellationToken
     )
     {
@@ -1170,13 +1168,11 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
             if (resource.Type == JobType.TimeJob)
             {
-                await notificationHubSender.UpdateTimeJobFromExecutionState<TTimeJob>(resource).ConfigureAwait(false);
+                await notificationHubSender.UpdateTimeJobFromExecutionState(resource).ConfigureAwait(false);
             }
             else
             {
-                await notificationHubSender
-                    .UpdateCronOccurrenceFromExecutionState<TCronJob>(resource)
-                    .ConfigureAwait(false);
+                await notificationHubSender.UpdateCronOccurrenceFromExecutionState(resource).ConfigureAwait(false);
             }
         }
 
@@ -1276,7 +1272,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 .UpdateCronJobOccurrenceAsync(functionContext, cancellationToken)
                 .ConfigureAwait(false);
             await _NotifyBestEffortAsync(
-                    () => notificationHubSender.UpdateCronOccurrenceFromExecutionState<TCronJob>(functionContext),
+                    () => notificationHubSender.UpdateCronOccurrenceFromExecutionState(functionContext),
                     functionContext.JobId
                 )
                 .ConfigureAwait(false);
@@ -1289,7 +1285,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             if (!JobContract.IsWorkflowCompletionFunction(functionContext.FunctionName))
             {
                 await _NotifyBestEffortAsync(
-                        () => notificationHubSender.UpdateTimeJobFromExecutionState<TTimeJob>(functionContext),
+                        () => notificationHubSender.UpdateTimeJobFromExecutionState(functionContext),
                         functionContext.JobId
                     )
                     .ConfigureAwait(false);
@@ -1510,7 +1506,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 {
                     // The row left InProgress and the node stays up, so an open dashboard must refresh now, not after the wait.
                     await _NotifyBestEffortAsync(
-                            () => notificationHubSender.UpdateTimeJobFromExecutionState<TTimeJob>(context),
+                            () => notificationHubSender.UpdateTimeJobFromExecutionState(context),
                             context.JobId
                         )
                         .ConfigureAwait(false);
@@ -1795,7 +1791,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         return await _PublishAcceptedCronControlAsync(updated, "resume").ConfigureAwait(false);
     }
 
-    private async Task<bool> _PublishAcceptedCronControlAsync(TCronJob? updated, string operation)
+    private async Task<bool> _PublishAcceptedCronControlAsync(CronJobEntity? updated, string operation)
     {
         if (updated is null)
         {
@@ -1921,15 +1917,11 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 );
                 if (resource.Type == JobType.TimeJob)
                 {
-                    await notificationHubSender
-                        .UpdateTimeJobFromExecutionState<TTimeJob>(resource)
-                        .ConfigureAwait(false);
+                    await notificationHubSender.UpdateTimeJobFromExecutionState(resource).ConfigureAwait(false);
                 }
                 else
                 {
-                    await notificationHubSender
-                        .UpdateCronOccurrenceFromExecutionState<TCronJob>(resource)
-                        .ConfigureAwait(false);
+                    await notificationHubSender.UpdateCronOccurrenceFromExecutionState(resource).ConfigureAwait(false);
                 }
             }
         }

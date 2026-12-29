@@ -21,7 +21,7 @@ public sealed record JobPendingStepResult
 }
 
 /// <summary>
-/// Raw stored checkpoint row returned by <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.GetJobCheckpointAsync"/>.
+/// Raw stored checkpoint row returned by <see cref="IJobPersistenceProvider.GetJobCheckpointAsync"/>.
 /// </summary>
 public sealed record JobStoredCheckpoint
 {
@@ -64,7 +64,7 @@ public sealed record JobStoredStepResult
 
 /// <summary>
 /// Raw row returned for one branch from a single bounded left join in
-/// <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.ReadWorkflowJoinBranchResultsAsync"/>.
+/// <see cref="IJobPersistenceProvider.ReadWorkflowJoinBranchResultsAsync"/>.
 /// </summary>
 public sealed record JobStoredJoinBranchResult
 {

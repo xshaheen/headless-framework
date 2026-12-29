@@ -15,9 +15,9 @@ internal sealed class ChainReclaimBackend<TFixture>(
 ) : IChainReclaimScenarioBackend
     where TFixture : class, IJobsCoordinationFixture
 {
-    public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> DeadNode { get; } = deadHost.Persistence;
+    public IJobPersistenceProvider DeadNode { get; } = deadHost.Persistence;
 
-    public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> LiveNode { get; } = liveHost.Persistence;
+    public IJobPersistenceProvider LiveNode { get; } = liveHost.Persistence;
 
     public async Task LapseLeasesAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken)
     {

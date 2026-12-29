@@ -16,20 +16,18 @@ using NpgsqlTypes;
 
 namespace Headless.Jobs;
 
-internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>(
+internal sealed class PostgreSqlJobsClaimStrategy<TDbContext>(
     IDbContextFactory<TDbContext> dbContextFactory,
     TimeProvider timeProvider,
     [FromKeyedServices(SetupPostgreSqlJobsEntityFramework.GuidGeneratorKey)] IGuidGenerator guidGenerator,
     IJobsOwnerIdentity ownerIdentity,
     SchedulerOptionsBuilder optionsBuilder,
-    ILogger<PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>> logger,
+    ILogger<PostgreSqlJobsClaimStrategy<TDbContext>> logger,
     JobsRunFilter? runFilter = null,
     JobsClusterConcurrency? clusterConcurrency = null,
     JobsMetrics? metrics = null
-) : IJobsClaimStrategy<TTimeJob, TCronJob>
+) : IJobsClaimStrategy
     where TDbContext : DbContext
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
 
@@ -76,7 +74,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                         ct
                     );
                     var dbContext = claimTransaction.DbContext;
-                    var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+                    var mapping = TimeJobRelationalMapping.Create<TDbContext>(dbContext);
                     var wfMapping = WorkflowInstanceRelationalMapping.TryCreate(dbContext);
                     var attemptClaim = await _ClaimTreesAsync(
                             dbContext,
@@ -154,7 +152,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                         ct
                     );
                     var dbContext = claimTransaction.DbContext;
-                    var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+                    var mapping = TimeJobRelationalMapping.Create<TDbContext>(dbContext);
                     var wfMapping = WorkflowInstanceRelationalMapping.TryCreate(dbContext);
                     // The fallback selects timed rows directly, so the parent gate is mirrored in its WHERE
                     // clause — a timed descendant is a candidate only once its parent reached its matching terminal
@@ -232,16 +230,16 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                                     // exclusive row locks; a fresh dbContext reads the committed rows, mirroring the SqlServer
                                     // sibling.
                                     var loaded = await dbContext
-                                        .Set<TTimeJob>()
+                                        .Set<TimeJobEntity>()
                                         .AsNoTracking()
                                         .Where(x => rootIds.Contains(x.Id) && x.Lease.Holder == owner)
-                                        .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
+                                        .Select(MappingExtensions.ForFlatTimeJob())
                                         .ToArrayAsync(token)
                                         .ConfigureAwait(false);
 
                                     await MappingExtensions
                                         .AttachNonTimedDescendantsAsync(
-                                            dbContext.Set<TTimeJob>().AsNoTracking(),
+                                            dbContext.Set<TimeJobEntity>().AsNoTracking(),
                                             loaded,
                                             _maxChainDepth,
                                             token
@@ -275,7 +273,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         }
     }
 
-    public async IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> ClaimCronJobOccurrencesAsync(
+    public async IAsyncEnumerable<CronJobOccurrenceEntity> ClaimCronJobOccurrencesAsync(
         (DateTimeOffset Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
         [EnumeratorCancellation] CancellationToken cancellationToken
     )
@@ -289,7 +287,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                 JobsClaimRetry.ClaimCronJobOccurrences,
                 async (attempt, ct) =>
                 {
-                    CronJobOccurrenceEntity<TCronJob>[] attemptClaimed = [];
+                    CronJobOccurrenceEntity[] attemptClaimed = [];
                     var lost = 0;
                     await using var claimTransaction = await JobsClaimTransaction<TDbContext>.CreateAsync(
                         dbContextFactory,
@@ -298,17 +296,12 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                     );
                     var dbContext = claimTransaction.DbContext;
                     var transaction = claimTransaction.Transaction;
-                    var mapping = CronOccurrenceRelationalMapping.Create<TDbContext, TCronJob>(dbContext);
-                    var definitionMapping = CronDefinitionRelationalMapping.Create<TDbContext, TCronJob>(dbContext);
+                    var mapping = CronOccurrenceRelationalMapping.Create<TDbContext>(dbContext);
+                    var definitionMapping = CronDefinitionRelationalMapping.Create<TDbContext>(dbContext);
                     // Cluster locks are taken before the definition locks, as every claim takes them before any row
                     // lock, so two claims never wait on each other in a cycle.
                     var freeSlots = await JobsClusterClaim
-                        .ReserveAsync<TTimeJob, TCronJob>(
-                            dbContext,
-                            _clusterConcurrency,
-                            _LimitedFunctions(cronJobOccurrences.Items),
-                            ct
-                        )
+                        .ReserveAsync(dbContext, _clusterConcurrency, _LimitedFunctions(cronJobOccurrences.Items), ct)
                         .ConfigureAwait(false);
                     var activeItems = new HashSet<JobManagerDispatchContext>();
                     // All batches take definition locks in the same order, even when dispatch order differs.
@@ -335,7 +328,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                         definitionIds.Length == 0
                             ? []
                             : await dbContext
-                                .Set<TCronJob>()
+                                .Set<CronJobEntity>()
                                 .AsNoTracking()
                                 .Where(x => definitionIds.Contains(x.Id))
                                 .ToDictionaryAsync(x => x.Id, ct)
@@ -405,7 +398,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
 
                         // Hydrate once after the final write, preserving stored contracts, retry state and clock precision.
                         var occurrences = await dbContext
-                            .Set<CronJobOccurrenceEntity<TCronJob>>()
+                            .Set<CronJobOccurrenceEntity>()
                             .AsNoTracking()
                             .Where(x => claimedIds.Contains(x.Id) && x.Lease.Holder == owner)
                             .Include(x => x.CronJob)
@@ -460,7 +453,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not null;
     }
 
-    public async IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> ClaimTimedOutCronJobOccurrencesAsync(
+    public async IAsyncEnumerable<CronJobOccurrenceEntity> ClaimTimedOutCronJobOccurrencesAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken
     )
     {
@@ -480,10 +473,10 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                     );
                     var dbContext = claimTransaction.DbContext;
                     var transaction = claimTransaction.Transaction;
-                    var mapping = CronOccurrenceRelationalMapping.Create<TDbContext, TCronJob>(dbContext);
-                    var definitionMapping = CronDefinitionRelationalMapping.Create<TDbContext, TCronJob>(dbContext);
+                    var mapping = CronOccurrenceRelationalMapping.Create<TDbContext>(dbContext);
+                    var definitionMapping = CronDefinitionRelationalMapping.Create<TDbContext>(dbContext);
                     var parts = await JobsClusterClaim
-                        .PlanAsync<TTimeJob, TCronJob>(
+                        .PlanAsync(
                             dbContext,
                             PostgreSqlDialect.Instance,
                             _clusterConcurrency,
@@ -514,13 +507,11 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                     }
 
                     var attemptClaimed = await dbContext
-                        .Set<CronJobOccurrenceEntity<TCronJob>>()
+                        .Set<CronJobOccurrenceEntity>()
                         .AsNoTracking()
                         .Where(x => wonIds.Contains(x.Id) && x.Lease.Holder == owner)
                         .Include(x => x.CronJob)
-                        .Select(
-                            MappingExtensions.ForQueueCronJobOccurrence<CronJobOccurrenceEntity<TCronJob>, TCronJob>()
-                        )
+                        .Select(MappingExtensions.ForQueueCronJobOccurrence())
                         .ToArrayAsync(ct)
                         .ConfigureAwait(false);
                     await claimTransaction.CommitAsync(ct).ConfigureAwait(false);
@@ -556,7 +547,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
     )
     {
         var dialect = PostgreSqlDialect.Instance;
-        var scope = JobsLeaseGrant.Scope(JobsLeaseRows.CronOccurrences<TCronJob>(dbContext));
+        var scope = JobsLeaseGrant.Scope(JobsLeaseRows.CronOccurrences(dbContext));
         await using var command = _CreateCommand(dbContext, transaction);
 
 #pragma warning disable CA2100 // SQL structure contains only provider-delimited EF metadata identifiers and fixed clauses;
@@ -586,7 +577,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         IDbContextTransaction transaction,
         CronOccurrenceRelationalMapping mapping,
         JobManagerDispatchContext item,
-        TCronJob definition,
+        CronJobEntity definition,
         DateTimeOffset scheduledAt,
         bool lease,
         CancellationToken cancellationToken
@@ -596,7 +587,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         // materialized Idle for the fallback sweep to claim later.
         var dialect = PostgreSqlDialect.Instance;
         var id = guidGenerator.Create();
-        var snapshot = new CronJobOccurrenceEntity<TCronJob> { Id = id };
+        var snapshot = new CronJobOccurrenceEntity { Id = id };
         snapshot.SnapshotContract(definition);
         await using var command = _CreateCommand(dbContext, transaction);
         // Hand-written rather than SqlInsertIfAbsent: the guard is the occupied-instant accounting predicate over
@@ -746,7 +737,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
     )
     {
         var dialect = PostgreSqlDialect.Instance;
-        var scope = JobsLeaseGrant.Scope(JobsLeaseRows.CronOccurrences<TCronJob>(dbContext));
+        var scope = JobsLeaseGrant.Scope(JobsLeaseRows.CronOccurrences(dbContext));
         await using var command = _CreateCommand(dbContext, transaction);
 
         // A paused definition's occurrence stays where it is: an occurrence reclaimed to Idle after the pause would
@@ -859,7 +850,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
     )
     {
         var parts = await JobsClusterClaim
-            .PlanAsync<TTimeJob, TCronJob>(
+            .PlanAsync(
                 dbContext,
                 PostgreSqlDialect.Instance,
                 _clusterConcurrency,
@@ -924,7 +915,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
     )
     {
         var dialect = PostgreSqlDialect.Instance;
-        var scope = JobsLeaseGrant.Scope(JobsLeaseRows.TimeJobs<TTimeJob>(dbContext));
+        var scope = JobsLeaseGrant.Scope(JobsLeaseRows.TimeJobs(dbContext));
         var baseDeadline = dialect.ShiftByDuration(SqlDialectTokens.Now, $"{scope.Prefix}Duration");
         var clampedDeadline = AcquirePredicateSql.ClampedUndoDeadline(
             mapping.CompensationForStepId,
@@ -995,7 +986,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         }
 
         var dialect = PostgreSqlDialect.Instance;
-        var scope = JobsLeaseGrant.Scope(JobsLeaseRows.TimeJobs<TTimeJob>(dbContext));
+        var scope = JobsLeaseGrant.Scope(JobsLeaseRows.TimeJobs(dbContext));
         var wfMapping = WorkflowInstanceRelationalMapping.TryCreate(dbContext);
         var deadlineClause = WorkflowDeadlineGateSql.Build(
             mapping,

@@ -44,17 +44,13 @@ public static class CronOccurrenceAccounting
     /// Projects occurrence rows onto <see cref="CronOccurrenceInstantView" />. Pass it to <c>Select</c> so the
     /// accounting flags are evaluated by the database and the raw status is never materialized.
     /// </summary>
-    /// <typeparam name="TCronJob">The concrete cron definition type the occurrence belongs to.</typeparam>
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicProperties, typeof(CronOccurrenceInstantView))]
     [UnconditionalSuppressMessage(
         "Trimming",
         "IL2026:Members annotated with 'RequiresUnreferencedCodeAttribute' require dynamic access otherwise can break functionality when trimming application code",
         Justification = "The member bindings target CronOccurrenceInstantView's public properties, which the DynamicDependency above keeps, so the property metadata Expression.Bind resolves is never trimmed."
     )]
-    public static Expression<
-        Func<CronJobOccurrenceEntity<TCronJob>, CronOccurrenceInstantView>
-    > InstantViewSelector<TCronJob>()
-        where TCronJob : CronJobEntity
+    public static Expression<Func<CronJobOccurrenceEntity, CronOccurrenceInstantView>> InstantViewSelector()
     {
         return static x => new CronOccurrenceInstantView
         {
@@ -70,15 +66,11 @@ public static class CronOccurrenceAccounting
     }
 
     /// <summary>
-    /// The compiled form of <see cref="InstantViewSelector{TCronJob}" />, for providers holding materialized entities
+    /// The compiled form of <see cref="InstantViewSelector" />, for providers holding materialized entities
     /// rather than a queryable. Compiling the same expression is what keeps the rule single-sourced.
     /// </summary>
-    /// <typeparam name="TCronJob">The concrete cron definition type the occurrence belongs to.</typeparam>
-    public static Func<CronJobOccurrenceEntity<TCronJob>, CronOccurrenceInstantView> InstantViewProjector<TCronJob>()
-        where TCronJob : CronJobEntity
-    {
-        return CompiledInstantViewProjector<TCronJob>.Value;
-    }
+    public static Func<CronJobOccurrenceEntity, CronOccurrenceInstantView> InstantViewProjector() =>
+        _InstantViewProjector;
 
     /// <summary>
     /// Whether any row standing at one instant accounts for it. Deliberately an aggregate over every row rather than
@@ -107,12 +99,8 @@ public static class CronOccurrenceAccounting
         return view.IsLive ? 0 : 1;
     }
 
-    private static class CompiledInstantViewProjector<TCronJob>
-        where TCronJob : CronJobEntity
-    {
-        public static readonly Func<CronJobOccurrenceEntity<TCronJob>, CronOccurrenceInstantView> Value =
-            InstantViewSelector<TCronJob>().Compile();
-    }
+    private static readonly Func<CronJobOccurrenceEntity, CronOccurrenceInstantView> _InstantViewProjector =
+        InstantViewSelector().Compile();
 }
 
 /// <summary>

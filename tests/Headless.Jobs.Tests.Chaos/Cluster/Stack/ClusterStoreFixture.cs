@@ -119,7 +119,7 @@ public abstract class ClusterStoreFixture : IAsyncLifetime
 
     public abstract void UseStore(DbContextOptionsBuilder db, string connectionString);
 
-    public abstract void UseClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> ef);
+    public abstract void UseClaims(JobsEfCoreOptionBuilder ef);
 
     public abstract void UseCoordination(HeadlessCoordinationSetupBuilder setup, string connectionString);
 

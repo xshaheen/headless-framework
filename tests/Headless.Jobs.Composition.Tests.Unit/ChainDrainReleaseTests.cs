@@ -37,7 +37,7 @@ public sealed class ChainDrainReleaseTests : TestBase
         // drain is already on when the root is picked up, or it begins after the root's first drain check while the
         // root confirms its owner
         await using var services = _Services();
-        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services);
+        var store = new JobsInMemoryPersistenceProvider(services);
         var manager = _Manager(services, store);
         await using var scheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
         var root = new TimeJobEntity
@@ -115,17 +115,14 @@ public sealed class ChainDrainReleaseTests : TestBase
         return registrations.BuildServiceProvider();
     }
 
-    private static InternalJobsManager<TimeJobEntity, CronJobEntity> _Manager(
-        ServiceProvider services,
-        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store
-    )
+    private static InternalJobsManager _Manager(ServiceProvider services, JobsInMemoryPersistenceProvider store)
     {
-        return new InternalJobsManager<TimeJobEntity, CronJobEntity>(
+        return new InternalJobsManager(
             store,
             TimeProvider.System,
             Substitute.For<IJobsNotificationHubSender>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
-            NullLogger<InternalJobsManager<TimeJobEntity, CronJobEntity>>.Instance,
+            NullLogger<InternalJobsManager>.Instance,
             JobsRequestSerializationOptions.Default,
             services.GetRequiredService<IGuidGenerator>(),
             services,

@@ -9,23 +9,21 @@ namespace Headless.Jobs.Managers;
 // null for the autonomous receiver registered in DI, the bound unit for the receivers behind unit.Jobs. The unit
 // is captured at construction, never read from ambient state. Update/Delete never touched coordination and
 // forward straight through.
-internal sealed class JobsManagerFacade<TTimeJob, TCronJob>(
-    JobsManager<TTimeJob, TCronJob> core,
-    IUnitOfWork? unitOfWork = null
-) : ICronJobManager<TCronJob>, ITimeJobManager<TTimeJob>, IWorkflowTimeJobManager<TTimeJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed class JobsManagerFacade(JobsManager core, IUnitOfWork? unitOfWork = null)
+    : ICronJobManager,
+        ITimeJobManager,
+        IWorkflowTimeJobManager
 {
-    private readonly JobsManager<TTimeJob, TCronJob> _core = Argument.IsNotNull(core);
+    private readonly JobsManager _core = Argument.IsNotNull(core);
 
-    Task<TTimeJob> ITimeJobManager<TTimeJob>.AddAsync(
-        TTimeJob entity,
+    Task<TimeJobEntity> ITimeJobManager.AddAsync(
+        TimeJobEntity entity,
         TimeSpan delay,
         CancellationToken cancellationToken
     ) => _core.AddTimeJobAfterAsync(entity, delay, unitOfWork, cancellationToken);
 
-    Task<TTimeJob> ITimeJobManager<TTimeJob>.AddIdempotentAsync(
-        TTimeJob entity,
+    Task<TimeJobEntity> ITimeJobManager.AddIdempotentAsync(
+        TimeJobEntity entity,
         string idempotencyKey,
         TimeSpan idempotencyTtl,
         TimeSpan delay,
@@ -40,83 +38,83 @@ internal sealed class JobsManagerFacade<TTimeJob, TCronJob>(
             cancellationToken
         );
 
-    Task<TCronJob> ICronJobManager<TCronJob>.AddAsync(TCronJob entity, CancellationToken cancellationToken) =>
+    Task<CronJobEntity> ICronJobManager.AddAsync(CronJobEntity entity, CancellationToken cancellationToken) =>
         _core.AddCronJobAsync(entity, unitOfWork, cancellationToken);
 
-    Task<TTimeJob> ITimeJobManager<TTimeJob>.AddAsync(TTimeJob entity, CancellationToken cancellationToken) =>
+    Task<TimeJobEntity> ITimeJobManager.AddAsync(TimeJobEntity entity, CancellationToken cancellationToken) =>
         _core.AddTimeJobAsync(entity, unitOfWork, cancellationToken);
 
-    Task<TTimeJob> ITimeJobManager<TTimeJob>.AddIdempotentAsync(
-        TTimeJob entity,
+    Task<TimeJobEntity> ITimeJobManager.AddIdempotentAsync(
+        TimeJobEntity entity,
         string idempotencyKey,
         TimeSpan idempotencyTtl,
         CancellationToken cancellationToken
     ) => _core.AddIdempotentTimeJobAsync(entity, idempotencyKey, idempotencyTtl, unitOfWork, cancellationToken);
 
-    Task<JobResult<TCronJob>> ICronJobManager<TCronJob>.UpdateAsync(
-        TCronJob cronJob,
+    Task<JobResult<CronJobEntity>> ICronJobManager.UpdateAsync(
+        CronJobEntity cronJob,
         CancellationToken cancellationToken
     ) => _core.UpdateCronJobAsync(cronJob, cancellationToken);
 
-    Task<JobResult<TTimeJob>> ITimeJobManager<TTimeJob>.UpdateAsync(
-        TTimeJob timeJob,
+    Task<JobResult<TimeJobEntity>> ITimeJobManager.UpdateAsync(
+        TimeJobEntity timeJob,
         CancellationToken cancellationToken
     ) => _core.UpdateTimeJobAsync(timeJob, cancellationToken);
 
-    Task<JobResult<TCronJob>> ICronJobManager<TCronJob>.DeleteAsync(Guid id, CancellationToken cancellationToken) =>
+    Task<JobResult<CronJobEntity>> ICronJobManager.DeleteAsync(Guid id, CancellationToken cancellationToken) =>
         _core.DeleteCronJobAsync(id, cancellationToken);
 
-    Task<JobResult<TTimeJob>> ITimeJobManager<TTimeJob>.DeleteAsync(Guid id, CancellationToken cancellationToken) =>
+    Task<JobResult<TimeJobEntity>> ITimeJobManager.DeleteAsync(Guid id, CancellationToken cancellationToken) =>
         _core.DeleteTimeJobAsync(id, cancellationToken);
 
-    Task<List<TTimeJob>> ITimeJobManager<TTimeJob>.AddBatchAsync(
-        List<TTimeJob> entities,
+    Task<List<TimeJobEntity>> ITimeJobManager.AddBatchAsync(
+        List<TimeJobEntity> entities,
         CancellationToken cancellationToken
     ) => _core.AddTimeJobsBatchAsync(entities, unitOfWork, cancellationToken);
 
-    Task<JobResult<List<TTimeJob>>> ITimeJobManager<TTimeJob>.UpdateBatchAsync(
-        List<TTimeJob> timeJobs,
+    Task<JobResult<List<TimeJobEntity>>> ITimeJobManager.UpdateBatchAsync(
+        List<TimeJobEntity> timeJobs,
         CancellationToken cancellationToken
     ) => _core.UpdateTimeJobsBatchAsync(timeJobs, cancellationToken);
 
-    Task<JobResult<TTimeJob>> ITimeJobManager<TTimeJob>.DeleteBatchAsync(
+    Task<JobResult<TimeJobEntity>> ITimeJobManager.DeleteBatchAsync(
         List<Guid> ids,
         CancellationToken cancellationToken
     ) => _core.DeleteTimeJobsBatchAsync(ids, cancellationToken);
 
-    Task<List<TCronJob>> ICronJobManager<TCronJob>.AddBatchAsync(
-        List<TCronJob> entities,
+    Task<List<CronJobEntity>> ICronJobManager.AddBatchAsync(
+        List<CronJobEntity> entities,
         CancellationToken cancellationToken
     ) => _core.AddCronJobsBatchAsync(entities, unitOfWork, cancellationToken);
 
-    Task<JobResult<List<TCronJob>>> ICronJobManager<TCronJob>.UpdateBatchAsync(
-        List<TCronJob> cronJobs,
+    Task<JobResult<List<CronJobEntity>>> ICronJobManager.UpdateBatchAsync(
+        List<CronJobEntity> cronJobs,
         CancellationToken cancellationToken
     ) => _core.UpdateCronJobsBatchAsync(cronJobs, cancellationToken);
 
-    Task<JobResult<TCronJob>> ICronJobManager<TCronJob>.DeleteBatchAsync(
+    Task<JobResult<CronJobEntity>> ICronJobManager.DeleteBatchAsync(
         List<Guid> ids,
         CancellationToken cancellationToken
     ) => _core.DeleteCronJobsBatchAsync(ids, cancellationToken);
 
-    Task<JobScheduleResult> ITimeJobManager<TTimeJob>.ScheduleKeyedAsync(
+    Task<JobScheduleResult> ITimeJobManager.ScheduleKeyedAsync(
         JobKey key,
-        TTimeJob entity,
+        TimeJobEntity entity,
         long? expectedGeneration,
         CancellationToken cancellationToken
     ) => _core.ScheduleKeyedTimeJobAsync(key, entity, expectedGeneration, unitOfWork, cancellationToken);
 
-    Task<JobScheduleResult> ITimeJobManager<TTimeJob>.CancelKeyedAsync(
+    Task<JobScheduleResult> ITimeJobManager.CancelKeyedAsync(
         JobKeyScope scope,
         JobKey key,
         long expectedGeneration,
         CancellationToken cancellationToken
     ) => _core.CancelKeyedTimeJobAsync(scope, key, expectedGeneration, unitOfWork, cancellationToken);
 
-    Task<TTimeJob> IWorkflowTimeJobManager<TTimeJob>.AddWorkflowAsync(
-        TTimeJob root,
+    Task<TimeJobEntity> IWorkflowTimeJobManager.AddWorkflowAsync(
+        TimeJobEntity root,
         string? workflowName,
-        IReadOnlyList<PendingStaticCompensation<TTimeJob>> staticCompensations,
+        IReadOnlyList<PendingStaticCompensation> staticCompensations,
         TimeSpan? deadlineDuration,
         DateTimeOffset? deadlineAt,
         CancellationToken cancellationToken
@@ -131,49 +129,47 @@ internal sealed class JobsManagerFacade<TTimeJob, TCronJob>(
             cancellationToken
         );
 
-    Task<JobWorkflowRun?> IWorkflowTimeJobManager<TTimeJob>.GetWorkflowAsync(
+    Task<JobWorkflowRun?> IWorkflowTimeJobManager.GetWorkflowAsync(
         Guid workflowId,
         CancellationToken cancellationToken
     ) => _core.GetWorkflowAsync(workflowId, cancellationToken);
 
-    Task<IReadOnlyList<JobWorkflowEvent>?> IWorkflowTimeJobManager<TTimeJob>.GetWorkflowEventsAsync(
+    Task<IReadOnlyList<JobWorkflowEvent>?> IWorkflowTimeJobManager.GetWorkflowEventsAsync(
         Guid workflowId,
         long? afterRevision,
         int limit,
         CancellationToken cancellationToken
     ) => _core.GetWorkflowEventsAsync(workflowId, afterRevision, limit, cancellationToken);
 
-    Task<bool> IWorkflowTimeJobManager<TTimeJob>.CancelWorkflowAsync(
-        Guid workflowId,
-        CancellationToken cancellationToken
-    ) => _core.CancelWorkflowAsync(workflowId, cancellationToken);
+    Task<bool> IWorkflowTimeJobManager.CancelWorkflowAsync(Guid workflowId, CancellationToken cancellationToken) =>
+        _core.CancelWorkflowAsync(workflowId, cancellationToken);
 
-    Task<bool> IWorkflowTimeJobManager<TTimeJob>.ResumeCompensationAsync(
+    Task<bool> IWorkflowTimeJobManager.ResumeCompensationAsync(
         Guid workflowId,
         JobWorkflowRepair repair,
         CancellationToken cancellationToken
     ) => _core.ResumeCompensationAsync(workflowId, repair, cancellationToken);
 
-    Task<bool> IWorkflowTimeJobManager<TTimeJob>.SkipCompensationAsync(
+    Task<bool> IWorkflowTimeJobManager.SkipCompensationAsync(
         Guid workflowId,
         Guid compensationJobId,
         JobWorkflowRepair repair,
         CancellationToken cancellationToken
     ) => _core.SkipCompensationAsync(workflowId, compensationJobId, repair, cancellationToken);
 
-    Task<bool> IWorkflowTimeJobManager<TTimeJob>.ResolveWorkflowAsync(
+    Task<bool> IWorkflowTimeJobManager.ResolveWorkflowAsync(
         Guid workflowId,
         JobWorkflowRepair repair,
         CancellationToken cancellationToken
     ) => _core.ResolveWorkflowAsync(workflowId, repair, cancellationToken);
 
-    Task<bool> IWorkflowTimeJobManager<TTimeJob>.RetryWorkflowAsync(
+    Task<bool> IWorkflowTimeJobManager.RetryWorkflowAsync(
         Guid workflowId,
         JobWorkflowRepair repair,
         CancellationToken cancellationToken
     ) => _core.RetryWorkflowAsync(workflowId, repair, cancellationToken);
 
-    Task<JobSignalOutcome> IWorkflowTimeJobManager<TTimeJob>.SendWorkflowSignalAsync(
+    Task<JobSignalOutcome> IWorkflowTimeJobManager.SendWorkflowSignalAsync(
         string signalName,
         string version,
         string occurrence,

@@ -259,7 +259,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
         try
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
 
             // 3 nodes exceeds MaxWorkflowNodes = 2.
             var tooBig = JobWorkflow.Start(new StepValuesArgs("c", "produce-one"));
@@ -306,7 +306,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
 
         try
         {
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var key = new JobKey("invoice-1");
 
             var gen1Job = new TimeJobEntity
@@ -551,7 +551,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
 
         try
         {
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var now = clock.GetUtcNow();
 
             var root1Id = Guid.NewGuid();
@@ -695,7 +695,7 @@ public sealed class JobStepValuesAndFailTests : TestBase
         try
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
 
             var oversized = JobWorkflow.Start(new StepValuesArgs(new string('a', 128), "produce-one"));
             var actOversized = () => scheduler.EnqueueAsync(oversized.Build(), AbortToken);

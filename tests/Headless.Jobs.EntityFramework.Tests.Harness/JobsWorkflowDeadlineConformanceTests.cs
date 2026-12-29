@@ -74,8 +74,8 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
         await using var nodeB = await _StartStoppedHostAsync("dl-race-b", ct, resetDatabase: false);
 
         var scheduler = nodeA.Services.GetRequiredService<IJobScheduler>();
-        var storeA = nodeA.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var storeB = nodeB.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var storeA = nodeA.Services.GetRequiredService<IJobPersistenceProvider>();
+        var storeB = nodeB.Services.GetRequiredService<IJobPersistenceProvider>();
 
         var peek = await storeA.GetNextWorkflowDeadlineAsync(ct);
         var storeNow = peek.StoreNow!.Value;
@@ -136,7 +136,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
         )
         {
             var scheduler = aheadHost.Services.GetRequiredService<IJobScheduler>();
-            var store = aheadHost.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = aheadHost.Services.GetRequiredService<IJobPersistenceProvider>();
             var beforeStore = (await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value;
 
             var wf = JobWorkflow
@@ -170,7 +170,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
         )
         {
             var scheduler = behindHost.Services.GetRequiredService<IJobScheduler>();
-            var store = behindHost.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = behindHost.Services.GetRequiredService<IJobPersistenceProvider>();
             var storeNow = (await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value;
 
             var wf = JobWorkflow
@@ -200,7 +200,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
         var uowFactory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
         var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
 
         var beforeStore = (await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value;
 
@@ -264,7 +264,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             await sameHost.Services.WaitForWarmupAsync(ct);
             await JobsCoordinationFixtureExtensions.WaitForStampOwnerAsync(sameHost.Host, ct);
             var scheduler = sameHost.Services.GetRequiredService<IJobScheduler>();
-            var store = sameHost.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = sameHost.Services.GetRequiredService<IJobPersistenceProvider>();
             var storeNow = (await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value;
 
             var wf = JobWorkflow
@@ -303,9 +303,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
         await JobsCoordinationFixtureExtensions.WaitForStampOwnerAsync(workerNode.Host, ct);
 
         var producerScheduler = producerNode.Services.GetRequiredService<IJobScheduler>();
-        var workerStore = workerNode.Services.GetRequiredService<
-            IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
-        >();
+        var workerStore = workerNode.Services.GetRequiredService<IJobPersistenceProvider>();
         var nowUtc = (await workerStore.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value;
 
         var elapsedSinceWorkerReady = workerClock.GetElapsedTime(workerReadyAt);

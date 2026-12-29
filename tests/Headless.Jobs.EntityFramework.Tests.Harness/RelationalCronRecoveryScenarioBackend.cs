@@ -58,7 +58,7 @@ public sealed class RelationalCronRecoveryScenarioBackend(IJobsCoordinationFixtu
         // Read the position back rather than computing it: the store wrote it with its own clock and its own
         // precision, and every instant on the grid has to match what a query will compare against.
         var seeded = await fixture.ReadCronSchedulePositionAsync(cronJobId, cancellationToken);
-        var persistence = _host!.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var persistence = _host!.Services.GetRequiredService<IJobPersistenceProvider>();
 
         return new World(fixture, persistence, cronJobId, seeded.ReconciledThrough, seeded.NextDueAt);
     }
@@ -73,7 +73,7 @@ public sealed class RelationalCronRecoveryScenarioBackend(IJobsCoordinationFixtu
 
     private sealed class World(
         IJobsCoordinationFixture fixture,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        IJobPersistenceProvider persistence,
         Guid cronJobId,
         DateTimeOffset observedReconciledThrough,
         DateTimeOffset firstInstant

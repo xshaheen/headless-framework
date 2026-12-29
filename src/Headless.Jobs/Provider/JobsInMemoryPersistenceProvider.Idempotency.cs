@@ -7,9 +7,7 @@ namespace Headless.Jobs.Provider;
 
 // Idempotent enqueue for the in-memory provider: the same reservation lifecycle as the relational kernel, with
 // _keyedOperations playing the advisory-lock role and the injected TimeProvider playing the store clock.
-internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobsInMemoryPersistenceProvider
 {
     // Composite reservation identity; tuple equality is ordinal and keeps tenant scopes distinct from system scope.
     private readonly Dictionary<
@@ -18,7 +16,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     > _idempotencyReservations = [];
 
     public Task<JobIdempotencyEnqueueResult> AddIdempotentTimeJobAsync(
-        TTimeJob job,
+        TimeJobEntity job,
         string idempotencyKey,
         TimeSpan idempotencyTtl,
         TimeJobDueTimeSeeder? seeder,

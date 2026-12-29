@@ -6,12 +6,10 @@ namespace Headless.Jobs;
 
 /// <summary>
 /// Materialized execution row for a single occurrence of a recurring cron job. One row is created per
-/// scheduled tick of the parent <typeparamref name="TCronJob"/> and progresses through the
+/// scheduled tick of the parent <see cref="CronJobEntity"/> and progresses through the
 /// <c>JobStatus</c> lifecycle.
 /// </summary>
-/// <typeparam name="TCronJob">The concrete cron job definition type that owns this occurrence.</typeparam>
-public class CronJobOccurrenceEntity<TCronJob>
-    where TCronJob : CronJobEntity
+public class CronJobOccurrenceEntity
 {
     /// <summary>Unique identifier for this occurrence row.</summary>
     public virtual Guid Id { get; set; }
@@ -49,7 +47,7 @@ public class CronJobOccurrenceEntity<TCronJob>
 
     // Leaves TraceParent untouched: a scheduler-generated occurrence has no scheduling request to link to, and an
     // on-demand occurrence keeps the context its creator stamped.
-    internal void SnapshotContract(TCronJob definition)
+    internal void SnapshotContract(CronJobEntity definition)
     {
         Function = JobContract.ValidateName(definition.Function);
         ContractVersion = JobContract.ValidateVersion(definition.ContractVersion);
@@ -81,7 +79,7 @@ public class CronJobOccurrenceEntity<TCronJob>
     /// <summary>UTC timestamp when this occurrence was scheduled to run.</summary>
     public virtual DateTimeOffset ScheduledAt { get; set; }
 
-    /// <summary>Foreign key to the parent <typeparamref name="TCronJob"/> definition row.</summary>
+    /// <summary>Foreign key to the parent <see cref="CronJobEntity"/> definition row.</summary>
     public virtual Guid CronJobId { get; set; }
 
     /// <summary>UTC timestamp when execution completed, or <see langword="null"/> if not yet completed.</summary>
@@ -95,7 +93,7 @@ public class CronJobOccurrenceEntity<TCronJob>
     public virtual NodeDeathPolicy OnNodeDeath { get; set; } = NodeDeathPolicy.Retry;
 
     /// <summary>Navigation property to the parent cron job definition.</summary>
-    public virtual TCronJob CronJob { get; set; } = null!;
+    public virtual CronJobEntity CronJob { get; set; } = null!;
 
     /// <summary>Serialized exception message when the occurrence ended in <c>Failed</c> status.</summary>
     public virtual string? ExceptionMessage { get; internal set; }

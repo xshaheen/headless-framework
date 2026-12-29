@@ -50,7 +50,7 @@ public static class CronRecoveryPlanner
     /// <param name="request">The recovery request being planned.</param>
     /// <param name="rowsInWindow">
     /// Every occurrence row inside <see cref="GetInspectionWindow" />, projected through
-    /// <see cref="CronOccurrenceAccounting.InstantViewSelector{TCronJob}" /> (or its compiled twin). Rows outside the
+    /// <see cref="CronOccurrenceAccounting.InstantViewSelector" /> (or its compiled twin). Rows outside the
     /// window are ignored, so passing a wider snapshot is safe but pointless.
     /// </param>
     /// <exception cref="ArgumentNullException">

@@ -265,7 +265,7 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
             host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
         );
         var cronJobId = await backend.AddCronJobAsync(TimeSpan.FromMinutes(1), AbortToken);
-        CronJobOccurrenceEntity<CronJobEntity>[] occurrences =
+        CronJobOccurrenceEntity[] occurrences =
         [
             _Occurrence(cronJobId, new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)),
             _Occurrence(cronJobId, new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero)),
@@ -285,7 +285,7 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
             .HaveCount(2);
     }
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(Guid cronJobId, DateTimeOffset dueAt) =>
+    private static CronJobOccurrenceEntity _Occurrence(Guid cronJobId, DateTimeOffset dueAt) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -332,9 +332,8 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
         MaxBatches = 1,
     };
 
-    private static JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> _Store(
-        StartedJobsHost host
-    ) => (JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>)host.Persistence;
+    private static JobsEfCorePersistenceProvider<JobsDbContext> _Store(StartedJobsHost host) =>
+        (JobsEfCorePersistenceProvider<JobsDbContext>)host.Persistence;
 
     private static async Task<TimeJobEntity> _AddExpiredJobAsync(StartedJobsHost host, JobStatus status)
     {
@@ -393,11 +392,11 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
 
     private sealed class Backend(
         TFixture fixture,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         IDbContextFactory<JobsDbContext> dbContextFactory
     ) : IJobsRetentionBackend, IJobsWorkflowRetentionBackend
     {
-        public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store => store;
+        public IJobPersistenceProvider Store => store;
 
         // wall-clock: the database server's clock decides what expired, and seeded ages are hours away from every window.
         public DateTimeOffset Now { get; } = DateTimeOffset.UtcNow;

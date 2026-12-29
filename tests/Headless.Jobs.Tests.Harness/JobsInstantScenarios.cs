@@ -24,7 +24,7 @@ public static class JobsInstantScenarios
 
     /// <summary>Every stored time of a job, a cron definition, and an occurrence reads back as the instant written.</summary>
     public static async Task KeepsEveryStoredTimeAsTheSameInstantAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         CancellationToken cancellationToken
     )
     {
@@ -53,7 +53,7 @@ public static class JobsInstantScenarios
     /// each at its own instant.
     /// </summary>
     public static async Task KeepsBothOccurrencesOfARepeatedHourAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         CancellationToken cancellationToken
     )
     {
@@ -82,7 +82,7 @@ public static class JobsInstantScenarios
     /// first is claimed.
     /// </summary>
     public static async Task ClaimsAJobAtItsInstantAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         DateTimeOffset now,
         CancellationToken cancellationToken
     )
@@ -116,7 +116,7 @@ public static class JobsInstantScenarios
     /// change when a node gives a claimed run back, and the next claim must find the row by that instant.
     /// </summary>
     public static async Task ClaimsAReleasedRunAgainAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         DateTimeOffset now,
         CancellationToken cancellationToken
     )
@@ -174,7 +174,7 @@ public static class JobsInstantScenarios
     /// offsets the rows and the bounds were written with.
     /// </summary>
     public static async Task FiltersAndSortsRunsByInstantAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         CancellationToken cancellationToken
     )
     {
@@ -216,7 +216,7 @@ public static class JobsInstantScenarios
     /// say another order.
     /// </summary>
     public static async Task ListsRecurringJobsNewestFirstAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         CancellationToken cancellationToken
     )
     {
@@ -239,7 +239,7 @@ public static class JobsInstantScenarios
     /// day, so a run that reads as the next day on its own wall clock counts on the UTC day it falls in.
     /// </summary>
     public static async Task CountsRunsByInstantAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         CancellationToken cancellationToken
     )
     {
@@ -302,7 +302,7 @@ public static class JobsInstantScenarios
 
     /// <summary>The overview's window follows the instant it is given, whatever offset that carries.</summary>
     public static async Task CountsTheRunsBeforeAnInstantAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         CancellationToken cancellationToken
     )
     {
@@ -328,7 +328,7 @@ public static class JobsInstantScenarios
 
     /// <summary>A change poll finds a row by the change marker the store stamped, on the insert and on an update.</summary>
     public static async Task PollsChangesByTheirMarkerAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         DateTimeOffset now,
         CancellationToken cancellationToken
     )
@@ -351,7 +351,7 @@ public static class JobsInstantScenarios
     /// in, whatever offset the instant was passed with.
     /// </summary>
     public static async Task QueuesACronOccurrenceAtItsInstantAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         CancellationToken cancellationToken
     )
     {
@@ -385,7 +385,7 @@ public static class JobsInstantScenarios
 
     /// <summary>A workflow whose first step is due later becomes eligible at the instant that step is due.</summary>
     public static async Task KeepsTheInstantAWorkflowStartsAtAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         CancellationToken cancellationToken
     )
     {
@@ -442,7 +442,7 @@ public static class JobsInstantScenarios
             NextDueAt = nextDueAt,
         };
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(
+    private static CronJobOccurrenceEntity _Occurrence(
         CronJobEntity cron,
         JobStatus status,
         DateTimeOffset scheduledAt

@@ -461,13 +461,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
 
     private async Task _RunBacklogAsync(
         string nodeId,
-        Func<
-            IJobPersistenceProvider<TimeJobEntity, CronJobEntity>,
-            Guid,
-            CronSchedulePosition,
-            CancellationToken,
-            Task
-        > scenario,
+        Func<IJobPersistenceProvider, Guid, CronSchedulePosition, CancellationToken, Task> scenario,
         bool start = false
     )
     {
@@ -511,7 +505,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
     }
 
     private static Task<CronFingerprintSweepPage> _SweepStaleAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        IJobPersistenceProvider persistence,
         int limit,
         Guid? afterId = null,
         Guid? throughId = null,
@@ -531,7 +525,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
         );
 
     private static async Task _DeferStaleAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        IJobPersistenceProvider persistence,
         CronDispatchCandidate candidate,
         CancellationToken cancellationToken
     ) =>

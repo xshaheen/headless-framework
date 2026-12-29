@@ -171,14 +171,14 @@ public sealed class JobsInMemoryCasMutationTests : TestBase
         stored.IncompatibleBackoffUntil.Should().BeNull();
     }
 
-    private static JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _CreateStore(TimeProvider clock)
+    private static JobsInMemoryPersistenceProvider _CreateStore(TimeProvider clock)
     {
         var services = new ServiceCollection();
         services.AddSingleton(clock);
         services.AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7));
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "cas-test-node" });
         using var provider = services.BuildServiceProvider();
-        return new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(provider);
+        return new JobsInMemoryPersistenceProvider(provider);
     }
 
     private sealed class HookedClock(DateTimeOffset utcNow) : TimeProvider

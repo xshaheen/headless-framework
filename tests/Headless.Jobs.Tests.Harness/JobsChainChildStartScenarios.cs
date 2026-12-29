@@ -22,8 +22,8 @@ public static class JobsChainChildStartScenarios
         CancellationToken cancellationToken
     )
     {
-        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var manager = services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
+        var manager = services.GetRequiredService<ITimeJobManager>();
 
         // given: a run-now root with one non-timed child that runs once the root succeeds
         // The manager assigns the ids, so the run is keyed by a correlation the chain's nodes inherit from the root.
@@ -77,7 +77,7 @@ public static class JobsChainChildStartScenarios
     }
 
     private static async Task _WaitForStartAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         ChainChildStartJobsModule.ChildRun run,
         Guid rootId,
         Guid childId,

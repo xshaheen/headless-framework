@@ -7,7 +7,7 @@ namespace Tests;
 /// <summary>What a retention scenario needs from the store it runs against.</summary>
 public interface IJobsRetentionBackend
 {
-    IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store { get; }
+    IJobPersistenceProvider Store { get; }
 
     /// <summary>The store's current instant, which every seeded age counts back from.</summary>
     DateTimeOffset Now { get; }
@@ -192,13 +192,13 @@ public static class JobsRetentionScenarios
         // The first definition runs on schedule; the second one's schedule was reconciled only through 40 days ago.
         var current = await backend.AddCronJobAsync(TimeSpan.FromMinutes(1), cancellationToken);
         var lagging = await backend.AddCronJobAsync(TimeSpan.FromDays(40), cancellationToken);
-        CronJobOccurrenceEntity<CronJobEntity>[] expired =
+        CronJobOccurrenceEntity[] expired =
         [
             _Occurrence(backend, current, JobStatus.Succeeded, TimeSpan.FromDays(33)),
             _Occurrence(backend, current, JobStatus.Failed, TimeSpan.FromDays(32)),
             _Occurrence(backend, lagging, JobStatus.Succeeded, TimeSpan.FromDays(41)),
         ];
-        CronJobOccurrenceEntity<CronJobEntity>[] kept =
+        CronJobOccurrenceEntity[] kept =
         [
             _Occurrence(backend, current, JobStatus.Failed, TimeSpan.FromDays(3)),
             // The definition's last run, long past its window; the occurrence after it never started.
@@ -237,12 +237,12 @@ public static class JobsRetentionScenarios
         ];
         var keptJob = _Job(backend, JobStatus.Failed, TimeSpan.FromDays(6));
         await backend.Store.AddTimeJobsAsync([.. expiredJobs, keptJob], cancellationToken);
-        CronJobOccurrenceEntity<CronJobEntity>[] expired =
+        CronJobOccurrenceEntity[] expired =
         [
             _Occurrence(backend, cron, JobStatus.Succeeded, TimeSpan.FromDays(16)),
             _Occurrence(backend, cron, JobStatus.Failed, TimeSpan.FromDays(6)),
         ];
-        CronJobOccurrenceEntity<CronJobEntity>[] kept =
+        CronJobOccurrenceEntity[] kept =
         [
             _Occurrence(backend, cron, JobStatus.Failed, TimeSpan.FromDays(4)),
             _Occurrence(backend, cron, JobStatus.Succeeded, TimeSpan.FromHours(48)),
@@ -516,7 +516,7 @@ public static class JobsRetentionScenarios
     private static async Task _AssertOnlyOccurrencesRemainAsync(
         IJobsRetentionBackend backend,
         Guid[] cronJobIds,
-        CronJobOccurrenceEntity<CronJobEntity>[] kept,
+        CronJobOccurrenceEntity[] kept,
         CancellationToken cancellationToken
     )
     {
@@ -556,7 +556,7 @@ public static class JobsRetentionScenarios
         };
     }
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(
+    private static CronJobOccurrenceEntity _Occurrence(
         IJobsRetentionBackend backend,
         Guid cronJobId,
         JobStatus status,

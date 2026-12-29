@@ -17,10 +17,6 @@ namespace Tests.Provider;
 /// </summary>
 public sealed class CronRecoveryPolicyProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _Owner = "node-a@incarnation";
     private static readonly DateTimeOffset _Now = new(2026, 7, 26, 17, 30, 0, TimeSpan.Zero);
 
@@ -315,17 +311,17 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
         second.CoalescedRun.RecoveredFrom.Should().Be(nPlusOne);
     }
 
-    private static async Task<(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
-        FakeCronJob Definition
-    )> _SetupAsync(MissedRunPolicy policy = MissedRunPolicy.Coalesce, string? evaluationFingerprint = null)
+    private static async Task<(JobsInMemoryPersistenceProvider Provider, CronJobEntity Definition)> _SetupAsync(
+        MissedRunPolicy policy = MissedRunPolicy.Coalesce,
+        string? evaluationFingerprint = null
+    )
     {
         var services = new ServiceCollection();
         services.AddHeadlessGuidGenerator();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _Owner });
-        var provider = new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
-        var definition = new FakeCronJob
+        var provider = new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
+        var definition = new CronJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "cron-recovery",
@@ -343,13 +339,13 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
         return (provider, definition);
     }
 
-    private static Task<CronJobOccurrenceEntity<FakeCronJob>[]> _OccurrencesAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
+    private static Task<CronJobOccurrenceEntity[]> _OccurrencesAsync(
+        JobsInMemoryPersistenceProvider provider,
         Guid definitionId
     ) => provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == definitionId, AbortToken);
 
     private static CronRecoveryRequest _Request(
-        FakeCronJob definition,
+        CronJobEntity definition,
         MissedRunPolicy policy = MissedRunPolicy.Coalesce,
         DateTimeOffset[]? missedInstants = null
     ) =>
@@ -373,7 +369,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
             AuditAt = _Now,
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
+    private static CronJobOccurrenceEntity _Occurrence(
         Guid definitionId,
         DateTimeOffset scheduledAt,
         JobStatus status,

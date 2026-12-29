@@ -17,14 +17,13 @@ namespace Headless.Jobs;
 /// so the model matches the names the Jobs runtime expects on that database.
 /// </param>
 /// <param name="contractCollation">The ordinal collation for the identity columns, or <see langword="null"/>.</param>
-public sealed class CronJobOccurrenceConfigurations<TCronJob>(
+public sealed class CronJobOccurrenceConfigurations(
     string schema,
     StorageNamingStyle style,
     string? contractCollation = null
-) : IEntityTypeConfiguration<CronJobOccurrenceEntity<TCronJob>>
-    where TCronJob : CronJobEntity
+) : IEntityTypeConfiguration<CronJobOccurrenceEntity>
 {
-    public void Configure(EntityTypeBuilder<CronJobOccurrenceEntity<TCronJob>> builder)
+    public void Configure(EntityTypeBuilder<CronJobOccurrenceEntity> builder)
     {
         // Scheduler bookkeeping, not business data: an application context that audits by default would otherwise
         // write audit rows for every claim, heartbeat, and sweep.
@@ -104,9 +103,9 @@ public sealed class CronJobOccurrenceConfigurations<TCronJob>(
         JobsOccurrenceModelConfiguration.ConfigureStatusIndexes(
             builder,
             style,
-            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.Status)),
-            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.ExecutedAt)),
-            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.FailureFingerprint))
+            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity.Status)),
+            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity.ExecutedAt)),
+            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity.FailureFingerprint))
         );
 
         builder

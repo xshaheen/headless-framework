@@ -24,10 +24,6 @@ namespace Tests.Provider;
 /// </remarks>
 public sealed class CronSchedulePositionProviderTests : TestBase
 {
-    private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
-
-    private sealed class FakeCronJob : CronJobEntity;
-
     private const string _Owner = "node-a@incarnation";
     private static readonly DateTimeOffset _Now = new(2026, 7, 26, 9, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset _Watermark = _Now.AddMinutes(-5);
@@ -259,7 +255,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
     )
     {
         var (provider, definition) = await _CreateWithDefinitionAsync();
-        var existing = new CronJobOccurrenceEntity<FakeCronJob>
+        var existing = new CronJobOccurrenceEntity
         {
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
@@ -311,7 +307,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         using var cancellation = new CancellationTokenSource();
         using var workerStarted = new ManualResetEventSlim();
         Exception? failure = null;
-        var definitionLock = typeof(JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>)
+        var definitionLock = typeof(JobsInMemoryPersistenceProvider)
             .GetMethod(
                 "_GetCronDefinitionLock",
                 BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly,
@@ -378,8 +374,8 @@ public sealed class CronSchedulePositionProviderTests : TestBase
     }
 
     private static async Task<(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
-        FakeCronJob Definition
+        JobsInMemoryPersistenceProvider Provider,
+        CronJobEntity Definition
     )> _CreateWithDefinitionAsync(bool isPaused = false, long revision = 0)
     {
         var provider = _Create();
@@ -388,10 +384,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         return (provider, definition);
     }
 
-    private static async Task _AssertPositionUnchangedAsync(
-        JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
-        Guid definitionId
-    )
+    private static async Task _AssertPositionUnchangedAsync(JobsInMemoryPersistenceProvider provider, Guid definitionId)
     {
         var stored = await provider.GetCronJobByIdAsync(definitionId, AbortToken);
         stored!.ReconciledThrough.Should().Be(_Watermark);
@@ -399,7 +392,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
     }
 
     private static CronScheduleAdvance _Advance(
-        FakeCronJob definition,
+        CronJobEntity definition,
         DateTimeOffset reconciledThrough,
         DateTimeOffset nextDueAt
     ) =>
@@ -413,23 +406,23 @@ public sealed class CronSchedulePositionProviderTests : TestBase
             NextDueAt = nextDueAt,
         };
 
-    private static CronScheduleMaterialization _Materialization(FakeCronJob definition) =>
+    private static CronScheduleMaterialization _Materialization(CronJobEntity definition) =>
         new()
         {
             Advance = _Advance(definition, _Projection, _Projection.AddMinutes(1)) with { RequireProjectionDue = true },
             ScheduledAt = _Projection,
         };
 
-    private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
+    private static JobsInMemoryPersistenceProvider _Create()
     {
         var services = new ServiceCollection();
         services.AddHeadlessGuidGenerator();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = _Owner });
-        return new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(services.BuildServiceProvider());
+        return new JobsInMemoryPersistenceProvider(services.BuildServiceProvider());
     }
 
-    private static FakeCronJob _Definition(bool isPaused = false, long revision = 0) =>
+    private static CronJobEntity _Definition(bool isPaused = false, long revision = 0) =>
         new()
         {
             Id = Guid.NewGuid(),

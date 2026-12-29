@@ -60,7 +60,7 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
         storeServices.AddHeadlessGuidGenerator();
         storeServices.AddSingleton(new SchedulerOptionsBuilder { NodeId = owner });
         await using var storeServiceProvider = storeServices.BuildServiceProvider();
-        var durableStore = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(storeServiceProvider);
+        var durableStore = new JobsInMemoryPersistenceProvider(storeServiceProvider);
 
         using var executingHost = _CreateHost(durableStore);
         using var cancellingHost = _CreateHost(durableStore);
@@ -289,7 +289,7 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
             Type = JobType.TimeJob,
         };
 
-    private static IHost _CreateHost(IJobPersistenceProvider<TimeJobEntity, CronJobEntity> durableStore) =>
+    private static IHost _CreateHost(IJobPersistenceProvider durableStore) =>
         new HostBuilder()
             .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>

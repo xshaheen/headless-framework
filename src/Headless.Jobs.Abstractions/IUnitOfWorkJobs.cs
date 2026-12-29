@@ -27,16 +27,10 @@ public interface IUnitOfWorkJobs : IUnitOfWorkFeature
     IJobScheduler Bind(IUnitOfWork unitOfWork);
 
     /// <summary>Returns a time-job manager whose adds and keyed changes enlist in <paramref name="unitOfWork" />.</summary>
-    /// <typeparam name="TTimeJob">The host's time-job entity type, as registered with <c>AddHeadlessJobs</c>.</typeparam>
     /// <param name="unitOfWork">The unit whose transaction the job rows are written in.</param>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TTimeJob" /> is not the registered entity type.</exception>
-    ITimeJobManager<TTimeJob> BindTimeJobs<TTimeJob>(IUnitOfWork unitOfWork)
-        where TTimeJob : TimeJobEntity<TTimeJob>, new();
+    ITimeJobManager BindTimeJobs(IUnitOfWork unitOfWork);
 
     /// <summary>Returns a cron-job manager whose adds enlist in <paramref name="unitOfWork" />.</summary>
-    /// <typeparam name="TCronJob">The host's cron-job entity type, as registered with <c>AddHeadlessJobs</c>.</typeparam>
     /// <param name="unitOfWork">The unit whose transaction the job rows are written in.</param>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TCronJob" /> is not the registered entity type.</exception>
-    ICronJobManager<TCronJob> BindCronJobs<TCronJob>(IUnitOfWork unitOfWork)
-        where TCronJob : CronJobEntity, new();
+    ICronJobManager BindCronJobs(IUnitOfWork unitOfWork);
 }

@@ -98,8 +98,8 @@ public sealed class DstSoakTests : TestBase
         try
         {
             await _WaitForActivationAsync(host, ct);
-            var manager = host.Services.GetRequiredService<ICronJobManager<CronJobEntity>>();
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var manager = host.Services.GetRequiredService<ICronJobManager>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var expected = new Dictionary<string, IReadOnlyList<DateTimeOffset>>(StringComparer.Ordinal);
             var definitions = transition.Definitions.Select(x =>
                 (x.Expression, (IReadOnlyList<DateTimeOffset>?)x.Golden)
@@ -175,7 +175,7 @@ public sealed class DstSoakTests : TestBase
     // was still pending when the polls ran out.
     private static async Task<string?> _SettleAsync(
         FakeTimeProvider clock,
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         List<Guid> ids,
         DateTimeOffset target,
         CancellationToken ct

@@ -37,7 +37,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
                 (job, parentId) => parentMapping.Entry(job).Property(row => row.ParentId).CurrentValue = parentId,
                 AbortToken
             );
-            var claim = new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
+            var claim = new EfCoreCasJobsClaimStrategy<JobsDbContext>(
                 contextFactory,
                 host.Services.GetRequiredService<TimeProvider>(),
                 host.Services.GetRequiredService<IGuidGenerator>(),
@@ -194,7 +194,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
             {
                 // The enlisted receiver over the unit RunCoordinatedTransactionAsync began: the write joins that
                 // transaction, so the preflight runs against the store the unit is bound to.
-                var scopedManager = unitOfWork.TimeJobs<TimeJobEntity>();
+                var scopedManager = unitOfWork.TimeJobs;
                 var keyed = JobsKeyedSchedulingScenarios.Candidate();
                 keyed.Function = ordinary.Function;
                 var key = new JobKey("nonordinal-preflight");
@@ -277,7 +277,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
                 {
                     var relational = new FixedRelationalResource(connection, transaction);
                     var write = () =>
-                        ((ICoordinatedJobWriter<TimeJobEntity, CronJobEntity>)store).WriteTimeJobsAsync(
+                        ((ICoordinatedJobWriter)store).WriteTimeJobsAsync(
                             [unrelated, child],
                             seeder: null,
                             relational,
@@ -315,7 +315,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
     }
 
     private static async Task _AssertKeyedSchemaConstraintsAsync<TContext>(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         IDbContextFactory<TContext> factory
     )
         where TContext : DbContext
@@ -455,14 +455,10 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
     )
     {
         var naming = HeadlessStorageNaming.ForProvider(providerName);
+        modelBuilder.ApplyConfiguration(new TimeJobConfigurations(HeadlessStorageDefaults.Schema, naming, collation));
+        modelBuilder.ApplyConfiguration(new CronJobConfigurations(HeadlessStorageDefaults.Schema, naming, collation));
         modelBuilder.ApplyConfiguration(
-            new TimeJobConfigurations<TimeJobEntity>(HeadlessStorageDefaults.Schema, naming, collation)
-        );
-        modelBuilder.ApplyConfiguration(
-            new CronJobConfigurations<CronJobEntity>(HeadlessStorageDefaults.Schema, naming, collation)
-        );
-        modelBuilder.ApplyConfiguration(
-            new CronJobOccurrenceConfigurations<CronJobEntity>(HeadlessStorageDefaults.Schema, naming, collation)
+            new CronJobOccurrenceConfigurations(HeadlessStorageDefaults.Schema, naming, collation)
         );
     }
 
@@ -487,7 +483,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
             _ApplyJobsConfigurations(modelBuilder, Database.ProviderName, _OrdinalCollation(Database.ProviderName));
             modelBuilder.Entity<TimeJobEntity>().ToTable("consumer_time_jobs", "consumer_jobs");
             _RenameKeyedColumns(modelBuilder);
-            modelBuilder.FinalizeJobsModel<TimeJobEntity>(this);
+            modelBuilder.FinalizeJobsModel(this);
         }
     }
 
@@ -506,12 +502,12 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             _ApplyJobsConfigurations(modelBuilder, Database.ProviderName);
-            modelBuilder.FinalizeJobsModel<TimeJobEntity>(this);
+            modelBuilder.FinalizeJobsModel(this);
         }
     }
 
     private sealed class RenamedKeyedJobsDbContext(DbContextOptions<RenamedKeyedJobsDbContext> options)
-        : JobsDbContext<TimeJobEntity, CronJobEntity>(options)
+        : JobsDbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {

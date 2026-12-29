@@ -200,9 +200,8 @@ public sealed class InMemoryWorkflowRetryConformanceTests : TestBase
             }
         );
 
-    private static JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IServiceProvider services) =>
-        (JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)
-            services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    private static JobsInMemoryPersistenceProvider _Store(IServiceProvider services) =>
+        (JobsInMemoryPersistenceProvider)services.GetRequiredService<IJobPersistenceProvider>();
 
     private async Task _RunLiveAsync(Func<IServiceProvider, CancellationToken, Task> scenario)
     {

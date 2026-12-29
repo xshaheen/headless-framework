@@ -21,7 +21,7 @@ namespace Headless.Dashboards.Sandbox;
 /// <param name="Provider">Resolves what only some stores register, such as the Coordination membership store and the Dev inbox senders.</param>
 public sealed record SandboxScenarioServices(
     IJobScheduler Jobs,
-    ICronJobManager<CronJobEntity> CronJobs,
+    ICronJobManager CronJobs,
     IBus Bus,
     IQueue Queue,
     IDataStorage Storage,
@@ -477,7 +477,7 @@ public static class SandboxScenarios
     // The scheduler's recurring API takes no overlap policy, so the definition goes through the cron job manager, which
     // stores the one the entity carries.
     private static async Task<Guid> _AddNoOverlapFailingCronAsync(
-        ICronJobManager<CronJobEntity> cronJobs,
+        ICronJobManager cronJobs,
         CancellationToken cancellationToken
     )
     {

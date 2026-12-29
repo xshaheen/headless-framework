@@ -545,28 +545,16 @@ public sealed class JobSchedulerTests : TestBase
     }
 
     [Fact]
-    public void should_register_the_facade_for_the_configured_entity_pair()
+    public void should_register_the_scheduler_facade()
     {
-        // IJobScheduler (and the ITimeJobManager<>/ICronJobManager<> facades) are scoped — resolve them from a
-        // scope, on a ValidateScopes host, so a captive-dependency regression fails loud here.
-        static void AssertScopedScheduler<TExpected>(Action<IServiceCollection> register)
-        {
-            var services = new ServiceCollection();
-            services.AddLogging();
-            register(services);
-            using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-            using var scope = provider.CreateScope();
-            scope.ServiceProvider.GetRequiredService<IJobScheduler>().Should().BeOfType<TExpected>();
-        }
-
-        AssertScopedScheduler<JobScheduler<TimeJobEntity, CronJobEntity>>(static services =>
-            services.AddHeadlessJobs(static options => options.DisableBackgroundServices())
-        );
-        AssertScopedScheduler<JobScheduler<CustomTimeJob, CustomCronJob>>(static services =>
-            services.AddHeadlessJobs<CustomTimeJob, CustomCronJob>(static options =>
-                options.DisableBackgroundServices()
-            )
-        );
+        // IJobScheduler (and the ITimeJobManager/ICronJobManager facades) are singletons resolved on a
+        // ValidateScopes host so a captive-dependency regression fails loud here.
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessJobs(static options => options.DisableBackgroundServices());
+        using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        using var scope = provider.CreateScope();
+        scope.ServiceProvider.GetRequiredService<IJobScheduler>().Should().BeOfType<JobScheduler>();
     }
 
     private static LineageHost _CreateLineageHost()
@@ -610,7 +598,7 @@ public sealed class JobSchedulerTests : TestBase
         public async Task<(Guid Id, TimeJobEntity Stored)> EnqueueAndLoadAsync()
         {
             var id = await Scheduler.EnqueueAsync(new SampleRequest("invoice"), cancellationToken: AbortToken);
-            var persistence = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = provider.GetRequiredService<IJobPersistenceProvider>();
             var stored = await persistence.GetTimeJobByIdAsync(id, AbortToken);
             stored.Should().NotBeNull();
 
@@ -622,8 +610,8 @@ public sealed class JobSchedulerTests : TestBase
 
     private sealed class SchedulerHarness
     {
-        public ITimeJobManager<TimeJobEntity> TimeManager { get; } = Substitute.For<ITimeJobManager<TimeJobEntity>>();
-        public ICronJobManager<CronJobEntity> CronManager { get; } = Substitute.For<ICronJobManager<CronJobEntity>>();
+        public ITimeJobManager TimeManager { get; } = Substitute.For<ITimeJobManager>();
+        public ICronJobManager CronManager { get; } = Substitute.For<ICronJobManager>();
         public IInternalJobManager InternalManager { get; } = Substitute.For<IInternalJobManager>();
         public IJobsHostScheduler HostScheduler { get; } = Substitute.For<IJobsHostScheduler>();
         public Guid PersistedId { get; } = Guid.NewGuid();
@@ -655,7 +643,7 @@ public sealed class JobSchedulerTests : TestBase
                 });
 
             Scheduler = registry is not null
-                ? new JobScheduler<TimeJobEntity, CronJobEntity>(
+                ? new JobScheduler(
                     TimeManager,
                     CronManager,
                     registry,
@@ -664,7 +652,7 @@ public sealed class JobSchedulerTests : TestBase
                     serializationOptions ?? JobsRequestSerializationOptions.Default,
                     JobSchedulingPolicies.Empty
                 )
-                : new JobScheduler<TimeJobEntity, CronJobEntity>(
+                : new JobScheduler(
                     TimeManager,
                     CronManager,
                     byRequestType
@@ -740,8 +728,4 @@ public sealed class JobSchedulerTests : TestBase
 
     /// <summary>A hand-written registration that maps a job class to a typed descriptor, which scheduling rejects.</summary>
     private sealed class MisregisteredTypedJob : NoopJob;
-
-    private sealed class CustomTimeJob : TimeJobEntity<CustomTimeJob>;
-
-    private sealed class CustomCronJob : CronJobEntity;
 }

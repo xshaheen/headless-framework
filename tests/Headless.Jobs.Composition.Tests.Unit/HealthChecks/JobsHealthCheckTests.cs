@@ -248,7 +248,7 @@ public sealed class JobsHealthCheckTests : TestBase
     }
 
     private static IHost _BuildHost(
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>> configureJobs,
+        Action<JobsOptionsBuilder> configureJobs,
         Action<IServiceCollection>? afterJobs = null
     )
     {
@@ -301,8 +301,7 @@ public sealed class JobsHealthCheckTests : TestBase
             .Value.Registrations.Single(r => string.Equals(r.Name, name, StringComparison.Ordinal));
     }
 
-    private sealed class ProbeJobsDbContext(DbContextOptions<ProbeJobsDbContext> options)
-        : JobsDbContext<TimeJobEntity, CronJobEntity>(options);
+    private sealed class ProbeJobsDbContext(DbContextOptions<ProbeJobsDbContext> options) : JobsDbContext(options);
 
     private sealed class BlockingStopService : IHostedService
     {

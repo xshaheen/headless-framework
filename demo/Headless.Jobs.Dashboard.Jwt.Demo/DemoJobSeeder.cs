@@ -52,7 +52,7 @@ public sealed class DemoJobSeeder(IServiceScopeFactory scopeFactory, ILogger<Dem
     private async Task _SeedCronJobs(CancellationToken ct)
     {
         using var scope = scopeFactory.CreateScope();
-        var cronManager = scope.ServiceProvider.GetRequiredService<ICronJobManager<CronJobEntity>>();
+        var cronManager = scope.ServiceProvider.GetRequiredService<ICronJobManager>();
 
         try
         {
@@ -94,7 +94,7 @@ public sealed class DemoJobSeeder(IServiceScopeFactory scopeFactory, ILogger<Dem
     private async Task _ScheduleTimeJobs(int count, CancellationToken ct)
     {
         using var scope = scopeFactory.CreateScope();
-        var timeManager = scope.ServiceProvider.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var timeManager = scope.ServiceProvider.GetRequiredService<ITimeJobManager>();
 
         for (var i = 0; i < count; i++)
         {

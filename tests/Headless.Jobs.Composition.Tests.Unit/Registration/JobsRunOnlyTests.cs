@@ -24,7 +24,7 @@ public sealed class JobsRunOnlyTests : TestBase
         var clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
         await using var provider = _Provider(clock, options => options.RunOnly("orders.*"));
         var scheduler = provider.GetRequiredService<IJobScheduler>();
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
 
         // when
         var billingId = await scheduler.EnqueueAsync<BillingCloseDay>(AbortToken);
@@ -50,7 +50,7 @@ public sealed class JobsRunOnlyTests : TestBase
         var clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
         await using var provider = _Provider(clock);
         var scheduler = provider.GetRequiredService<IJobScheduler>();
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
 
         // when
         var billingId = await scheduler.EnqueueAsync<BillingCloseDay>(AbortToken);
@@ -138,7 +138,7 @@ public sealed class JobsRunOnlyTests : TestBase
         await provider.SeedAsync(cancellationToken: AbortToken);
 
         // then
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
         var definitions = await store.GetCronJobsAsync(predicate: null, AbortToken);
         definitions.Select(x => x.Function).Should().Contain(TestJobs.BillingNightly);
         provider.GetRequiredService<JobFunctionRegistry>().RunFilter.Allows(TestJobs.BillingNightly).Should().BeFalse();
@@ -150,7 +150,7 @@ public sealed class JobsRunOnlyTests : TestBase
         // given
         var clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
         await using var provider = _Provider(clock, options => options.RunOnly("orders.*"));
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
         var runnableDefinition = _CronDefinition(TestJobs.OrdersShip);
         var filteredDefinition = _CronDefinition(TestJobs.BillingCloseDay);
         await store.InsertCronJobsAsync([runnableDefinition, filteredDefinition], AbortToken);
@@ -188,7 +188,7 @@ public sealed class JobsRunOnlyTests : TestBase
         // given
         var clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
         await using var provider = _Provider(clock, options => options.RunOnly("orders.*"));
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
         var runnableDefinition = _CronDefinition(TestJobs.OrdersShip);
         var filteredDefinition = _CronDefinition(TestJobs.BillingCloseDay);
         await store.InsertCronJobsAsync([runnableDefinition, filteredDefinition], AbortToken);
@@ -223,7 +223,7 @@ public sealed class JobsRunOnlyTests : TestBase
         // given
         var clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
         await using var provider = _Provider(clock);
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
         var ordersDefinition = _CronDefinition(TestJobs.OrdersShip);
         var billingDefinition = _CronDefinition(TestJobs.BillingCloseDay);
         await store.InsertCronJobsAsync([ordersDefinition, billingDefinition], AbortToken);
@@ -247,7 +247,7 @@ public sealed class JobsRunOnlyTests : TestBase
             Expression = "0 0 * * * *",
         };
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(Guid cronJobId, DateTimeOffset scheduledAt) =>
+    private static CronJobOccurrenceEntity _Occurrence(Guid cronJobId, DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -264,10 +264,7 @@ public sealed class JobsRunOnlyTests : TestBase
             OnNodeDeath = NodeDeathPolicy.Retry,
         };
 
-    private static ServiceProvider _Provider(
-        TimeProvider? clock = null,
-        Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? options = null
-    )
+    private static ServiceProvider _Provider(TimeProvider? clock = null, Action<JobsOptionsBuilder>? options = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();

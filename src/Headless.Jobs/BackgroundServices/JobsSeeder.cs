@@ -51,7 +51,7 @@ internal sealed class JobsSeeder(
         await SeedDefinedCronJobsAsync(schedulerOptions, options, cancellationToken).ConfigureAwait(false);
 
         // Each seeder runs inside its own scope. A consumer-supplied seeder commonly resolves the scoped
-        // ITimeJobManager<>/ICronJobManager<>/IJobScheduler facades.
+        // ITimeJobManager/ICronJobManager/IJobScheduler facades.
         if (options?.TimeSeederAction is not null)
         {
             await using var scope = serviceProvider.CreateAsyncScope();

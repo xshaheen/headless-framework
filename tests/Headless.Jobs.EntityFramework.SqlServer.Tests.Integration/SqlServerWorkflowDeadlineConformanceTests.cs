@@ -51,7 +51,7 @@ public sealed class SqlServerWorkflowDeadlineConformanceTests(SqlServerJobsCoord
         );
 
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
         var uowFactory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
         var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
 

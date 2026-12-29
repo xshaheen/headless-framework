@@ -39,7 +39,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
 
         try
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var cronId = Guid.NewGuid();
             var lockedId = Guid.NewGuid();
             var availableId = Guid.NewGuid();
@@ -122,7 +122,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
             host = rcsiFixture.BuildHost("rcsi-a");
             await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
             await host.StartAsync(ct);
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var cronId = Guid.NewGuid();
             var lockedId = Guid.NewGuid();
             var availableId = Guid.NewGuid();
@@ -204,7 +204,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
 
         try
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var job = new TimeJobEntity
             {
                 Id = Guid.NewGuid(),
@@ -235,7 +235,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
 
         try
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var job = new TimeJobEntity
             {
                 Id = Guid.NewGuid(),
@@ -265,9 +265,9 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                             Expression = "* * * * *",
                         }
                     );
-                db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
+                db.Set<CronJobOccurrenceEntity>()
                     .Add(
-                        new CronJobOccurrenceEntity<CronJobEntity>
+                        new CronJobOccurrenceEntity
                         {
                             Id = fallbackOccurrenceId,
                             CronJobId = cronId,
@@ -313,9 +313,9 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
             var upcomingOccurrenceId = Guid.NewGuid();
             await using (var db = await factory.CreateDbContextAsync(ct))
             {
-                db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
+                db.Set<CronJobOccurrenceEntity>()
                     .Add(
-                        new CronJobOccurrenceEntity<CronJobEntity>
+                        new CronJobOccurrenceEntity
                         {
                             Id = upcomingOccurrenceId,
                             CronJobId = cronId,
@@ -370,7 +370,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
 
         try
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var job = new TimeJobEntity
             {
                 Id = Guid.NewGuid(),
@@ -424,7 +424,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
 
         try
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var child = new TimeJobEntity
             {
                 Id = Guid.NewGuid(),
@@ -469,9 +469,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
 
         try
         {
-            var strategy = ActivatorUtilities.CreateInstance<
-                EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>
-            >(host.Services);
+            var strategy = ActivatorUtilities.CreateInstance<EfCoreCasJobsClaimStrategy<JobsDbContext>>(host.Services);
             var definitionIds = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).ToArray();
             foreach (var id in definitionIds)
             {
@@ -544,7 +542,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
 
         try
         {
-            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var persistence = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var job = new TimeJobEntity { Id = Guid.NewGuid(), Function = "cancel" };
             await persistence.AddTimeJobsAsync([job], ct);
             var factory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
@@ -957,7 +955,7 @@ internal sealed class SqlServerNativeClaimsFixture(string connectionString) : IJ
 
     public ISqlDialect Dialect => SqlServerDialect.Instance;
 
-    public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder)
+    public void ConfigureClaims(JobsEfCoreOptionBuilder builder)
     {
         builder.UseSqlServerClaims();
     }
@@ -988,7 +986,7 @@ internal sealed class SqlServerNativeClaimsFixture(string connectionString) : IJ
 }
 
 internal sealed class SqlServerSharedTableJobsDbContext(DbContextOptions<SqlServerSharedTableJobsDbContext> options)
-    : JobsDbContext<TimeJobEntity, CronJobEntity>(options)
+    : JobsDbContext(options)
 {
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -1011,7 +1009,7 @@ internal sealed class SqlServerJobNote
 }
 
 internal sealed class SqlServerMappedJobsDbContext(DbContextOptions<SqlServerMappedJobsDbContext> options)
-    : JobsDbContext<TimeJobEntity, CronJobEntity>(options)
+    : JobsDbContext(options)
 {
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -1029,7 +1027,7 @@ internal sealed class SqlServerMappedJobsDbContext(DbContextOptions<SqlServerMap
             entity.Property(x => x.ScheduledAt).HasColumnName("run_on");
             entity.Property(x => x.ParentId).HasColumnName("parent_key");
         });
-        modelBuilder.Entity<CronJobOccurrenceEntity<CronJobEntity>>(entity =>
+        modelBuilder.Entity<CronJobOccurrenceEntity>(entity =>
         {
             entity.ToTable("native_cron_occurrences", "mapped_jobs");
             entity.Property(x => x.Id).HasColumnName("occurrence_id");

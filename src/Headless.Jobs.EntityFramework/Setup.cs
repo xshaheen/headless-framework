@@ -16,7 +16,7 @@ public static class SetupJobsEntityFramework
     /// <remarks>
     /// Coordinated membership requires exactly one <c>INodeMembership</c> provider (e.g.,
     /// <c>Headless.Coordination.EntityFramework</c>) to be registered. Without it the application
-    /// will fail to start. Use <see cref="JobsEfCoreOptionBuilder{TTimeJob,TCronJob}"/> via
+    /// will fail to start. Use <see cref="JobsEfCoreOptionBuilder"/> via
     /// <paramref name="efConfiguration"/> to select a DbContext and configure pool size; the schema
     /// comes from <c>JobsOptionsBuilder.ConfigureStorage</c> on <paramref name="jobsConfiguration"/>.
     /// </remarks>
@@ -29,14 +29,12 @@ public static class SetupJobsEntityFramework
     /// A context was configured without selecting portable or native claims, or multiple strategies were selected.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">The configured pool size is ≤ 0.</exception>
-    public static JobsOptionsBuilder<TTimeJob, TCronJob> UseEntityFramework<TTimeJob, TCronJob>(
-        this JobsOptionsBuilder<TTimeJob, TCronJob> jobsConfiguration,
-        Action<JobsEfCoreOptionBuilder<TTimeJob, TCronJob>>? efConfiguration = null
+    public static JobsOptionsBuilder UseEntityFramework(
+        this JobsOptionsBuilder jobsConfiguration,
+        Action<JobsEfCoreOptionBuilder>? efConfiguration = null
     )
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-        where TCronJob : CronJobEntity, new()
     {
-        var efCoreOptionBuilder = new JobsEfCoreOptionBuilder<TTimeJob, TCronJob>();
+        var efCoreOptionBuilder = new JobsEfCoreOptionBuilder();
 
         efConfiguration?.Invoke(efCoreOptionBuilder);
 

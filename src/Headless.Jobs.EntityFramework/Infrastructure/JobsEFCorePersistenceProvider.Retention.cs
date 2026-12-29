@@ -11,10 +11,8 @@ namespace Headless.Jobs.Infrastructure;
 // Bounded deletion of finished runs past their retention window for the relational provider. Candidates are read one
 // status at a time, because an equality on Status lets the (Status, ExecutedAt, Id) index return them oldest first and
 // stop at the batch; one query over all statuses would sort the whole expired history for every batch.
-internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob, TCronJob>
+internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
     where TDbContext : DbContext
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     public Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
         FinishedJobPurgeRequest request,
@@ -135,7 +133,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         // A requeue may hold the job, and this read must not wait for it; the next pass reads the job again.
         var roots = JobsSqlDialects
-            .SkippingLocked<TTimeJob>(dbContext)
+            .SkippingLocked<TimeJobEntity>(dbContext)
             .Where(x =>
                 x.Status == status
                 && x.ExecutedAt != null
@@ -283,8 +281,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         // Pinned to the parent index, so the walk waits for no job outside these chains, such as one the search skipped.
         // It does not skip a locked child: a chain that lost one here would look finished.
-        var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
-        var jobsByParent = JobsSqlDialects.Seeking<TTimeJob>(dbContext, mapping.Table, mapping.ParentIdIndex);
+        var mapping = TimeJobRelationalMapping.Create<TDbContext>(dbContext);
+        var jobsByParent = JobsSqlDialects.Seeking(dbContext, mapping.Table, mapping.ParentIdIndex);
         var rootOf = rootIds.ToDictionary(static id => id);
         var blockedRoots = new HashSet<Guid>();
         var levels = new List<Guid[]> { rootIds };
@@ -347,7 +345,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        var jobs = dbContext.Set<TTimeJob>().Where(x => ((IEnumerable<Guid>)ids).Contains(x.Id));
+        var jobs = dbContext.Set<TimeJobEntity>().Where(x => ((IEnumerable<Guid>)ids).Contains(x.Id));
         var deleted = 0;
 
         foreach (var (status, cutoff) in rules.TimeJobCutoffs)
@@ -415,15 +413,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return await ExecuteTransactionWithDeadlockRetryAsync(
                 async (attempt, markCommitStarted, ct) =>
                 {
-                    var occurrences = attempt.DbContext.Set<CronJobOccurrenceEntity<TCronJob>>();
+                    var occurrences = attempt.DbContext.Set<CronJobOccurrenceEntity>();
 
                     // A requeue may hold the occurrence, and an edit or delete its definition. This read waits for
                     // neither: a row it cannot see only keeps an occurrence until the next pass.
-                    var unlocked = JobsSqlDialects.SkippingLocked<CronJobOccurrenceEntity<TCronJob>>(attempt.DbContext);
+                    var unlocked = JobsSqlDialects.SkippingLocked<CronJobOccurrenceEntity>(attempt.DbContext);
                     var finished = unlocked
                         .Where(x => x.Status == status && x.ExecutedAt != null)
                         .Join(
-                            JobsSqlDialects.SkippingLocked<TCronJob>(attempt.DbContext),
+                            JobsSqlDialects.SkippingLocked<CronJobEntity>(attempt.DbContext),
                             static x => x.CronJobId,
                             static definition => definition.Id,
                             (x, definition) => new { Occurrence = x, definition.ReconciledThrough }

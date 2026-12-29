@@ -32,7 +32,7 @@ public enum JobSignalKeyState
 /// <remarks>
 /// Uniqueness is enforced on <c>(ScopeKey, SignalName, Occurrence)</c> with ordinal collation across all stores,
 /// while <see cref="Id"/> provides a narrow surrogate primary key so maximum-width Unicode keys fit SQL Server's
-/// clustered-key limit. Carries no cascading foreign key to <see cref="TimeJobEntity{TTicker}"/> or
+/// clustered-key limit. Carries no cascading foreign key to <see cref="TimeJobEntity"/> or
 /// <see cref="JobWorkflowInstanceEntity"/> because workflow deletion detaches keys while retaining tombstones
 /// through the redelivery window.
 /// </remarks>
@@ -54,7 +54,7 @@ public class JobSignalKeyEntity
     public virtual string? TenantId { get; set; }
 
     /// <summary>
-    /// Identifier of the wait <see cref="TimeJobEntity{TTicker}"/> that owns this key, or <see langword="null"/> for
+    /// Identifier of the wait <see cref="TimeJobEntity"/> that owns this key, or <see langword="null"/> for
     /// an unmatched early reply or a tombstone detached by workflow deletion.
     /// </summary>
     public virtual Guid? OwnerJobId { get; set; }

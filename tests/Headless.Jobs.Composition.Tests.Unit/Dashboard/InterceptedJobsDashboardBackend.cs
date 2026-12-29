@@ -41,14 +41,9 @@ internal class InterceptedJobsDashboardBackend : DispatchProxy
     /// Serves the host's reader and writer from one proxy over its backend, so one interceptor sees reads and writes in
     /// the order the module makes them.
     /// </summary>
-    public static void Replace(
-        IServiceCollection services,
-        Func<JobsDashboardBackend<TimeJobEntity, CronJobEntity>, IJobsDashboardReaderWriter> wrap
-    )
+    public static void Replace(IServiceCollection services, Func<JobsDashboardBackend, IJobsDashboardReaderWriter> wrap)
     {
-        services.AddSingleton(provider =>
-            wrap(provider.GetRequiredService<JobsDashboardBackend<TimeJobEntity, CronJobEntity>>())
-        );
+        services.AddSingleton(provider => wrap(provider.GetRequiredService<JobsDashboardBackend>()));
         services.Replace(
             ServiceDescriptor.Singleton<IJobsDashboardReader>(provider =>
                 provider.GetRequiredService<IJobsDashboardReaderWriter>()

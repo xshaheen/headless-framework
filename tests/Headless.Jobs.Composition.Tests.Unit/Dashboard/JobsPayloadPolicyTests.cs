@@ -744,8 +744,8 @@ public sealed class JobsPayloadPolicyTests : TestBase
 
     private static byte[] _Request() => Encoding.UTF8.GetBytes($$"""{"nationalId":"{{_Secret}}"}""");
 
-    private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(WebApplication app) =>
-        app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+    private static IJobPersistenceProvider _Store(WebApplication app) =>
+        app.Services.GetRequiredService<IJobPersistenceProvider>();
 
     private static string _PayloadPath(Guid runId) => $"/headless/api/payload?module=jobs&kind=run&id={runId}";
 

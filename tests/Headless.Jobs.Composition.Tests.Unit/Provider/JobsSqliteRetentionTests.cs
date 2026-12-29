@@ -230,7 +230,7 @@ public sealed class JobsSqliteRetentionTests : TestBase
 
         await scenario(
             new Backend(
-                provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>(),
+                provider.GetRequiredService<IJobPersistenceProvider>(),
                 provider.GetRequiredService<IDbContextFactory<JobsDbContext>>()
             ),
             AbortToken
@@ -352,7 +352,7 @@ public sealed class JobsSqliteRetentionTests : TestBase
 
         await scenario(
             new Backend(
-                provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>(),
+                provider.GetRequiredService<IJobPersistenceProvider>(),
                 provider.GetRequiredService<IDbContextFactory<JobsDbContext>>(),
                 timeProvider
             ),
@@ -380,12 +380,12 @@ public sealed class JobsSqliteRetentionTests : TestBase
     }
 
     private sealed class Backend(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        IJobPersistenceProvider store,
         IDbContextFactory<JobsDbContext> dbContextFactory,
         TimeProvider? timeProvider = null
     ) : IJobsRetentionBackend, IJobsWorkflowRetentionBackend
     {
-        public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store => store;
+        public IJobPersistenceProvider Store => store;
 
         // wall-clock: SQLite's own clock decides what expired when no fake clock is supplied, and seeded ages are hours away from every window.
         public DateTimeOffset Now { get; } = timeProvider?.GetUtcNow() ?? DateTimeOffset.UtcNow;

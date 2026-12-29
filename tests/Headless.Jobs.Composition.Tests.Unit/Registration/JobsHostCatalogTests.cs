@@ -222,7 +222,7 @@ public sealed class JobsHostCatalogTests : TestBase
         build.Should().Throw<InvalidOperationException>().WithMessage("*'duplicate'*");
     }
 
-    private static ServiceProvider _Host(Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>>? configure = null)
+    private static ServiceProvider _Host(Action<JobsOptionsBuilder>? configure = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();

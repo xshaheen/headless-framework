@@ -328,7 +328,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
             await db.Database.EnsureCreatedAsync(AbortToken);
         }
 
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
 
         // 1. Future deadline: peek returns future NextWakeAt and HasDueExpired = false.
@@ -510,7 +510,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         try
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var now = (await store.GetNextWorkflowDeadlineAsync(AbortToken)).StoreNow!.Value;
 
             // 1. Expired workflow without armed undo -> Failed outcome metric.
@@ -553,7 +553,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
             );
             waitArmed.Should().BeTrue();
 
-            var inMemoryStore = (JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)store;
+            var inMemoryStore = (JobsInMemoryPersistenceProvider)store;
             var currentNow = (await store.GetNextWorkflowDeadlineAsync(AbortToken)).StoreNow!.Value;
             inMemoryStore.SetWorkflowDeadlineAtForTest(compId, currentNow.AddMilliseconds(-50));
             host.Services.GetService<IJobsHostScheduler>()?.RestartIfNeeded(currentNow.AddMilliseconds(-50));
@@ -658,7 +658,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
             .Build();
 
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
         var baseNow = time.GetUtcNow();
 
         // Enqueue 270 workflows with short deadlines that will all be past-due once the clock advances.
@@ -689,7 +689,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
 
         time.Advance(TimeSpan.FromSeconds(30));
 
-        var inMemoryStore = (JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)store;
+        var inMemoryStore = (JobsInMemoryPersistenceProvider)store;
         var earliestWake = inMemoryStore.GetNextScheduledDeadline(time.GetUtcNow());
         earliestWake.Should().Be(upcomingDeadline);
     }

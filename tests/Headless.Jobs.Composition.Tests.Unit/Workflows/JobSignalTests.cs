@@ -149,11 +149,7 @@ public sealed class JobSignalTests : TestBase
     public void options_builder_validates_signal_lifetimes_and_unmatched_reply_limit()
     {
         var scheduler = new SchedulerOptionsBuilder();
-        var jobsBuilder = new JobsOptionsBuilder<TimeJobEntity, CronJobEntity>(
-            new JobsExecutionContext(),
-            scheduler,
-            new ServiceCollection()
-        );
+        var jobsBuilder = new JobsOptionsBuilder(new JobsExecutionContext(), scheduler, new ServiceCollection());
 
         jobsBuilder.SetSignalEarlyReplyLifetime(TimeSpan.FromHours(12));
         jobsBuilder.SetSignalTombstoneRetention(TimeSpan.FromDays(7));
@@ -246,7 +242,7 @@ public sealed class JobSignalTests : TestBase
 
         try
         {
-            var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+            var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
             var now = host.Services.GetRequiredService<TimeProvider>().GetUtcNow();
 
             // 1. Direct store validation rejects malformed wait entity (missing signal metadata).
@@ -463,7 +459,7 @@ public sealed class JobSignalTests : TestBase
         using var host = builder.Build();
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
         var currentTenant = host.Services.GetRequiredService<ICurrentTenant>();
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
 
         using (currentTenant.Change("   "))
         {
@@ -508,7 +504,7 @@ public sealed class JobSignalTests : TestBase
 
         using var host = builder.Build();
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
         var currentTenant = host.Services.GetRequiredService<ICurrentTenant>();
 
         const string sensitiveOccurrence = "ssn-999-00-1234";
@@ -588,7 +584,7 @@ public sealed class JobSignalTests : TestBase
 
         using var host = builder.Build();
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
-        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
         var now = fakeTime.GetUtcNow();
 
         // Case A: parent settled at T0, wait timeout 10s (due = T0+10s), wait stranded Reserved; signal sent at T0+15s
@@ -747,7 +743,7 @@ public sealed class JobSignalTests : TestBase
         var guids = new SequentialGuidGenerator(SequentialGuidType.Version7);
         var ownerIdentity = new _FixedOwnerIdentity("sqlite-signal-node");
         var schedulerOptions = new SchedulerOptionsBuilder();
-        var store = new JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>(
+        var store = new JobsEfCorePersistenceProvider<JobsDbContext>(
             contexts,
             options,
             clock,
@@ -755,13 +751,7 @@ public sealed class JobSignalTests : TestBase
             ownerIdentity,
             schedulerOptions,
             cache: null,
-            new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
-                contexts,
-                clock,
-                guids,
-                ownerIdentity,
-                schedulerOptions
-            ),
+            new EfCoreCasJobsClaimStrategy<JobsDbContext>(contexts, clock, guids, ownerIdentity, schedulerOptions),
             NullLogger.Instance
         );
 

@@ -8,10 +8,8 @@ namespace Headless.Jobs.Infrastructure;
 
 // Change reads over the ChangedAt marker every write stamps, and the after-commit re-stamp of writes enlisted in a
 // caller's unit of work.
-internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob, TCronJob>
+internal sealed partial class JobsEfCorePersistenceProvider<TDbContext>
     where TDbContext : DbContext
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
 {
     public Task<DateTimeOffset?> GetLatestChangeMarkerAsync(CancellationToken cancellationToken = default)
     {
@@ -22,15 +20,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 DateTimeOffset?[] latest =
                 [
                     await dbContext
-                        .Set<TTimeJob>()
+                        .Set<TimeJobEntity>()
                         .MaxAsync(x => (DateTimeOffset?)x.ChangedAt, ct)
                         .ConfigureAwait(false),
                     await dbContext
-                        .Set<TCronJob>()
+                        .Set<CronJobEntity>()
                         .MaxAsync(x => (DateTimeOffset?)x.ChangedAt, ct)
                         .ConfigureAwait(false),
                     await dbContext
-                        .Set<CronJobOccurrenceEntity<TCronJob>>()
+                        .Set<CronJobOccurrenceEntity>()
                         .MaxAsync(x => (DateTimeOffset?)x.ChangedAt, ct)
                         .ConfigureAwait(false),
                     _IsWorkflowInstanceMapped(dbContext)
@@ -70,7 +68,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 {
                     JobChangeKind.TimeJob => _PageAsync(
                         _Range(
-                                dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob(),
+                                dbContext.Set<TimeJobEntity>().AsNoTracking().WhereVisibleTimeJob(),
                                 after,
                                 through,
                                 hasPosition,
@@ -88,7 +86,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     ),
                     JobChangeKind.CronJob => _PageAsync(
                         _Range(
-                                dbContext.Set<TCronJob>().AsNoTracking(),
+                                dbContext.Set<CronJobEntity>().AsNoTracking(),
                                 after,
                                 through,
                                 hasPosition,
@@ -106,7 +104,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     ),
                     JobChangeKind.CronJobOccurrence => _PageAsync(
                         _OccurrenceRange(
-                                dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking(),
+                                dbContext.Set<CronJobOccurrenceEntity>().AsNoTracking(),
                                 after,
                                 through,
                                 hasPosition,
@@ -170,8 +168,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return query.OrderBy(x => x.ChangedAt).ThenBy(x => x.Id);
     }
 
-    private static IQueryable<CronJobOccurrenceEntity<TCronJob>> _OccurrenceRange(
-        IQueryable<CronJobOccurrenceEntity<TCronJob>> rows,
+    private static IQueryable<CronJobOccurrenceEntity> _OccurrenceRange(
+        IQueryable<CronJobOccurrenceEntity> rows,
         DateTimeOffset lower,
         DateTimeOffset upper,
         bool hasPosition,
@@ -224,7 +222,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     // A write enlisted in the caller's transaction was stamped when it ran, which can be long before the caller
     // committed; by then another node's change read may have passed that stamp. Re-stamping after commit, autonomously
     // and in one statement per table, moves the rows to the current end of the change stream.
-    async Task ICoordinatedJobWriter<TTimeJob, TCronJob>.RestampChangesAsync(
+    async Task ICoordinatedJobWriter.RestampChangesAsync(
         JobChangeKind kind,
         Guid[] ids,
         CancellationToken cancellationToken
@@ -240,15 +238,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     kind switch
                     {
                         JobChangeKind.TimeJob => dbContext
-                            .Set<TTimeJob>()
+                            .Set<TimeJobEntity>()
                             .Where(x => ids.Contains(x.Id))
                             .ExecuteUpdateAsync(setters => setters.SetChangedAt(), ct),
                         JobChangeKind.CronJob => dbContext
-                            .Set<TCronJob>()
+                            .Set<CronJobEntity>()
                             .Where(x => ids.Contains(x.Id))
                             .ExecuteUpdateAsync(setters => setters.SetChangedAt(), ct),
                         JobChangeKind.CronJobOccurrence => dbContext
-                            .Set<CronJobOccurrenceEntity<TCronJob>>()
+                            .Set<CronJobOccurrenceEntity>()
                             .Where(x => ids.Contains(x.Id))
                             .ExecuteUpdateAsync(setters => setters.SetChangedAt(), ct),
                         JobChangeKind.Workflow => _IsWorkflowInstanceMapped(dbContext)

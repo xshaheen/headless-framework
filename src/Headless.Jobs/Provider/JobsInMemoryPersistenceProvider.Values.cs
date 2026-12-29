@@ -7,9 +7,7 @@ using Headless.Jobs.Internal;
 
 namespace Headless.Jobs.Provider;
 
-internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob>
-    where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    where TCronJob : CronJobEntity, new()
+internal sealed partial class JobsInMemoryPersistenceProvider
 {
     // Guarded by _keyedOperations so readers and settlement/delete/edit writes observe one consistent snapshot.
     private readonly Dictionary<JobValueKey, JobValueEntity> _jobValues = [];
@@ -74,7 +72,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             // Otherwise, find a unique scalar producer (JoinId == null) with this ResultName.
-            TTimeJob? producer = null;
+            TimeJobEntity? producer = null;
             foreach (var memberId in memberIds.Keys)
             {
                 if (
@@ -136,7 +134,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult<IReadOnlyList<JobStoredJoinBranchResult>>([]);
             }
 
-            var branches = new List<TTimeJob>();
+            var branches = new List<TimeJobEntity>();
             Guid? groupJoinId = null;
 
             foreach (var memberId in memberIds.Keys)
@@ -325,7 +323,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private JobStoredStepResult _ReadAuthorizedStepResultLocked(TTimeJob producer, string resultName)
+    private JobStoredStepResult _ReadAuthorizedStepResultLocked(TimeJobEntity producer, string resultName)
     {
         var key = new JobValueKey(JobValueOwnerKind.TimeJob, producer.Id, JobValueKind.StepResult, resultName);
         if (!_jobValues.TryGetValue(key, out var stored))
@@ -418,7 +416,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return earliest;
     }
 
-    private bool _IsStrictPredecessorLocked(Guid workflowId, TTimeJob reader, Guid candidateAncestorId)
+    private bool _IsStrictPredecessorLocked(Guid workflowId, TimeJobEntity reader, Guid candidateAncestorId)
     {
         if (reader.Id == candidateAncestorId)
         {
@@ -551,7 +549,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private static bool _ReplacesWork(TTimeJob existing, TTimeJob edited)
+    private static bool _ReplacesWork(TimeJobEntity existing, TimeJobEntity edited)
     {
         if (
             !string.Equals(existing.Function, edited.Function, StringComparison.Ordinal)

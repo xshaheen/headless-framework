@@ -124,7 +124,7 @@ If your design-time factory runs outside the Jobs host, register `JobsStorageOpt
 
 ### Model you manage yourself
 
-With `UseApplicationDbContext<TContext>(ConfigurationType.IgnoreModelCustomizer)`, or a `JobsDbContext` subclass whose model is built without the customizer (such as from a design-time factory), you add the Jobs mappings yourself and call `modelBuilder.FinalizeJobsModel<TTimeJob>(this)` at the end of `OnModelCreating`, after every Jobs and application mapping. It builds the filtered indexes, the keyed indexes, and the check constraint from the final names. It changes only the EF model, never the database.
+With `UseApplicationDbContext<TContext>(ConfigurationType.IgnoreModelCustomizer)`, or a `JobsDbContext` subclass whose model is built without the customizer (such as from a design-time factory), you add the Jobs mappings yourself and call `modelBuilder.FinalizeJobsModel(this)` at the end of `OnModelCreating`, after every Jobs and application mapping. It builds the filtered indexes, the keyed indexes, and the check constraint from the final names. It changes only the EF model, never the database.
 
 ```csharp
 using Headless.Hosting;
@@ -142,13 +142,13 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         };
         // snake_case names on PostgreSQL, PascalCase elsewhere; must match the database the model targets.
         var style = HeadlessStorageNaming.ForProvider(Database.ProviderName);
-        modelBuilder.ApplyConfiguration(new TimeJobConfigurations<TimeJobEntity>("jobs", style, collation));
-        modelBuilder.ApplyConfiguration(new CronJobConfigurations<CronJobEntity>("jobs", style, collation));
-        modelBuilder.ApplyConfiguration(new CronJobOccurrenceConfigurations<CronJobEntity>("jobs", style, collation));
+        modelBuilder.ApplyConfiguration(new TimeJobConfigurations("jobs", style, collation));
+        modelBuilder.ApplyConfiguration(new CronJobConfigurations("jobs", style, collation));
+        modelBuilder.ApplyConfiguration(new CronJobOccurrenceConfigurations("jobs", style, collation));
 
         modelBuilder.Entity<TimeJobEntity>().ToTable("scheduled_jobs", "application");
         modelBuilder.Entity<TimeJobEntity>().Property(job => job.BusinessKey).HasColumnName("business_key");
-        modelBuilder.FinalizeJobsModel<TimeJobEntity>(this);
+        modelBuilder.FinalizeJobsModel(this);
     }
 }
 ```

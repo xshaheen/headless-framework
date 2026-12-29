@@ -689,11 +689,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
 
         var scheduledAt = FixedInstants.LongPast;
         var contextFactory = firstHost.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
-        var cas = new Headless.Jobs.Infrastructure.EfCoreCasJobsClaimStrategy<
-            JobsDbContext,
-            TimeJobEntity,
-            CronJobEntity
-        >(
+        var cas = new Headless.Jobs.Infrastructure.EfCoreCasJobsClaimStrategy<JobsDbContext>(
             contextFactory,
             firstHost.Services.GetRequiredService<TimeProvider>(),
             firstHost.Services.GetRequiredService<Headless.IGuidGenerator>(),
@@ -924,7 +920,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         string nodeId,
         CronSeedDefinition declared,
         Action<CronJobEntity> mutate,
-        Func<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>, Guid, CancellationToken, Task>? beforeEdit = null
+        Func<IJobPersistenceProvider, Guid, CancellationToken, Task>? beforeEdit = null
     )
     {
         var ct = AbortToken;
@@ -942,7 +938,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     }
 
     private async Task<Guid> _SeedAndRetireRunningDeclarationAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        IJobPersistenceProvider persistence,
         CronSeedDefinition declared,
         CancellationToken cancellationToken
     )
@@ -966,7 +962,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     }
 
     private static async Task<CronJobEntity> _EditAndReloadAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        IJobPersistenceProvider persistence,
         Guid id,
         Action<CronJobEntity> mutate,
         CancellationToken cancellationToken
@@ -1027,7 +1023,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         );
 
     private static Task _SeedAsync(
-        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        IJobPersistenceProvider persistence,
         string owner,
         (string Function, string Expression)[] declared,
         CancellationToken cancellationToken
