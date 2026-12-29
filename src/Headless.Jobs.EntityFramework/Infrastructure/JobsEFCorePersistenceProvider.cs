@@ -1,10 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using System.Linq.Expressions;
 using Headless.Caching;
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Internal;
+using Headless.Sql;
 using Headless.UnitOfWork;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -776,13 +778,21 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             foreach (var runtimeProperty in TimeJobEditGuard.RuntimeProperties)
                             {
                                 // The lease maps as a complex property, which the scalar-property lookup rejects.
+                                // Sync OriginalValue(s) before clearing IsModified, because EF Core reverts CurrentValue
+                                // to OriginalValue when IsModified is set to false.
                                 if (entry.Metadata.FindComplexProperty(runtimeProperty) is not null)
                                 {
-                                    entry.ComplexProperty(runtimeProperty).IsModified = false;
+                                    foreach (var prop in entry.ComplexProperty(runtimeProperty).Properties)
+                                    {
+                                        prop.OriginalValue = prop.CurrentValue;
+                                        prop.IsModified = false;
+                                    }
                                 }
                                 else
                                 {
-                                    entry.Property(runtimeProperty).IsModified = false;
+                                    var prop = entry.Property(runtimeProperty);
+                                    prop.OriginalValue = prop.CurrentValue;
+                                    prop.IsModified = false;
                                 }
                             }
                         }
@@ -806,6 +816,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         for (var i = 0; i < intent.Length; i++)
         {
             intent[i].Entry.CurrentValues.SetValues(persisted[i]);
+            intent[i].Entry.Entity.Lease = persisted[i].Lease;
         }
 
         return affected;
@@ -852,29 +863,65 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var jobs = context.Set<TTimeJob>();
-        var storeNow = await _GetStoreUtcNowAsync(context, cancellationToken).ConfigureAwait(false);
+        var isSqlite = string.Equals(context.Database.ProviderName, JobsSqlDialects.Sqlite, StringComparison.Ordinal);
+        var storeNow = isSqlite
+            ? await _ReadSqliteUtcNowAsync(context, cancellationToken).ConfigureAwait(false)
+            : await _GetStoreUtcNowAsync(context, cancellationToken).ConfigureAwait(false);
 
-        // Read before the release clears it: a pre-claimed root's loaded children carry this owner.
-        var ownersBeforeEdit = await jobs.AsNoTracking()
-            .Where(row => editedIds.Contains(row.Id))
-            .Select(row => new { row.Id, Owner = row.Lease.State == RowLeaseState.Active ? row.Lease.Holder : null })
-            .ToDictionaryAsync(row => row.Id, row => row.Owner, cancellationToken)
+        var trackedExistingIds = isSqlite
+            ?
+            [
+                .. candidates
+                    .Where(candidate =>
+                        editedIds.Contains(candidate.Id) || context.Entry(candidate).State == EntityState.Modified
+                    )
+                    .Select(static candidate => candidate.Id),
+            ]
+            : editedIds;
+
+        // Read before the release clears it: a pre-claimed root's loaded children carry this owner, and on SQLite
+        // the stored UpdatedAt clamps the edit stamp so it never moves backward behind an earlier claim or seed.
+        var beforeEdit = await jobs.AsNoTracking()
+            .Where(row => trackedExistingIds.Contains(row.Id))
+            .Select(row => new
+            {
+                row.Id,
+                Owner = row.Lease.State == RowLeaseState.Active ? row.Lease.Holder : null,
+                row.UpdatedAt,
+            })
+            .ToDictionaryAsync(static row => row.Id, cancellationToken)
             .ConfigureAwait(false);
 
-        var released = await jobs.Where(row => editedIds.Contains(row.Id))
-            .Where(TimeJobEditGuard.EditableRule<TTimeJob>())
-            .ExecuteUpdateAsync(
-                setter =>
-                    setter
-                        .SetChangedAt()
-                        .SetProperty(row => row.Status, JobStatus.Idle)
-                        .SetProperty(row => row.UpdatedAt, storeNow)
-                        // The edit ends any claim's lease in the same statement, so the claimed attempt is refused at
-                        // its admission instead of running the edited row.
-                        .EndLease(RowLeaseState.Revoked),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        var editableRoots = jobs.Where(row => editedIds.Contains(row.Id))
+            .Where(TimeJobEditGuard.EditableRule<TTimeJob>());
+        var released = isSqlite
+            ? await editableRoots
+                .ExecuteUpdateAsync(
+                    setter =>
+                        setter
+                            .SetChangedAt()
+                            .SetProperty(row => row.Status, JobStatus.Idle)
+                            .SetProperty(
+                                row => row.UpdatedAt,
+                                row => row.UpdatedAt > storeNow ? row.UpdatedAt : storeNow
+                            )
+                            // The edit ends any claim's lease in the same statement, so the claimed attempt is refused at
+                            // its admission instead of running the edited row.
+                            .EndLease(RowLeaseState.Revoked),
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+            : await editableRoots
+                .ExecuteUpdateAsync(
+                    setter =>
+                        setter
+                            .SetChangedAt()
+                            .SetProperty(row => row.Status, JobStatus.Idle)
+                            .SetProperty(row => row.UpdatedAt, storeNow)
+                            .EndLease(RowLeaseState.Revoked),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
 
         if (released != editedIds.Length)
         {
@@ -889,28 +936,44 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             {
                 candidate.Status = JobStatus.Idle;
                 candidate.Lease = _Revoked(candidate.Lease);
-                candidate.UpdatedAt = storeNow;
+                var storedUpdatedAt = beforeEdit[candidate.Id].UpdatedAt;
+                candidate.UpdatedAt = isSqlite && storedUpdatedAt > storeNow ? storedUpdatedAt : storeNow;
             }
             else if (context.Entry(candidate).State == EntityState.Modified)
             {
-                descendants.Add((candidate.Id, ownersBeforeEdit[_EditedRootOf(candidate, byId, editedIds)]));
+                descendants.Add((candidate.Id, beforeEdit[_EditedRootOf(candidate, byId, editedIds)].Owner));
             }
         }
 
         foreach (var group in descendants.GroupBy(descendant => descendant.RootOwner, StringComparer.Ordinal))
         {
             var ids = group.Select(descendant => descendant.Id).ToArray();
-            var cleared = await jobs.Where(row => ids.Contains(row.Id))
-                .Where(_CarriedDescendantEditable(group.Key))
-                .ExecuteUpdateAsync(
-                    setter =>
-                        setter
-                            .SetChangedAt()
-                            .SetProperty(row => row.UpdatedAt, storeNow)
-                            .EndLease(RowLeaseState.Revoked),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            var editableDescendants = jobs.Where(row => ids.Contains(row.Id))
+                .Where(_CarriedDescendantEditable(group.Key));
+            var cleared = isSqlite
+                ? await editableDescendants
+                    .ExecuteUpdateAsync(
+                        setter =>
+                            setter
+                                .SetChangedAt()
+                                .SetProperty(
+                                    row => row.UpdatedAt,
+                                    row => row.UpdatedAt > storeNow ? row.UpdatedAt : storeNow
+                                )
+                                .EndLease(RowLeaseState.Revoked),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+                : await editableDescendants
+                    .ExecuteUpdateAsync(
+                        setter =>
+                            setter
+                                .SetChangedAt()
+                                .SetProperty(row => row.UpdatedAt, storeNow)
+                                .EndLease(RowLeaseState.Revoked),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
 
             if (cleared != ids.Length)
             {
@@ -920,9 +983,33 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             foreach (var id in ids)
             {
                 byId[id].Lease = _Revoked(byId[id].Lease);
-                byId[id].UpdatedAt = storeNow;
+                var storedUpdatedAt = beforeEdit[id].UpdatedAt;
+                byId[id].UpdatedAt = isSqlite && storedUpdatedAt > storeNow ? storedUpdatedAt : storeNow;
             }
         }
+    }
+
+    private static async Task<DateTimeOffset> _ReadSqliteUtcNowAsync(
+        DbContext dbContext,
+        CancellationToken cancellationToken
+    )
+    {
+        const string sql = """SELECT strftime('%Y-%m-%d %H:%M:%f', 'now') AS "Value" """;
+        var raw = await SqlCancellation
+            .ObserveAsync(
+                dbContext.RunStatementAsync(
+                    ct => dbContext.Database.SqlQueryRaw<string>(sql).SingleAsync(ct),
+                    cancellationToken
+                ),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return DateTimeOffset.Parse(
+            raw,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal
+        );
     }
 
     // The in-memory mirror of EndLease, so the persisted intent matches the row the statement wrote.

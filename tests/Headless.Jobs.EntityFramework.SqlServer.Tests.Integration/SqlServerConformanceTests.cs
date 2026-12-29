@@ -9,6 +9,11 @@ namespace Tests;
 public sealed class SqlServerConformanceTests(SqlServerJobsCoordinationFixture fixture)
     : JobsCoordinationConformanceTests<SqlServerJobsCoordinationFixture>(fixture);
 
+/// <summary>Runs the guarded time-job update conformance suite against SQL Server.</summary>
+[Collection<SqlServerJobsSchedulingCollection>]
+public sealed class SqlServerTimeJobUpdateTests(SqlServerJobsCoordinationFixture fixture)
+    : JobsTimeJobUpdateConformanceTests<SqlServerJobsCoordinationFixture>(fixture);
+
 /// <summary>Runs native Jobs claim conformance through SQL Server production registration.</summary>
 [Collection<SqlServerJobsClaimsCollection>]
 public sealed class SqlServerClaimConformanceTests(SqlServerJobsCoordinationFixture fixture)

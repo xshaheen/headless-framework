@@ -1632,14 +1632,34 @@ public static partial class JobsCoordinationFixtureExtensions
             {
                 var expiresAt = await reader.IsDBNullAsync(0, ct)
                     ? (DateTimeOffset?)null
-                    : await reader.GetFieldValueAsync<DateTimeOffset>(0, ct);
-                var updatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, ct);
+                    : await _ReadUtcInstantAsync(reader, 0, ct);
+                var updatedAt = await _ReadUtcInstantAsync(reader, 1, ct);
                 return (expiresAt, updatedAt);
             },
             $"Row {id} not found in {table}.",
             cancellationToken,
             ("@id", id)
         );
+
+    private static async Task<DateTimeOffset> _ReadUtcInstantAsync(
+        DbDataReader reader,
+        int ordinal,
+        CancellationToken cancellationToken
+    ) =>
+        await reader.GetFieldValueAsync<object>(ordinal, cancellationToken) switch
+        {
+            DateTimeOffset instant => instant.ToUniversalTime(),
+            DateTime instant => new DateTimeOffset(DateTime.SpecifyKind(instant, DateTimeKind.Utc), TimeSpan.Zero),
+            // SQLite keeps UpdatedAt as UTC text without an offset; a raw parse without AssumeUniversal reads it in the host's zone.
+            string instant => DateTimeOffset.Parse(
+                instant,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal
+            ),
+            var value => throw new InvalidOperationException(
+                $"Column ordinal {ordinal} returned unexpected timestamp value '{value}' ({value?.GetType().FullName})."
+            ),
+        };
 
     /// <summary>Reads the five lease columns, in <see cref="LeaseColumnList"/> order, starting at <paramref name="ordinal"/>.</summary>
     internal static async Task<RowLeaseSnapshot> ReadLeaseAsync(
