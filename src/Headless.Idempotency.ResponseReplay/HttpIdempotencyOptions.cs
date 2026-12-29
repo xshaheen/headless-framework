@@ -178,6 +178,8 @@ public sealed class HttpIdempotencyOptions
     /// and never a response whose endpoint set <c>Cache-Control: no-store</c> or <c>Cache-Control: private</c>, or one that
     /// sets a cookie).
     /// A custom predicate replaces the built-in one whole, these exclusions included.
+    /// The predicate runs after the handler returns. A 2xx response that had not started is started first, so the predicate
+    /// sees the headers that <c>Response.OnStarting</c> callbacks added and cannot change them.
     /// </summary>
     public Func<HttpContext, bool>? ShouldCacheResponse { get; set; }
 

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.IO.Pipelines;
 using System.Security.Cryptography;
 using System.Threading.Channels;
 using Headless.Context;
@@ -1865,6 +1866,142 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
         Encoding.UTF8.GetString(snapshot.Body.Span).Should().Be("ABCDE-FILE-FG");
     }
 
+    // ── start before the cache decision ──────────────────────────────────────
+
+    [Fact]
+    public async Task should_release_a_bodyless_2xx_when_an_on_starting_callback_sets_a_cookie()
+    {
+        var operations = CreateAdmittingOperations();
+        var middleware = CreateMiddleware(operations: operations);
+        var context = CreateContext(idempotencyKey: "k1");
+        using var response = new StartingResponseFeature();
+        response.InstallOn(context);
+        context.Response.OnStarting(() =>
+        {
+            context.Response.Headers.Append("Set-Cookie", "session=abc");
+            return Task.CompletedTask;
+        });
+
+        await middleware.InvokeAsync(context, ctx => _Run(() => ctx.Response.StatusCode = 204));
+
+        response.StartCount.Should().Be(1);
+        CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(1);
+        CallCount(operations, nameof(IIdempotentOperations.CompleteAsync)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_store_the_endpoint_headers_not_the_ones_added_while_the_response_started()
+    {
+        ReadOnlyMemory<byte> stored = default;
+        var operations = CreateAdmittingOperations();
+        _CaptureCompletion(operations, payload => stored = payload);
+        var middleware = CreateMiddleware(operations: operations);
+        var context = CreateContext(idempotencyKey: "k1");
+        using var response = new StartingResponseFeature();
+        response.InstallOn(context);
+        context.Response.OnStarting(() =>
+        {
+            // What a no-cache default and a compressor do when a response with no body starts.
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers.ContentEncoding = "br";
+            return Task.CompletedTask;
+        });
+
+        await middleware.InvokeAsync(context, ctx => _Run(() => ctx.Response.StatusCode = 200));
+
+        CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(0);
+        var snapshot = IdempotencyResponseSnapshot.Decode(stored);
+        snapshot.StatusCode.Should().Be(200);
+        snapshot.Body.Length.Should().Be(0);
+        snapshot.Headers.Should().NotContainKey("Content-Encoding");
+    }
+
+    [Fact]
+    public async Task should_start_and_store_a_204_when_the_client_aborted_before_the_handler_returned()
+    {
+        ReadOnlyMemory<byte> stored = default;
+        var operations = CreateAdmittingOperations();
+        _CaptureCompletion(operations, payload => stored = payload);
+        var middleware = CreateMiddleware(operations: operations);
+        using var abortedCts = new CancellationTokenSource();
+        var context = CreateContext(idempotencyKey: "k1");
+        using var response = new StartingResponseFeature();
+        response.InstallOn(context);
+        context.RequestAborted = abortedCts.Token;
+
+        await middleware.InvokeAsync(context, async ctx =>
+        {
+            ctx.Response.StatusCode = 204;
+            await abortedCts.CancelAsync();
+        });
+
+        response.StartCount.Should().Be(1);
+        response.StartToken.Should().Be(CancellationToken.None);
+        IdempotencyResponseSnapshot.Decode(stored).StatusCode.Should().Be(204);
+    }
+
+    [Theory]
+    [InlineData(199)]
+    [InlineData(300)]
+    [InlineData(400)]
+    [InlineData(404)]
+    [InlineData(500)]
+    public async Task should_leave_a_response_outside_2xx_unstarted(int statusCode)
+    {
+        var middleware = CreateMiddleware();
+        var context = CreateContext(idempotencyKey: "k1");
+        using var response = new StartingResponseFeature();
+        response.InstallOn(context);
+
+        await middleware.InvokeAsync(context, ctx => _Run(() => ctx.Response.StatusCode = statusCode));
+
+        response.StartCount.Should().Be(0);
+        context.Response.HasStarted.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_start_a_truncated_response_and_still_settle_it_on_a_409()
+    {
+        ReadOnlyMemory<byte> stored = default;
+        var operations = CreateAdmittingOperations();
+        _CaptureCompletion(operations, payload => stored = payload);
+        var middleware = CreateMiddleware(
+            options: Monitor(new HttpIdempotencyOptions { MaxBodySizeForHashing = 8 }),
+            operations: operations
+        );
+        var context = CreateContext(idempotencyKey: "k1");
+        using var response = new StartingResponseFeature();
+        response.InstallOn(context);
+
+        await middleware.InvokeAsync(context, async ctx =>
+        {
+            ctx.Response.StatusCode = 200;
+            await ctx.Response.WriteAsync(new string('x', 64), AbortToken);
+        });
+
+        response.StartCount.Should().Be(0);
+        IdempotencyResponseSnapshot.Decode(stored).StatusCode.Should().Be(409);
+    }
+
+    [Fact]
+    public async Task should_settle_on_a_409_and_rethrow_when_starting_the_response_throws()
+    {
+        ReadOnlyMemory<byte> stored = default;
+        var operations = CreateAdmittingOperations();
+        _CaptureCompletion(operations, payload => stored = payload);
+        var middleware = CreateMiddleware(operations: operations);
+        var context = CreateContext(idempotencyKey: "k1");
+        using var response = new StartingResponseFeature();
+        response.InstallOn(context);
+        context.Response.OnStarting(() => throw new InvalidOperationException("start failed"));
+
+        var act = () => middleware.InvokeAsync(context, ctx => _Run(() => ctx.Response.StatusCode = 204));
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("start failed");
+        CallCount(operations, nameof(IIdempotentOperations.ReleaseAsync)).Should().Be(0);
+        IdempotencyResponseSnapshot.Decode(stored).StatusCode.Should().Be(409);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private sealed class ThrowingWriteStream(Exception failure) : Stream
@@ -1926,6 +2063,76 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
                 Arg.Any<CancellationToken>()
             )
             .Returns<ValueTask>(_ => throw exception);
+    }
+
+    private static void _CaptureCompletion(IIdempotentOperations operations, Action<ReadOnlyMemory<byte>> capture)
+    {
+        operations
+            .CompleteAsync(
+                Arg.Any<IdempotentAdmission>(),
+                Arg.Do<ReadOnlyMemory<byte>>(payload => capture(payload.ToArray())),
+                Arg.Any<string>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(ValueTask.CompletedTask);
+    }
+
+    /// <summary>
+    /// A response that behaves like a server's: <see cref="StartAsync"/> runs the <c>OnStarting</c> callbacks, newest
+    /// first, and only then reports the response started. <see cref="DefaultHttpContext"/> does neither.
+    /// </summary>
+    private sealed class StartingResponseFeature : HttpResponseFeature, IHttpResponseBodyFeature, IDisposable
+    {
+        private readonly Stack<(Func<object, Task> Callback, object State)> _onStarting = new();
+        private readonly MemoryStream _body = new();
+        private bool _started;
+
+        public int StartCount { get; private set; }
+
+        public CancellationToken StartToken { get; private set; }
+
+        public override bool HasStarted => _started;
+
+        public Stream Stream => _body;
+
+        public PipeWriter Writer => field ??= PipeWriter.Create(_body);
+
+        public void InstallOn(HttpContext context)
+        {
+            context.Features.Set<IHttpResponseFeature>(this);
+            context.Features.Set<IHttpResponseBodyFeature>(this);
+        }
+
+        public override void OnStarting(Func<object, Task> callback, object state) =>
+            _onStarting.Push((callback, state));
+
+        public async Task StartAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            StartCount++;
+            StartToken = cancellationToken;
+
+            while (_onStarting.TryPop(out var registration))
+            {
+                await registration.Callback(registration.State);
+            }
+
+            _started = true;
+        }
+
+        public void DisableBuffering() { }
+
+        public Task SendFileAsync(
+            string path,
+            long offset,
+            long? count,
+            CancellationToken cancellationToken = default
+        ) => throw new NotSupportedException();
+
+        public Task CompleteAsync() => Task.CompletedTask;
+
+        public void Dispose() => _body.Dispose();
     }
 
     private sealed class StartedResponseFeature : HttpResponseFeature
