@@ -243,13 +243,13 @@ public sealed class HostCompositionValidatorTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_every_invalid_options_type()
+    public async Task should_report_the_failures_of_every_options_validator()
     {
         // given
         using var host = _Build(services =>
         {
             services.AddOptions<SampleOptions>().Validate(static _ => false, "First.").ValidateOnStart();
-            services.AddOptions<SampleOptions>("other").Validate(static _ => false, "Second.").ValidateOnStart();
+            services.AddSingleton<IAsyncStartupValidator>(new FailingOptionsStartupValidator());
         });
 
         // when
@@ -356,6 +356,14 @@ public sealed class HostCompositionValidatorTests : TestBase
     private sealed class ScopedDisposable(DisposalTracker tracker) : IDisposable
     {
         public void Dispose() => tracker.Disposed++;
+    }
+
+    private sealed class FailingOptionsStartupValidator : IAsyncStartupValidator
+    {
+        public Task ValidateAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromException(new OptionsValidationException("custom", typeof(SampleOptions), ["Second."]));
+        }
     }
 
     private sealed class AsyncOnlyDisposable(DisposalTracker tracker) : IAsyncDisposable
