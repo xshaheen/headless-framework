@@ -24,9 +24,10 @@ internal sealed class ReplyListenerHost(
     private readonly TaskCompletionSource<IReplyListener> _ready = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
+    private readonly Lock _stopLock = new();
 
     private volatile bool _stopping;
-    private int _closed;
+    private Task? _stopTask;
 
     public async ValueTask StartAsync(CancellationToken stoppingToken)
     {
@@ -118,26 +119,39 @@ internal sealed class ReplyListenerHost(
         }
     }
 
-    public async ValueTask StopAsync(TimeSpan timeout)
+    public ValueTask StopAsync(TimeSpan timeout)
     {
         Quiesce();
 
-        if (Interlocked.Exchange(ref _closed, 1) == 0 && _ready.Task.IsCompletedSuccessfully)
+        Task stopTask;
+        lock (_stopLock)
         {
-            try
+            stopTask = _stopTask ??= _StopCoreAsync(timeout);
+        }
+
+        return new ValueTask(stopTask);
+    }
+
+    private async Task _StopCoreAsync(TimeSpan timeout)
+    {
+        try
+        {
+            if (_ready.Task.IsCompletedSuccessfully)
             {
                 // Bounded by the bootstrapper's shutdown budget; the pending calls already failed above, so nothing waits.
                 var listener = await _ready.Task.ConfigureAwait(false);
                 await listener.DisposeAsync().AsTask().WaitAsync(timeout, backoffClock).ConfigureAwait(false);
             }
-            catch (Exception e)
-            {
-                logger.ReplyListenerCloseFailed(e);
-            }
         }
-
-        // Once the listener is closed (or never opened), no reply can arrive; release every tombstone timer at once.
-        pending.Dispose();
+        catch (Exception e)
+        {
+            logger.ReplyListenerCloseFailed(e);
+        }
+        finally
+        {
+            // Once the listener is closed (or never opened), no reply can arrive; release every tombstone timer at once.
+            pending.Dispose();
+        }
     }
 
     public ValueTask DisposeAsync()

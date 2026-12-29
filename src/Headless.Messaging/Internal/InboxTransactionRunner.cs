@@ -313,12 +313,13 @@ internal abstract class InboxTransactionRunner(
 
                 if (settle is null)
                 {
-                    await _RollBackRehearsalAsync(attempt).ConfigureAwait(false);
                     finalized = true;
+                    await _RollBackRehearsalAsync(attempt).ConfigureAwait(false);
                     return null;
                 }
 
                 var probe = await settle(attempt.Transaction).ConfigureAwait(false);
+                finalized = true;
 
                 try
                 {
@@ -328,7 +329,6 @@ internal abstract class InboxTransactionRunner(
                 {
                     if (await probe().ConfigureAwait(false) is InboxCommitProbe.Committed)
                     {
-                        finalized = true;
                         await _CompleteAfterDurableCommitAsync(unitOfWork, storageId).ConfigureAwait(false);
                         return null;
                     }
@@ -337,11 +337,9 @@ internal abstract class InboxTransactionRunner(
                     {
                         await attempt.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                         await unitOfWork.RollbackAsync().ConfigureAwait(false);
-                        finalized = true;
                     }
                     catch (Exception rollbackException)
                     {
-                        finalized = true;
                         if (await probe().ConfigureAwait(false) is InboxCommitProbe.Committed)
                         {
                             await _CompleteAfterDurableCommitAsync(unitOfWork, storageId).ConfigureAwait(false);
@@ -358,7 +356,6 @@ internal abstract class InboxTransactionRunner(
                     );
                 }
 
-                finalized = true;
                 // Outside the commit's catch: a drain fault here is not a commit fault and must not be probed and
                 // "completed" a second time.
                 await _CompleteAfterDurableCommitAsync(unitOfWork, storageId).ConfigureAwait(false);

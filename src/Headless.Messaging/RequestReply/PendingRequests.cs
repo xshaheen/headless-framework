@@ -124,6 +124,7 @@ internal sealed class PendingRequests(int? maxPending = null) : IDisposable
     /// </summary>
     public void Close()
     {
+        PendingRequestEntry[] entries;
         lock (_lock)
         {
             if (_closed)
@@ -132,9 +133,10 @@ internal sealed class PendingRequests(int? maxPending = null) : IDisposable
             }
 
             _closed = true;
+            entries = [.. _entries.Values];
         }
 
-        foreach (var entry in _entries.Values)
+        foreach (var entry in entries)
         {
             // An entry without a call is a tombstone, whose call already ended.
             entry.Call?.TryEnd(new RequestAbortedException(entry.RequestId));
@@ -151,12 +153,18 @@ internal sealed class PendingRequests(int? maxPending = null) : IDisposable
     {
         Close();
 
-        foreach (var entry in _entries.Values)
+        PendingRequestEntry[] entries;
+        lock (_lock)
         {
-            entry.StopRetention();
+            entries = [.. _entries.Values];
+            _entries.Clear();
         }
 
-        _entries.Clear();
+        foreach (var entry in entries)
+        {
+            entry.Call?.TryEnd(new RequestAbortedException(entry.RequestId));
+            entry.StopRetention();
+        }
     }
 }
 

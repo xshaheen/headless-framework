@@ -266,6 +266,30 @@ public sealed class PendingRequestsTests : TestBase
     }
 
     [Fact]
+    public async Task should_abort_all_waiting_calls_when_close_and_dispose_race_concurrently()
+    {
+        // given
+        using var pending = new PendingRequests(maxPending: 200);
+        var time = new FakeTimeProvider();
+        var calls = Enumerable.Range(0, 200).Select(i => _Call($"request-{i}", time)).ToList();
+        foreach (var call in calls)
+        {
+            pending.TryRegister(call, _Timeout, CancellationToken.None).Should().Be(PendingRegistration.Registered);
+        }
+
+        // when — Close and Dispose run concurrently
+        await Task.WhenAll(Task.Run(pending.Close, AbortToken), Task.Run(pending.Dispose, AbortToken));
+
+        // then — every call was aborted and no entry remains tracked
+        pending.PendingCount.Should().Be(0);
+        pending.TrackedCount.Should().Be(0);
+        foreach (var call in calls)
+        {
+            await call.Awaiting(x => x.Outcome).Should().ThrowExactlyAsync<RequestAbortedException>();
+        }
+    }
+
+    [Fact]
     public void should_free_the_slot_once_when_a_call_ends_again()
     {
         // given

@@ -227,6 +227,61 @@ public sealed class ReplyListenerHostTests : TestBase
         _pending.TrackedCount.Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_not_dispose_pending_before_in_flight_listener_close_completes_on_concurrent_stop()
+    {
+        // given: a started listener whose DisposeAsync blocks while draining in-flight replies
+        var disposeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishDispose = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listener = Substitute.For<IReplyListener>();
+        listener
+            .DisposeAsync()
+            .Returns(_ =>
+            {
+                disposeStarted.TrySetResult();
+                return new ValueTask(finishDispose.Task);
+            });
+        _transport
+            .OpenListenerAsync(
+                Arg.Any<Func<TransportMessage, CancellationToken, ValueTask>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ => ValueTask.FromResult(listener));
+        await _host.StartAsync(AbortToken);
+
+        var clock = new CountingTimerProvider();
+        var replied = new PendingRequest(
+            "request-replied",
+            typeof(PriceQuote),
+            "pricing.quote",
+            "1",
+            TimeSpan.FromMinutes(10),
+            clock
+        );
+        _pending.TryRegister(replied, TimeSpan.FromMinutes(10), CancellationToken.None);
+        replied.TryClaimForReply().Should().BeTrue();
+        replied.CompleteClaimed(
+            new ReceivedReply(new PriceQuote(1m), new Dictionary<string, string?>(StringComparer.Ordinal), null, null)
+        );
+
+        // when: first StopAsync begins disposing the listener, and a second StopAsync arrives concurrently
+        var firstStop = _host.StopAsync(TimeSpan.FromSeconds(5)).AsTask();
+        await disposeStarted.Task.WaitAsync(AbortToken);
+
+        var secondStop = _host.StopAsync(TimeSpan.FromSeconds(5)).AsTask();
+
+        // then: second StopAsync waits for the listener close and does not clear _pending early
+        secondStop.IsCompleted.Should().BeFalse();
+        _pending.TrackedCount.Should().Be(1);
+
+        finishDispose.TrySetResult();
+        await Task.WhenAll(firstStop, secondStop).WaitAsync(AbortToken);
+
+        _pending.TrackedCount.Should().Be(0);
+        clock.LiveTimers.Should().Be(0);
+        await listener.Received(1).DisposeAsync();
+    }
+
     // create-timer: counts every live timeout and retention timer created through this provider
     private sealed class CountingTimerProvider : TimeProvider
     {

@@ -115,7 +115,7 @@ internal sealed class CollectorProcessor : IProcessor, IDisposable
     {
         var duty = _GetDuty(PrimaryDuty, primary: true, context.CancellationToken);
 
-        if (!duty.ShouldRun())
+        if (!_ShouldRun(duty, context))
         {
             return false;
         }
@@ -176,7 +176,7 @@ internal sealed class CollectorProcessor : IProcessor, IDisposable
             // Record progress only after every category in the round succeeded, so a category that keeps throwing
             // behind one that succeeded does not hide the failure from standby takeover, while a long multi-round
             // drain still reports progress every round.
-            duty.RecordProgress();
+            _RecordProgress(duty, context);
             rounds++;
         } while (deletedInRound && rounds < _maxBatchesPerRun);
 
@@ -276,6 +276,39 @@ internal sealed class CollectorProcessor : IProcessor, IDisposable
             : _serviceProvider.GetService<IClusterDutyElection>() ?? new LocalClusterDutyElection();
     }
 
+    private bool _ShouldRun(IClusterDuty duty, ProcessingContext context)
+    {
+        try
+        {
+            return duty.ShouldRun();
+        }
+        catch (ObjectDisposedException) when (context.IsStopping || _IsDisposed())
+        {
+            context.ThrowIfStopping();
+            return false;
+        }
+    }
+
+    private void _RecordProgress(IClusterDuty duty, ProcessingContext context)
+    {
+        try
+        {
+            duty.RecordProgress();
+        }
+        catch (ObjectDisposedException) when (context.IsStopping || _IsDisposed())
+        {
+            context.ThrowIfStopping();
+        }
+    }
+
+    private bool _IsDisposed()
+    {
+        lock (_dutyGate)
+        {
+            return _disposed;
+        }
+    }
+
     private void _WithdrawDuties()
     {
         IClusterDuty[] duties;
@@ -316,7 +349,7 @@ internal sealed class CollectorProcessor : IProcessor, IDisposable
             {
                 var duty = _GetDuty(_OutboxDuty(outbox.Name), primary: false, context.CancellationToken);
 
-                if (!duty.ShouldRun())
+                if (!_ShouldRun(duty, context))
                 {
                     continue;
                 }
@@ -334,7 +367,7 @@ internal sealed class CollectorProcessor : IProcessor, IDisposable
                     deletedCount = await outbox
                         .Storage.DeleteExpiresAsync(table, time, _ItemBatch, context.CancellationToken)
                         .ConfigureAwait(false);
-                    duty.RecordProgress();
+                    _RecordProgress(duty, context);
                     rounds++;
 
                     if (deletedCount != 0)

@@ -486,6 +486,33 @@ public sealed class CollectorProcessorTests : TestBase
     }
 
     [Fact]
+    public async Task should_translate_disposed_duty_during_shutdown_to_cancellation_without_logging_error()
+    {
+        // given: a duty whose ShouldRun sees cancellation and has already been disposed by the stop callback
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var storage = Substitute.For<IDataStorage>();
+        var duty = Substitute.For<IClusterDuty>();
+        duty.ShouldRun()
+            .Returns(_ =>
+            {
+                cancellation.Cancel();
+                throw new ObjectDisposedException("ElectedDuty");
+            });
+        var election = Substitute.For<IClusterDutyElection>();
+        election.Declare(Arg.Any<string>(), Arg.Any<TimeSpan>()).Returns(duty);
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var provider = _CreateProvider(storage, clock, election);
+        await using var context = new ProcessingContext(provider, clock, cancellation.Token);
+        using var sut = _CreateCollector(provider);
+
+        // when
+        var act = () => sut.ProcessAsync(context);
+
+        // then: treated as clean shutdown cancellation, not ObjectDisposedException
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
     public async Task should_cap_primary_collection_rounds_at_cleanup_max_batches_per_run()
     {
         // given — storage keeps returning full batches indefinitely

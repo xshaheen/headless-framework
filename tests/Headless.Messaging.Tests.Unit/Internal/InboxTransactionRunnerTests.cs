@@ -432,6 +432,25 @@ public sealed class InboxTransactionRunnerTests : TestBase
         _calls.Should().Equal("begin", "handler", "flush", "rollback", "unit-rollback", "dispose");
     }
 
+    [Fact]
+    public async Task should_not_roll_back_unit_when_post_commit_probe_throws()
+    {
+        // given: commit faults on a connection drop, and the subsequent commit probe throws on the same outage
+        var probeFault = new TimeoutException("probe timed out");
+        var attempt = new FakeAttempt(this) { CommitFault = new IOException("connection dropped during commit") };
+        _storage
+            .ProbeReceivedInboxCommitAsync(_message, Arg.Any<CancellationToken>())
+            .Returns<ValueTask<InboxCommitProbe>>(_ => ValueTask.FromException<InboxCommitProbe>(probeFault));
+        var runner = _CreateRunner(attempt);
+
+        // when
+        var act = () => runner.ExecuteAsync(_message, _Handler(), AbortToken);
+
+        // then: the probe fault propagates without running pre-commit rollback or draining OnFailed as RolledBack
+        (await act.Should().ThrowAsync<TimeoutException>()).Which.Should().BeSameAs(probeFault);
+        _calls.Should().Equal("begin", "handler", "flush", "complete", "commit", "dispose");
+    }
+
     #region Helpers
 
     private TestRunner _CreateRunner(
