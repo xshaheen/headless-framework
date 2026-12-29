@@ -43,6 +43,28 @@ public abstract class CountPerMonthTests(IMonthCountFixture fixture) : TestBase
                 (new DateTimeOffset(2026, 3, 1, 0, 0, 0, offset), expectedInMarch)
             );
     }
+
+    [Fact]
+    public async Task should_count_rows_near_max_value_with_positive_offset_without_overflow()
+    {
+        var offset = TimeSpan.FromHours(2);
+        await using var db = fixture.CreateContext();
+
+        var counts = await db.Events.CountPerMonthAsync(
+            static row => row.At,
+            new DateTimeOffset(9999, 10, 15, 0, 0, 0, offset),
+            DateTimeOffset.MaxValue,
+            AbortToken
+        );
+
+        counts
+            .Select(static month => (month.Date, month.Count))
+            .Should()
+            .Equal(
+                (new DateTimeOffset(9999, 11, 1, 0, 0, 0, offset), 1),
+                (new DateTimeOffset(9999, 12, 1, 0, 0, 0, offset), 2)
+            );
+    }
 }
 
 public interface IMonthCountFixture
@@ -73,13 +95,19 @@ public sealed class MonthCountDbContext(DbContextOptions<MonthCountDbContext> op
             new(2026, 2, 28, 23, 0, 0, TimeSpan.Zero),
             new(2026, 3, 1, 3, 0, 0, TimeSpan.Zero),
             new(2026, 4, 1, 2, 0, 0, TimeSpan.Zero),
+            new(9999, 11, 30, 21, 0, 0, TimeSpan.Zero),
+            new(9999, 11, 30, 23, 0, 0, TimeSpan.Zero),
+            new(9999, 12, 31, 23, 30, 0, TimeSpan.Zero),
         ];
 
         Events.AddRange(
             instants.Select(instant => new MonthCountEvent
             {
                 Id = Guid.CreateVersion7(),
-                At = instant.ToOffset(storedOffset),
+                At =
+                    storedOffset > TimeSpan.Zero && instant.UtcTicks > DateTime.MaxValue.Ticks - storedOffset.Ticks
+                        ? instant
+                        : instant.ToOffset(storedOffset),
             })
         );
 

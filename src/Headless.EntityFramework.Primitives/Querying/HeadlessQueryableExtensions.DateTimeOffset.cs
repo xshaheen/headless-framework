@@ -8,6 +8,8 @@ namespace Microsoft.EntityFrameworkCore;
 
 public static partial class HeadlessQueryableExtensions
 {
+    private static readonly DateTimeOffset _December9999Utc = new(9999, 12, 1, 0, 0, 0, TimeSpan.Zero);
+
     /// <summary>
     /// Count number of entities per each month in the interval from <paramref name="start"/>
     /// to <paramref name="end"/> months backward.
@@ -77,8 +79,21 @@ public static partial class HeadlessQueryableExtensions
         {
             // Shift each UTC instant into start.Offset before extracting Year/Month so grouping matches the
             // start.Offset range bounds regardless of whether the store reads UTC (PostgreSQL) or the row offset (SQL Server).
-            var counts = await filteredDates
-                .Select(date => date.UtcDateTime.AddMinutes(offsetMinutes))
+            // When the open-ended 9999-12 range uses a positive offset, clamp rows already in December 9999 UTC to
+            // (9999, 12) so adding the offset cannot overflow SQL Server, EF InMemory, or PostgreSQL year 10000.
+            var december9999Utc = _December9999Utc;
+            var yearMonthQuery =
+                last is { Year: 9999, Month: 12 } && offsetMinutes > 0
+                    ? filteredDates.Select(date => new
+                    {
+                        Year = date >= december9999Utc ? 9999 : date.UtcDateTime.AddMinutes(offsetMinutes).Year,
+                        Month = date >= december9999Utc ? 12 : date.UtcDateTime.AddMinutes(offsetMinutes).Month,
+                    })
+                    : filteredDates
+                        .Select(date => date.UtcDateTime.AddMinutes(offsetMinutes))
+                        .Select(static date => new { date.Year, date.Month });
+
+            var counts = await yearMonthQuery
                 .GroupBy(static date => new { date.Year, date.Month })
                 .Select(static group => new
                 {

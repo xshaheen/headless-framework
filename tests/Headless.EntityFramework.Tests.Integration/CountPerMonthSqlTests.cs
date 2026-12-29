@@ -47,6 +47,32 @@ public sealed class CountPerMonthSqlTests : TestBase
         sqlServerSql.ParameterValues.Should().Contain(120d);
     }
 
+    [Fact]
+    public async Task should_clamp_december_9999_projection_for_positive_offset_on_postgresql_and_sql_server()
+    {
+        var start = new DateTimeOffset(9999, 10, 15, 0, 0, 0, TimeSpan.FromHours(2));
+        var end = DateTimeOffset.MaxValue;
+
+        var pgSql = await _CaptureSqlAsync(
+            builder => builder.UseNpgsql("Host=localhost;Database=unused"),
+            start,
+            end,
+            AbortToken
+        );
+
+        var sqlServerSql = await _CaptureSqlAsync(
+            builder => builder.UseSqlServer("Server=localhost;Database=unused"),
+            start,
+            end,
+            AbortToken
+        );
+
+        pgSql.CommandText.Should().Contain("CASE");
+        pgSql.CommandText.Should().Contain("GROUP BY");
+        sqlServerSql.CommandText.Should().Contain("CASE");
+        sqlServerSql.CommandText.Should().Contain("GROUP BY");
+    }
+
     private static async Task<CapturedCommand> _CaptureSqlAsync(
         Action<DbContextOptionsBuilder<SqlRowDbContext>> configureProvider,
         DateTimeOffset start,

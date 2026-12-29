@@ -7,6 +7,7 @@ using Headless.Testing.Tests;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Tests;
@@ -435,6 +436,78 @@ public sealed class CountPerMonthExtensionsTests : TestBase
             );
     }
 
+    [Fact]
+    public async Task should_clamp_rows_near_max_value_with_positive_start_offset_without_overflow()
+    {
+        var rows = new TestAsyncEnumerable<MonthCountRow>([
+            new MonthCountRow
+            {
+                DateOnlyValue = new DateOnly(9999, 11, 30),
+                DateTimeOffsetValue = new DateTimeOffset(9999, 11, 30, 21, 0, 0, TimeSpan.Zero),
+                Period = new DatePeriod(),
+            },
+            new MonthCountRow
+            {
+                DateOnlyValue = new DateOnly(9999, 11, 30),
+                DateTimeOffsetValue = new DateTimeOffset(9999, 11, 30, 23, 0, 0, TimeSpan.Zero),
+                Period = new DatePeriod(),
+            },
+            new MonthCountRow
+            {
+                DateOnlyValue = new DateOnly(9999, 12, 1),
+                DateTimeOffsetValue = new DateTimeOffset(9999, 12, 1, 1, 0, 0, TimeSpan.Zero),
+                Period = new DatePeriod(),
+            },
+            new MonthCountRow
+            {
+                DateOnlyValue = new DateOnly(9999, 12, 31),
+                DateTimeOffsetValue = new DateTimeOffset(9999, 12, 31, 23, 30, 0, TimeSpan.Zero),
+                Period = new DatePeriod(),
+            },
+            new MonthCountRow
+            {
+                DateOnlyValue = new DateOnly(9999, 12, 31),
+                DateTimeOffsetValue = DateTimeOffset.MaxValue,
+                Period = new DatePeriod(),
+            },
+        ]);
+
+        var plusTwo = TimeSpan.FromHours(2);
+        var plusTwoBuckets = (
+            await rows.CountPerMonthAsync(
+                static row => row.DateTimeOffsetValue,
+                new DateTimeOffset(9999, 10, 15, 0, 0, 0, plusTwo),
+                DateTimeOffset.MaxValue,
+                AbortToken
+            )
+        ).ToArray();
+
+        plusTwoBuckets
+            .Should()
+            .Equal(
+                new EntityPerDateTimeOffset(new DateTimeOffset(9999, 11, 1, 0, 0, 0, plusTwo), 1),
+                new EntityPerDateTimeOffset(new DateTimeOffset(9999, 12, 1, 0, 0, 0, plusTwo), 4)
+            );
+
+        // Negative offsets move backward, so 9999-12-01T01:00Z must stay in November (-05:00) and not clamp.
+        var minusFive = TimeSpan.FromHours(-5);
+        var minusFiveBuckets = (
+            await rows.CountPerMonthAsync(
+                static row => row.DateTimeOffsetValue,
+                new DateTimeOffset(9999, 10, 15, 0, 0, 0, minusFive),
+                DateTimeOffset.MaxValue,
+                AbortToken
+            )
+        ).ToArray();
+
+        minusFiveBuckets
+            .Should()
+            .Equal(
+                new EntityPerDateTimeOffset(new DateTimeOffset(9999, 11, 1, 0, 0, 0, minusFive), 3),
+                new EntityPerDateTimeOffset(new DateTimeOffset(9999, 12, 1, 0, 0, 0, minusFive), 2)
+            );
+    }
+
     private static async Task<int> _CompilationsAsync(MonthCountFixture fixture, Func<int, DateOnly> start)
     {
         fixture.Compilations = 0;
@@ -642,5 +715,47 @@ public sealed class CountPerMonthExtensionsTests : TestBase
     private sealed class CompilationCounter
     {
         public int Count { get; set; }
+    }
+
+    private sealed class TestAsyncEnumerable<T> : EnumerableQuery<T>, IAsyncEnumerable<T>, IQueryable<T>
+    {
+        public TestAsyncEnumerable(IEnumerable<T> enumerable)
+            : base(enumerable) { }
+
+        public TestAsyncEnumerable(Expression expression)
+            : base(expression) { }
+
+        IQueryProvider IQueryable.Provider => new TestAsyncQueryProvider<T>(this);
+
+        public IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken = default) =>
+            new TestAsyncEnumerator<T>(this.AsEnumerable().GetEnumerator());
+    }
+
+    private sealed class TestAsyncQueryProvider<TEntity>(IQueryProvider inner) : IAsyncQueryProvider
+    {
+        public IQueryable CreateQuery(Expression expression) => new TestAsyncEnumerable<TEntity>(expression);
+
+        public IQueryable<TElement> CreateQuery<TElement>(Expression expression) =>
+            new TestAsyncEnumerable<TElement>(expression);
+
+        public object? Execute(Expression expression) => inner.Execute(expression);
+
+        public TResult Execute<TResult>(Expression expression) => inner.Execute<TResult>(expression);
+
+        public TResult ExecuteAsync<TResult>(Expression expression, CancellationToken cancellationToken = default) =>
+            Execute<TResult>(expression);
+    }
+
+    private sealed class TestAsyncEnumerator<T>(IEnumerator<T> inner) : IAsyncEnumerator<T>
+    {
+        public T Current => inner.Current;
+
+        public ValueTask DisposeAsync()
+        {
+            inner.Dispose();
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask<bool> MoveNextAsync() => ValueTask.FromResult(inner.MoveNext());
     }
 }

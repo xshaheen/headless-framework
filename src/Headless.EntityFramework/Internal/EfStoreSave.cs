@@ -100,13 +100,29 @@ internal static class EfStoreSave
     /// The transaction is explicit on a Headless context too, so its save pipeline joins it and leaves the commit, and
     /// the decision not to repeat it, to this method.
     /// </remarks>
-    public static async Task WriteInTransactionAsync<TContext>(
+    public static Task WriteInTransactionAsync<TContext>(
         this IDbContextFactory<TContext> contextFactory,
         Func<TContext, CancellationToken, Task> write,
         CancellationToken cancellationToken
     )
         where TContext : DbContext
     {
+        // The write must not join the caller's TransactionScope: a retrying strategy refuses to run inside one, and
+        // the caller's rollback would undo rows the store already committed.
+        return AmbientTransaction.RunSuppressedAsync((contextFactory, write, cancellationToken), static state =>
+            _WriteInTransactionCoreAsync(state.contextFactory, state.write, state.cancellationToken)
+        );
+    }
+
+    private static async Task _WriteInTransactionCoreAsync<TContext>(
+        IDbContextFactory<TContext> contextFactory,
+        Func<TContext, CancellationToken, Task> write,
+        CancellationToken cancellationToken
+    )
+        where TContext : DbContext
+    {
+        // The store commits alone by contract, so a consumer on a raw-connection inbox may still reach it.
+        using var exemption = RawInboxAttempt.ExemptStoreSave();
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var strategy = context.Database.CreateExecutionStrategy();
 

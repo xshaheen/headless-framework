@@ -93,6 +93,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
 
         var idleExpr = dialect.ShiftByDuration(SqlDialectTokens.Now, "IdleLifetime");
         var absoluteExpr = dialect.ShiftByDuration(SqlDialectTokens.Now, "AbsoluteLifetime");
+        var clampedIdleExpr = $"CASE WHEN {idleExpr} < {absoluteExpr} THEN {idleExpr} ELSE {absoluteExpr} END";
 
         _insertSql = dialect.Render(
             new SqlInsert(
@@ -112,7 +113,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                     "1",
                     SqlDialectTokens.Now,
                     "NULL",
-                    idleExpr,
+                    clampedIdleExpr,
                     absoluteExpr,
                     "NULL",
                     "NULL",
