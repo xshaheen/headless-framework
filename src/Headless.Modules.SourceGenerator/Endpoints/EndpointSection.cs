@@ -7,14 +7,12 @@ using Microsoft.CodeAnalysis;
 namespace Headless.Modules.SourceGenerator.Endpoints;
 
 /// <summary>
-/// Records every endpoint group of the project for <c>app.MapEndpoints()</c>, and makes the module an endpoint group
-/// itself, so <c>MapEndpoints&lt;AppModule&gt;()</c> puts one project's endpoints under a prefix or a policy.
+/// Records every endpoint group of the project for <c>app.MapEndpoints()</c>, which maps them all.
 /// </summary>
 internal sealed class EndpointSection : ModuleSection
 {
     private const string _Name = "Endpoints";
     private const string _FactKind = "endpoint-group";
-    private const string _GroupInterface = "global::Headless.Api.IEndpointGroup";
     private const string _RouteBuilder = "global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder";
     private const string _Runtime = "global::Headless.Api.GeneratedEndpointGroups";
 
@@ -118,9 +116,9 @@ internal sealed class EndpointSection : ModuleSection
 
     private static string _Write(string assemblyName, List<string> groups)
     {
-        var writer = ModuleSource.OpenSection(assemblyName, _Name, _GroupInterface);
+        var writer = ModuleSource.OpenSection(assemblyName, _Name);
 
-        writer.Append($"{_Runtime}.Record<{ModuleSource.ClassName}>(services");
+        writer.Append($"{_Runtime}.Record(services, MapEndpointGroups");
         foreach (var typeName in groups)
         {
             writer.ContinueLine(",").AppendIndentation().Continue($"typeof({typeName})");
@@ -129,13 +127,13 @@ internal sealed class EndpointSection : ModuleSection
         writer.ContinueLine(");");
         writer.CloseBracket();
         writer.NewLine();
-        writer.AppendLine($"static void {_GroupInterface}.Map({_RouteBuilder} endpoints)");
+        writer.AppendLine($"private static void MapEndpointGroups({_RouteBuilder} endpoints)");
         writer.OpenBracket();
 
         // A constrained generic call reaches a group that implements Map explicitly, which TypeName.Map(...) cannot.
         foreach (var typeName in groups)
         {
-            writer.AppendLine($"{_Runtime}.MapUnlessMapped<{typeName}>(endpoints);");
+            writer.AppendLine($"{_Runtime}.Map<{typeName}>(endpoints);");
         }
 
         writer.CloseBracket();

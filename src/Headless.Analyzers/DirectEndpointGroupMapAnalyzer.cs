@@ -9,8 +9,8 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Headless.Analyzers;
 
 /// <summary>
-/// Reports a direct call or reference to the <c>Map</c> method of an endpoint group, which maps the group without the record that keeps
-/// <c>MapEndpoints()</c> from mapping it again outside the route group's policy.
+/// Reports a direct call or reference to the <c>Map</c> method of an endpoint group, which maps the group by hand while
+/// <c>MapEndpoints()</c> maps it again.
 /// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class DirectEndpointGroupMapAnalyzer : DiagnosticAnalyzer

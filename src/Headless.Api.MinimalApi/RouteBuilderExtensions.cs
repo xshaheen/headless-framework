@@ -281,12 +281,13 @@ public static class RouteBuilderExtensions
     }
 
     /// <summary>
-    /// Maps every endpoint group of the modules added with <c>services.AddModule&lt;AppModule&gt;()</c>, except a group that
-    /// an earlier <see cref="MapEndpoints{TGroup}"/> call mapped. Call it once, after those calls.
+    /// Maps every endpoint group of the modules added with <c>services.AddModule&lt;AppModule&gt;()</c>. Call it once, on the
+    /// application or on one route group, to put every group under that route group's prefix and conventions.
     /// </summary>
     /// <remarks>
     /// Modules map in the order they were added, and the groups of one module in the ordinal order of their names. A host
-    /// that adds a module and maps one of its groups nowhere fails at startup.
+    /// that adds a module and never calls this method fails at startup. To give some groups another prefix or policy, set
+    /// the policy on the endpoints inside the group's own <c>Map</c>.
     /// </remarks>
     /// <param name="endpoints">
     /// The application or route group to map on. A route group's prefix and conventions apply to every endpoint this call maps.
@@ -299,41 +300,6 @@ public static class RouteBuilderExtensions
         Argument.IsNotNull(endpoints);
 
         EndpointGroupMappings.Of(endpoints).MapRecorded(endpoints);
-
-        return endpoints;
-    }
-
-    /// <summary>
-    /// Maps one endpoint group, or with a project's generated <c>AppModule</c> every group of that project that no earlier
-    /// call mapped. Use it to put them under a route prefix or a policy, before <see cref="MapEndpoints(IEndpointRouteBuilder)"/>.
-    /// </summary>
-    /// <typeparam name="TGroup">The endpoint group to map.</typeparam>
-    /// <param name="endpoints">
-    /// The application or route group to map on. A route group's prefix and conventions apply to every mapped endpoint.
-    /// </param>
-    /// <returns><paramref name="endpoints"/> for chaining.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException">
-    /// The group is already mapped, itself or through a type that shares its <c>Map</c> method. A group maps once per application, so it can never also answer without the policy of
-    /// its route group.
-    /// </exception>
-    public static IEndpointRouteBuilder MapEndpoints<TGroup>(this IEndpointRouteBuilder endpoints)
-        where TGroup : IEndpointGroup, allows ref struct
-    {
-        Argument.IsNotNull(endpoints);
-
-        if (!EndpointGroupMappings.Of(endpoints).TryClaim<TGroup>())
-        {
-            throw new InvalidOperationException(
-                $"The endpoints of the group '{typeof(TGroup)}' are already mapped, and they map once, so the route prefix and "
-                    + "policies of this call would not apply. Remove this call, or move it before the call that mapped the "
-                    + "group, such as MapEndpoints()."
-            );
-        }
-
-#pragma warning disable HE006 // MapEndpoints is built on this call, which follows the record it exists to keep.
-        TGroup.Map(endpoints);
-#pragma warning restore HE006
 
         return endpoints;
     }

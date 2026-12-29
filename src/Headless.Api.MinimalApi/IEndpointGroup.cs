@@ -15,8 +15,9 @@ namespace Headless.Api;
 /// handler takes its services as parameters rather than from a constructor.
 /// </para>
 /// <para>
-/// Never call <see cref="Map"/> yourself: <c>MapEndpoints</c> records that the group is mapped, and without that record
-/// the group is mapped again without the prefix and policy of your call.
+/// Never call <see cref="Map"/> yourself: <c>MapEndpoints()</c> maps every group once, so a direct call maps the group a
+/// second time. To put every group under a route prefix or a policy, call <c>MapEndpoints()</c> on a route group. To
+/// give one group its own prefix or policy, apply it inside its <see cref="Map"/>.
 /// </para>
 /// </remarks>
 public interface IEndpointGroup

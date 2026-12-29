@@ -223,7 +223,7 @@ public sealed partial class EndpointSectionTests : TestBase
                 (
                     "host.cs",
                     _Source(
-                        "public sealed class HostEndpoints : IEndpointGroup { public static void Map(IEndpointRouteBuilder endpoints) => endpoints.MapEndpoints<Library.AppModule>(); }"
+                        "public sealed class HostEndpoints : IEndpointGroup { public static void Map(IEndpointRouteBuilder endpoints) => _ = (typeof(Library.AppModule), typeof(ValidEndpoints)); }"
                     )
                 ),
             ]
@@ -402,7 +402,7 @@ public sealed partial class EndpointSectionTests : TestBase
     private static string _TextAt(Location location) => location.SourceTree!.GetText().ToString(location.SourceSpan);
 
     [GeneratedRegex(
-        @"MapUnlessMapped<(?<type>[^>]+)>\(endpoints\)",
+        @"GeneratedEndpointGroups\.Map<(?<type>[^>]+)>\(endpoints\)",
         RegexOptions.ExplicitCapture,
         matchTimeoutMilliseconds: 1000
     )]

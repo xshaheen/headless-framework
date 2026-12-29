@@ -1302,7 +1302,7 @@ internal sealed class OrderEndpoints : IEndpointGroup
 }
 ```
 
-**Suppress:** never. The group's routes are not mapped. A project that maps its groups by hand sets `<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>` instead.
+**Suppress:** never. The group's routes are not mapped.
 
 ## HE004
 
@@ -1385,7 +1385,7 @@ public sealed class ArchivedOrderEndpoints : OrderEndpoints, IEndpointGroup
 
 ## HE006
 
-**Error.** Code calls a group's `Map` method directly, or uses it as a delegate. The application then does not know that the group is mapped, and `MapEndpoints()` maps it again without your prefix and policy. A group may call the `Map` of its own abstract or generic base.
+**Error.** Code calls a group's `Map` method directly, or uses it as a delegate. `MapEndpoints()` maps every group of the added modules once, so a direct call maps the group a second time, outside the route group and policies of `MapEndpoints()`. A group may call the `Map` of its own abstract or generic base.
 
 **Wrong**
 
@@ -1403,6 +1403,8 @@ public static class Routes
 
 **Right**
 
+Add the project's [generated module](core.md#generated-module) and call `MapEndpoints()`. `Consumer` stands for the assembly name.
+
 ```csharp
 public sealed class OrderEndpoints : IEndpointGroup
 {
@@ -1411,63 +1413,13 @@ public sealed class OrderEndpoints : IEndpointGroup
 
 public static class Routes
 {
-    public static void MapRoutes(WebApplication app) => app.MapEndpoints<OrderEndpoints>();
-}
-```
+    public static void AddRoutes(IServiceCollection services) => services.AddModule<Consumer.AppModule>();
 
-**Suppress:** never. The group's routes map twice.
-
-## HE007
-
-**Error.** `MapEndpoints<TGroup>()` runs on some paths of a method only, through an `if`, a `switch`, a conditional expression, or an early return, and `MapEndpoints()` in the same method maps the group on the other paths. The condition does not leave the group out. It maps it with no prefix and no policy. The same holds for a condition around the call that maps a module, and for a nested group.
-
-**Wrong**
-
-```csharp
-public sealed class DiagnosticsEndpoints : IEndpointGroup
-{
-    public static void Map(IEndpointRouteBuilder endpoints) { }
-}
-
-public static class Routes
-{
-    public static void MapRoutes(WebApplication app)
-    {
-        if (app.Environment.IsDevelopment())
-        {
-            app.MapEndpoints<DiagnosticsEndpoints>();
-        }
-
-        app.MapEndpoints();
-    }
-}
-```
-
-**Right**
-
-Return early from the group's own `Map`.
-
-```csharp
-public sealed class DiagnosticsEndpoints : IEndpointGroup
-{
-    public static void Map(IEndpointRouteBuilder endpoints)
-    {
-        if (!endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().IsDevelopment())
-        {
-            return;
-        }
-    }
-}
-
-public static class Routes
-{
     public static void MapRoutes(WebApplication app) => app.MapEndpoints();
 }
 ```
 
-Calling `MapEndpoints<TGroup>()` on every path, or putting the same condition around `AddModule`, fixes it too. The rule reads one method, lambda, or local function at a time. It cannot see a condition in another method or an `#if`, so never put one around the call there either.
-
-**Suppress:** fair when the module is added under the same condition in another method, such as `ConfigureServices` of a `Startup` class: suppress at the call and give that reason.
+**Suppress:** never. The group's routes map twice.
 
 ## HE008
 

@@ -12,19 +12,19 @@
 
 namespace Orders.Api
 {
-    partial class AppModule : global::Headless.Api.IEndpointGroup
+    partial class AppModule
     {
         private static void RegisterEndpoints(global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)
         {
-            global::Headless.Api.GeneratedEndpointGroups.Record<AppModule>(services,
+            global::Headless.Api.GeneratedEndpointGroups.Record(services, MapEndpointGroups,
                 typeof(global::Orders.Features.CheckoutEndpoints),
                 typeof(global::Orders.Features.ReturnEndpoints));
         }
 
-        static void global::Headless.Api.IEndpointGroup.Map(global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints)
+        private static void MapEndpointGroups(global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints)
         {
-            global::Headless.Api.GeneratedEndpointGroups.MapUnlessMapped<global::Orders.Features.CheckoutEndpoints>(endpoints);
-            global::Headless.Api.GeneratedEndpointGroups.MapUnlessMapped<global::Orders.Features.ReturnEndpoints>(endpoints);
+            global::Headless.Api.GeneratedEndpointGroups.Map<global::Orders.Features.CheckoutEndpoints>(endpoints);
+            global::Headless.Api.GeneratedEndpointGroups.Map<global::Orders.Features.ReturnEndpoints>(endpoints);
         }
     }
 }
