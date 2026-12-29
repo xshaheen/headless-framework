@@ -764,7 +764,9 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// </remarks>
     /// <param name="timeout">How long to wait for the batches to settle; defaults to <see cref="DefaultTimeout"/>.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
-    /// <exception cref="TimeoutException">The batches did not settle within <paramref name="timeout"/>.</exception>
+    /// <exception cref="TimeoutException">
+    /// The batches did not settle within <paramref name="timeout"/>. The call can spend up to 5 more seconds reading storage to name what is in flight.
+    /// </exception>
     /// <exception cref="InvalidOperationException">
     /// The host replaced <see cref="IDispatcher"/>, so the harness cannot reach the batches to close them.
     /// </exception>
@@ -779,7 +781,9 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// <param name="timeout">How long to wait for the work to settle, or <see langword="null"/> for <see cref="DefaultTimeout"/>.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
     /// <exception cref="System.ComponentModel.InvalidEnumArgumentException"><paramref name="storageWait"/> is undefined.</exception>
-    /// <exception cref="TimeoutException">The work did not settle in time.</exception>
+    /// <exception cref="TimeoutException">
+    /// The work did not settle in time. The call can spend up to 5 more seconds reading storage to name what is in flight.
+    /// </exception>
     /// <exception cref="InvalidOperationException">The host replaced <see cref="IDispatcher"/>.</exception>
     // Keep positional default arguments bound to the original overload.
     [OverloadResolutionPriority(-1)]
@@ -826,7 +830,9 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// </remarks>
     /// <param name="timeout">How long to wait for in-flight work; defaults to <see cref="DefaultTimeout"/>.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
-    /// <exception cref="TimeoutException">In-flight work did not settle within <paramref name="timeout"/>.</exception>
+    /// <exception cref="TimeoutException">
+    /// In-flight work did not settle within <paramref name="timeout"/>. The call can spend up to 5 more seconds reading storage to name what is in flight.
+    /// </exception>
     public Task ResetAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
         return ResetAsync(new MessagingHarnessResetOptions { Timeout = timeout }, cancellationToken);
@@ -893,7 +899,7 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// </exception>
     /// <exception cref="TimeoutException">
     /// In-flight work did not settle within <see cref="MessagingHarnessResetOptions.Timeout"/>. The transport messages
-    /// no consumer had started are dropped first.
+    /// no consumer had started are dropped first. The call can spend up to 5 more seconds reading storage to name what is in flight.
     /// </exception>
     public async Task ResetAsync(MessagingHarnessResetOptions options, CancellationToken cancellationToken = default)
     {
