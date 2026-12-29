@@ -130,6 +130,15 @@ internal sealed class LockEndpoints(LeasesServices services, TimeProvider timePr
             return DashboardValidation.Problem("resource", DashboardValidation.RequiredRule, "resource is required.");
         }
 
+        try
+        {
+            Argument.IsPortableKey(resource);
+        }
+        catch (ArgumentException exception)
+        {
+            return DashboardValidation.Problem("resource", DashboardValidation.InvalidRule, exception.Message);
+        }
+
         var readAt = _timeProvider.GetUtcNow();
         DistributedLockInfo? info;
 
@@ -143,7 +152,15 @@ internal sealed class LockEndpoints(LeasesServices services, TimeProvider timePr
         }
         else
         {
-            info = await _services.Lock.GetLockInfoAsync(resource, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                info = await _services.Lock.GetLockInfoAsync(resource, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ArgumentException exception)
+                when (string.Equals(exception.ParamName, "resource", StringComparison.Ordinal))
+            {
+                return DashboardValidation.Problem("resource", DashboardValidation.InvalidRule, exception.Message);
+            }
         }
 
         if (info is null)

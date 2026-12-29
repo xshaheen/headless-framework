@@ -27,7 +27,8 @@ public sealed class IdempotentAdmission
         IdempotentResult? result = null,
         IdempotencyFingerprint? storedFingerprint = null,
         string? storedContract = null,
-        IdempotentRecoveryPoint? recoveryPoint = null
+        IdempotentRecoveryPoint? recoveryPoint = null,
+        DateTimeOffset? observedAt = null
     )
     {
         Disposition = disposition;
@@ -41,6 +42,7 @@ public sealed class IdempotentAdmission
         StoredFingerprint = storedFingerprint;
         StoredContract = storedContract;
         RecoveryPoint = recoveryPoint;
+        ObservedAt = observedAt;
     }
 
     /// <summary>Gets what the admission decided.</summary>
@@ -63,9 +65,17 @@ public sealed class IdempotentAdmission
 
     /// <summary>
     /// Gets the caller's lease expiry when admitted, or the live holder's expiry when
-    /// <see cref="IdempotentDisposition.InFlight" />; otherwise <see langword="null" />. Decided by the database clock.
+    /// <see cref="IdempotentDisposition.InFlight" />; otherwise <see langword="null" />. Decided by the store's clock;
+    /// compare it with <see cref="ObservedAt" />, never with the caller's clock.
     /// </summary>
     public DateTimeOffset? LeaseExpiresAt { get; }
+
+    /// <summary>
+    /// Gets the store's clock when it observed the live holder's lease for
+    /// <see cref="IdempotentDisposition.InFlight" />, or <see langword="null" /> when not reported or for other
+    /// dispositions. Compare <see cref="LeaseExpiresAt" /> with this instant instead of the caller's clock.
+    /// </summary>
+    public DateTimeOffset? ObservedAt { get; }
 
     /// <summary>
     /// Gets whether an earlier attempt was admitted for this key and ended without completing or releasing (it
@@ -164,6 +174,25 @@ public sealed class IdempotentAdmission
         DateTimeOffset holderExpiresAt
     )
     {
+        return InFlight(key, fingerprint, holderGeneration, holderExpiresAt, observedAt: null);
+    }
+
+    /// <summary>Creates an admission refused because a live attempt owns the operation.</summary>
+    /// <param name="key">The operation's tenant and key.</param>
+    /// <param name="fingerprint">The caller's fingerprint.</param>
+    /// <param name="holderGeneration">The live attempt's generation.</param>
+    /// <param name="holderExpiresAt">The live attempt's lease expiry, on the store's clock.</param>
+    /// <param name="observedAt">The store's clock when it read the record, if reported.</param>
+    /// <returns>The admission.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="fingerprint" /> is <see langword="null" />.</exception>
+    public static IdempotentAdmission InFlight(
+        IdempotencyKey key,
+        IdempotencyFingerprint fingerprint,
+        long holderGeneration,
+        DateTimeOffset holderExpiresAt,
+        DateTimeOffset? observedAt
+    )
+    {
         Argument.IsNotNull(fingerprint);
 
         return new(
@@ -171,7 +200,8 @@ public sealed class IdempotentAdmission
             key,
             fingerprint,
             generation: holderGeneration,
-            leaseExpiresAt: holderExpiresAt
+            leaseExpiresAt: holderExpiresAt,
+            observedAt: observedAt
         );
     }
 

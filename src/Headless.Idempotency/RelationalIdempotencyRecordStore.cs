@@ -428,7 +428,10 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
                     IsRetentionElapsed: false,
                     IsLeaseLive: true,
                     LastGeneration: insertedRow.Generation
-                );
+                )
+                {
+                    ObservedAt = insertedRow.LeaseExpiresAt - leaseDuration,
+                };
             }
 
             // Conflict: the row already exists. Lock and read it; if it was purged in between, retry the insert.
@@ -501,7 +504,10 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
             IsLeaseLive: leaseExpiresAt > now,
             LastGeneration: row.Generation,
             row.RecoveryPoint
-        );
+        )
+        {
+            ObservedAt = now,
+        };
     }
 
     #endregion

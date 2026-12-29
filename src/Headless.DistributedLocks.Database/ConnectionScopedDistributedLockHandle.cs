@@ -112,15 +112,17 @@ internal sealed class ConnectionScopedDistributedLockHandle(
     /// nothing is extended and <see cref="RenewalCount"/> stays at zero; renewal answers only whether the lease is
     /// still this handle's.
     /// </summary>
-    /// <param name="timeUntilExpires">Ignored.</param>
+    /// <param name="timeUntilExpires">Validated for cross-provider parity; otherwise ignored.</param>
     /// <param name="cancellationToken">Token observed before the ownership check.</param>
     /// <returns>
     /// <see langword="false"/> after this handle was released, after its connection was observed lost, or when the
     /// backing store no longer holds the lock; otherwise <see langword="true"/>.
     /// </returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeUntilExpires"/> is non-positive (other than <see cref="Timeout.InfiniteTimeSpan"/>) or exceeds the portable millisecond range.</exception>
     /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is already cancelled.</exception>
     public Task<bool> RenewAsync(TimeSpan? timeUntilExpires = null, CancellationToken cancellationToken = default)
     {
+        _ = DistributedLockCoreHelpers.NormalizeTimeUntilExpires(timeUntilExpires, Timeout.InfiniteTimeSpan);
         cancellationToken.ThrowIfCancellationRequested();
 
         if (Volatile.Read(ref _released) != 0 || handle.ConnectionLostToken.IsCancellationRequested)

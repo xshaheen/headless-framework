@@ -832,7 +832,10 @@ internal sealed class CacheIdempotencyRecordStore(
                     record.RecoveryState ?? [],
                     record.RecoveryContract ?? string.Empty
                 )
-        );
+        )
+        {
+            ObservedAt = now,
+        };
     }
 
     private static IdempotentLeaseStatus _Classify(CacheIdempotencyEntry? record, DateTimeOffset now, long generation)

@@ -667,6 +667,71 @@ public sealed class CacheAttemptLimiterTests : TestBase
         acquired.RollingReset!.Value.Key.Should().Contain(":rolling-v2:");
     }
 
+    [Fact]
+    public async Task should_peek_active_rolling_lockout_when_clock_skews_backward_past_lockout()
+    {
+        // given — node A runs attempt 1 at T+2s, node B runs the locking attempt 2 at T with a 1s lockout
+        var nodeAClock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 25, 10, 0, 12, TimeSpan.Zero));
+        var nodeBClock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 25, 10, 0, 10, TimeSpan.Zero));
+        using var sharedCache = new InMemoryCache(nodeBClock, new InMemoryCacheOptions());
+
+        var nodeA = _CreateLimiter(cache: sharedCache, timeProvider: nodeAClock);
+        var nodeB = _CreateLimiter(cache: sharedCache, timeProvider: nodeBClock);
+        var quota = new AttemptQuota(2, TimeSpan.FromMinutes(1)) { Lockout = TimeSpan.FromSeconds(1) };
+
+        (await nodeA.AcquireAsync(_Purpose, _Subject, quota, AbortToken)).IsAllowed.Should().BeTrue();
+        var locking = await nodeB.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
+        locking.IsAllowed.Should().BeTrue();
+
+        // when
+        var snapshot = await nodeB.PeekAsync(_Purpose, _Subject, quota, AbortToken);
+
+        // then
+        snapshot.Count.Should().Be(2);
+        snapshot.IsLockedOut.Should().BeTrue();
+        snapshot.WindowEndsAt.Should().BeAfter(snapshot.WindowStartsAt);
+        snapshot.RetryAfter.Should().Be(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task should_defensively_clamp_skewed_stored_rolling_entry_on_peek_and_preserve_normal_start()
+    {
+        // given — a skewed cache entry whose StartedAt is after EndsAt while EndsAt is still after now
+        var quota = new AttemptQuota(2, TimeSpan.FromMinutes(1)) { Lockout = TimeSpan.FromSeconds(1) };
+        var limiter = _CreateLimiter();
+        var fingerprinter = new AttemptSubjectFingerprinter(
+            Options.Create(new AttemptLimiterOptions { SubjectKey = _SubjectKey })
+        );
+        var fingerprint = fingerprinter.Compute(_Purpose, _Subject);
+        var key = $"attempts:{AttemptSubjectFingerprinter.KeyVersion}:{_Purpose}:60:rolling-v2:{fingerprint}";
+        var now = _timeProvider.GetUtcNow();
+        var skewed = new RollingAttempt(
+            Guid.NewGuid(),
+            Count: 2,
+            StartedAt: now.AddSeconds(2),
+            EndsAt: now.AddSeconds(1),
+            LockedLimit: 2
+        );
+        await _cache.UpsertAsync(key, skewed.Encode(), TimeSpan.FromSeconds(5), AbortToken);
+
+        // when
+        var skewedPeek = await limiter.PeekAsync(_Purpose, _Subject, quota, AbortToken);
+
+        // then — defensive clamp returns a valid snapshot instead of throwing AttemptLimiterUnavailableException
+        skewedPeek.Count.Should().Be(2);
+        skewedPeek.WindowStartsAt.Should().Be(now);
+        skewedPeek.WindowEndsAt.Should().Be(now.AddSeconds(1));
+        skewedPeek.RetryAfter.Should().Be(TimeSpan.FromSeconds(1));
+
+        // and under normal forward time progression, original StartedAt is preserved
+        await limiter.ResetAsync(_Purpose, _Subject, quota, AbortToken);
+        await limiter.AcquireAsync(_Purpose, _Subject, quota, AbortToken);
+        _timeProvider.Advance(TimeSpan.FromSeconds(10));
+        var normalPeek = await limiter.PeekAsync(_Purpose, _Subject, quota, AbortToken);
+        normalPeek.WindowStartsAt.Should().Be(now);
+        normalPeek.WindowEndsAt.Should().Be(now.AddMinutes(1));
+    }
+
 #pragma warning disable CA1852 // Cannot seal: DispatchProxy subclasses this type when the proxy is created.
     private class PrimitiveOnlyCacheProxy : System.Reflection.DispatchProxy
 #pragma warning restore CA1852
@@ -705,11 +770,15 @@ public sealed class CacheAttemptLimiterTests : TestBase
         }
     }
 
-    private IAttemptLimiter _CreateLimiter(string? subjectKey = null, ICache? cache = null)
+    private IAttemptLimiter _CreateLimiter(
+        string? subjectKey = null,
+        ICache? cache = null,
+        TimeProvider? timeProvider = null
+    )
     {
         var services = new ServiceCollection();
         services.AddSingleton(cache ?? _cache);
-        services.AddSingleton<TimeProvider>(_timeProvider);
+        services.AddSingleton<TimeProvider>(timeProvider ?? _timeProvider);
         services.AddAttemptLimiter(options => options.SubjectKey = subjectKey ?? _SubjectKey);
 
         return services.BuildServiceProvider().GetRequiredService<IAttemptLimiter>();

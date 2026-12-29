@@ -468,6 +468,32 @@ public abstract class DistributedLockTestsBase : TestBase
         (await handle.RenewAsync(TimeSpan.FromSeconds(30), AbortToken)).Should().BeTrue();
     }
 
+    /// <summary>
+    /// Every lock provider validates <c>timeUntilExpires</c> the same way on renewal, rejecting zero, negative
+    /// (other than <see cref="Timeout.InfiniteTimeSpan"/>), and values outside the portable millisecond range.
+    /// </summary>
+    [Theory]
+    [InlineData(0d)]
+    [InlineData(-5_000d)]
+    [InlineData((double)int.MaxValue + 1)]
+    public virtual async Task should_reject_invalid_time_until_expires_on_renew(double milliseconds)
+    {
+        var locker = GetLockProvider();
+        var resource = Faker.Random.String2(3, 10);
+        await using var handle = await locker.AcquireAsync(
+            resource,
+            new DistributedLockAcquireOptions { TimeUntilExpires = TimeSpan.FromSeconds(30) },
+            AbortToken
+        );
+        var invalid = TimeSpan.FromMilliseconds(milliseconds);
+
+        var providerRenew = async () => await locker.RenewAsync(resource, handle.LeaseId, invalid, AbortToken);
+        var handleRenew = async () => await handle.RenewAsync(invalid, AbortToken);
+
+        await providerRenew.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await handleRenew.Should().ThrowAsync<ArgumentOutOfRangeException>();
+    }
+
     public virtual async Task should_timeout_when_try_to_lock_acquired_resource()
     {
         var locker = GetLockProvider();

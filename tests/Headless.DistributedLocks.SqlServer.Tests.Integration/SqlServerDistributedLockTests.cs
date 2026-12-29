@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.SqlServer;
 using Headless.Hosting.Schema;
@@ -777,12 +779,145 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
         return Convert.ToInt32(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture) == 1;
     }
 
+    [Fact]
+    public async Task should_apply_configured_command_timeout_to_session_release_and_cleanup_commands()
+    {
+        // given — configure a non-default CommandTimeout (7s, distinct from ADO.NET's 30s default)
+        var configuredTimeout = TimeSpan.FromSeconds(7);
+        var keyPrefix = _NewKeyPrefix();
+        var sessionResource = Faker.Random.AlphaNumeric(12);
+        var setFirstResource = Faker.Random.AlphaNumeric(12);
+        var setContendedResource = Faker.Random.AlphaNumeric(12);
+
+        var observedReleaseTimeouts = new ConcurrentBag<(string Resource, int TimeoutSeconds)>();
+        using var subscription = _SubscribeToReleaseCommandTimeouts(observedReleaseTimeouts);
+
+        // when (1) — acquire and release a session lock through SqlServerConnectionScopedLockStorage
+        await using (var storage = _CreateStorage(keyPrefix: keyPrefix, commandTimeout: configuredTimeout))
+        {
+            var handle = await storage.TryAcquireAsync(
+                sessionResource,
+                Guid.NewGuid().ToString("N"),
+                isShared: false,
+                observeLoss: false,
+                AbortToken
+            );
+            handle.Should().NotBeNull();
+            await storage.ReleaseAsync(handle!, AbortToken);
+        }
+
+        // when (2) — trigger transaction-set rollback cleanup (_CreateReleaseIfHeldCommand) on contention
+        await using (var blocker = await _HoldSessionLockAsync(setContendedResource))
+        await using (var connection = await _OpenAsync())
+        await using (var transaction = (SqlTransaction)await connection.BeginTransactionAsync(AbortToken))
+        {
+            var encodedFirst = _Encode(setFirstResource);
+            var encodedContended = _Encode(setContendedResource);
+
+            var acquired = await SqlServerApplicationLock.TryAcquireTransactionSetAsync(
+                transaction,
+                [(setFirstResource, encodedFirst, false), (setContendedResource, encodedContended, false)],
+                TimeSpan.Zero,
+                configuredTimeout,
+                AbortToken
+            );
+            acquired.Should().BeFalse();
+        }
+
+        // then — both sp_releaseapplock commands carried the configured 7s timeout rather than ADO.NET's 30s default
+        var encodedSession = SqlServerResourceName.Encode(keyPrefix + sessionResource);
+        var encodedSetFirst = _Encode(setFirstResource);
+
+        observedReleaseTimeouts
+            .Where(x => string.Equals(x.Resource, encodedSession, StringComparison.Ordinal))
+            .Should()
+            .ContainSingle()
+            .Which.TimeoutSeconds.Should()
+            .Be(7);
+
+        observedReleaseTimeouts
+            .Where(x => string.Equals(x.Resource, encodedSetFirst, StringComparison.Ordinal))
+            .Should()
+            .ContainSingle()
+            .Which.TimeoutSeconds.Should()
+            .Be(7);
+    }
+
+    private static IDisposable _SubscribeToReleaseCommandTimeouts(
+        ConcurrentBag<(string Resource, int TimeoutSeconds)> observed
+    )
+    {
+        var innerSubscriptions = new ConcurrentBag<IDisposable>();
+        var outer = DiagnosticListener.AllListeners.Subscribe(
+            new AnonymousObserver<DiagnosticListener>(listener =>
+            {
+                if (!string.Equals(listener.Name, "SqlClientDiagnosticListener", StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                innerSubscriptions.Add(
+                    listener.Subscribe(
+                        new AnonymousObserver<KeyValuePair<string, object?>>(evt =>
+                        {
+                            if (
+                                !string.Equals(
+                                    evt.Key,
+                                    "Microsoft.Data.SqlClient.WriteCommandBefore",
+                                    StringComparison.Ordinal
+                                ) || evt.Value is null
+                            )
+                            {
+                                return;
+                            }
+
+                            var command = evt.Value.GetType().GetProperty("Command")?.GetValue(evt.Value) as SqlCommand;
+                            if (
+                                command is not null
+                                && command.CommandText.Contains("sp_releaseapplock", StringComparison.OrdinalIgnoreCase)
+                                && command.Parameters.Contains("resource")
+                                && command.Parameters["resource"].Value is string resource
+                            )
+                            {
+                                observed.Add((resource, command.CommandTimeout));
+                            }
+                        })
+                    )
+                );
+            })
+        );
+
+        return new CompositeDisposable(outer, innerSubscriptions);
+    }
+
+    private sealed class AnonymousObserver<T>(Action<T> onNext) : IObserver<T>
+    {
+        public void OnCompleted() { }
+
+        public void OnError(Exception error) { }
+
+        public void OnNext(T value) => onNext(value);
+    }
+
+    private sealed class CompositeDisposable(IDisposable outer, ConcurrentBag<IDisposable> inner) : IDisposable
+    {
+        public void Dispose()
+        {
+            outer.Dispose();
+            foreach (var item in inner)
+            {
+                item.Dispose();
+            }
+        }
+    }
+
     private string _NewKeyPrefix() => $"sqlserver:{Faker.Random.AlphaNumeric(6)}:";
 
     private SqlServerConnectionScopedLockStorage _CreateStorage(
         TimeProvider? timeProvider = null,
         string? keyPrefix = null,
         bool pooling = true,
+        TimeSpan? commandTimeout = null,
         Func<ValueTask>? probeGateAcquiredAsync = null,
         Func<ValueTask>? beforeReleaseAsync = null,
         Func<ValueTask>? afterAcquireSessionAsync = null
@@ -794,7 +929,12 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
 
         return new SqlServerConnectionScopedLockStorage(
             Options.Create(
-                new SqlServerDistributedLockOptions { ConnectionString = connectionString, EnableFencing = false }
+                new SqlServerDistributedLockOptions
+                {
+                    ConnectionString = connectionString,
+                    EnableFencing = false,
+                    CommandTimeout = commandTimeout ?? TimeSpan.FromSeconds(30),
+                }
             ),
             Options.Create(
                 new DistributedLockOptions { KeyPrefix = keyPrefix ?? DistributedLockOptions.DefaultKeyPrefix }

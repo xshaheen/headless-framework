@@ -177,6 +177,40 @@ public sealed class SqliteIdempotencyHotPathTests(SqliteIdempotencyFixture fixtu
         commands.Should().Be(2, "one command locks and checks the record, and one inserts every tag");
     }
 
+    [Fact]
+    public async Task should_report_database_clock_observed_at_on_in_flight_admission()
+    {
+        // given — first attempt holds a 30s lease in SQLite
+        await using var host = await fixture.CreateHostAsync(cancellationToken: AbortToken);
+        var key = $"inflight-clock-{Guid.NewGuid():N}";
+        var lease = TimeSpan.FromSeconds(30);
+
+        var first = await host.Operations.AdmitAsync(
+            key,
+            _Fingerprint,
+            leaseDuration: lease,
+            retention: _Retention,
+            cancellationToken: AbortToken
+        );
+        first.IsAdmitted.Should().BeTrue();
+
+        // when — second attempt hits the live lease
+        var second = await host.Operations.AdmitAsync(
+            key,
+            _Fingerprint,
+            leaseDuration: lease,
+            retention: _Retention,
+            cancellationToken: AbortToken
+        );
+
+        // then — ObservedAt is populated from SQLite's clock so LeaseExpiresAt - ObservedAt reflects the live lease
+        second.Disposition.Should().Be(IdempotentDisposition.InFlight);
+        second.ObservedAt.Should().NotBeNull();
+        second.LeaseExpiresAt.Should().NotBeNull();
+        var remaining = second.LeaseExpiresAt!.Value - second.ObservedAt!.Value;
+        remaining.Should().BeGreaterThan(TimeSpan.Zero).And.BeLessThanOrEqualTo(lease);
+    }
+
     private sealed class CountingSqliteConnection(string connectionString) : SqliteConnection(connectionString)
     {
         private int _commandsCreated;

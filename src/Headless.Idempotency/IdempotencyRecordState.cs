@@ -55,6 +55,12 @@ public sealed record IdempotencyRecordState(
 )
 {
     /// <summary>
+    /// Gets the store's clock when it read the record, or <see langword="null" /> when not reported. Compare
+    /// <see cref="LeaseExpiresAt" /> and <see cref="RetentionUntil" /> with this instant instead of the caller's clock.
+    /// </summary>
+    public DateTimeOffset? ObservedAt { get; init; }
+
+    /// <summary>
     /// Gets whether a live attempt holds the record: it is pending, names a generation, and that attempt's lease has
     /// not expired.
     /// </summary>

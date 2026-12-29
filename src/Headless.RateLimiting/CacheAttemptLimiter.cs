@@ -66,13 +66,15 @@ internal sealed class CacheAttemptLimiter(IAttemptLimiterStore store, TimeProvid
                 var decoded = entry.Value is { } raw ? RollingAttempt.Decode(raw) : null;
                 var active = decoded is { } state && state.EndsAt > now ? state : null;
                 var end = active?.EndsAt ?? now.SafeAdd(quota.Window);
+                // Clamp the start to at most now so cross-node clock skew never leaves StartedAt >= EndsAt.
+                var start = active is not null && active.StartedAt < now ? active.StartedAt : now;
 
                 return new AttemptSnapshot(
                     purpose,
                     counter.Fingerprint,
                     active?.Count ?? 0,
                     active?.LockedLimit ?? quota.Limit,
-                    active?.StartedAt ?? now,
+                    start,
                     end,
                     end - now
                 );
@@ -181,13 +183,11 @@ internal sealed class CacheAttemptLimiter(IAttemptLimiterStore store, TimeProvid
                 endsAt = now.SafeAdd(lockout);
             }
 
-            var next = new RollingAttempt(
-                active?.Generation ?? guids.Create(),
-                count,
-                active?.StartedAt ?? now,
-                endsAt,
-                lockedLimit
-            );
+            // Clamp StartedAt to at most now so a locking attempt on a node whose clock trails the first writer
+            // never records EndsAt <= StartedAt.
+            var startedAt = active is not null && active.StartedAt < now ? active.StartedAt : now;
+
+            var next = new RollingAttempt(active?.Generation ?? guids.Create(), count, startedAt, endsAt, lockedLimit);
             var nextRaw = next.Encode();
             var remaining = endsAt - now;
             var written = previousRaw is null

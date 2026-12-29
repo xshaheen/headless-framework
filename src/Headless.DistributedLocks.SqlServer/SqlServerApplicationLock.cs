@@ -228,11 +228,13 @@ internal static class SqlServerApplicationLock
     /// </summary>
     /// <param name="connection">The SQL Server connection that holds the session-scoped lock.</param>
     /// <param name="resource">Encoded resource name to release.</param>
+    /// <param name="commandTimeout">ADO.NET command timeout for the release command.</param>
     /// <param name="cancellationToken">Token used to cancel the release command.</param>
     /// <remarks>Underlying <see cref="Microsoft.Data.SqlClient.SqlException"/> errors from the release command propagate to the caller.</remarks>
     public static async ValueTask ReleaseSessionAsync(
         SqlConnection connection,
         string resource,
+        TimeSpan commandTimeout,
         CancellationToken cancellationToken = default
     )
     {
@@ -241,12 +243,13 @@ internal static class SqlServerApplicationLock
             return;
         }
 
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            IF APPLOCK_MODE(N'public', @resource, N'Session') <> N'NoLock'
-                EXEC sys.sp_releaseapplock @Resource = @resource, @LockOwner = N'Session', @DbPrincipal = N'public';
-            """;
-        command.Parameters.AddWithValue(nameof(resource), resource);
+        await using var command = _CreateReleaseIfHeldCommand(
+            connection,
+            transaction: null,
+            resource,
+            _SessionOwner,
+            commandTimeout
+        );
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -368,7 +371,7 @@ internal static class SqlServerApplicationLock
 
                 if (!budget.TryGetRemaining(out var wait))
                 {
-                    await _ReleaseGrantedAsync(connection, transaction, granted, primaryFailure: null)
+                    await _ReleaseGrantedAsync(connection, transaction, granted, commandTimeout, primaryFailure: null)
                         .ConfigureAwait(false);
 
                     return false;
@@ -391,7 +394,7 @@ internal static class SqlServerApplicationLock
 
                 if (!MapAcquireResult(encodedResource, result, wait, cancellationToken))
                 {
-                    await _ReleaseGrantedAsync(connection, transaction, granted, primaryFailure: null)
+                    await _ReleaseGrantedAsync(connection, transaction, granted, commandTimeout, primaryFailure: null)
                         .ConfigureAwait(false);
 
                     return false;
@@ -404,7 +407,8 @@ internal static class SqlServerApplicationLock
         }
         catch (Exception exception)
         {
-            await _ReleaseGrantedAsync(connection, transaction, granted, exception).ConfigureAwait(false);
+            await _ReleaseGrantedAsync(connection, transaction, granted, commandTimeout, exception)
+                .ConfigureAwait(false);
 
             throw;
         }
@@ -457,7 +461,7 @@ internal static class SqlServerApplicationLock
 
                 if (!budget.TryGetRemaining(out var wait))
                 {
-                    _ReleaseGranted(connection, transaction, granted, primaryFailure: null);
+                    _ReleaseGranted(connection, transaction, granted, commandTimeout, primaryFailure: null);
 
                     return false;
                 }
@@ -474,7 +478,7 @@ internal static class SqlServerApplicationLock
 
                 if (!MapAcquireResult(encodedResource, result, wait, CancellationToken.None))
                 {
-                    _ReleaseGranted(connection, transaction, granted, primaryFailure: null);
+                    _ReleaseGranted(connection, transaction, granted, commandTimeout, primaryFailure: null);
 
                     return false;
                 }
@@ -486,7 +490,7 @@ internal static class SqlServerApplicationLock
         }
         catch (Exception exception)
         {
-            _ReleaseGranted(connection, transaction, granted, exception);
+            _ReleaseGranted(connection, transaction, granted, commandTimeout, exception);
 
             throw;
         }
@@ -496,6 +500,7 @@ internal static class SqlServerApplicationLock
         SqlConnection connection,
         SqlTransaction transaction,
         List<string> granted,
+        TimeSpan commandTimeout,
         Exception? primaryFailure
     )
     {
@@ -514,7 +519,8 @@ internal static class SqlServerApplicationLock
                     connection,
                     transaction,
                     granted[i],
-                    _TransactionOwner
+                    _TransactionOwner,
+                    commandTimeout
                 );
                 // Never cancelled: the release is what undoes the set, so it must run after a cancelled acquire too.
                 await release.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
@@ -532,6 +538,7 @@ internal static class SqlServerApplicationLock
         SqlConnection connection,
         SqlTransaction transaction,
         List<string> granted,
+        TimeSpan commandTimeout,
         Exception? primaryFailure
     )
     {
@@ -546,7 +553,13 @@ internal static class SqlServerApplicationLock
         {
             try
             {
-                using var release = _CreateReleaseIfHeldCommand(connection, transaction, granted[i], _TransactionOwner);
+                using var release = _CreateReleaseIfHeldCommand(
+                    connection,
+                    transaction,
+                    granted[i],
+                    _TransactionOwner,
+                    commandTimeout
+                );
                 release.ExecuteNonQuery();
             }
             catch (Exception cleanupFailure)
@@ -608,7 +621,13 @@ internal static class SqlServerApplicationLock
         {
             try
             {
-                using var release = _CreateReleaseIfHeldCommand(connection, transaction, resource, _TransactionOwner);
+                using var release = _CreateReleaseIfHeldCommand(
+                    connection,
+                    transaction,
+                    resource,
+                    _TransactionOwner,
+                    commandTimeout
+                );
                 release.ExecuteNonQuery();
             }
             catch (Exception cleanupFailure)
@@ -681,7 +700,13 @@ internal static class SqlServerApplicationLock
             {
                 try
                 {
-                    await using var release = _CreateReleaseIfHeldCommand(connection, transaction, resource, lockOwner);
+                    await using var release = _CreateReleaseIfHeldCommand(
+                        connection,
+                        transaction,
+                        resource,
+                        lockOwner,
+                        commandTimeout
+                    );
                     await release.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (Exception cleanupFailure)
@@ -923,11 +948,13 @@ internal static class SqlServerApplicationLock
         SqlConnection connection,
         SqlTransaction? transaction,
         string resource,
-        string lockOwner
+        string lockOwner,
+        TimeSpan commandTimeout
     )
     {
         var command = connection.CreateCommand();
         command.Transaction = transaction;
+        command.CommandTimeout = GetCommandTimeoutSeconds(commandTimeout);
         command.CommandText = $$"""
             IF APPLOCK_MODE(N'public', @resource, N'{{lockOwner}}') <> N'NoLock'
                 EXEC sys.sp_releaseapplock @Resource = @resource, @LockOwner = N'{{lockOwner}}', @DbPrincipal = N'public';
