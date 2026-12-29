@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { restoreRealTimers } from '@headless/dashboard-sdk/testing/timers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { acmeFailedSms, acmeSentEmail, globexDeniedEmail, hostUnknownPush, now, open, user } from './fake-server.ts'
@@ -86,6 +86,70 @@ describe('notifications view', () => {
     expect(queryRow(/orders\.shipped/)).toBeNull()
     expect(mounted.location().search).toContain('scope=tenant')
     expect(mounted.location().search).toContain('tenant=globex')
+  })
+
+  it('does not resurrect an abandoned Tenant scope choice after opening and closing a detail panel', async () => {
+    const actor = user()
+    open({ sends: allSends }, { path: '?scope=host' })
+    await findRow(/security\.login/)
+
+    const scopeGroup = within(screen.getByRole('group', { name: 'Scope' }))
+    await actor.click(scopeGroup.getByRole('button', { name: 'Tenant' }))
+    expect(screen.getByRole('searchbox', { name: 'Tenant id' })).toBeTruthy()
+
+    await actor.click(getRow(/security\.login/))
+    const panel = await screen.findByRole('region', { name: /Notification send security\.login/ })
+    await waitFor(() => expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull())
+
+    await actor.click(within(panel).getByRole('button', { name: 'Close details' }))
+
+    await waitFor(() => expect(screen.queryByRole('region', { name: /Notification send security\.login/ })).toBeNull())
+    expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull()
+    expect(scopeGroup.getByRole('button', { name: 'Host' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('does not resurrect an abandoned Tenant scope choice after following a stat card link and going back', async () => {
+    const actor = user()
+    const mounted = open({ sends: allSends }, { path: '?scope=host' })
+    await findRow(/security\.login/)
+
+    const scopeGroup = within(screen.getByRole('group', { name: 'Scope' }))
+    await actor.click(scopeGroup.getByRole('button', { name: 'Tenant' }))
+    expect(screen.getByRole('searchbox', { name: 'Tenant id' })).toBeTruthy()
+
+    const unknownLink = within(screen.getByRole('region', { name: 'Notifications at a glance' })).getByRole('link', {
+      name: /^Unknown/,
+    })
+    await actor.click(unknownLink)
+    await waitFor(() => expect(mounted.location().search).toContain('sendStatus=Unknown'))
+    expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull()
+
+    await act(() => mounted.go(-1))
+    await waitFor(() => expect(mounted.location().search).toBe('?scope=host'))
+    expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull()
+    expect(scopeGroup.getByRole('button', { name: 'Host' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('does not resurrect an abandoned Tenant scope choice from the default scope after going back', async () => {
+    const actor = user()
+    const mounted = open({ sends: allSends })
+    await findRow(/security\.login/)
+
+    const scopeGroup = within(screen.getByRole('group', { name: 'Scope' }))
+    await actor.click(scopeGroup.getByRole('button', { name: 'Tenant' }))
+    expect(screen.getByRole('searchbox', { name: 'Tenant id' })).toBeTruthy()
+
+    const failedLink = within(screen.getByRole('region', { name: 'Notifications at a glance' })).getByRole('link', {
+      name: /^Failed/,
+    })
+    await actor.click(failedLink)
+    await waitFor(() => expect(mounted.location().search).toContain('sendStatus=Failed'))
+    expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull()
+
+    await act(() => mounted.go(-1))
+    await waitFor(() => expect(mounted.location().search).toBe(''))
+    expect(screen.queryByRole('searchbox', { name: 'Tenant id' })).toBeNull()
+    expect(scopeGroup.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true')
   })
 
   it('filters by event id and clears filters back to the full list', async () => {

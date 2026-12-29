@@ -135,9 +135,14 @@ function Page({ filter, searchKey, sends }: { filter: NotificationFilter; search
   const counts = useCounts(filter)
   const rows = sends.kind === 'read' ? sends.list.rows : []
   const frame = usePageFrame({ viewId: 'notifications.sends', rows })
-  // Choosing Tenant keeps the list until an id is submitted; storing the searchKey resets the transient choice
-  // automatically on any external URL change (stat card link, chip click, or Back/Forward).
+  // Choosing Tenant keeps the list until an id is submitted; clearing the recorded searchKey once the URL moves away
+  // keeps an abandoned choice from coming back when a panel closes or history navigates back.
   const [choosingTenantFor, setChoosingTenantFor] = useState<string | null>(null)
+
+  if (choosingTenantFor !== null && choosingTenantFor !== searchKey) {
+    setChoosingTenantFor(null)
+  }
+
   const isChoosingTenant = choosingTenantFor === searchKey
   const scopeChoice: ScopeChoice = isChoosingTenant ? 'tenant' : (filter.scope ?? 'all')
 
