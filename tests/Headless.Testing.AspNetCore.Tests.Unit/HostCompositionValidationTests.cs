@@ -267,6 +267,44 @@ public sealed class HostCompositionValidationTests : TestBase
         factory.Factories.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_not_derive_a_factory_when_a_scoped_service_type_is_null()
+    {
+        // given
+        await using var factory = new WebApplicationFactory<Program>();
+
+        // when
+        var act = () => factory.ValidateCompositionAsync([typeof(Reader), null!], cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<ArgumentException>().WithParameterName("scopedServiceTypes");
+        factory.Factories.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_dispose_the_services_when_disposing_the_derived_factory_fails()
+    {
+        // given
+        var tracked = new TrackedDisposable();
+        await using var factory = new FailingStopFactory(tracked);
+
+        // when
+        var act = () =>
+            factory.ValidateCompositionAsync(
+                validateScope: static (scope, _) =>
+                {
+                    scope.GetRequiredService<TrackedDisposable>();
+
+                    return Task.CompletedTask;
+                },
+                cancellationToken: AbortToken
+            );
+
+        // then
+        await act.Should().ThrowAsync<NotSupportedException>().WithMessage("stop failed");
+        tracked.Disposed.Should().BeTrue();
+    }
+
     private static WebApplicationBuilder _CreateBuilder() =>
         WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
 
@@ -318,7 +356,7 @@ public sealed class HostCompositionValidationTests : TestBase
         protected override IHost CreateHost(IHostBuilder builder) => builder.Build();
     }
 
-    private sealed class HostBuilderFactory(TrackedDisposable tracked) : WebApplicationFactory<Program>
+    private class HostBuilderFactory(TrackedDisposable tracked) : WebApplicationFactory<Program>
     {
         protected override IHostBuilder CreateHostBuilder() =>
             new HostBuilder().ConfigureWebHost(web =>
@@ -326,6 +364,47 @@ public sealed class HostCompositionValidationTests : TestBase
                     // Registered through a factory, so the container owns and disposes the instance.
                     .ConfigureServices(services => services.AddSingleton(_ => tracked))
             );
+    }
+
+    // Swallows the aborted start and hands the factory a host that fails to stop, so disposing the factory throws.
+    private sealed class FailingStopFactory(TrackedDisposable tracked) : HostBuilderFactory(tracked)
+    {
+        protected override IHost CreateHost(IHostBuilder builder)
+        {
+            var host = builder.Build();
+
+            try
+            {
+                host.Start();
+            }
+            catch (HostAbortedException) { }
+
+            return new FailingStopHost(host.Services);
+        }
+    }
+
+    private sealed class FailingStopHost(IServiceProvider services) : IHost
+    {
+        private bool _failed;
+
+        public IServiceProvider Services => services;
+
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task StopAsync(CancellationToken cancellationToken = default)
+        {
+            // Fails once, so the test's own disposal of the factory still completes.
+            if (_failed)
+            {
+                return Task.CompletedTask;
+            }
+
+            _failed = true;
+
+            throw new NotSupportedException("stop failed");
+        }
+
+        public void Dispose() { }
     }
 
     private sealed class TrackedDisposable : IDisposable

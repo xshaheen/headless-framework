@@ -33,6 +33,9 @@ public static class HostCompositionValidator
     /// <param name="cancellationToken">The token that cancels the validation.</param>
     /// <returns>A task that completes when every check has passed.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="services" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="scopedServiceTypes" /> contains a <see langword="null" /> element.
+    /// </exception>
     /// <exception cref="Microsoft.Extensions.Options.OptionsValidationException">
     /// An option validated on start is invalid.
     /// </exception>
@@ -46,6 +49,11 @@ public static class HostCompositionValidator
     )
     {
         Argument.IsNotNull(services);
+
+        if (scopedServiceTypes is not null)
+        {
+            Argument.HasNoNulls(scopedServiceTypes);
+        }
 
         await StartupValidationSequence
             .ValidateAsync(services, includeResourceChecks: false, cancellationToken)
@@ -84,6 +92,9 @@ public static class HostCompositionValidator
     /// <param name="cancellationToken">The token that cancels the validation.</param>
     /// <returns>A task that completes when every check has passed.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="host" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="scopedServiceTypes" /> contains a <see langword="null" /> element.
+    /// </exception>
     /// <exception cref="Microsoft.Extensions.Options.OptionsValidationException">
     /// An option validated on start is invalid.
     /// </exception>
@@ -115,6 +126,9 @@ public static class HostCompositionValidator
     /// <param name="cancellationToken">The token that cancels the validation.</param>
     /// <returns>A task that completes when every check has passed.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="builder" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="scopedServiceTypes" /> contains a <see langword="null" /> element.
+    /// </exception>
     /// <exception cref="Microsoft.Extensions.Options.OptionsValidationException">
     /// An option validated on start is invalid.
     /// </exception>
@@ -128,6 +142,11 @@ public static class HostCompositionValidator
     )
     {
         Argument.IsNotNull(builder);
+
+        if (scopedServiceTypes is not null)
+        {
+            Argument.HasNoNulls(scopedServiceTypes);
+        }
 
         cancellationToken.ThrowIfCancellationRequested();
 

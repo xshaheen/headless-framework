@@ -49,6 +49,8 @@ internal static class StartupValidationSequence
 
         foreach (var validator in services.GetServices<IAsyncStartupValidator>())
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             try
             {
                 await validator.ValidateAsync(cancellationToken).ConfigureAwait(false);

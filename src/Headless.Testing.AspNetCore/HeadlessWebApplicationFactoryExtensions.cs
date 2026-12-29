@@ -102,6 +102,9 @@ public static class HeadlessWebApplicationFactoryExtensions
     /// <param name="cancellationToken">The token that cancels the validation.</param>
     /// <returns>A task that completes when every check has passed.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="factory"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="scopedServiceTypes"/> contains a <see langword="null"/> element.
+    /// </exception>
     /// <exception cref="Microsoft.Extensions.Options.OptionsValidationException">
     /// An option validated on start is invalid.
     /// </exception>
@@ -118,6 +121,11 @@ public static class HeadlessWebApplicationFactoryExtensions
         where TEntryPoint : class
     {
         Argument.IsNotNull(factory);
+
+        if (scopedServiceTypes is not null)
+        {
+            Argument.HasNoNulls(scopedServiceTypes);
+        }
 
         // Before deriving: the factory keeps every derived factory until it is disposed.
         cancellationToken.ThrowIfCancellationRequested();
@@ -152,27 +160,32 @@ public static class HeadlessWebApplicationFactoryExtensions
             }
         });
 
-        await using (derived.ConfigureAwait(false))
+        try
         {
-            try
+            await using (derived.ConfigureAwait(false))
             {
-                // Creating the server blocks its thread until the entry point reaches the start.
-                await Task.Run(derived.StartServer, cancellationToken).ConfigureAwait(false);
-            }
+                try
+                {
+                    // Creating the server blocks its thread until the entry point reaches the start.
+                    await Task.Run(derived.StartServer, cancellationToken).ConfigureAwait(false);
+                }
 #pragma warning disable ERP022, CA1031 // False positive: the aborted start leaves the factory a disposed host, and the gate already holds the verdict.
-            catch (Exception) when (gate.IsReached) { }
+                catch (Exception) when (gate.IsReached) { }
 #pragma warning restore ERP022, CA1031
+            }
         }
-
-        // A host built with CreateHostBuilder is never assigned to the factory when its start aborts, so nothing else
-        // disposes its services. Disposing a provider twice does nothing.
-        if (gate.Services is IAsyncDisposable disposable)
+        finally
         {
-            await disposable.DisposeAsync().ConfigureAwait(false);
-        }
-        else
-        {
-            (gate.Services as IDisposable)?.Dispose();
+            // A host built with CreateHostBuilder is never assigned to the factory when its start aborts, so nothing else
+            // disposes its services. Disposing a provider twice does nothing.
+            if (gate.Services is IAsyncDisposable disposable)
+            {
+                await disposable.DisposeAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                (gate.Services as IDisposable)?.Dispose();
+            }
         }
 
         if (!gate.IsReached)
