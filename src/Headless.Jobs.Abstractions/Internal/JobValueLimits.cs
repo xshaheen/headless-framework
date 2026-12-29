@@ -73,6 +73,9 @@ internal static class JobValueLimits
     /// <summary>Default maximum full batches of each kind per finished-run purge pass.</summary>
     internal const int DefaultFinishedJobPurgeMaxBatches = 20;
 
+    /// <summary>Soft monotonic time budget per pass for finished-run retention so blocked chains cannot delay timed-out work.</summary>
+    internal static readonly TimeSpan DefaultFinishedJobPurgePassTimeBudget = TimeSpan.FromSeconds(5);
+
     /// <summary>Default maximum expired finished workflows deleted per single workflow-purge call.</summary>
     internal const int DefaultWorkflowPurgeBatchSize = 100;
 

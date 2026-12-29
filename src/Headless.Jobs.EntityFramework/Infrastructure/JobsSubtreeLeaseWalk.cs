@@ -243,7 +243,9 @@ internal static class JobsSubtreeLeaseWalk
 
         if (openedHere)
         {
-            await context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await SqlCancellation
+                .ObserveAsync(context.Database.OpenConnectionAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         try

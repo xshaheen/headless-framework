@@ -41,6 +41,51 @@ public sealed class JobsSqliteRetentionTests : TestBase
         _RunAsync(JobsRetentionScenarios.ReachesExpiredJobsBehindChainsItMustKeepAsync);
 
     [Fact]
+    public Task a_purge_caps_blocked_chain_scanning_per_pass() =>
+        _RunAsync(JobsRetentionScenarios.BoundsBlockedChainScanningPerPassAsync);
+
+    [Fact]
+    public Task a_finished_chain_purge_stops_when_the_pass_time_budget_elapses()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var onDelete = new OnTimeJobDelete(() => clock.Advance(TimeSpan.FromSeconds(6)));
+
+        return _RunAsync(
+            async (backend, cancellationToken) =>
+            {
+                var jobs = Enumerable
+                    .Range(0, 4)
+                    .Select(i => new TimeJobEntity
+                    {
+                        Id = Guid.NewGuid(),
+                        Function = "billing.charge",
+                        Status = JobStatus.Succeeded,
+                        ScheduledAt = backend.Now.AddDays(-2).AddMinutes(i),
+                        ExecutedAt = backend.Now.AddDays(-2).AddMinutes(i),
+                    })
+                    .ToArray();
+                await backend.Store.AddTimeJobsAsync(jobs, cancellationToken);
+
+                var result = await backend.Store.PurgeFinishedJobsAsync(
+                    new FinishedJobPurgeRequest
+                    {
+                        SucceededRetention = TimeSpan.FromHours(24),
+                        MaxBatchSize = 1,
+                        MaxBatches = 4,
+                    },
+                    cancellationToken
+                );
+
+                result
+                    .PurgedTimeJobs.Should()
+                    .Be(1, "once the pass time budget elapses after the first batch, remaining batches wait");
+            },
+            interceptor: onDelete,
+            timeProvider: clock
+        );
+    }
+
+    [Fact]
     public Task an_occurrence_is_kept_while_it_is_the_last_run_or_unreconciled() =>
         _RunAsync(JobsRetentionScenarios.DeletesOccurrencesButKeepsTheLastRunAndTheUnreconciledOnesAsync);
 
@@ -202,7 +247,8 @@ public sealed class JobsSqliteRetentionTests : TestBase
 
     private static async Task _RunAsync(
         Func<IJobsRetentionBackend, CancellationToken, Task> scenario,
-        IInterceptor? interceptor = null
+        IInterceptor? interceptor = null,
+        TimeProvider? timeProvider = null
     )
     {
         await using var connection = new SqliteConnection("DataSource=:memory:");
@@ -216,6 +262,11 @@ public sealed class JobsSqliteRetentionTests : TestBase
                     .UseJobsDbContext<JobsDbContext>(db => _Configure(db, connection, interceptor))
             )
         );
+        if (timeProvider is not null)
+        {
+            services.AddSingleton(timeProvider);
+        }
+
         // Replaces the coordination-backed identity, so claims do not need a joined cluster.
         services.AddSingleton<IJobsOwnerIdentity, TestOwnerIdentity>();
         await using var provider = services.BuildServiceProvider();
@@ -231,10 +282,32 @@ public sealed class JobsSqliteRetentionTests : TestBase
         await scenario(
             new Backend(
                 provider.GetRequiredService<IJobPersistenceProvider>(),
-                provider.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+                provider.GetRequiredService<IDbContextFactory<JobsDbContext>>(),
+                timeProvider
             ),
             AbortToken
         );
+    }
+
+    private sealed class OnTimeJobDelete(Action callback) : DbCommandInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (
+                command.CommandText.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("TimeJobs", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                callback();
+            }
+
+            return ValueTask.FromResult(result);
+        }
     }
 
     private static async Task<Guid[]> _SeedExpiredWorkflowsAsync(

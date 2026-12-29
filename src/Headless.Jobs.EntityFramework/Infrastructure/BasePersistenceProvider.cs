@@ -5491,12 +5491,12 @@ internal abstract partial class BasePersistenceProvider<TDbContext>(
 
                 var storeNow =
                     rows.Length > 0
-                        ? rows[0].StoreNow
-                        : await stale.Select(_ => DateTime.UtcNow).FirstOrDefaultAsync(ct).ConfigureAwait(false);
+                        ? JobsStoreClock.AsInstant(rows[0].StoreNow)
+                        : await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
 
                 return new CronFingerprintSweepPage
                 {
-                    StoreNow = JobsStoreClock.AsInstant(storeNow),
+                    StoreNow = storeNow,
                     SnapshotHighWatermarkId = highWatermark,
                     HasMore = hasMore,
                     Wrapped = wrappedPage,

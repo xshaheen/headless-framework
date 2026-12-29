@@ -23,6 +23,7 @@ internal sealed class FinishedJobRetentionRules
 
         MaxBatchSize = request.MaxBatchSize;
         MaxPerPass = (int)Math.Min(int.MaxValue, (long)request.MaxBatchSize * request.MaxBatches);
+        MaxScannedRoots = (int)Math.Min(int.MaxValue, (long)MaxPerPass * 4);
         TimeJobCutoffs = _Cutoffs(request.SucceededRetention, request.FailedRetention, storeNow);
         OccurrenceCutoffs = _Cutoffs(
             request.CronOccurrenceSucceededRetention ?? request.SucceededRetention,
@@ -36,6 +37,9 @@ internal sealed class FinishedJobRetentionRules
 
     /// <summary>The most chains, and separately the most occurrences, the whole pass deletes.</summary>
     public int MaxPerPass { get; }
+
+    /// <summary>The most expired roots the whole pass scans, so chains blocked by retained members cannot spin a pass.</summary>
+    public int MaxScannedRoots { get; }
 
     /// <summary>Each time-job status this pass deletes, with the latest finish instant it deletes.</summary>
     public IReadOnlyDictionary<JobStatus, DateTimeOffset> TimeJobCutoffs { get; }

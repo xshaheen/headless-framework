@@ -31,14 +31,28 @@ internal sealed partial class JobsInMemoryPersistenceProvider
             .Values.Where(job => job.ParentId is null && _IsPurgeable(job, rules))
             .OrderBy(static job => job.ExecutedAt)
             .Select(static job => job.Id)
+            .Take(rules.MaxScannedRoots)
             .ToArray();
 
         var rows = 0;
         var chains = 0;
+        var scanned = 0;
+        var passStarted = _timeProvider.GetTimestamp();
 
         // One lock per batch, so a long purge never holds scheduling back for the whole pass.
         foreach (var batch in candidates.Chunk(rules.MaxBatchSize))
         {
+            if (
+                scanned >= rules.MaxScannedRoots
+                || (
+                    scanned > 0
+                    && _timeProvider.GetElapsedTime(passStarted) >= JobValueLimits.DefaultFinishedJobPurgePassTimeBudget
+                )
+            )
+            {
+                break;
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
 
             List<Guid>? removedIds = null;
@@ -51,6 +65,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider
                 rows += expired.Length == 0 ? 0 : _RemoveTimeJobsLocked(expired, out removedIds);
                 chains += expired.Length;
             }
+
+            scanned += batch.Length;
 
             // Release _keyedOperations before taking _attemptsLock so attempt cleanup stays off the keyed lock.
             if (removedIds is not null)

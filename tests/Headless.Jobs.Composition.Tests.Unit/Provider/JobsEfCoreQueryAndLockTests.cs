@@ -1163,6 +1163,97 @@ public sealed class JobsEfCoreQueryAndLockTests : TestBase
             .BeEquivalentTo([(expectedDay1, JobStatus.Succeeded, 1), (expectedDay2, JobStatus.Failed, 1)]);
     }
 
+    [Fact]
+    public async Task should_project_schedule_revision_timezone_and_pause_state_on_earliest_cron_occurrence_peek()
+    {
+        await using var harness = await _SqliteStoreHarness.CreateAsync(AbortToken);
+        // wall-clock: SQLite's datetime('now') evaluates the database clock; keep due time within the 1s peek window.
+        var dbNow = DateTimeOffset.UtcNow;
+        var cron = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "cron.edited.fence",
+            Expression = "0 * * * * *",
+            TimeZoneId = "UTC",
+            IsPaused = false,
+            ScheduleRevision = 3,
+            ReconciledThrough = dbNow.AddMinutes(-1),
+            NextDueAt = dbNow.AddMinutes(5),
+        };
+        var occurrence = new CronJobOccurrenceEntity
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = cron.Id,
+            Function = cron.Function,
+            ScheduledAt = dbNow.AddSeconds(2),
+            Status = JobStatus.Idle,
+        };
+        await harness.Store.InsertCronJobsAsync([cron], AbortToken);
+        await harness.Store.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
+
+        var peek = await harness.Store.GetEarliestAvailableCronOccurrenceAsync([], AbortToken);
+
+        peek.Should().NotBeNull();
+        peek.CronJob.ScheduleRevision.Should().Be(3);
+        peek.CronJob.TimeZoneId.Should().Be("UTC");
+        peek.CronJob.IsPaused.Should().BeFalse();
+
+        // Build the dispatch context exactly as InternalJobsManager does from the peeked occurrence, and verify claim fencing.
+        var dispatch = new JobManagerDispatchContext(peek.CronJobId)
+        {
+            FunctionName = peek.CronJob.Function,
+            Expression = peek.CronJob.Expression,
+            TimeZoneId = peek.CronJob.TimeZoneId,
+            IsPaused = peek.CronJob.IsPaused,
+            ScheduleRevision = peek.CronJob.ScheduleRevision,
+            Retries = peek.CronJob.Retries,
+            RetryDelays = peek.CronJob.RetryDelays,
+            OnNodeDeath = peek.CronJob.OnNodeDeath,
+            NextCronOccurrence = new NextCronOccurrence(peek.Id, peek.CreatedAt) { RecoveredFrom = peek.RecoveredFrom },
+        };
+
+        var claimed = await harness
+            .Store.QueueCronJobOccurrencesAsync((peek.ScheduledAt, [dispatch]), AbortToken)
+            .ToListAsync(AbortToken);
+
+        claimed.Should().ContainSingle().Which.Id.Should().Be(occurrence.Id);
+    }
+
+    [Fact]
+    public async Task should_return_store_clock_when_stale_fingerprint_sweep_is_empty()
+    {
+        var now = new DateTimeOffset(2026, 6, 15, 10, 30, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(now);
+        await using var harness = await _SqliteStoreHarness.CreateAsync(AbortToken, timeProvider: clock);
+
+        var emptyTablePage = await harness.Store.GetStaleFingerprintDefinitionsAsync(
+            new CronFingerprintSweepRequest { CurrentFingerprints = ["current"], Limit = 10 },
+            AbortToken
+        );
+
+        emptyTablePage.Candidates.Should().BeEmpty();
+        emptyTablePage.StoreNow.Should().Be(now);
+
+        var upToDate = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "cron.current.fp",
+            Expression = "0 * * * * *",
+            EvaluationFingerprint = "current",
+            ReconciledThrough = now.AddMinutes(-1),
+            NextDueAt = now.AddMinutes(5),
+        };
+        await harness.Store.InsertCronJobsAsync([upToDate], AbortToken);
+
+        var noStalePage = await harness.Store.GetStaleFingerprintDefinitionsAsync(
+            new CronFingerprintSweepRequest { CurrentFingerprints = ["current"], Limit = 10 },
+            AbortToken
+        );
+
+        noStalePage.Candidates.Should().BeEmpty();
+        noStalePage.StoreNow.Should().Be(now);
+    }
+
     private sealed class _SqliteStoreHarness : IAsyncDisposable
     {
         private readonly string _dbPath;
