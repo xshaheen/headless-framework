@@ -393,6 +393,13 @@ function SchemaField({ node, path, value, required, errors, onChange }: SchemaFi
   }
 }
 
+/** Unparsed text stays a string in the request, which the check for an object then refuses at submit. */
+function mapValue(text: string) {
+  const parsed = parseRequest(text)
+
+  return parsed.error ? text : parsed.value
+}
+
 /** A dictionary's keys are the operator's to name, so it is typed as JSON and kept as text while it does not parse. */
 function MapField({
   label,
@@ -406,7 +413,10 @@ function MapField({
   onChange: (value: unknown) => void
 }) {
   const [typed, setTyped] = useState<string>()
-  const shown = typed ?? (value === undefined || value === null ? '' : JSON.stringify(value))
+  // The typed text shows only while the request still holds what it says: a filled example or a removed list item
+  // changes the value underneath it.
+  const current = typed !== undefined && JSON.stringify(mapValue(typed)) === JSON.stringify(value)
+  const shown = current ? typed : value === undefined || value === null ? '' : JSON.stringify(value)
 
   return (
     <TextInputField
@@ -417,9 +427,7 @@ function MapField({
       value={shown}
       onChange={(next) => {
         setTyped(next)
-        const parsed = parseRequest(next)
-        // Unparsed text is sent on as a string, which the check for an object then refuses at submit.
-        onChange(parsed.error ? next : parsed.value)
+        onChange(mapValue(next))
       }}
       error={error}
     />

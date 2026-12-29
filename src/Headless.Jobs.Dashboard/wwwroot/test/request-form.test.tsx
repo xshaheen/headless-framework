@@ -43,7 +43,16 @@ const typed = jobFunction({
 })
 const unshaped = jobFunction({ name: 'billing.raw', requestType: 'Billing.RawRequest' })
 const requestless = jobFunction({ name: 'billing.sweep' })
-const functions = [typed, unshaped, requestless]
+const mapped = jobFunction({
+  name: 'billing.label',
+  requestType: 'Billing.LabelRequest',
+  requestSchema: {
+    type: 'object',
+    properties: { labels: { type: 'object', additionalProperties: { type: 'string' } } },
+  },
+  requestExample: { labels: { team: 'billing' } },
+})
+const functions = [typed, unshaped, requestless, mapped]
 
 /** The add form for one time job, with the chosen function; `refusal` answers its submit. */
 async function addJob(name: string, refusal?: DashboardApiError) {
@@ -120,6 +129,16 @@ describe('jobs request form', () => {
 
     await waitFor(() => expect(submitted()).toBeTruthy())
     expect((submitted() as { request: unknown }).request).toEqual(typed.requestExample)
+  })
+
+  it('replaces a hand-typed dictionary with the example', async () => {
+    const { actor, form } = await addJob('billing.label')
+    const labels = within(form).getByRole('textbox', { name: /labels/ }) as HTMLTextAreaElement
+
+    await actor.type(labels, '{{"a":"b"}')
+    await actor.click(within(form).getByRole('button', { name: 'Fill example' }))
+
+    expect(labels.value).toBe('{"team":"billing"}')
   })
 
   it('keeps unreadable JSON as typed and stays in Raw JSON', async () => {

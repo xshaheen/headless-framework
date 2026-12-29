@@ -209,8 +209,9 @@ export function fitsForm(value: unknown, node: SchemaNode): boolean {
       )
     case 'array':
       return Array.isArray(value) && value.every((entry) => fitsForm(entry, node.item))
+    // Its own JSON text box shows any value, including text that does not parse yet.
     case 'map':
-      return isRecord(value)
+      return true
     default:
       return typeof value !== 'object'
   }
