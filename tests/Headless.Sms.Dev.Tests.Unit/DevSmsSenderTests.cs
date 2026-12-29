@@ -235,7 +235,7 @@ public sealed class DevSmsSenderTests : TestBase
 
         var act = async () => await sender.SendBulkAsync(request, AbortToken);
 
-        await act.Should().ThrowAsync<ArgumentNullException>();
+        await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName("request");
         store.Count.Should().Be(0);
     }
 }
@@ -316,7 +316,7 @@ public sealed class NoopSmsSenderTests : TestBase
 
         var act = async () => await new NoopSmsSender().SendBulkAsync(request, AbortToken);
 
-        await act.Should().ThrowAsync<ArgumentNullException>();
+        await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName("request");
     }
 
     [Fact]

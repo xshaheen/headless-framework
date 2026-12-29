@@ -64,7 +64,7 @@ public abstract class SmsBulkSenderConformanceTests
 
         var act = async () => await sender.SendBulkAsync(request);
 
-        await act.Should().ThrowAsync<ArgumentNullException>();
+        await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName("request");
     }
 
     [Fact]

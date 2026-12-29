@@ -53,9 +53,9 @@ public sealed class SendBulkSmsResponse
 
         foreach (var result in results)
         {
-            Argument.IsNotNull(result, nameof(results));
-            Argument.IsNotNull(result.Destination, nameof(results));
-            Argument.IsNotNull(result.Result, nameof(results));
+            Argument.IsNotNull(result, paramName: nameof(results));
+            Argument.IsNotNull(result.Destination, paramName: nameof(results));
+            Argument.IsNotNull(result.Result, paramName: nameof(results));
         }
 
         return new SendBulkSmsResponse(results, providerBatchId);
@@ -87,7 +87,7 @@ public sealed class SendBulkSmsResponse
 
         foreach (var destination in destinations)
         {
-            Argument.IsNotNull(destination, nameof(destinations));
+            Argument.IsNotNull(destination, paramName: nameof(destinations));
             results.Add(new SmsRecipientResult(destination, outcome));
         }
 

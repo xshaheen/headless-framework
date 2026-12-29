@@ -105,7 +105,7 @@ internal sealed class InfobipSmsSender(
 
         foreach (var destination in request.Destinations)
         {
-            Argument.IsNotNull(destination, nameof(request));
+            Argument.IsNotNull(destination, paramName: nameof(request));
         }
 
         var destinations = request

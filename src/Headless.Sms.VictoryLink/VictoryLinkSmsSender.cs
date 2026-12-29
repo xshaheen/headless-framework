@@ -53,7 +53,7 @@ internal sealed class VictoryLinkSmsSender(
 
         foreach (var destination in request.Destinations)
         {
-            Argument.IsNotNull(destination, nameof(request));
+            Argument.IsNotNull(destination, paramName: nameof(request));
         }
 
         // VictoryLink accepts a comma-separated receiver list and returns a single response code, so the same

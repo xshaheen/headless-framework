@@ -78,7 +78,7 @@ internal sealed class ConnekioSmsSender(
 
         foreach (var destination in request.Destinations)
         {
-            Argument.IsNotNull(destination, nameof(request));
+            Argument.IsNotNull(destination, paramName: nameof(request));
         }
 
         // Connekio has a dedicated batch endpoint that returns a single status, so the same outcome applies to

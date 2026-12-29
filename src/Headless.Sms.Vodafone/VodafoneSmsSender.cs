@@ -46,7 +46,7 @@ internal sealed class VodafoneSmsSender(
 
         foreach (var destination in request.Destinations)
         {
-            Argument.IsNotNull(destination, nameof(request));
+            Argument.IsNotNull(destination, paramName: nameof(request));
         }
 
         // Vodafone Egypt accepts a comma-separated recipient list and reports a single batch status, so the

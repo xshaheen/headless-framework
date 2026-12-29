@@ -32,7 +32,7 @@ internal sealed class NoopSmsSender : ISmsSender, IBulkSmsSender
 
         foreach (var destination in request.Destinations)
         {
-            Argument.IsNotNull(destination, nameof(request));
+            Argument.IsNotNull(destination, paramName: nameof(request));
         }
 
         cancellationToken.ThrowIfCancellationRequested();

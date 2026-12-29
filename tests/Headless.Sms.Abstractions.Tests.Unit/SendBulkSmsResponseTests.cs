@@ -90,7 +90,7 @@ public sealed class SendBulkSmsResponseTests
     {
         var act = () => SendBulkSmsResponse.FromAggregate([_A, null!], SendSingleSmsResponse.Succeeded());
 
-        act.Should().Throw<ArgumentNullException>();
+        act.Should().Throw<ArgumentNullException>().WithParameterName("destinations");
     }
 
     [Fact]
@@ -101,8 +101,8 @@ public sealed class SendBulkSmsResponseTests
             SendBulkSmsResponse.FromResults([new SmsRecipientResult(null!, SendSingleSmsResponse.Succeeded())]);
         var actNullResult = () => SendBulkSmsResponse.FromResults([new SmsRecipientResult(_A, null!)]);
 
-        actNullItem.Should().Throw<ArgumentNullException>();
-        actNullDestination.Should().Throw<ArgumentNullException>();
-        actNullResult.Should().Throw<ArgumentNullException>();
+        actNullItem.Should().Throw<ArgumentNullException>().WithParameterName("results");
+        actNullDestination.Should().Throw<ArgumentNullException>().WithParameterName("results");
+        actNullResult.Should().Throw<ArgumentNullException>().WithParameterName("results");
     }
 }

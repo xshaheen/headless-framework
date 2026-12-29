@@ -66,7 +66,7 @@ internal sealed class CequensSmsSender(
 
         foreach (var destination in request.Destinations)
         {
-            Argument.IsNotNull(destination, nameof(request));
+            Argument.IsNotNull(destination, paramName: nameof(request));
         }
 
         // Cequens accepts a comma-separated recipient list and reports a single status, so the same outcome
