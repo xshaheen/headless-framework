@@ -151,8 +151,13 @@ internal sealed class AmazonSqsConsumerClient(
         {
             if (lane == MessageLane.Queue)
             {
-                await _ConnectAsync(initSns: false, initSqs: true, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
+                if (
+                    !await _ConnectAsync(initSns: false, initSqs: true, cancellationToken: cancellationToken)
+                        .ConfigureAwait(false)
+                )
+                {
+                    return [];
+                }
 
                 var queueUrls = new List<string>();
                 foreach (var topic in messageNames)
@@ -184,8 +189,14 @@ internal sealed class AmazonSqsConsumerClient(
             }
 
             var topicArns = await _CreateTopicsAsync(names, cancellationToken).ConfigureAwait(false);
-            await _ConnectAsync(initSns: false, initSqs: true, cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
+            if (
+                !await _ConnectAsync(initSns: false, initSqs: true, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false)
+            )
+            {
+                return [];
+            }
+
             await AwsTopology
                 .AllowTopicsAsync(_sqsClient!, _queueUrl, topicArns, cancellationToken)
                 .ConfigureAwait(false);
@@ -206,8 +217,14 @@ internal sealed class AmazonSqsConsumerClient(
         {
             if (lane == MessageLane.Queue)
             {
-                await _ConnectAsync(initSns: false, initSqs: true, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
+                if (
+                    !await _ConnectAsync(initSns: false, initSqs: true, cancellationToken: cancellationToken)
+                        .ConfigureAwait(false)
+                )
+                {
+                    return;
+                }
+
                 ImmutableArray<string> queueUrls = [.. topics];
                 Volatile.Write(ref _arrivalNames, _BuildQueueArrivalNames(queueUrls));
                 _SetQueueUrls(queueUrls);
@@ -220,14 +237,29 @@ internal sealed class AmazonSqsConsumerClient(
 
             if (!provisionsTopology)
             {
-                await _ConnectAsync(initSns: false, initSqs: true, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
+                if (
+                    !await _ConnectAsync(initSns: false, initSqs: true, cancellationToken: cancellationToken)
+                        .ConfigureAwait(false)
+                )
+                {
+                    return;
+                }
+
                 _ready.TrySetResult();
                 return;
             }
 
-            await _ConnectAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (!await _ConnectAsync(cancellationToken: cancellationToken).ConfigureAwait(false))
+            {
+                return;
+            }
+
             var topicArns = await _CreateTopicsAsync(names, cancellationToken).ConfigureAwait(false);
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
             try
             {
                 await _SubscribeToTopics(topicArns, cancellationToken).ConfigureAwait(false);
@@ -259,7 +291,13 @@ internal sealed class AmazonSqsConsumerClient(
 
     public async ValueTask ListeningAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
-        await _ConnectAsync(initSns: false, initSqs: true, cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (
+            !await _ConnectAsync(initSns: false, initSqs: true, cancellationToken: cancellationToken)
+                .ConfigureAwait(false)
+        )
+        {
+            return;
+        }
 
         if (lane == MessageLane.Bus && _GetQueueUrlsSnapshot().Length == 0)
         {
@@ -1277,47 +1315,65 @@ internal sealed class AmazonSqsConsumerClient(
         }
     }
 
-    // Asynchronous version of Connect to avoid blocking threads during queue creation
-    private async Task _ConnectAsync(
+    // Asynchronous version of Connect to avoid blocking threads during queue creation. Returns false once shutdown
+    // has marked the client disposed, so callers exit cleanly instead of creating leaked AWS SDK clients.
+    private async Task<bool> _ConnectAsync(
         bool initSns = true,
         bool initSqs = true,
         CancellationToken cancellationToken = default
     )
     {
-        var needsSns = initSns && _snsClient is null;
-        var needsSqs = initSqs && _sqsClient is null;
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return false;
+        }
+
+        var needsSns = initSns && Volatile.Read(ref _snsClient) is null;
+        var needsSqs = initSqs && Volatile.Read(ref _sqsClient) is null;
         var needsBusQueueUrl = initSqs && lane == MessageLane.Bus && string.IsNullOrWhiteSpace(_queueUrl);
 
         // Fast path if already initialized for requested resources
         if (!needsSns && !needsSqs && !needsBusQueueUrl)
         {
-            return;
+            return true;
         }
 
-        if (needsSns)
+        if (needsSns || needsSqs)
         {
             lock (_connectionLock)
             {
-                _snsClient ??= AwsClientFactory.CreateSnsClient(_amazonSqsOptions);
-            }
-        }
+                if (_disposed != 0)
+                {
+                    return false;
+                }
 
-        if (needsSqs)
-        {
-            lock (_connectionLock)
-            {
-                _sqsClient ??= AwsClientFactory.CreateSqsClient(_amazonSqsOptions);
+                if (needsSns)
+                {
+                    _snsClient ??= AwsClientFactory.CreateSnsClient(_amazonSqsOptions);
+                }
+
+                if (needsSqs)
+                {
+                    _sqsClient ??= AwsClientFactory.CreateSqsClient(_amazonSqsOptions);
+                }
             }
         }
 
         if (needsBusQueueUrl)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return false;
+            }
+
             _queueUrl = await _ResolveQueueUrlAsync(
                     AwsPhysicalAddress.BusSubscriptionQueue(_amazonSqsOptions.HostPrefix, subscriptionName),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
         }
+
+        return Volatile.Read(ref _disposed) == 0;
     }
 
     #region private methods
@@ -1474,7 +1530,13 @@ internal sealed class AmazonSqsConsumerClient(
 
     private async Task<List<string>> _CreateTopicsAsync(List<string> messageNames, CancellationToken cancellationToken)
     {
-        await _ConnectAsync(initSns: true, initSqs: false, cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (
+            !await _ConnectAsync(initSns: true, initSqs: false, cancellationToken: cancellationToken)
+                .ConfigureAwait(false)
+        )
+        {
+            return [];
+        }
 
         var topicArns = new List<string>(messageNames.Count);
         foreach (var messageName in messageNames)

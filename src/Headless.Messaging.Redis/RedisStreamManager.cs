@@ -981,7 +981,7 @@ internal sealed class RedisStreamManager(
             // XINFO answers an absent stream with an error; the XADD that follows creates it without a group.
             hasGroup = false;
         }
-        catch (RedisServerException ex)
+        catch (RedisServerException ex) when (!RedisBrokerFailures.IsUnreachable(ex))
         {
             // A server that refuses XINFO, such as under an ACL without it, keeps the long retention: trimming a stream
             // whose groups are unknown could drop entries a group has yet to read.

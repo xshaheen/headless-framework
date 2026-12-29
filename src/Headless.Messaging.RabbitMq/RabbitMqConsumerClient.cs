@@ -65,11 +65,14 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
+    private readonly Lock _stateLock = new();
+#pragma warning disable CA2213 // False positive: ShutdownAsync takes ownership under _stateLock and disposes them in _CloseAsync.
     private RabbitMqBasicConsumer? _consumer;
     private IChannel? _channel;
 
     // An every-instance client owns its connection; a competing client borrows the pool's shared one.
     private IConnection? _ownedConnection;
+#pragma warning restore CA2213
     private int _disposed;
 
     public RabbitMqConsumerClient(
@@ -177,13 +180,18 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
         await ConnectAsync(cancellationToken).ConfigureAwait(false);
 
+        if (Volatile.Read(ref _disposed) != 0 || _channel is not { } channel)
+        {
+            return;
+        }
+
         foreach (var (messageName, queueName, routingKey) in subscriptions)
         {
             _arrivalNames[routingKey] = messageName;
 
             if (!_queueNames.Contains(queueName, StringComparer.Ordinal))
             {
-                await _EnsureQueueIfProvisioningAsync(queueName, cancellationToken).ConfigureAwait(false);
+                await _EnsureQueueIfProvisioningAsync(channel, queueName, cancellationToken).ConfigureAwait(false);
                 _queueNames.Add(queueName);
             }
 
@@ -191,7 +199,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
             if (_provisionsTopology)
             {
                 await RabbitMqQueueTopology
-                    .BindQueueAsync(_channel!, _exchangeName, queueName, routingKey, cancellationToken)
+                    .BindQueueAsync(channel, _exchangeName, queueName, routingKey, cancellationToken)
                     .ConfigureAwait(false);
             }
         }
@@ -201,15 +209,18 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
     {
         await ConnectAsync(cancellationToken).ConfigureAwait(false);
 
+        if (Volatile.Read(ref _disposed) != 0 || _channel is not { } channel)
+        {
+            return;
+        }
+
         if (_consumerConfig?.PrefetchCount is { } configuredPrefetch)
         {
-            await _channel!
-                .BasicQosAsync(0, configuredPrefetch, global: false, cancellationToken)
-                .ConfigureAwait(false);
+            await channel.BasicQosAsync(0, configuredPrefetch, global: false, cancellationToken).ConfigureAwait(false);
         }
         else if (_rabbitMqOptions.BasicQosOptions != null)
         {
-            await _channel!
+            await channel
                 .BasicQosAsync(
                     0,
                     _rabbitMqOptions.BasicQosOptions.PrefetchCount,
@@ -222,7 +233,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
         {
             // The concurrency is a byte, so the product stays within ushort (at most 1020).
             var prefetch = (ushort)(Math.Max(1, (int)_groupConcurrent) * _DefaultPrefetchPerHandlerSlot);
-            await _channel!
+            await channel
                 .BasicQosAsync(prefetchSize: 0, prefetchCount: prefetch, global: false, cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -238,7 +249,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
         }
 
         RabbitMqBasicConsumer? pendingConsumer = new(
-            _channel!,
+            channel,
             _groupConcurrent,
             OnMessageCallback!,
             _Log,
@@ -252,9 +263,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
         try
         {
-            await _StartConsumingAsync(pendingConsumer, cancellationToken).ConfigureAwait(false);
-
-            if (ReferenceEquals(_consumer, pendingConsumer))
+            if (await _StartConsumingAsync(pendingConsumer, cancellationToken).ConfigureAwait(false))
             {
                 pendingConsumer = null;
             }
@@ -440,9 +449,16 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
     public async ValueTask ShutdownAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        RabbitMqBasicConsumer? consumer;
+        lock (_stateLock)
         {
-            return;
+            if (_disposed != 0)
+            {
+                return;
+            }
+
+            _disposed = 1;
+            consumer = _consumer;
         }
 
         var budget = new TransportShutdownBudget(timeout, _timeProvider);
@@ -453,7 +469,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
         // being skipped on a closed channel and redelivered. Bounded so a stuck handler cannot block shutdown; a handler
         // still running past the budget has its ack skipped and the message is redelivered (at-least-once). Deliveries
         // that arrive during the drain are not dispatched and return to the queue when the channel closes.
-        if (_consumer is { } consumer)
+        if (consumer is not null)
         {
             try
             {
@@ -473,10 +489,24 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
             }
         }
 
+        IChannel? channel;
+        IConnection? ownedConnection;
+        lock (_stateLock)
+        {
+            consumer = _consumer;
+            _consumer = null;
+            channel = _channel;
+            _channel = null;
+            ownedConnection = _ownedConnection;
+            _ownedConnection = null;
+        }
+
         // Closing the channel and the connection waits for the broker's answer. A client that never connected has neither.
         if (
-            (_consumer is not null || _channel is not null || _ownedConnection is not null)
-            && !await budget.TryCloseAsync(_CloseAsync, _LogLateCloseFailure).ConfigureAwait(false)
+            (consumer is not null || channel is not null || ownedConnection is not null)
+            && !await budget
+                .TryCloseAsync(() => _CloseAsync(consumer, channel, ownedConnection), _LogLateCloseFailure)
+                .ConfigureAwait(false)
         )
         {
             _Log(
@@ -490,14 +520,14 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
         }
     }
 
-    private async Task _CloseAsync()
+    private async Task _CloseAsync(RabbitMqBasicConsumer? consumer, IChannel? channel, IConnection? ownedConnection)
     {
-        _consumer?.Dispose();
-        _channel?.Dispose();
+        consumer?.Dispose();
+        channel?.Dispose();
 
         // A competing client leaves the pool's shared connection open for its other users. An every-instance client
         // closes its own, and the broker deletes the exclusive queue with it.
-        if (_ownedConnection is { } ownedConnection)
+        if (ownedConnection is not null)
         {
             await _CloseOwnedConnectionAsync(ownedConnection).ConfigureAwait(false);
         }
@@ -543,10 +573,34 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
                 }
 
                 // A retry after a failed declare reuses the connection; it has no queue on it yet.
-                _ownedConnection ??= await _connectionChannelPool
-                    .CreateNonRecoveringConnectionAsync(cancellationToken)
-                    .ConfigureAwait(false);
                 connection = _ownedConnection;
+                if (connection is null)
+                {
+                    var createdConnection = await _connectionChannelPool
+                        .CreateNonRecoveringConnectionAsync(cancellationToken)
+                        .ConfigureAwait(false);
+
+                    var disposed = false;
+                    lock (_stateLock)
+                    {
+                        if (_disposed != 0)
+                        {
+                            disposed = true;
+                        }
+                        else
+                        {
+                            _ownedConnection = createdConnection;
+                        }
+                    }
+
+                    if (disposed)
+                    {
+                        await _CloseOwnedConnectionAsync(createdConnection).ConfigureAwait(false);
+                        return;
+                    }
+
+                    connection = createdConnection;
+                }
             }
 
             var channel = await connection!
@@ -572,7 +626,24 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
                         .ConfigureAwait(false);
                 }
 
-                _channel = channel;
+                var disposed = false;
+                lock (_stateLock)
+                {
+                    if (_disposed != 0)
+                    {
+                        disposed = true;
+                    }
+                    else
+                    {
+                        _channel = channel;
+                    }
+                }
+
+                if (disposed)
+                {
+                    await channel.DisposeAsync().ConfigureAwait(false);
+                    return;
+                }
 
                 // An every-instance client declares its queue only when it subscribes, so the topology-only client
                 // the core opens to provision message names leaves no queue behind.
@@ -588,7 +659,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
                     && !_queueNames.Contains(busQueue, StringComparer.Ordinal)
                 )
                 {
-                    await _EnsureQueueIfProvisioningAsync(busQueue, cancellationToken).ConfigureAwait(false);
+                    await _EnsureQueueIfProvisioningAsync(channel, busQueue, cancellationToken).ConfigureAwait(false);
                     _queueNames.Add(busQueue);
                 }
             }
@@ -597,7 +668,14 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
                 // RabbitMQ channel timed out during queue/exchange declare; surface to caller so the
                 // outer reconnect loop can recover instead of leaving a half-initialized channel.
                 await channel.DisposeAsync().ConfigureAwait(false);
-                _channel = null;
+                lock (_stateLock)
+                {
+                    if (ReferenceEquals(_channel, channel))
+                    {
+                        _channel = null;
+                    }
+                }
+
                 var args = new LogMessageEventArgs
                 {
                     LogType = MqLogType.ConsumerShutdown,
@@ -610,6 +688,14 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
             catch
             {
                 await channel.DisposeAsync().ConfigureAwait(false);
+                lock (_stateLock)
+                {
+                    if (ReferenceEquals(_channel, channel))
+                    {
+                        _channel = null;
+                    }
+                }
+
                 throw;
             }
         }
@@ -632,8 +718,9 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
         _logger.ConsumerEventWithoutCallback(args.LogType, args.Reason);
     }
 
-    private async Task _StartConsumingAsync(RabbitMqBasicConsumer consumer, CancellationToken cancellationToken)
+    private async Task<bool> _StartConsumingAsync(RabbitMqBasicConsumer consumer, CancellationToken cancellationToken)
     {
+        var owned = false;
         while (true)
         {
             bool waitForResume;
@@ -641,14 +728,18 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
             try
             {
-                if (Volatile.Read(ref _disposed) != 0)
-                {
-                    return;
-                }
-
                 // Publish the consumer under the same lock as registration so ResumeAsync can safely
                 // take ownership when PauseAsync wins the lifecycle race.
-                _consumer = consumer;
+                lock (_stateLock)
+                {
+                    if (_disposed != 0)
+                    {
+                        return owned;
+                    }
+
+                    _consumer = consumer;
+                    owned = true;
+                }
 
                 if (_pauseGate.IsPaused)
                 {
@@ -657,7 +748,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
                 else
                 {
                     await _ConsumeQueuesAsync(cancellationToken).ConfigureAwait(false);
-                    return;
+                    return owned;
                 }
             }
             finally
@@ -679,7 +770,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
                 if (Volatile.Read(ref _disposed) != 0)
                 {
-                    return;
+                    return owned;
                 }
             }
         }
@@ -770,9 +861,14 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
         await ConnectAsync(cancellationToken).ConfigureAwait(false);
 
+        if (Volatile.Read(ref _disposed) != 0 || _channel is not { } channel)
+        {
+            return;
+        }
+
         if (_queueNames.Count == 0)
         {
-            var declared = await _channel!
+            var declared = await channel
                 .QueueDeclareAsync(
                     queue: string.Empty,
                     durable: false,
@@ -794,7 +890,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
             // provision creates: fail naming that step, as a missing shared queue does.
             await RabbitMqQueueTopology
                 .RequireAsync("exchange", _exchangeName, () =>
-                    _channel!.QueueBindAsync(
+                    channel.QueueBindAsync(
                         _queueNames[0],
                         _exchangeName,
                         routingKey,
@@ -921,11 +1017,15 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
     // Bindings go with SubscribeAsync, which knows the routing keys; the declare here only creates the queue. A shared
     // queue is left alone: the topology warm-up checks it once per host, and consuming it proves it exists.
-    private Task _EnsureQueueIfProvisioningAsync(string queueName, CancellationToken cancellationToken)
+    private Task _EnsureQueueIfProvisioningAsync(
+        IChannel channel,
+        string queueName,
+        CancellationToken cancellationToken
+    )
     {
         return _provisionsTopology
             ? RabbitMqQueueTopology.EnsureQueueAsync(
-                _channel!,
+                channel,
                 _rabbitMqOptions,
                 _exchangeName,
                 queueName,

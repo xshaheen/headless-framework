@@ -1116,4 +1116,124 @@ describe('messaging fresh views on revisit', () => {
       view.requests.slice(before).some((request) => request.path === 'messaging/received' && request.query?.node),
     ).toBe(false)
   })
+
+  it('invalidates cached peer providers, consumers, and contracts on node.reset', async () => {
+    let deployed = false
+    const view = open(
+      {
+        nodes: twoNodes,
+        extra: (request) => {
+          if (request.query?.node !== 'node-b') {
+            return undefined
+          }
+
+          if (request.path === 'messaging/providers') {
+            return {
+              transports: { bus: 'InMemory' },
+              outboxes: deployed
+                ? [
+                    { name: 'primary', storage: 'InMemory' },
+                    { name: 'billing', storage: 'InMemory' },
+                  ]
+                : [{ name: 'primary', storage: 'InMemory' }],
+            }
+          }
+
+          if (request.path === 'messaging/consumers') {
+            return {
+              items: deployed
+                ? [
+                    {
+                      identity: 'Billing.NewConsumer',
+                      lane: 'Bus',
+                      deliveryMode: 'Competing',
+                      messages: ['InvoicePaid'],
+                    },
+                  ]
+                : [
+                    {
+                      identity: 'Orders.OldConsumer',
+                      lane: 'Bus',
+                      deliveryMode: 'Competing',
+                      messages: ['OrderPlaced'],
+                    },
+                  ],
+            }
+          }
+
+          if (request.path === 'messaging/contracts') {
+            return {
+              items: deployed
+                ? [
+                    {
+                      name: 'InvoicePaid',
+                      contractVersion: 'v2',
+                      lanes: [{ lane: 'Bus', deliveryMode: 'Competing', rawPayload: false }],
+                    },
+                  ]
+                : [
+                    {
+                      name: 'OrderPlaced',
+                      contractVersion: 'v1',
+                      lanes: [{ lane: 'Bus', deliveryMode: 'Competing', rawPayload: false }],
+                    },
+                  ],
+            }
+          }
+
+          return undefined
+        },
+      },
+      { path: 'published?node=node-b' },
+    )
+
+    await waitFor(() =>
+      expect(
+        view.requests.some((request) => request.path === 'messaging/providers' && request.query?.node === 'node-b'),
+      ).toBe(true),
+    )
+
+    await act(() => view.navigate('consumers?node=node-b'))
+    expect(await screen.findByText('Orders.OldConsumer')).toBeTruthy()
+
+    await act(() => view.navigate('contracts?node=node-b'))
+    expect(await screen.findByText('OrderPlaced')).toBeTruthy()
+
+    await act(() => view.navigate('published?node=node-b'))
+    await screen.findByRole('heading', { name: 'All published' })
+
+    const providersBefore = view.requests.filter(
+      (request) => request.path === 'messaging/providers' && request.query?.node === 'node-b',
+    ).length
+    const consumersBefore = view.requests.filter(
+      (request) => request.path === 'messaging/consumers' && request.query?.node === 'node-b',
+    ).length
+    const contractsBefore = view.requests.filter(
+      (request) => request.path === 'messaging/contracts' && request.query?.node === 'node-b',
+    ).length
+
+    deployed = true
+    act(() => view.stream.push('node.reset', { module: 'messaging', node: 'node-b' }))
+
+    await waitFor(() =>
+      expect(
+        view.requests.filter((request) => request.path === 'messaging/providers' && request.query?.node === 'node-b')
+          .length,
+      ).toBeGreaterThan(providersBefore),
+    )
+
+    await act(() => view.navigate('consumers?node=node-b'))
+    expect(await screen.findByText('Billing.NewConsumer')).toBeTruthy()
+    expect(
+      view.requests.filter((request) => request.path === 'messaging/consumers' && request.query?.node === 'node-b')
+        .length,
+    ).toBeGreaterThan(consumersBefore)
+
+    await act(() => view.navigate('contracts?node=node-b'))
+    expect(await screen.findByText('InvoicePaid')).toBeTruthy()
+    expect(
+      view.requests.filter((request) => request.path === 'messaging/contracts' && request.query?.node === 'node-b')
+        .length,
+    ).toBeGreaterThan(contractsBefore)
+  })
 })

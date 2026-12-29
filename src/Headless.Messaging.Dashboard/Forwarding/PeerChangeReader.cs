@@ -19,9 +19,9 @@ namespace Headless.Messaging.Dashboard;
 /// lists it.
 /// </para>
 /// <para>
-/// A node that does not answer, or leaves discovery after it was listed, is reported stale on the first failed read,
-/// and only that node's views show it. A node that left discovery loses its cursor, so it starts over when it comes
-/// back.
+/// A node that does not answer, reports unavailable stores, or leaves discovery after it was listed is reported stale
+/// on the first degraded or failed read, and only that node's views show it. A node that left discovery loses its
+/// cursor, so it starts over when it comes back.
 /// </para>
 /// <para>
 /// A cursor the node no longer knows, such as after it restarted, is answered with <c>410</c>; the reader then starts
@@ -326,34 +326,15 @@ internal sealed class PeerChangeReader(
 
         if (cursor is null)
         {
-            var start = await forwarding
-                .Client.SendAsync(
-                    peer,
-                    MessagingDashboardOptions.ModuleId,
-                    forwarding.NodeName,
-                    HttpMethod.Get,
-                    "/peer/changes/start",
-                    user: null,
-                    operate: false,
-                    payload: false,
-                    json: null,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            var started = await _StartCursorAsync(peer, cancellationToken).ConfigureAwait(false);
 
-            if (!start.IsSuccess)
-            {
-                return (null, false, false);
-            }
-
-            var started = PeerResponseReader.ReadJson<PeerCursor>(start.Body);
-
-            return !string.IsNullOrEmpty(started?.Cursor) ? (started.Cursor, true, false) : (null, false, false);
+            return started is not null ? (started, true, false) : (null, false, false);
         }
 
         // One page per interval falls further behind on every interval once the node's writes outpace a page, so a
         // full page is followed by the next one at once, up to the cap the local reader uses. Each published page
         // moves the cursor, so a read that fails later in the interval keeps the pages already relayed.
+        var hasUnavailable = false;
         for (var read = 1; ; read++)
         {
             var response = await forwarding
@@ -374,8 +355,9 @@ internal sealed class PeerChangeReader(
             if (response.Answered && response.Status == (int)HttpStatusCode.Gone)
             {
                 logger.PeerCursorUnknown(node);
+                var restarted = await _StartCursorAsync(peer, cancellationToken).ConfigureAwait(false);
 
-                return (null, true, true);
+                return restarted is not null ? (restarted, true, true) : (null, false, false);
             }
 
             if (!response.IsSuccess)
@@ -388,7 +370,9 @@ internal sealed class PeerChangeReader(
             if (
                 batch is null
                 || string.IsNullOrEmpty(batch.Cursor)
+                || batch.UnavailableSources is null
                 || batch.UnavailableSources.Any(static source => source is null)
+                || batch.Changes is null
                 || batch.Changes.Any(static change =>
                     change is null
                     || change.Target is null
@@ -422,12 +406,40 @@ internal sealed class PeerChangeReader(
             }
 
             cursor = batch.Cursor;
+            hasUnavailable = batch.UnavailableSources.Count > 0;
 
             if (!batch.HasMore || read >= ChangeReader.MaxReadsPerTick)
             {
-                return (cursor, true, false);
+                return (cursor, !hasUnavailable, false);
             }
         }
+    }
+
+    private async Task<string?> _StartCursorAsync(DiscoveredPeer peer, CancellationToken cancellationToken)
+    {
+        var start = await forwarding
+            .Client.SendAsync(
+                peer,
+                MessagingDashboardOptions.ModuleId,
+                forwarding.NodeName,
+                HttpMethod.Get,
+                "/peer/changes/start",
+                user: null,
+                operate: false,
+                payload: false,
+                json: null,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (!start.IsSuccess)
+        {
+            return null;
+        }
+
+        var started = PeerResponseReader.ReadJson<PeerCursor>(start.Body);
+
+        return !string.IsNullOrEmpty(started?.Cursor) ? started.Cursor : null;
     }
 
     private sealed class PeerWatch(long generation)

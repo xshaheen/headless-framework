@@ -56,12 +56,15 @@ internal sealed class AzureServiceBusConsumerClient(
         ?? TransportEnvelopeGate.Strict;
 
     private readonly AzureServiceBusMessagingOptions _asbOptions = Argument.IsNotNull(options.Value);
+#pragma warning disable CA2213 // Fix makes the code worse: an in-flight ConnectAsync can still release it after shutdown, and SemaphoreSlim holds no unmanaged handle until AvailableWaitHandle is read.
     private readonly SemaphoreSlim _connectionLock = new(1, 1);
+#pragma warning restore CA2213
     private readonly SemaphoreSlim _semaphore = new(groupConcurrent);
     private readonly ConsumerPauseGate _pauseGate = new();
     private readonly BrokerReachabilityReporter _reachability = new();
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    private readonly Lock _processorLock = new();
     private int _disposed;
     private int _hasStartedProcessing;
     private int _listeningStopped;
@@ -76,7 +79,9 @@ internal sealed class AzureServiceBusConsumerClient(
 #pragma warning disable CA2213 // Justification: shared client owned and disposed by AzureServiceBusClientPool
     private ServiceBusClient? _serviceBusClient;
 #pragma warning restore CA2213
+#pragma warning disable CA2213 // False positive: _CloseAsync takes ownership under _processorLock and disposes it.
     private ServiceBusProcessorFacade? _serviceBusProcessor;
+#pragma warning restore CA2213
     private readonly List<ServiceBusProcessorFacade> _queueProcessors = [];
 
     // The entity the recovery probe peeks: the first one a processor reads, which shares the namespace with the rest.
@@ -110,6 +115,11 @@ internal sealed class AzureServiceBusConsumerClient(
         Argument.IsNotNull(messageNames);
 
         await ConnectAsync(cancellationToken).ConfigureAwait(false);
+
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
 
         var names = messageNames.ToList();
 
@@ -226,8 +236,19 @@ internal sealed class AzureServiceBusConsumerClient(
     {
         await ConnectAsync(cancellationToken).ConfigureAwait(false);
 
-        IReadOnlyList<ServiceBusProcessorFacade> processors =
-            lane == MessageLane.Queue ? _queueProcessors : [_serviceBusProcessor!];
+        List<ServiceBusProcessorFacade> processors;
+        lock (_processorLock)
+        {
+            if (_disposed != 0)
+            {
+                return;
+            }
+
+            processors =
+                lane == MessageLane.Queue ? [.. _queueProcessors]
+                : _serviceBusProcessor is not null ? [_serviceBusProcessor]
+                : [];
+        }
 
         foreach (var processor in processors)
         {
@@ -502,9 +523,14 @@ internal sealed class AzureServiceBusConsumerClient(
     // released, only once it returns; until then the stop runs detached.
     public async ValueTask ShutdownAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        lock (_processorLock)
         {
-            return;
+            if (_disposed != 0)
+            {
+                return;
+            }
+
+            _disposed = 1;
         }
 
         _pauseGate.Release();
@@ -554,20 +580,26 @@ internal sealed class AzureServiceBusConsumerClient(
     {
         try
         {
-            var closing = _queueProcessors.ConvertAll(static processor => processor.DisposeAsync().AsTask());
-
-            if (_serviceBusProcessor is not null)
+            List<ServiceBusProcessorFacade> processors;
+            lock (_processorLock)
             {
-                closing.Add(_serviceBusProcessor.DisposeAsync().AsTask());
+                processors = [.. _queueProcessors];
+                _queueProcessors.Clear();
+
+                if (_serviceBusProcessor is not null)
+                {
+                    processors.Add(_serviceBusProcessor);
+                    _serviceBusProcessor = null;
+                }
             }
 
-            await Task.WhenAll(closing).ConfigureAwait(false);
+            await Task.WhenAll(processors.ConvertAll(static processor => processor.DisposeAsync().AsTask()))
+                .ConfigureAwait(false);
         }
         finally
         {
             // The ServiceBusClient is shared and pool-owned; other consumers and the publish
             // transports keep using it after this consumer stops. Only processors are ours.
-            _connectionLock.Dispose();
             _semaphore.Dispose();
             _disposeSignal.Dispose();
         }
@@ -881,6 +913,11 @@ internal sealed class AzureServiceBusConsumerClient(
 
     public async Task ConnectAsync(CancellationToken cancellationToken = default)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         if (_serviceBusProcessor != null || (lane == MessageLane.Queue && _serviceBusClient != null))
         {
             return;
@@ -890,6 +927,11 @@ internal sealed class AzureServiceBusConsumerClient(
 
         try
         {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
             if (_serviceBusProcessor == null && (lane != MessageLane.Queue || _serviceBusClient == null))
             {
                 // Shared, pool-owned resources: processors created from this client multiplex the
@@ -909,12 +951,29 @@ internal sealed class AzureServiceBusConsumerClient(
                         .ConfigureAwait(false);
                 }
 
-                if (lane == MessageLane.Queue)
+                if (Volatile.Read(ref _disposed) != 0 || lane == MessageLane.Queue)
                 {
                     return;
                 }
 
-                _serviceBusProcessor = _CreateProcessor(_asbOptions.TopicPath, subscriptionName);
+                var processor = _CreateProcessor(_asbOptions.TopicPath, subscriptionName);
+                var disposed = false;
+                lock (_processorLock)
+                {
+                    if (_disposed != 0)
+                    {
+                        disposed = true;
+                    }
+                    else
+                    {
+                        _serviceBusProcessor = processor;
+                    }
+                }
+
+                if (disposed)
+                {
+                    await processor.DisposeAsync().ConfigureAwait(false);
+                }
             }
         }
         finally
@@ -963,6 +1022,11 @@ internal sealed class AzureServiceBusConsumerClient(
     {
         await ConnectAsync(cancellationToken).ConfigureAwait(false);
 
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         // A registered consumer's queue is the deployment's; only a runtime subscription creates its own.
         if (provisionsTopology && _administrationClient is not null)
         {
@@ -975,9 +1039,29 @@ internal sealed class AzureServiceBusConsumerClient(
                 .ConfigureAwait(false);
         }
 
-        var processor = _CreateProcessor(queueName, topicSubscription: null);
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
 
-        _queueProcessors.Add(processor);
+        var processor = _CreateProcessor(queueName, topicSubscription: null);
+        var disposed = false;
+        lock (_processorLock)
+        {
+            if (_disposed != 0)
+            {
+                disposed = true;
+            }
+            else
+            {
+                _queueProcessors.Add(processor);
+            }
+        }
+
+        if (disposed)
+        {
+            await processor.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     // The consumer's concurrency sizes the processor itself: the semaphore in the handler only caps the sum across the
@@ -1039,16 +1123,18 @@ internal sealed class AzureServiceBusConsumerClient(
         );
     }
 
-    private IEnumerable<ServiceBusProcessorFacade> _GetProcessors()
+    private List<ServiceBusProcessorFacade> _GetProcessors()
     {
-        if (_serviceBusProcessor is not null)
+        lock (_processorLock)
         {
-            yield return _serviceBusProcessor;
-        }
+            List<ServiceBusProcessorFacade> processors = [with(_queueProcessors.Count + 1)];
+            if (_serviceBusProcessor is not null)
+            {
+                processors.Add(_serviceBusProcessor);
+            }
 
-        foreach (var processor in _queueProcessors)
-        {
-            yield return processor;
+            processors.AddRange(_queueProcessors);
+            return processors;
         }
     }
 

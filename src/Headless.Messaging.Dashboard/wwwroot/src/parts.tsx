@@ -260,7 +260,7 @@ export function NodeSwitch() {
 
 /**
  * Refetches a node's lists when the server says that node's changes restarted, since changes sent while it was away
- * never arrived.
+ * never arrived, and invalidates its cached per-node deploy metadata so a restarted peer's manifest is read again.
  */
 export function useNodeReset() {
   const module = useModule()
@@ -276,6 +276,9 @@ export function useNodeReset() {
       void client.invalidateQueries({ queryKey: ['messaging', 'counts', event.node] })
       void client.invalidateQueries({ queryKey: ['messaging', 'status-counts', event.node] })
       void client.invalidateQueries({ queryKey: ['messaging', 'scheduled', event.node] })
+      void client.invalidateQueries({ queryKey: ['messaging', 'providers', event.node] })
+      void client.invalidateQueries({ queryKey: ['messaging', 'consumers', event.node] })
+      void client.invalidateQueries({ queryKey: ['messaging', 'contracts', event.node] })
     }
   })
 }

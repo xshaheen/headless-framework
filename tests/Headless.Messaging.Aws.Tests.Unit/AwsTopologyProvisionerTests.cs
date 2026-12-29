@@ -284,6 +284,46 @@ public sealed class AwsTopologyProvisionerTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_missing_topic_when_topic_is_deleted_before_verify_lists_subscriptions()
+    {
+        // given: the topic was listed, then deleted before listing its subscriptions
+        _GivenExisting();
+        _sns.ListSubscriptionsByTopicAsync(
+                Arg.Is<ListSubscriptionsByTopicRequest>(r => r.TopicArn == _TopicArn),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(new Amazon.SimpleNotificationService.Model.NotFoundException("Topic does not exist"));
+
+        // when
+        var act = () => _Provisioner().VerifyAsync(_Topology, AbortToken);
+
+        // then
+        var failure = await act.Should().ThrowAsync<ResourceProvisioningException>();
+        failure.Which.Message.Should().Contain("SNS topic 'bus-placed'").And.Contain("resources provision");
+        _AssertNoWrites();
+    }
+
+    [Fact]
+    public async Task should_report_missing_raw_subscription_when_subscription_is_deleted_before_verify_reads_attributes()
+    {
+        // given: the subscription was listed, then deleted before reading its raw delivery attribute
+        _GivenExisting();
+        _sns.GetSubscriptionAttributesAsync(_SubscriptionArn, Arg.Any<CancellationToken>())
+            .ThrowsAsync(new Amazon.SimpleNotificationService.Model.NotFoundException("Subscription does not exist"));
+
+        // when
+        var act = () => _Provisioner().VerifyAsync(_Topology, AbortToken);
+
+        // then
+        var failure = await act.Should().ThrowAsync<ResourceProvisioningException>();
+        failure
+            .Which.Message.Should()
+            .Contain("SNS subscription of SQS queue 'bus-billing' to topic 'bus-placed' with raw message delivery")
+            .And.Contain("resources provision");
+        _AssertNoWrites();
+    }
+
+    [Fact]
     public async Task should_purge_only_the_queues_this_host_consumes()
     {
         // given: a purge of one queue already runs, which empties it all the same

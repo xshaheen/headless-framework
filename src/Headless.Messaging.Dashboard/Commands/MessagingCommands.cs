@@ -357,15 +357,19 @@ internal sealed class MessagingCommands(
             throw new ArgumentException(NotSupportedByStore, nameof(request));
         }
 
-        var highWater = await store.Storage.GetLatestMessageChangeMarkerAsync(cancellationToken).ConfigureAwait(false);
-        var scope = _Scope(type, kind, filter, highWater ?? DateTimeOffset.MinValue);
-
-        // A search reads every row its other filters leave, as the list's does, so it gets the list's search time; a
-        // count it could not finish is refused rather than confirmed short.
-        using var deadline = _SearchDeadline(filter, cancellationToken);
+        CancellationTokenSource? deadline = null;
 
         try
         {
+            var highWater = await store
+                .Storage.GetLatestMessageChangeMarkerAsync(cancellationToken)
+                .ConfigureAwait(false);
+            var scope = _Scope(type, kind, filter, highWater ?? DateTimeOffset.MinValue);
+
+            // A search reads every row its other filters leave, as the list's does, so it gets the list's search time; a
+            // count it could not finish is refused rather than confirmed short.
+            deadline = _SearchDeadline(filter, cancellationToken);
+
             return await _PrepareAsync(
                     request,
                     store,
@@ -385,6 +389,10 @@ internal sealed class MessagingCommands(
         catch (Exception exception) when (_IsSearchTimeout(exception, deadline, cancellationToken))
         {
             throw new ArgumentException(SearchConfirmOutOfTime, nameof(request), exception);
+        }
+        finally
+        {
+            deadline?.Dispose();
         }
     }
 
@@ -605,7 +613,7 @@ internal sealed class MessagingCommands(
         }
         catch (NotSupportedException)
         {
-            return _Skipped(id, NotSupportedForOutboxes);
+            return _Skipped(id, _NotSupportedReason(store));
         }
 #pragma warning disable CA1031 // One row's failure, such as a failed receipt write, is reported on that row; the Operation runs on.
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
@@ -649,7 +657,7 @@ internal sealed class MessagingCommands(
         }
         catch (NotSupportedException)
         {
-            return (_Skipped(id, NotSupportedForOutboxes), true);
+            return (_Skipped(id, _NotSupportedReason(id)), true);
         }
 #pragma warning disable CA1031 // A failed write is reported on its row so the shell answers and logs it, instead of a 500.
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
@@ -1354,6 +1362,11 @@ internal sealed class MessagingCommands(
             );
         }
 
+        if (scope.Status is { } status && !Enum.IsDefined(status))
+        {
+            throw new ArgumentException($"The filter names an unknown status '{status}'.", nameof(filter));
+        }
+
         // A lane the list does not take, such as one stored by a newer host, would scope rows no list shows.
         if (scope.Lane is { } lane && lane is not (MessageLane.Bus or MessageLane.Queue))
         {
@@ -1499,6 +1512,14 @@ internal sealed class MessagingCommands(
 
         throw new ArgumentException($"'{mark}' is not a Messaging Operation mark.", nameof(mark));
     }
+
+    private static string _NotSupportedReason(MessagingStore store) =>
+        store.HoldsReceived ? NotSupportedByStore : NotSupportedForOutboxes;
+
+    private string _NotSupportedReason(string id) =>
+        MessagingObjectId.TryParse(id, out var objectId) && _stores.Find(objectId.Store) is { HoldsReceived: false }
+            ? NotSupportedForOutboxes
+            : NotSupportedByStore;
 
     private string _RowId(MessagingStore store, Guid storageId) =>
         new MessagingObjectId(_stores.NodeName, store.Name, storageId).ToString();

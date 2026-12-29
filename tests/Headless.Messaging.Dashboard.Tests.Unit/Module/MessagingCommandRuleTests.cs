@@ -536,6 +536,190 @@ public sealed class MessagingCommandRuleTests : TestBase
         await primary.DidNotReceiveWithAnyArgs().GetLatestMessageChangeMarkerAsync(AbortToken);
     }
 
+    [Theory]
+    [InlineData(MessagingCommands.ResendId)]
+    [InlineData(MessagingCommands.ReExecuteId)]
+    public async Task should_refuse_prepare_when_change_marker_read_is_not_supported(string commandId)
+    {
+        // given: a store that exposes the operations API but throws NotSupportedException on the change marker read
+        var primary = Substitute.For<IDataStorage>();
+        primary.GetPublishedOperationsApi().Returns(Substitute.For<IPublishedOperationsApi>());
+        primary.GetInboxOperationsApi().Returns(Substitute.For<IInboxOperationsApi>());
+        primary
+            .GetLatestMessageChangeMarkerAsync(Arg.Any<CancellationToken>())
+            .Returns<ValueTask<DateTimeOffset?>>(_ => throw new NotSupportedException("No change marker support."));
+        await using var services = new ServiceCollection().BuildServiceProvider();
+        var module = _Module(_Stores(primary), services);
+        using var filter = JsonDocument.Parse("""{ "status": "Failed" }""");
+
+        // when
+        var act = () =>
+            module.PrepareAsync(
+                new DashboardOperationScopeRequest
+                {
+                    CommandId = commandId,
+                    Filter = filter.RootElement,
+                    CountLimit = 100,
+                    SampleSize = 5,
+                    User = _Operator(),
+                    CanReadPayload = true,
+                },
+                AbortToken
+            );
+
+        // then
+        await act.Should()
+            .ThrowAsync<ArgumentException>()
+            .WithMessage($"*{MessagingCommands.NotSupportedByStore}*")
+            .WithParameterName("request");
+    }
+
+    [Theory]
+    [InlineData(MessagingCommands.ResendId, true)]
+    [InlineData(MessagingCommands.DeleteId, true)]
+    [InlineData(MessagingCommands.ReExecuteId, false)]
+    [InlineData(MessagingCommands.PurgeId, false)]
+    public async Task should_report_not_supported_by_store_when_primary_store_lacks_operations_api_for_row_command(
+        string commandId,
+        bool isPublished
+    )
+    {
+        // given: a primary store whose monitoring API returns the row but whose operations API throws NotSupportedException
+        await using var main = _MainStore(out var real);
+        var row = isPublished
+            ? await MessagingRows.PublishedAsync(real, "invoice-1", StatusName.Failed, AbortToken)
+            : await MessagingCommandHost.InboxFailureAsync(real, "order-1", AbortToken);
+        var primary = Substitute.For<IDataStorage>();
+        primary.GetMonitoringApi().Returns(real.GetMonitoringApi());
+        primary.GetPublishedOperationsApi().Throws(new NotSupportedException("No published operations."));
+        primary.GetInboxOperationsApi().Throws(new NotSupportedException("No inbox operations."));
+        await using var services = new ServiceCollection().BuildServiceProvider();
+        var module = _Module(_Stores(primary), services);
+        var id = $"node-a~primary~{row.StorageId:D}";
+
+        // when
+        var result = await module.ExecuteAsync(_Request(commandId, id), AbortToken);
+
+        // then: primary store reports NotSupportedByStore, not NotSupportedForOutboxes
+        result.Refusal.Should().Be(MessagingCommands.NotSupportedByStore);
+        var skipped = result.Rows.Should().ContainSingle().Subject;
+        skipped.Outcome.Should().Be(DashboardRowOutcome.Skipped);
+        skipped.Reason.Should().Be(MessagingCommands.NotSupportedByStore);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_skip_operation_row_with_store_specific_reason_when_write_is_not_supported(
+        bool isAdditionalOutbox
+    )
+    {
+        // given: a store whose scope read works but whose per-row write throws NotSupportedException
+        await using var main = _MainStore(out var primaryReal);
+        await using var billing = _MainStore(out var outboxReal);
+        var primaryRow = await MessagingRows.PublishedAsync(primaryReal, "invoice-1", StatusName.Failed, AbortToken);
+        var outboxRow = await MessagingRows.PublishedAsync(outboxReal, "invoice-2", StatusName.Failed, AbortToken);
+
+        var primary = isAdditionalOutbox
+            ? primaryReal
+            : _FailingResend(primaryReal, primaryRow.StorageId, () => new NotSupportedException("Write unsupported."));
+        var outbox = _Outbox(outboxReal);
+
+        if (isAdditionalOutbox)
+        {
+            ((IAdditionalOutboxOperations)outbox)
+                .ApplyPublishedWithoutReceiptAsync(
+                    Arg.Any<MessagingOperationType>(),
+                    Arg.Any<PublishedOperationRequest>(),
+                    Arg.Any<CancellationToken>()
+                )
+                .Returns<ValueTask<PublishedOperationResult>>(_ =>
+                    throw new NotSupportedException("Outbox write unsupported.")
+                );
+        }
+
+        await using var services = new ServiceCollection().BuildServiceProvider();
+        var module = _Module(_Stores(primary, outbox), services);
+        var filterJson = isAdditionalOutbox
+            ? """{ "store": "billing", "status": "Failed" }"""
+            : """{ "status": "Failed" }""";
+        var scope = await _PrepareAsync(module, filterJson);
+        using var json = JsonDocument.Parse(filterJson);
+
+        // when
+        var chunk = await module.RunChunkAsync(
+            new DashboardOperationChunkRequest
+            {
+                CommandId = MessagingCommands.ResendId,
+                Filter = json.RootElement.Clone(),
+                HighWaterMark = scope.HighWaterMark,
+                ChunkSize = 500,
+                Reason = "operator check",
+                User = _Operator(),
+                CanReadPayload = true,
+            },
+            AbortToken
+        );
+
+        // then
+        var expectedReason = isAdditionalOutbox
+            ? MessagingCommands.NotSupportedForOutboxes
+            : MessagingCommands.NotSupportedByStore;
+        var expectedId = isAdditionalOutbox
+            ? $"node-a~billing~{outboxRow.StorageId:D}"
+            : $"node-a~primary~{primaryRow.StorageId:D}";
+        var skipped = chunk.Rows.Should().ContainSingle().Subject;
+        skipped.Id.Should().Be(expectedId);
+        skipped.Outcome.Should().Be(DashboardRowOutcome.Skipped);
+        skipped.Reason.Should().Be(expectedReason);
+    }
+
+    [Theory]
+    [InlineData("""{ "status": 999 }""", "status")]
+    [InlineData("""{ "status": -2 }""", "status")]
+    [InlineData("""{ "lane": 99 }""", "lane")]
+    public async Task should_refuse_operation_filter_with_undefined_integer_enum(string filterJson, string field)
+    {
+        // given
+        await using var main = _MainStore(out var primary);
+        await using var services = new ServiceCollection().BuildServiceProvider();
+        var module = _Module(_Stores(primary), services);
+        using var json = JsonDocument.Parse(filterJson);
+
+        // when
+        var prepare = () =>
+            module.PrepareAsync(
+                new DashboardOperationScopeRequest
+                {
+                    CommandId = MessagingCommands.ResendId,
+                    Filter = json.RootElement,
+                    CountLimit = 100,
+                    SampleSize = 5,
+                    User = _Operator(),
+                    CanReadPayload = true,
+                },
+                AbortToken
+            );
+        var runChunk = () =>
+            module.RunChunkAsync(
+                new DashboardOperationChunkRequest
+                {
+                    CommandId = MessagingCommands.ResendId,
+                    Filter = json.RootElement,
+                    HighWaterMark = "0",
+                    ChunkSize = 500,
+                    Reason = "operator check",
+                    User = _Operator(),
+                    CanReadPayload = true,
+                },
+                AbortToken
+            );
+
+        // then
+        await prepare.Should().ThrowAsync<ArgumentException>().WithMessage($"*unknown {field}*");
+        await runChunk.Should().ThrowAsync<ArgumentException>().WithMessage($"*unknown {field}*");
+    }
+
     [Fact]
     public async Task should_resolve_operator_from_fallback_claims_and_secondary_identity_and_reject_padded_placeholders()
     {

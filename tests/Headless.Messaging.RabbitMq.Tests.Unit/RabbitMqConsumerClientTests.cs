@@ -165,6 +165,87 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     }
 
     [Fact]
+    public async Task should_dispose_late_channel_when_shutdown_runs_during_competing_connect()
+    {
+        var createEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCreate = new TaskCompletionSource<IChannel>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateChannel = Substitute.For<IChannel>();
+        _connection
+            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                createEntered.TrySetResult();
+                return releaseCreate.Task;
+            });
+
+        await using var client = _CreateClient(provisionsTopology: false);
+        var connectTask = client.ConnectAsync(AbortToken);
+        await createEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        await client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken);
+        releaseCreate.TrySetResult(lateChannel);
+        await connectTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        await lateChannel.Received(1).DisposeAsync();
+    }
+
+    [Fact]
+    public async Task should_close_and_dispose_late_owned_connection_when_shutdown_runs_during_every_instance_connect()
+    {
+        var createEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCreate = new TaskCompletionSource<IConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateConnection = Substitute.For<IConnection>();
+        _pool
+            .CreateNonRecoveringConnectionAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                createEntered.TrySetResult();
+                return releaseCreate.Task;
+            });
+
+        await using var client = _CreateEveryInstanceClient();
+        var connectTask = client.ConnectAsync(AbortToken);
+        await createEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        await client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken);
+        releaseCreate.TrySetResult(lateConnection);
+        await connectTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        await lateConnection.DidNotReceiveWithAnyArgs().CreateChannelAsync(default, AbortToken);
+        await lateConnection.ReceivedWithAnyArgs(1).CloseAsync(0, string.Empty, TimeSpan.Zero, false, AbortToken);
+        await lateConnection.Received(1).DisposeAsync();
+    }
+
+    [Fact]
+    public async Task should_dispose_late_channel_when_shutdown_runs_after_every_instance_connection_opened()
+    {
+        var createChannelEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseChannel = new TaskCompletionSource<IChannel>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ownedConnection = Substitute.For<IConnection>();
+        var lateChannel = Substitute.For<IChannel>();
+        _pool.CreateNonRecoveringConnectionAsync(Arg.Any<CancellationToken>()).Returns(ownedConnection);
+        ownedConnection
+            .CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                createChannelEntered.TrySetResult();
+                return releaseChannel.Task;
+            });
+
+        await using var client = _CreateEveryInstanceClient();
+        var connectTask = client.ConnectAsync(AbortToken);
+        await createChannelEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        await client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken);
+        releaseChannel.TrySetResult(lateChannel);
+        await connectTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        await ownedConnection.ReceivedWithAnyArgs(1).CloseAsync(0, string.Empty, TimeSpan.Zero, false, AbortToken);
+        await ownedConnection.Received(1).DisposeAsync();
+        await lateChannel.Received(1).DisposeAsync();
+    }
+
+    [Fact]
     public async Task should_declare_every_instance_queue_with_a_one_minute_ttl_whatever_the_competing_queue_arguments()
     {
         // Competing queue arguments that must not reach a per-process queue.

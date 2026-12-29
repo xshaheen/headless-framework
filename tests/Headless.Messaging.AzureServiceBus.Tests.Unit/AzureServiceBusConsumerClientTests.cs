@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using Azure;
 using Azure.Messaging.ServiceBus;
+using Azure.Messaging.ServiceBus.Administration;
 using Headless.Messaging;
 using Headless.Messaging.AzureServiceBus;
 using Headless.Messaging.Transport;
@@ -931,6 +933,81 @@ public sealed class AzureServiceBusConsumerClientTests : TestBase
         await processor.DidNotReceive().StartProcessingAsync(Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task should_not_throw_or_leak_processor_when_shutdown_runs_during_connect()
+    {
+        var topicCheckEntered = _Tcs();
+        var releaseTopicCheck = _Tcs();
+        var admin = Substitute.For<ServiceBusAdministrationClient>();
+        admin.TopicExistsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(_ => _WaitForTopicAsync());
+        admin
+            .SubscriptionExistsAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Response.FromValue(true, Substitute.For<Response>())));
+
+        async Task<Response<bool>> _WaitForTopicAsync()
+        {
+            topicCheckEntered.TrySetResult();
+            await releaseTopicCheck.Task;
+            return Response.FromValue(true, Substitute.For<Response>());
+        }
+
+        var processor = Substitute.For<ServiceBusProcessor>();
+        var serviceBusClient = Substitute.For<ServiceBusClient>();
+        serviceBusClient
+            .CreateProcessor(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ServiceBusProcessorOptions>())
+            .Returns(processor);
+
+        var pool = Substitute.For<IAzureServiceBusClientPool>();
+        pool.GetClient().Returns(serviceBusClient);
+        pool.GetAdministrationClient().Returns(admin);
+
+        await using var client = _CreateClient(clientPool: pool, lane: MessageLane.Bus, provisionsTopology: true);
+        var connectTask = client.ConnectAsync(AbortToken);
+        await topicCheckEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        await client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken);
+        releaseTopicCheck.TrySetResult();
+
+        await connectTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        serviceBusClient
+            .DidNotReceive()
+            .CreateProcessor(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ServiceBusProcessorOptions>());
+    }
+
+    [Fact]
+    public async Task should_not_leak_queue_processor_when_shutdown_runs_during_queue_subscribe()
+    {
+        var queueCheckEntered = _Tcs();
+        var releaseQueueCheck = _Tcs();
+        var admin = Substitute.For<ServiceBusAdministrationClient>();
+        admin.QueueExistsAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(_ => _WaitForQueueAsync());
+
+        async Task<Response<bool>> _WaitForQueueAsync()
+        {
+            queueCheckEntered.TrySetResult();
+            await releaseQueueCheck.Task;
+            return Response.FromValue(true, Substitute.For<Response>());
+        }
+
+        var processor = Substitute.For<ServiceBusProcessor>();
+        var serviceBusClient = Substitute.For<ServiceBusClient>();
+        serviceBusClient.CreateProcessor(Arg.Any<string>(), Arg.Any<ServiceBusProcessorOptions>()).Returns(processor);
+
+        var pool = Substitute.For<IAzureServiceBusClientPool>();
+        pool.GetClient().Returns(serviceBusClient);
+        pool.GetAdministrationClient().Returns(admin);
+
+        await using var client = _CreateClient(clientPool: pool, lane: MessageLane.Queue, provisionsTopology: true);
+        var subscribeTask = client.SubscribeAsync(["orders"], AbortToken).AsTask();
+        await queueCheckEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        await client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken);
+        releaseQueueCheck.TrySetResult();
+
+        await subscribeTask.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        serviceBusClient.DidNotReceive().CreateProcessor(Arg.Any<string>(), Arg.Any<ServiceBusProcessorOptions>());
+    }
+
     private ServiceBusClient _probedClient = null!;
 
     private AzureServiceBusConsumerClient _CreateClient(
@@ -938,7 +1015,8 @@ public sealed class AzureServiceBusConsumerClientTests : TestBase
         byte groupConcurrent = 1,
         ILogger? logger = null,
         IAzureServiceBusClientPool? clientPool = null,
-        MessageLane lane = MessageLane.Bus
+        MessageLane lane = MessageLane.Bus,
+        bool provisionsTopology = false
     ) =>
         new(
             logger ?? _logger,
@@ -947,7 +1025,8 @@ public sealed class AzureServiceBusConsumerClientTests : TestBase
             options ?? _options,
             _serviceProvider,
             clientPool ?? _clientPool,
-            lane
+            lane,
+            provisionsTopology: provisionsTopology
         );
 
     private static IOptions<AzureServiceBusMessagingOptions> _Options(Action<AzureServiceBusMessagingOptions> configure)

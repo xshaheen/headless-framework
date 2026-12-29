@@ -56,6 +56,44 @@ public sealed class SetupTests : TestBase
         effects.Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_include_bus_routes_sharing_a_session_enabled_topic_in_routing_affinity_routes()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseAzureServiceBus(options =>
+            {
+                options.ConnectionString =
+                    "Endpoint=sb://mynamespace.servicebus.windows.net/;SharedAccessKeyName=myPolicy;SharedAccessKey=myKey";
+                options.EnableSessions = false;
+                options.TopicPath = "shared-bus";
+                options.CustomProducers.Add(
+                    new Headless.Messaging.AzureServiceBus.ServiceBusProducerDescriptor(
+                        "other.session",
+                        "shared-bus",
+                        createSubscription: true,
+                        enableSessions: true
+                    )
+                );
+            });
+        });
+        services.ConfigureMessaging(messaging =>
+            messaging.Message(AffinityContract.Topic, MessageLanes.Bus).OnBus(bus => bus.RequireRoutingAffinity())
+        );
+
+        await using var provider = services.BuildServiceProvider();
+
+        var model = provider.GetRequiredService<IMessagingCapabilityModel>();
+        model
+            .Providers.Single()
+            .RoutingAffinityRoutes.Should()
+            .Contain(route =>
+                route.Lane == MessageLane.Bus && string.Equals(route.MessageName, "orders", StringComparison.Ordinal)
+            );
+    }
+
     private sealed record AffinityContract
     {
         public static readonly SignalTopic<AffinityContract> Topic = new("orders");

@@ -456,6 +456,47 @@ public sealed class RedisStreamManagerTests : TestBase
         sent().MinId.Should().Be((RedisValue)$"{_FixedNow.AddHours(-1).ToUnixTimeMilliseconds()}-0");
     }
 
+    [Theory]
+    [InlineData(RedisErrorKind.Loading, "LOADING Redis is loading the dataset in memory")]
+    [InlineData(RedisErrorKind.ClusterDown, "CLUSTERDOWN Hash slot not served")]
+    [InlineData(RedisErrorKind.MasterDown, "MASTERDOWN Link with MASTER is down")]
+    public async Task should_propagate_unreachable_server_exception_without_poisoning_group_cache(
+        RedisErrorKind kind,
+        string serverError
+    )
+    {
+        var clock = new FakeTimeProvider(_FixedNow);
+        var sut = _CreateSut(
+            clock,
+            options =>
+            {
+                options.EveryInstanceStreamMaxAge = TimeSpan.FromMinutes(3);
+                options.StreamMaxAge = TimeSpan.FromHours(1);
+            },
+            trimClock: clock
+        );
+        var calls = 0;
+        _mockDatabase
+            .StreamGroupInfoAsync("cache-stream")
+            .Returns(_ =>
+                Interlocked.Increment(ref calls) == 1
+                    ? Task.FromException<StreamGroupInfo[]>(
+                        new RedisServerException(kind, CommandFlags.None, serverError)
+                    )
+                    : Task.FromResult(Array.Empty<StreamGroupInfo>())
+            );
+        var sent = _CaptureAddOptions();
+
+        var first = () => sut.PublishAsync("cache-stream", _SampleEntry, AbortToken);
+        await first.Should().ThrowAsync<RedisServerException>();
+
+        // Once the server recovers, the stream is re-checked and keeps its every-instance retention.
+        await sut.PublishAsync("cache-stream", _SampleEntry, AbortToken);
+
+        await _mockDatabase.Received(2).StreamGroupInfoAsync("cache-stream");
+        sent().MinId.Should().Be((RedisValue)$"{_FixedNow.AddMinutes(-3).ToUnixTimeMilliseconds()}-0");
+    }
+
     [Fact]
     public async Task should_list_groups_of_a_stream_with_a_group_once()
     {
