@@ -276,7 +276,7 @@
           "Microsoft.Extensions.Compliance.Abstractions": "[11.1.0, )",
           "Microsoft.Extensions.Compliance.Redaction": "[11.1.0, )",
           "Microsoft.Extensions.Telemetry.Abstractions": "[11.1.0, )",
-          "OpenTelemetry.Api": "[1.22.0, )"
+          "OpenTelemetry": "[1.22.0, )"
         }
       },
       "headless.logging.redaction.aspnetcore": {
@@ -284,8 +284,7 @@
         "dependencies": {
           "Headless.Checks": "[1.0.0, )",
           "Headless.Logging.Redaction": "[1.0.0, )",
-          "Microsoft.AspNetCore.Diagnostics.Middleware": "[11.1.0, )",
-          "OpenTelemetry": "[1.22.0, )"
+          "Microsoft.AspNetCore.Diagnostics.Middleware": "[11.1.0, )"
         }
       },
       "headless.multitenancy.abstractions": {

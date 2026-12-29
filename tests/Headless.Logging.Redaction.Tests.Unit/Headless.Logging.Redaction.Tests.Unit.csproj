@@ -7,6 +7,8 @@
     <!-- A real failed SaveChanges logs its DbUpdateException as a template value; SQLite in memory needs no server. -->
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <!-- Wires the tracer the way a worker host does. -->
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
     <!-- Ships the [LoggerMessage] generator that emits classified parameters; package analyzers do not flow transitively. -->
     <PackageReference Include="Microsoft.Extensions.Telemetry.Abstractions" />
     <!-- Drives the scrubber under a template-rendering provider, which ignores the formatter output. -->

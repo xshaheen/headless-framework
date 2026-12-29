@@ -12,8 +12,8 @@ packages: Logging, Logging.Redaction, Logging.Redaction.AspNetCore
 Three packages:
 
 - **`Headless.Logging`** gives a host its logging profile in one call. `builder.AddHeadlessLogging()` adds an environment-aware console, Microsoft's log enrichment with the process, application, and host facts on every entry, trace correlation, levels from `Logging:LogLevel` that reload at run time, and the Headless redaction. `HeadlessBootstrapLogger.Create()` logs the crash that happens before the host exists.
-- **`Headless.Logging.Redaction`** holds the data-classification taxonomy (`[SecretData]`, `[PrivateData]`, `[IdentifierData]`) and `AddHeadlessRedaction`, which decides what any log entry may carry, whichever logger factory and provider the host uses.
-- **`Headless.Logging.Redaction.AspNetCore`** applies the same rules to ASP.NET Core HTTP logging and to OpenTelemetry span tags.
+- **`Headless.Logging.Redaction`** holds the data-classification taxonomy (`[SecretData]`, `[PrivateData]`, `[IdentifierData]`) and `AddHeadlessRedaction`, which decides what any log entry may carry, whichever logger factory and provider the host uses. It also ships the two OpenTelemetry span processors, `AddHeadlessTextRedaction()` and `AddHeadlessLogPathRedaction()`, so a worker host redacts spans without ASP.NET Core.
+- **`Headless.Logging.Redaction.AspNetCore`** applies the same rules to ASP.NET Core HTTP logging and the request span.
 
 The default path for an API host:
 
@@ -47,7 +47,7 @@ catch (Exception exception)
 - To keep personal data and secrets out of logs, mark members with `[SecretData]`, `[PrivateData]`, or `[IdentifierData]`. For a value logged through a plain `{Email}` hole, set by an enricher, or written by a library, use `ClassifyProperty("Email", ...)`.
 - To read an object's members in the log, capture it with `{@Value}` or log a `record`. Classified members show redacted. Without `@`, a class prints its `ToString()`, and a class that has a classified member prints only its type name, so a `ToString()` override cannot print a member.
 - On a hot path, log an object with a classified member through a `[LoggerMessage]` method with a `[LogProperties]` parameter, not `LogInformation("{@Customer}", customer)`. `{@Value}` is walked by reflection on every call and costs about twice as much. `[LogProperties]` gives each member its own property (`customer.Email`, `customer.Tier`) and puts no object text in the message.
-- A span tag is redacted only by name: classify the tag key (`ClassifyProperty("enduser.email", ...)`). On a tracer you build yourself, such as a worker's, add `.AddHeadlessLogPathRedaction().AddHeadlessTextRedaction()` before the exporter.
+- A span tag is redacted only by name: classify the tag key (`ClassifyProperty("enduser.email", ...)`). On a tracer you build yourself, such as a worker's, add `.AddHeadlessLogPathRedaction().AddHeadlessTextRedaction()` (package `Headless.Logging.Redaction`, no ASP.NET Core reference) before the exporter.
 - Register `AddHeadlessRedaction()` with your classified names before anything builds an `HttpClient` handler, and assign a custom propagator before `AddHeadlessRedaction()` (runtime) or before the tracer is built (OpenTelemetry). Otherwise classified baggage keys leave the process.
 - To keep a Serilog sink, add it as a provider (`builder.Logging.AddSerilog(logger)` from `Serilog.Extensions.Logging`), never as the logger factory (`UseSerilog`, or `services.AddSerilog` from `Serilog.Extensions.Hosting`). As a provider it receives entries already redacted. As the factory it replaces the redacting one, and the host logs `LogRedactionFactoryReplaced` (Warning). Properties pushed with Serilog's `LogContext.PushProperty` bypass redaction either way.
 
@@ -191,7 +191,7 @@ public sealed record Customer(
 
 ### Configuration
 
-`services.AddHeadlessRedaction(setup?)` is the one entry point. It registers Microsoft's redaction (`IRedactorProvider`) with all three classifications erased, and wraps the registered `ILoggerFactory`, so providers receive every entry already redacted. Call it from the app and from libraries, in any order: each call adds only what its own `setup` asks for, and a factory is never wrapped twice. `AddHeadless()` and `AddHeadlessLogging()` call it.
+`services.AddHeadlessRedaction(setup?)` is the one service registration. It registers Microsoft's redaction (`IRedactorProvider`) with all three classifications erased, and wraps the registered `ILoggerFactory`, so providers receive every entry already redacted. Call it from the app and from libraries, in any order: each call adds only what its own `setup` asks for, and a factory is never wrapped twice. `AddHeadless()` and `AddHeadlessLogging()` call it.
 
 `HeadlessRedactionSetupBuilder` (the `setup` argument):
 
@@ -203,6 +203,12 @@ public sealed record Customer(
 | `scope` (`LogTextRedactionScope`) | Limits a pattern to `Categories` (prefixes, ordinal, ignoring case, as logging filters match them) and a `MinimumLevel` (default `Trace`). |
 | `ConfigureRedaction(configure)` | Microsoft's `IRedactionBuilder`, applied after the defaults. Map your own classifications or replace a default. |
 | `ClassifyProperty(name, classification)` | Redacts a value by its name, ignoring case, as if it carried `classification`: a structured log property in every entry and scope, an `Exception.Data` entry with a string key on a logged exception, an enrichment value, and a span tag (on a tracer with `AddHeadlessTextRedaction`), element by element for a collection, with the same pseudonym. The rendered message carries the redacted value. The name is also dropped from outgoing baggage. |
+
+On a `TracerProviderBuilder`, for any host:
+
+- `tracing.AddHeadlessLogPathRedaction()` rewrites the same three tags on every span when it ends, server and client alike, so an outgoing `HttpClient` call to a credential URL is covered too. A matching value loses its query and fragment, because a credential URL can carry the same secret there. It also replaces every value in a `url.query` tag, for every path.
+- `tracing.AddHeadlessTextRedaction()` redacts every span when it ends: each tag whose name is classified with `ClassifyProperty`, whatever its value's type, and the text of strings and `char[]` buffers (alone or inside a collection or dictionary), collections with a custom `ToString()`, and the status description through the app's text redactors. A numeric tag (alone or in a collection) keeps its type, and only the matching shape changes. It does nothing without a classified name or a text redactor. Building the tracer also filters classified keys out of OpenTelemetry's default propagator. `AddHeadless()` adds it after `AddHeadlessLogPathRedaction()`.
+- Add both processors before any exporter. Processors run in the order they are added, and an exporter added first exports the raw value.
 
 Other public types:
 
@@ -333,7 +339,7 @@ processors:
 
 ## Headless.Logging.Redaction.AspNetCore
 
-Applies redaction to ASP.NET Core HTTP logging and to OpenTelemetry span tags.
+Applies redaction to ASP.NET Core HTTP logging and the request span.
 
 ### Setup
 
@@ -367,8 +373,7 @@ With `AddHeadless()`, skip the tracing block: it already adds both processors ah
 - `services.AddHeadlessHttpLoggingRedaction(configure?)` adds Microsoft's classification-based HTTP logging redaction plus `AddHeadlessRequestLogRedaction()`. It registers HTTP logging itself; the pipeline still needs `app.UseHttpLogging()`. A second call adds only its `configure`, after the earlier ones. Microsoft marks its own API experimental (`EXTEXP0013`); this method raises no diagnostic for callers.
 - `HttpLoggingRedactionOptions`: `RequestHeaders`, `ResponseHeaders`, and `RouteParameters` (name to `DataClassification`), `ExcludePathStartsWith`, and `IncludeUnmatchedRoutes`. `RequestHeaders` starts with `Authorization`, `Proxy-Authorization`, and `Cookie`, and `ResponseHeaders` with `Set-Cookie`, all `HeadlessDataClassifications.Secret` (logged by name, value erased).
 - `services.AddHeadlessRequestLogRedaction()` applies every registered `ILogPathRedactor` wherever ASP.NET Core writes the request path: the request scope and request lines, the `Path` field of the HTTP logging record, and the request span's `url.path`, `http.target`, and `url.full` tags (dropping the query and fragment of a matching value). It also replaces every value in the request span's `url.query` tag, for every path. It is idempotent and safe to call from libraries. `AddHeadless()` and `UseSignedUrlEndpoint` call it.
-- `tracing.AddHeadlessLogPathRedaction()` rewrites the same three tags on every span when it ends, server and client alike, so an outgoing `HttpClient` call to a credential URL is covered too. A matching value loses its query and fragment, because a credential URL can carry the same secret there. It also replaces every value in a `url.query` tag, for every path.
-- `tracing.AddHeadlessTextRedaction()` redacts every span when it ends: each tag whose name is classified with `ClassifyProperty`, whatever its value's type, and the text of strings and `char[]` buffers (alone or inside a collection or dictionary), collections with a custom `ToString()`, and the status description through the app's text redactors. A numeric tag (alone or in a collection) keeps its type, and only the matching shape changes. It does nothing without a classified name or a text redactor. Building the tracer also filters classified keys out of OpenTelemetry's default propagator. `AddHeadless()` adds it after `AddHeadlessLogPathRedaction()`.
+- `tracing.AddHeadlessLogPathRedaction()` and `tracing.AddHeadlessTextRedaction()` cover every other span. They come from [`Headless.Logging.Redaction`](#headlessloggingredaction), which this package references.
 
 ### Design and runtime behavior
 
