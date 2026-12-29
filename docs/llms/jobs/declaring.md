@@ -167,7 +167,7 @@ using System.ComponentModel.DataAnnotations;
 public sealed record ExportRequest(string Folder, [property: Range(1, 500)] int BatchSize = 100);
 ```
 
-- **Names.** A member is named as declared, or as `[JsonPropertyName]` says. A naming policy set with `ConfigureRequestJsonOptions` is not applied. `describe` and the dashboard leave the schema and example out when the policy would change a member's name by more than case, or changes it at all while `PropertyNameCaseInsensitive` is off.
+- **Names.** A member is named as declared, or as `[JsonPropertyName]` says. A naming policy set with `ConfigureRequestJsonOptions` is not applied. `describe` and the dashboard leave the schema and example out when the policy would change a member's name by more than case, or changes it at all while `PropertyNameCaseInsensitive` is off. A name set with `[JsonPropertyName]` is checked the same way, although the serializer does not rename it, so such a job can lose its form and keep only raw JSON.
 - **Required members.** Only a `required` member or one with `[JsonRequired]` is listed as required. A constructor parameter the request omits takes its default.
 - **Read from the type:** reference nullability, constructor defaults, `[JsonIgnore]`, `[JsonInclude]`, `[Range]`, `[StringLength]`, `[MinLength]`, `[MaxLength]`, `[RegularExpression]`, and primitive value objects, which appear as their underlying value.
 - **Enums** are numbers, with each member's name as the `title` of its value. With `[JsonConverter(typeof(JsonStringEnumConverter<T>))]` they are names. The schema does not reflect `AddHeadlessEnumNaming`: under it the stored request carries names, and a number is still accepted.

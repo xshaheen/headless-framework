@@ -19,6 +19,7 @@ import {
   propertyPath,
   readSchema,
   type SchemaNode,
+  sendsExactly,
   validateValue,
 } from './schema.ts'
 
@@ -60,11 +61,12 @@ function parseRequest(text: string): { value?: unknown; error?: string } {
   }
 
   // Parsing rounds such a number without saying so, and the job would act on a different one.
+  // Strings are matched too, so that digits inside one are not read as a number.
   const rounded = (text.match(/"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g) ?? []).find(
-    (token) => /^-?\d+$/.test(token) && !Number.isSafeInteger(Number(token)),
+    (token) => !token.startsWith('"') && !sendsExactly(token),
   )
 
-  return rounded ? { error: `${rounded} is too large a whole number to send exactly.` } : { value }
+  return rounded ? { error: `${rounded} cannot be sent exactly.` } : { value }
 }
 
 /** The schema to draw a form from, when the typed text can be shown in it. */

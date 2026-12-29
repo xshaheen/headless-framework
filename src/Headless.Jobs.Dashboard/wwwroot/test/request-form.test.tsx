@@ -52,6 +52,15 @@ const mapped = jobFunction({
   },
   requestExample: { labels: { team: 'billing' } },
 })
+const limited = jobFunction({
+  name: 'billing.limit',
+  requestType: 'Billing.LimitRequest',
+  requestSchema: {
+    type: 'object',
+    // What long.MaxValue becomes once the browser has parsed it.
+    properties: { ceiling: { type: 'integer', default: 9223372036854776000 } },
+  },
+})
 const defaulted = jobFunction({
   name: 'billing.notify',
   requestType: 'Billing.NotifyRequest',
@@ -72,7 +81,7 @@ const recursive = jobFunction({
   requestType: 'Billing.TreeRequest',
   requestSchema: { $ref: '#/$defs/Node', $defs: { Node: { type: 'object', properties: {} } } },
 })
-const functions = [typed, unshaped, requestless, mapped, defaulted, recursive]
+const functions = [typed, unshaped, requestless, mapped, defaulted, limited, recursive]
 
 /** The add form for one time job, with the chosen function; `refusal` answers its submit. */
 async function addJob(name: string, refusal?: DashboardApiError) {
@@ -177,8 +186,41 @@ describe('jobs request form', () => {
     await actor.type(within(form).getByRole('textbox', { name: /Arguments/ }), '{{"id": 9007199254740993}')
     await actor.click(within(form).getByRole('button', { name: 'Create job' }))
 
-    expect(within(form).getByText('9007199254740993 is too large a whole number to send exactly.')).toBeTruthy()
+    expect(within(form).getByText('9007199254740993 cannot be sent exactly.')).toBeTruthy()
     expect(submitted()).toBeUndefined()
+  })
+
+  it.each(['12345678901234567.89', '1e400', '1e-400'])(
+    'refuses %s, which would reach the job changed',
+    async (typed) => {
+      const { actor, form, submitted } = await addJob('billing.raw')
+
+      await actor.type(within(form).getByRole('textbox', { name: /Arguments/ }), `{{"id": ${typed}}`)
+      await actor.click(within(form).getByRole('button', { name: 'Create job' }))
+
+      expect(within(form).getByText(`${typed} cannot be sent exactly.`)).toBeTruthy()
+      expect(submitted()).toBeUndefined()
+    },
+  )
+
+  it('keeps the typed field while a whole number grows past what it can send', async () => {
+    const { actor, form, submitted } = await addJob('billing.invoice')
+    const invoice = within(form).getByRole('textbox', { name: /invoiceId/ }) as HTMLInputElement
+
+    await actor.type(invoice, '10000000000000000')
+    await actor.click(within(form).getByRole('button', { name: 'Create job' }))
+
+    expect(invoice.isConnected).toBe(true)
+    expect(invoice.value).toBe('10000000000000000')
+    expect(invoice.getAttribute('aria-invalid')).toBe('true')
+    expect(submitted()).toBeUndefined()
+  })
+
+  it('leaves out a default it cannot send exactly, so the job keeps its own', async () => {
+    const { form } = await addJob('billing.limit')
+
+    expect((within(form).getByRole('textbox', { name: /ceiling/ }) as HTMLInputElement).value).toBe('')
+    expect(within(form).queryByRole('alert')).toBeNull()
   })
 
   it('stays in Raw JSON for a member the schema does not name', async () => {

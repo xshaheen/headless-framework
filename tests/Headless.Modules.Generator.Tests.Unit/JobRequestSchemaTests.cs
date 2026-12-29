@@ -205,6 +205,12 @@ public sealed class JobRequestSchemaTests : TestBase
     [Theory]
     [InlineData("System.DateOnly", @"dd/MM/yyyy", "01/01/2026")]
     [InlineData("System.TimeSpan", @"hh\-mm", "00-01")]
+    [InlineData("System.TimeOnly", "HH:mm", "00:01")]
+    [InlineData("System.TimeOnly", "t", "00:01")]
+    [InlineData("System.TimeOnly", "O", "00:01:00.0000000")]
+    [InlineData("System.TimeOnly", "R", "00:01:00")]
+    [InlineData("System.DateOnly", "O", "2026-01-01")]
+    [InlineData("System.DateOnly", "R", "Thu, 01 Jan 2026")]
     public void should_write_the_example_of_a_value_object_in_its_declared_format(
         string valueType,
         string format,
@@ -246,6 +252,14 @@ public sealed class JobRequestSchemaTests : TestBase
     )]
     [InlineData(
         "[JsonNamingPolicy(JsonKnownNamingPolicy.SnakeCaseLower)] public sealed class Request { public int TheValue { get; set; } }",
+        "HF027"
+    )]
+    [InlineData(
+        "public sealed class Snake : JsonNamingPolicyAttribute { public Snake() : base(JsonKnownNamingPolicy.SnakeCaseLower) { } } public sealed class Request { [Snake] public int TheValue { get; set; } }",
+        "HF027"
+    )]
+    [InlineData(
+        "public sealed class Kind : JsonDerivedTypeAttribute { public Kind() : base(typeof(Request)) { } } [Kind] public class Request;",
         "HF027"
     )]
     public void should_omit_the_schema_when_an_attribute_changes_the_wire_shape(string declarations, string id)

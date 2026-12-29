@@ -167,10 +167,43 @@ function readObject(schema: Record<string, unknown>, base: NodeBase): SchemaNode
   return { ...base, kind: 'object', properties }
 }
 
+/**
+ * Whether the number `text` names is the one that gets sent. A double holds 15 digits for certain, and more only where it
+ * prints them back.
+ */
+export function sendsExactly(text: string) {
+  const match = /^-?(\d*)(?:\.(\d*))?(?:[eE][+-]?\d+)?$/.exec(text)
+  const significant = significantDigits(`${match?.[1] ?? ''}${match?.[2] ?? ''}`)
+  const value = Number(text)
+
+  if (!match || !Number.isFinite(value) || (value === 0 && significant > 0)) {
+    return false
+  }
+
+  return significant <= 15 || String(value) === text
+}
+
+function significantDigits(digits: string) {
+  return digits.replace(/^0+|0+$/g, '').length
+}
+
+// The browser has already rounded a served default this long, so it is left out and the job applies its own.
+function exactDefault(value: unknown) {
+  if (typeof value !== 'number') {
+    return value
+  }
+
+  const rounded =
+    (Number.isInteger(value) && !Number.isSafeInteger(value)) ||
+    significantDigits(String(value).replace(/e.*$|[-.]/g, '')) > 15
+
+  return rounded ? undefined : value
+}
+
 /** The value a form starts with: only what the schema gives a `default`, so nothing is invented. */
 export function defaultValue(node: SchemaNode): unknown {
   if (node.default !== undefined) {
-    return node.default
+    return exactDefault(node.default)
   }
 
   if (node.kind !== 'object') {
@@ -222,17 +255,12 @@ export function fitsForm(value: unknown, node: SchemaNode): boolean {
   }
 }
 
-/**
- * A typed number such as `1.50` or `.5`, read where it can be sent exactly. Anything longer than a double holds stays
- * text, which the check then refuses.
- */
+/** A typed number such as `1.50` or `.5`. One that cannot be sent exactly stays text, which the check then refuses. */
 function typedNumber(text: string, integer: boolean): number | string {
-  const match = /^-?(\d*)(?:\.(\d*))?(?:[eE][+-]?\d+)?$/.exec(text)
-  const digits = `${match?.[1] ?? ''}${match?.[2] ?? ''}`
   const value = Number(text)
 
-  if (!match || !digits || !Number.isFinite(value) || digits.replace(/^0+|0+$/g, '').length > 15) {
-    return integer && Number.isSafeInteger(value) && String(value) === text ? value : text
+  if (!/\d/.test(text) || !sendsExactly(text)) {
+    return text
   }
 
   return integer && !Number.isSafeInteger(value) ? text : value

@@ -140,7 +140,7 @@ internal sealed class RequestShapeReader
             || symbol.IsUnboundGenericType
             || _IsFrameworkType(symbol)
             || _Attribute(symbol, _JsonNamespace, "JsonPolymorphicAttribute") is not null
-            || _Attribute(symbol, _JsonNamespace, "JsonDerivedTypeAttribute") is not null
+            || _DerivableAttribute(symbol, "JsonDerivedTypeAttribute") is not null
         )
         {
             throw new Refusal(isConverter: false, symbol);
@@ -161,13 +161,15 @@ internal sealed class RequestShapeReader
         {
             "DateOnly" or "DateTime" => new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             "DateTimeOffset" => new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
-            "TimeOnly" or "TimeSpan" => TimeSpan.FromMinutes(1),
+            "TimeOnly" => new DateTime(2026, 1, 1, 0, 1, 0, DateTimeKind.Utc),
+            "TimeSpan" => TimeSpan.FromMinutes(1),
             _ => throw new Refusal(isConverter: false, declaring),
         };
 
         try
         {
-            shape.Example = JsonText.String(sample.ToString(format, CultureInfo.InvariantCulture));
+            var written = sample.ToString(_SampleFormat(valueType.Name, format), CultureInfo.InvariantCulture);
+            shape.Example = JsonText.String(written);
         }
         catch (FormatException)
         {
@@ -176,6 +178,22 @@ internal sealed class RequestShapeReader
 
         shape.Format = null;
         shape.Pattern = null;
+    }
+
+    // DateOnly and TimeOnly do not exist for this generator, and a DateTime standing in for one reads some standard
+    // formats differently.
+    private static string? _SampleFormat(string typeName, string? format)
+    {
+        return (typeName, format) switch
+        {
+            ("DateOnly", null or "") => "d",
+            ("DateOnly", "O" or "o") => "yyyy-MM-dd",
+            ("DateOnly", "R" or "r") => "ddd, dd MMM yyyy",
+            ("TimeOnly", null or "") => "t",
+            ("TimeOnly", "O" or "o") => "HH:mm:ss.fffffff",
+            ("TimeOnly", "R" or "r") => "HH:mm:ss",
+            _ => format,
+        };
     }
 
     private RequestShape _Object(INamedTypeSymbol type)
@@ -419,22 +437,25 @@ internal sealed class RequestShapeReader
     // A declared naming policy renames members in ways this reader does not reproduce.
     private static void _RefuseNamingPolicy(ISymbol symbol, ITypeSymbol owner)
     {
-        if (_Attribute(symbol, _JsonNamespace, "JsonNamingPolicyAttribute") is not null)
+        if (_DerivableAttribute(symbol, "JsonNamingPolicyAttribute") is not null)
         {
             throw new Refusal(isConverter: false, owner);
         }
     }
 
-    // The serializer honors any attribute derived from JsonConverterAttribute.
     private static AttributeData? _ConverterAttribute(ISymbol symbol) =>
+        _DerivableAttribute(symbol, "JsonConverterAttribute");
+
+    // The serializer also honors an attribute derived from one of its own unsealed ones.
+    private static AttributeData? _DerivableAttribute(ISymbol symbol, string name) =>
         symbol
             .GetAttributes()
-            .FirstOrDefault(static a =>
+            .FirstOrDefault(a =>
             {
                 for (var current = a.AttributeClass; current is not null; current = current.BaseType)
                 {
                     if (
-                        string.Equals(current.Name, "JsonConverterAttribute", StringComparison.Ordinal)
+                        string.Equals(current.Name, name, StringComparison.Ordinal)
                         && string.Equals(
                             current.ContainingNamespace.ToDisplayString(),
                             _JsonNamespace,
