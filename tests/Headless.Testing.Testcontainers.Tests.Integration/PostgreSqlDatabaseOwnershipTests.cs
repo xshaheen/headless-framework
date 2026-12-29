@@ -118,7 +118,11 @@ public sealed class PostgreSqlDatabaseOwnershipTests(PostgreSqlOwnershipFixture 
         await _ExecuteAsync($"CREATE DATABASE \"{orphanExtra}\";");
 
         var targetBuilder = new NpgsqlConnectionStringBuilder(fixture.AdminConnectionString);
-        await using var proxy = new DropKillingProxy(targetBuilder.Host!, targetBuilder.Port);
+        await using var proxy = new DropKillingProxy(
+            targetBuilder.Host!,
+            targetBuilder.Port,
+            $"DROP DATABASE IF EXISTS \"{orphan}"
+        );
         var proxyConnectionString = new NpgsqlConnectionStringBuilder(fixture.AdminConnectionString)
         {
             Host = IPAddress.Loopback.ToString(),
@@ -157,8 +161,7 @@ public sealed class PostgreSqlDatabaseOwnershipTests(PostgreSqlOwnershipFixture 
 
     private sealed class DropKillingProxy : IAsyncDisposable
     {
-        private static readonly byte[] _DropMarker = Encoding.UTF8.GetBytes("DROP DATABASE");
-
+        private readonly byte[] _dropMarker;
         private readonly TcpListener _listener;
         private readonly string _targetHost;
         private readonly int _targetPort;
@@ -166,8 +169,9 @@ public sealed class PostgreSqlDatabaseOwnershipTests(PostgreSqlOwnershipFixture 
         private readonly Task _acceptLoop;
         private int _killedDrops;
 
-        public DropKillingProxy(string targetHost, int targetPort)
+        public DropKillingProxy(string targetHost, int targetPort, string dropMarker)
         {
+            _dropMarker = Encoding.UTF8.GetBytes(dropMarker);
             _targetHost = targetHost;
             _targetPort = targetPort;
             _listener = new TcpListener(IPAddress.Loopback, 0);
@@ -276,7 +280,7 @@ public sealed class PostgreSqlDatabaseOwnershipTests(PostgreSqlOwnershipFixture 
                 Buffer.BlockCopy(buffer, 0, combined, tail.Length, read);
 
                 if (
-                    combined.AsSpan().IndexOf(_DropMarker) >= 0
+                    combined.AsSpan().IndexOf(_dropMarker) >= 0
                     && Interlocked.CompareExchange(ref _killedDrops, 1, 0) == 0
                 )
                 {
@@ -287,7 +291,7 @@ public sealed class PostgreSqlDatabaseOwnershipTests(PostgreSqlOwnershipFixture 
 
                 await upstreamStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
 
-                var keep = Math.Min(combined.Length, _DropMarker.Length - 1);
+                var keep = Math.Min(combined.Length, _dropMarker.Length - 1);
                 tail = combined[^keep..];
             }
         }

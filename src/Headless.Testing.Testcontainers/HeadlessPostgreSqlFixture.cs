@@ -45,6 +45,7 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
 
     private PostgreSqlContainer? _container;
     private PostgreSqlDatabaseOwnership? _ownership;
+    private Task? _disposeTask;
     private bool _shared;
 
     /// <summary>
@@ -202,6 +203,7 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
     protected virtual async ValueTask InitializeAsync()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
+        Volatile.Write(ref _disposeTask, null);
         _shared = SharedTestContainers.IsEnabled && ShareContainer;
 
         if (ShareContainer && _OverridesConfigureContainer())
@@ -266,14 +268,13 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
     /// <remarks>A shared container is left running for the next fixture; disposing it would stop it under every other run.</remarks>
     protected virtual ValueTask DisposeAsyncCore()
     {
-        var ownership = Interlocked.Exchange(ref _ownership, value: null);
-
         // Removing a private container deletes its databases anyway, so its fixture skips the drop, which fails
         // when a test left the server stopped.
         return SharedTestContainers.DisposeOwnedContainerAsync(
-            ownership,
+            ref _disposeTask,
+            () => Interlocked.Exchange(ref _ownership, value: null),
             _shared,
-            ownership is not null ? ownership.ReleaseLockAsync : null,
+            static ownership => ownership.ReleaseLockAsync(),
             () => Interlocked.Exchange(ref _container, value: null)
         );
     }

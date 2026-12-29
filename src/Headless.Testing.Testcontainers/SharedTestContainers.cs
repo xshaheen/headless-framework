@@ -244,42 +244,79 @@ public static class SharedTestContainers
     }
 
     /// <summary>
-    /// Disposes a fixture's ownership handle and, for private containers, its container. Takes the container only after
-    /// ownership disposal completes so ownership callbacks that read the fixture's connection string still see it,
-    /// always attempts private container disposal even if ownership release throws, and preserves the first failure or
-    /// wraps both in an <see cref="AggregateException"/> when both fail.
+    /// Disposes a fixture's ownership handle and, for private containers, its container once across concurrent or
+    /// repeated calls. Concurrent callers await the in-flight disposal so the container stays available until ownership
+    /// disposal finishes, private container disposal always runs even if ownership release throws, and both failures
+    /// are combined in an <see cref="AggregateException"/> when both fail.
     /// </summary>
-    internal static async ValueTask DisposeOwnedContainerAsync(
-        IAsyncDisposable? ownership,
+    internal static ValueTask DisposeOwnedContainerAsync<TOwnership>(
+        ref Task? disposeTask,
+        Func<TOwnership?> takeOwnership,
         bool shared,
-        Func<ValueTask>? releasePrivateOwnership,
+        Func<TOwnership, ValueTask> releasePrivateOwnership,
         Func<IAsyncDisposable?> takeContainer
     )
+        where TOwnership : class, IAsyncDisposable
     {
-        Exception? ownershipFailure = null;
-        Exception? containerFailure = null;
+        var existing = Volatile.Read(ref disposeTask);
 
-        if (ownership is not null)
+        if (existing is not null)
         {
-            if (shared)
+            return existing.IsCompletedSuccessfully ? ValueTask.CompletedTask : new ValueTask(existing);
+        }
+
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        existing = Interlocked.CompareExchange(ref disposeTask, completion.Task, comparand: null);
+
+        if (existing is not null)
+        {
+            return existing.IsCompletedSuccessfully ? ValueTask.CompletedTask : new ValueTask(existing);
+        }
+
+        return _DisposeOwnedContainerCoreAsync(
+            completion,
+            takeOwnership,
+            shared,
+            releasePrivateOwnership,
+            takeContainer
+        );
+    }
+
+    private static async ValueTask _DisposeOwnedContainerCoreAsync<TOwnership>(
+        TaskCompletionSource completion,
+        Func<TOwnership?> takeOwnership,
+        bool shared,
+        Func<TOwnership, ValueTask> releasePrivateOwnership,
+        Func<IAsyncDisposable?> takeContainer
+    )
+        where TOwnership : class, IAsyncDisposable
+    {
+        try
+        {
+            Exception? ownershipFailure = null;
+            Exception? containerFailure = null;
+
+            var ownership = takeOwnership();
+
+            if (ownership is not null)
             {
-                try
+                if (shared)
                 {
-                    await ownership.DisposeAsync().ConfigureAwait(false);
-                }
-                finally
-                {
-                    _ = takeContainer();
+                    try
+                    {
+                        await ownership.DisposeAsync().ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        _ = takeContainer();
+                    }
+
+                    return;
                 }
 
-                return;
-            }
-
-            if (releasePrivateOwnership is not null)
-            {
                 try
                 {
-                    await releasePrivateOwnership().ConfigureAwait(false);
+                    await releasePrivateOwnership(ownership).ConfigureAwait(false);
                 }
 #pragma warning disable CA1031 // Private container disposal still runs below; the failure is rethrown afterward.
                 catch (Exception ex)
@@ -288,37 +325,41 @@ public static class SharedTestContainers
                     ownershipFailure = ex;
                 }
             }
-        }
 
-        var container = takeContainer();
+            var container = takeContainer();
 
-        if (container is not null && !shared)
-        {
-            try
+            if (container is not null && !shared)
             {
-                await container.DisposeAsync().ConfigureAwait(false);
-            }
+                try
+                {
+                    await container.DisposeAsync().ConfigureAwait(false);
+                }
 #pragma warning disable CA1031 // Combined with ownershipFailure when both fail, or rethrown below.
-            catch (Exception ex)
+                catch (Exception ex)
 #pragma warning restore CA1031
+                {
+                    containerFailure = ex;
+                }
+            }
+
+            if (ownershipFailure is not null && containerFailure is not null)
             {
-                containerFailure = ex;
+                throw new AggregateException(ownershipFailure, containerFailure);
+            }
+
+            if (ownershipFailure is not null)
+            {
+                ExceptionDispatchInfo.Capture(ownershipFailure).Throw();
+            }
+
+            if (containerFailure is not null)
+            {
+                ExceptionDispatchInfo.Capture(containerFailure).Throw();
             }
         }
-
-        if (ownershipFailure is not null && containerFailure is not null)
+        finally
         {
-            throw new AggregateException(ownershipFailure, containerFailure);
-        }
-
-        if (ownershipFailure is not null)
-        {
-            ExceptionDispatchInfo.Capture(ownershipFailure).Throw();
-        }
-
-        if (containerFailure is not null)
-        {
-            ExceptionDispatchInfo.Capture(containerFailure).Throw();
+            completion.TrySetResult();
         }
     }
 

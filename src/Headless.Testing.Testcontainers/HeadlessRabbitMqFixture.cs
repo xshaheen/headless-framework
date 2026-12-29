@@ -34,6 +34,7 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
 
     private RabbitMqContainer? _container;
     private RabbitMqVirtualHostOwnership? _ownership;
+    private Task? _disposeTask;
     private bool _shared;
 
     /// <summary>
@@ -112,6 +113,7 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
     protected virtual async ValueTask InitializeAsync()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
+        Volatile.Write(ref _disposeTask, null);
         _shared = SharedTestContainers.IsEnabled && ShareContainer;
 
         if (ShareContainer && _OverridesConfigureContainer())
@@ -183,14 +185,13 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
     /// <exception cref="TimeoutException">The shared broker did not delete the virtual host within a minute.</exception>
     protected virtual ValueTask DisposeAsyncCore()
     {
-        var ownership = Interlocked.Exchange(ref _ownership, value: null);
-
         // Removing a private container deletes its virtual host anyway, so its fixture skips the delete, the one
         // teardown step that runs a command in the container.
         return SharedTestContainers.DisposeOwnedContainerAsync(
-            ownership,
+            ref _disposeTask,
+            () => Interlocked.Exchange(ref _ownership, value: null),
             _shared,
-            ownership is not null ? ownership.ReleaseLeaseAsync : null,
+            static ownership => ownership.ReleaseLeaseAsync(),
             () => Interlocked.Exchange(ref _container, value: null)
         );
     }
