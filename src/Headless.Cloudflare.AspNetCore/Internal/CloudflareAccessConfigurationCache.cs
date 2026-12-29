@@ -25,32 +25,24 @@ namespace Headless.Cloudflare;
 /// single caller's abort while still recording the attempt against <see cref="CloudflareAccessOptions.JwksRefreshCooldown"/>.
 /// </para>
 /// </remarks>
-internal sealed class CloudflareAccessConfigurationCache : IDisposable
+internal sealed class CloudflareAccessConfigurationCache(
+    IHttpClientFactory httpClientFactory,
+    ILogger<CloudflareAccessConfigurationCache> logger
+) : IDisposable
 {
     internal const string HttpClientName = "Headless.Cloudflare.Access";
 
-    private readonly IHttpClientFactory _httpClientFactory;
-    private readonly ILogger<CloudflareAccessConfigurationCache> _logger;
     private readonly ConcurrentDictionary<string, SchemeKeys> _schemes = new(StringComparer.Ordinal);
+#pragma warning disable CA2213 // Fix makes the code worse: disposing _disposeCts races with in-flight refreshes using its token; Cancel() already releases callbacks and production code allocates no timer or WaitHandle.
     private readonly CancellationTokenSource _disposeCts = new();
-    private readonly CancellationToken _disposeToken;
+#pragma warning restore CA2213
     private int _disposed;
 
-    public CloudflareAccessConfigurationCache(
-        IHttpClientFactory httpClientFactory,
-        ILogger<CloudflareAccessConfigurationCache> logger
-    )
-    {
-        _httpClientFactory = httpClientFactory;
-        _logger = logger;
-        // Captured before any Dispose() call so an in-flight refresh observes cancellation without throwing
-        // ObjectDisposedException when reading the token.
-        _disposeToken = _disposeCts.Token;
-    }
+    internal CancellationToken DisposeToken => _disposeCts.Token;
 
     /// <summary>
     /// Returns the signing key named <paramref name="keyId"/>, fetching the keys first when they are stale or lack it
-    /// and the cooldown allows; <see langword="null"/> when the scheme has no such key.
+    /// and the cooldown allows; <see langword="null"/> when the scheme has no such key or the cache has been disposed.
     /// </summary>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     public async Task<SecurityKey?> GetSigningKeyAsync(
@@ -61,6 +53,11 @@ internal sealed class CloudflareAccessConfigurationCache : IDisposable
         CancellationToken cancellationToken
     )
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return null;
+        }
+
         var state = _schemes.GetOrAdd(scheme, static _ => new SchemeKeys());
         var snapshot = state.Snapshot;
         var key = snapshot?.Find(keyId);
@@ -86,12 +83,12 @@ internal sealed class CloudflareAccessConfigurationCache : IDisposable
                 )
             )
             {
-                return key;
+                return Volatile.Read(ref _disposed) != 0 ? null : key;
             }
 
             await staleRefresh.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-            return state.Snapshot?.Find(keyId);
+            return Volatile.Read(ref _disposed) != 0 ? null : state.Snapshot?.Find(keyId);
         }
 
         // No keys yet, or a key they lack (a rotation): this request cannot authenticate without a fetch, so it joins
@@ -101,7 +98,7 @@ internal sealed class CloudflareAccessConfigurationCache : IDisposable
             await refresh.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        return state.Snapshot?.Find(keyId);
+        return Volatile.Read(ref _disposed) != 0 ? null : state.Snapshot?.Find(keyId);
     }
 
     public void Dispose()
@@ -112,7 +109,11 @@ internal sealed class CloudflareAccessConfigurationCache : IDisposable
         }
 
         _disposeCts.Cancel();
-        _disposeCts.Dispose();
+
+        foreach (var (_, state) in _schemes)
+        {
+            state.Snapshot = null;
+        }
     }
 
     private bool _TryGetOrStartRefresh(
@@ -186,12 +187,12 @@ internal sealed class CloudflareAccessConfigurationCache : IDisposable
         {
             // Driven by the cache's lifetime, not a single caller's RequestAborted, so one client dropping its
             // connection cannot cancel a shared key rotation fetch other requests are awaiting.
-            var keys = await _FetchAsync(scheme, options, _disposeToken).ConfigureAwait(false);
+            var keys = await _FetchAsync(scheme, options, _disposeCts.Token).ConfigureAwait(false);
 
-            if (keys is not null)
+            if (keys is not null && Volatile.Read(ref _disposed) == 0)
             {
                 state.Snapshot = new KeySnapshot(keys, startedTimestamp);
-                _logger.LogAccessKeysRefreshed(scheme, keys.Count);
+                logger.LogAccessKeysRefreshed(scheme, keys.Count);
             }
         }
         finally
@@ -213,14 +214,14 @@ internal sealed class CloudflareAccessConfigurationCache : IDisposable
 
         try
         {
-            var client = _httpClientFactory.CreateClient(HttpClientName);
+            var client = httpClientFactory.CreateClient(HttpClientName);
             using var response = await client
                 .GetAsync(new Uri(options.EffectiveMetadataAddress, UriKind.Absolute), cancellationToken)
                 .ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogAccessKeysRejected(
+                logger.LogAccessKeysRejected(
                     scheme,
                     string.Create(CultureInfo.InvariantCulture, $"HTTP {(int)response.StatusCode}")
                 );
@@ -238,7 +239,7 @@ internal sealed class CloudflareAccessConfigurationCache : IDisposable
         catch (Exception e)
 #pragma warning restore CA1031
         {
-            _logger.LogAccessKeysFetchFailed(e, scheme);
+            logger.LogAccessKeysFetchFailed(e, scheme);
 
             return null;
         }
@@ -251,7 +252,7 @@ internal sealed class CloudflareAccessConfigurationCache : IDisposable
         }
         catch (ArgumentException)
         {
-            _logger.LogAccessKeysRejected(scheme, "the response is not a JSON Web Key Set");
+            logger.LogAccessKeysRejected(scheme, "the response is not a JSON Web Key Set");
 
             return null;
         }
@@ -268,7 +269,7 @@ internal sealed class CloudflareAccessConfigurationCache : IDisposable
 
         if (keys.Count == 0)
         {
-            _logger.LogAccessKeysRejected(scheme, "the key set has no signing key with a key ID");
+            logger.LogAccessKeysRejected(scheme, "the key set has no signing key with a key ID");
 
             return null;
         }

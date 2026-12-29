@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.IdentityModel.Tokens;
@@ -831,6 +832,187 @@ public sealed class CloudflareAccessAuthenticationTests : TestBase
     }
 
     [Fact]
+    public async Task should_fail_closed_after_dispose_when_fresh_or_stale_keys_are_cached()
+    {
+        using var certs = _Certs();
+        await using var app = await CloudflareAccessTestHost.StartAsync(certs, _time, cancellationToken: AbortToken);
+        var cache = app.Services.GetRequiredService<CloudflareAccessConfigurationCache>();
+        var options = app
+            .Services.GetRequiredService<IOptionsMonitor<CloudflareAccessOptions>>()
+            .Get(CloudflareAccessDefaults.AuthenticationScheme);
+
+        var warmKey = await cache.GetSigningKeyAsync(
+            CloudflareAccessDefaults.AuthenticationScheme,
+            options,
+            "rsa-1",
+            _time,
+            AbortToken
+        );
+        warmKey.Should().NotBeNull();
+
+        cache.Dispose();
+
+        var afterDisposeFresh = await cache.GetSigningKeyAsync(
+            CloudflareAccessDefaults.AuthenticationScheme,
+            options,
+            "rsa-1",
+            _time,
+            AbortToken
+        );
+        afterDisposeFresh.Should().BeNull();
+
+        _time.Advance(CloudflareAccessOptions.DefaultJwksAutomaticRefreshInterval);
+
+        var afterDisposeStale = await cache.GetSigningKeyAsync(
+            CloudflareAccessDefaults.AuthenticationScheme,
+            options,
+            "rsa-1",
+            _time,
+            AbortToken
+        );
+        afterDisposeStale.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_fail_closed_when_disposed_while_stale_refresh_is_in_flight()
+    {
+        var calls = 0;
+        var staleRefreshStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var certs = new BlockingHttpMessageHandler(async cancellationToken =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                return CloudflareAccessTestHost.Keys(_rsa);
+            }
+
+            staleRefreshStarted.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+
+            return CloudflareAccessTestHost.Keys(_rsa);
+        });
+        await using var app = await CloudflareAccessTestHost.StartAsync(certs, _time, cancellationToken: AbortToken);
+        var cache = app.Services.GetRequiredService<CloudflareAccessConfigurationCache>();
+        var options = app
+            .Services.GetRequiredService<IOptionsMonitor<CloudflareAccessOptions>>()
+            .Get(CloudflareAccessDefaults.AuthenticationScheme);
+
+        var warmKey = await cache.GetSigningKeyAsync(
+            CloudflareAccessDefaults.AuthenticationScheme,
+            options,
+            "rsa-1",
+            _time,
+            AbortToken
+        );
+        warmKey.Should().NotBeNull();
+
+        _time.Advance(CloudflareAccessOptions.DefaultJwksAutomaticRefreshInterval);
+
+        var inFlightStaleRefresh = cache.GetSigningKeyAsync(
+            CloudflareAccessDefaults.AuthenticationScheme,
+            options,
+            "rsa-1",
+            _time,
+            AbortToken
+        );
+        await staleRefreshStarted.Task.WaitAsync(AbortToken);
+
+        cache.Dispose();
+
+        (await inFlightStaleRefresh).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_cancel_in_flight_fetch_cleanly_without_disposing_token_source_on_dispose()
+    {
+        var events = new List<EventId>();
+        using var loggerProvider = new EventCapturingLoggerProvider(events);
+        using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(logging =>
+            logging.AddProvider(loggerProvider)
+        );
+        var fetchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var certs = new BlockingHttpMessageHandler(async cancellationToken =>
+        {
+            fetchStarted.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+
+            return CloudflareAccessTestHost.Keys(_rsa);
+        });
+        using var httpClient = new HttpClient(certs, disposeHandler: false);
+        var factory = new CallbackHttpClientFactory(() => httpClient);
+        using var cache = new CloudflareAccessConfigurationCache(
+            factory,
+            loggerFactory.CreateLogger<CloudflareAccessConfigurationCache>()
+        );
+        var options = new CloudflareAccessOptions
+        {
+            TeamDomain = CloudflareAccessTestHost.TeamDomain,
+            AllowedAudiences = [CloudflareAccessTestHost.Audience],
+        };
+
+        var inFlight = cache.GetSigningKeyAsync(
+            CloudflareAccessDefaults.AuthenticationScheme,
+            options,
+            "rsa-1",
+            _time,
+            AbortToken
+        );
+        await fetchStarted.Task.WaitAsync(AbortToken);
+
+        cache.Dispose();
+
+        // Reading DisposeToken after Dispose() proves the CancellationTokenSource was cancelled rather than disposed.
+        cache.DisposeToken.IsCancellationRequested.Should().BeTrue();
+        (await inFlight).Should().BeNull();
+        events.Should().NotContain(static id => id.Name == "CloudflareAccessKeysFetchFailed");
+    }
+
+    [Fact]
+    public async Task should_discard_keys_when_disposed_before_in_flight_fetch_returns_response()
+    {
+        var events = new List<EventId>();
+        using var loggerProvider = new EventCapturingLoggerProvider(events);
+        using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(logging =>
+            logging.AddProvider(loggerProvider)
+        );
+        var fetchEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFetch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var certs = new BlockingHttpMessageHandler(async _ =>
+        {
+            fetchEntered.TrySetResult();
+            await releaseFetch.Task.WaitAsync(AbortToken);
+
+            return CloudflareAccessTestHost.Keys(_rsa);
+        });
+        using var httpClient = new HttpClient(certs, disposeHandler: false);
+        var factory = new CallbackHttpClientFactory(() => httpClient);
+        using var cache = new CloudflareAccessConfigurationCache(
+            factory,
+            loggerFactory.CreateLogger<CloudflareAccessConfigurationCache>()
+        );
+        var options = new CloudflareAccessOptions
+        {
+            TeamDomain = CloudflareAccessTestHost.TeamDomain,
+            AllowedAudiences = [CloudflareAccessTestHost.Audience],
+        };
+
+        var inFlight = cache.GetSigningKeyAsync(
+            CloudflareAccessDefaults.AuthenticationScheme,
+            options,
+            "rsa-1",
+            _time,
+            AbortToken
+        );
+        await fetchEntered.Task.WaitAsync(AbortToken);
+
+        cache.Dispose();
+        releaseFetch.SetResult();
+
+        (await inFlight).Should().BeNull();
+        events.Should().NotContain(static id => id.Name == "CloudflareAccessKeysRefreshed");
+        events.Should().NotContain(static id => id.Name == "CloudflareAccessKeysFetchFailed");
+    }
+
+    [Fact]
     public async Task should_refresh_keys_on_rotation_and_staleness_after_backward_wall_clock_jump()
     {
         var clock = new SkewableTimeProvider(new DateTimeOffset(2030, 1, 1, 9, 0, 0, TimeSpan.Zero));
@@ -951,6 +1133,37 @@ public sealed class CloudflareAccessAuthenticationTests : TestBase
             HttpRequestMessage request,
             CancellationToken cancellationToken
         ) => respond(cancellationToken);
+    }
+
+    private sealed class CallbackHttpClientFactory(Func<HttpClient> createClient) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => createClient();
+    }
+
+    private sealed class EventCapturingLoggerProvider(List<EventId> events) : ILoggerProvider, ILogger
+    {
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            lock (events)
+            {
+                events.Add(eventId);
+            }
+        }
+
+        public void Dispose() { }
     }
 
     protected override ValueTask DisposeAsyncCore()
