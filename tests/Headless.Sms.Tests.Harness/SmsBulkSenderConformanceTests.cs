@@ -53,6 +53,21 @@ public abstract class SmsBulkSenderConformanceTests
     }
 
     [Fact]
+    public virtual async Task should_reject_a_null_destination_element()
+    {
+        var sender = CreateSuccessfulSender();
+        var request = new SendBulkSmsRequest
+        {
+            Destinations = [new SmsRequestDestination(20, "1001234567"), null!],
+            Text = "Hello world",
+        };
+
+        var act = async () => await sender.SendBulkAsync(request);
+
+        await act.Should().ThrowAsync<ArgumentNullException>().WithParameterName("request");
+    }
+
+    [Fact]
     public virtual async Task should_reject_a_request_with_an_empty_body()
     {
         var sender = CreateSuccessfulSender();

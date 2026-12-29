@@ -98,7 +98,7 @@ For several recipients, `SendBulkSmsRequest` has `Destinations` (a list), `Text`
 - `ProviderMessageId`: the backend's id on success when it returns one (the Twilio SID, the SNS message id, or the Infobip bulk id), otherwise `null`.
 - `FailureKind`: an `SmsFailureKind` value. `None` on success. On failure, one of `Unknown`, `Transient`, `RateLimited`, `InvalidRecipient`, `AuthFailure`, `OutOfCredit`, or `Configuration`.
 
-`FailureKind` is `Transient` only for a failure before the request left the process: a connection, name-resolution, or TLS error, a refused or unreachable socket, an open circuit, or a rate-limiter rejection. Any other transport fault is `Unknown`. A provider sets a finer kind only from its own documented signals ([Choosing a Provider](#choosing-a-provider) lists them) and never guesses from a generic HTTP status. No provider reports `OutOfCredit` yet.
+`FailureKind` is `Transient` only for a failure before the request left the process: a connection, name-resolution, or TLS error, a refused or unreachable socket, an open circuit, or a rate-limiter rejection. Any other transport fault is `Unknown`. A provider sets a finer kind only from its own documented signals ([Choosing a Provider](#choosing-a-provider) lists them) and never guesses from a generic HTTP status.
 
 Build responses in a test double with `SendSingleSmsResponse.Succeeded(providerMessageId)`, `Failed(reason, kind)` (a blank reason throws), or `FromException(exception, kind)`.
 
@@ -117,13 +117,13 @@ Each HTTP provider's client is named `Headless:{Provider}Sms` for the default se
 | Provider | Region | Credentials | Bulk | Price cap | `FailureKind` beyond `Transient` and `Unknown` |
 | --- | --- | --- | --- | --- | --- |
 | Twilio | Global | `Sid` + `AuthToken` or `ApiKeySid`/`ApiKeySecret` | No | No | `AuthFailure`, `InvalidRecipient`, `Configuration`, `RateLimited`, `Transient` (5xx and pre-send faults) |
-| AWS SNS | Global | AWS credential chain | No | `MaxPrice` | `AuthFailure`, `RateLimited`, `InvalidRecipient` (opted out) |
+| AWS SNS | Global | AWS credential chain | No | `MaxPrice` | `AuthFailure`, `RateLimited`, `InvalidRecipient` (opted out), `Transient` (SNS internal error and pre-send faults) |
 | Infobip | Global | `ApiKey`, account `BasePath` | Yes, per-recipient results | No | `InvalidRecipient` (undeliverable, expired, rejected) |
-| Cequens | MENA | `ApiKey`, `UserName` (token fetched for you) | Yes | No | `AuthFailure` |
-| Connekio | MENA | `UserName`, `Password`, `AccountId` | Yes | No | None |
-| VictoryLink | Middle East | `UserName`, `Password` | Yes | No | None |
+| Cequens | MENA | `ApiKey`, `UserName` (token fetched for you) | Yes | No | `AuthFailure`, `RateLimited` (token endpoint 429) |
+| Connekio | MENA | `UserName`, `Password`, `AccountId` | Yes | No | `AuthFailure` (HTTP 401) |
+| VictoryLink | Middle East | `UserName`, `Password` | Yes | No | `OutOfCredit`, `RateLimited`, `InvalidRecipient`, `Configuration` |
 | Vodafone | Egypt | `AccountId`, `Password`, `SecureHash` | Yes | No | None |
-| Dev | None | None | Yes | No | None; never fails |
+| Dev | None | None | Yes | No | None (file I/O errors return `Unknown`) |
 
 ---
 
@@ -321,7 +321,7 @@ builder.Services.AddHeadlessSms(setup =>
 
 ### Design and runtime behavior
 
-- **Token.** The sender fetches a token and refreshes it automatically. Each sender instance, default or named, keeps its own token. A failed token fetch, or a `401` on the send, returns `FailureKind.AuthFailure`.
+- **Token.** The sender fetches a token and refreshes it automatically. Each sender instance, default or named, keeps its own token. When `Token` is set, the sender uses it directly without calling `TokenEndpoint` and does not retry a `401`. For dynamic tokens, a `401` or `403` from `TokenEndpoint`, an empty token response, or a `401` on the send returns `FailureKind.AuthFailure`; a `429` from `TokenEndpoint` returns `RateLimited`; pre-send transport faults return `Transient`; and other `TokenEndpoint` errors return `Unknown`.
 - **Other failures.** Any other error response returns `Unknown`, with the response body in `FailureError`.
 - **Bulk.** A bulk send applies the one batch status to every recipient.
 
@@ -379,6 +379,7 @@ builder.Services.AddHeadlessSms(setup =>
 
 ### Design and runtime behavior
 
+- **Failure kinds.** HTTP `401` returns `FailureKind.AuthFailure`; other error responses return `Unknown` with the response body in `FailureError`.
 - A bulk send applies the one batch status to every recipient.
 
 ---
@@ -642,7 +643,7 @@ builder.Services.AddHeadlessSms(setup =>
 ### Design and runtime behavior
 
 - **Cancellation.** The sender does not pass your token to the Twilio send call. A token already cancelled throws before the call. Cancelling during the call does not stop it.
-- **Success.** `ProviderMessageId` is the Twilio message SID.
+- **Success.** `ProviderMessageId` is the Twilio message SID. A `2xx` response carrying a terminal failure status (`failed`, `undelivered`, or `canceled`) or an empty/missing SID fails with `twilio:unknown` (`Unknown`).
 - **Failure classification and PII safety.** Every failure returns a code-only `FailureError` (`twilio:{code}`, `twilio:http-{status}`, `twilio:connection`, or `twilio:unknown`) and logs only that code and `FailureKind`, never Twilio's error text or HTML error bodies that can echo the destination number. Status `401`, `403`, or codes `20003`, `20005`, `20008` return `AuthFailure`; documented invalid, unreachable, unpermitted-region, landline, or opted-out recipient codes (`21211`, `21214`, `21408`, `21610`, `21612`, `21614`, `30006`) return `InvalidRecipient`; sender and account configuration codes (`21212`, `21606`, `21659`, `21660`, `21703`, `21704`, and the Message Redaction refusals `30029`, `30030`) return `Configuration`; status `429` or code `20429` returns `RateLimited`; HTTP `5xx` responses (including non-JSON edge responses captured before SDK parsing) and pre-send connection errors return `Transient`; other failures return `Unknown`.
 - **Webhook verification.** `UseTwilio` registers `ITwilioWebhookValidator` (unkeyed for the default sender, keyed for each named instance). Pass the incoming request's raw query string, form parameters, and `X-Twilio-Signature` header (`TwilioWebhookValidator.SignatureHeaderName`) to `Validate(...)`. Verification reconstructs the signed URL from the configured `StatusCallbackUrl` plus the raw query string so reverse proxies and path prefixes do not break signatures.
 - **Client.** The default sender registers `ITwilioRestClient` only if none is registered yet, so a client you register first wins. A named sender builds its own keyed client from its own options.
@@ -699,6 +700,7 @@ builder.Services.AddHeadlessSms(setup =>
 
 ### Design and runtime behavior
 
+- **Failure kinds.** Response code `-5` returns `OutOfCredit`, `-25` returns `RateLimited`, `-1` returns `InvalidRecipient`, `-13` returns `Configuration`, and other non-success codes return `Unknown`.
 - The sender reads VictoryLink's response code to decide success. A bulk send applies the one batch status to every recipient.
 
 ---

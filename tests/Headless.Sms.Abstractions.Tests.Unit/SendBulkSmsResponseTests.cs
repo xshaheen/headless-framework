@@ -84,4 +84,25 @@ public sealed class SendBulkSmsResponseTests
 
         act.Should().Throw<ArgumentException>().WithParameterName("destinations");
     }
+
+    [Fact]
+    public void should_reject_null_destination_element_when_from_aggregate()
+    {
+        var act = () => SendBulkSmsResponse.FromAggregate([_A, null!], SendSingleSmsResponse.Succeeded());
+
+        act.Should().Throw<ArgumentNullException>().WithParameterName("destinations");
+    }
+
+    [Fact]
+    public void should_reject_null_entries_when_from_results()
+    {
+        var actNullItem = () => SendBulkSmsResponse.FromResults([null!]);
+        var actNullDestination = () =>
+            SendBulkSmsResponse.FromResults([new SmsRecipientResult(null!, SendSingleSmsResponse.Succeeded())]);
+        var actNullResult = () => SendBulkSmsResponse.FromResults([new SmsRecipientResult(_A, null!)]);
+
+        actNullItem.Should().Throw<ArgumentNullException>().WithParameterName("results");
+        actNullDestination.Should().Throw<ArgumentNullException>().WithParameterName("results");
+        actNullResult.Should().Throw<ArgumentNullException>().WithParameterName("results");
+    }
 }

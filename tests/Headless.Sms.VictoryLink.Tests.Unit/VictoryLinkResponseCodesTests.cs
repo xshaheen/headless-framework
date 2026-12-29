@@ -35,6 +35,7 @@ public sealed class VictoryLinkResponseCodesTests
     [InlineData("-5", SmsFailureKind.OutOfCredit)]
     [InlineData("-25", SmsFailureKind.RateLimited)]
     [InlineData("-1", SmsFailureKind.InvalidRecipient)]
+    [InlineData("-13", SmsFailureKind.Configuration)]
     [InlineData("-100", SmsFailureKind.Unknown)]
     public void should_map_failure_kind(string code, SmsFailureKind expected)
     {

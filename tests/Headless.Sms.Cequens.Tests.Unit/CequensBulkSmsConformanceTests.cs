@@ -38,7 +38,7 @@ public sealed class CequensBulkSmsConformanceTests : SmsBulkSenderConformanceTes
 
     protected override IBulkSmsSender CreateFaultingSender()
     {
-        return _CreateSender("http://localhost:1", staticToken: "static-token");
+        return _CreateSender("http://localhost:1", staticToken: null);
     }
 
     private CequensSmsSender _CreateSender(string baseUrl, string? staticToken)

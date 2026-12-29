@@ -4,7 +4,9 @@ using System.Net;
 using Headless.Hosting;
 using Headless.Sms;
 using Headless.Sms.Connekio;
+using Headless.Testing;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using WireMock.RequestBuilders;
 using WireMock.ResponseBuilders;
@@ -21,7 +23,12 @@ public sealed class ConnekioSmsSenderTests : TestBase, IClassFixture<SmsWireMock
         _fixture.Reset();
     }
 
-    private ConnekioSmsSender _CreateSender(string singlePath = "/single", string batchPath = "/batch")
+    private ConnekioSmsSender _CreateSender(
+        string singlePath = "/single",
+        string batchPath = "/batch",
+        IHttpClientFactory? httpClientFactory = null,
+        ILogger<ConnekioSmsSender>? logger = null
+    )
     {
         var options = new OptionsMonitorWrapper<ConnekioSmsOptions>(
             new ConnekioSmsOptions
@@ -36,11 +43,11 @@ public sealed class ConnekioSmsSenderTests : TestBase, IClassFixture<SmsWireMock
         );
 
         return new ConnekioSmsSender(
-            _fixture.HttpClientFactory,
+            httpClientFactory ?? _fixture.HttpClientFactory,
             SetupConnekio.HttpClientName,
             options,
             optionsName: null,
-            NullLogger<ConnekioSmsSender>.Instance
+            logger ?? NullLogger<ConnekioSmsSender>.Instance
         );
     }
 
@@ -133,5 +140,26 @@ public sealed class ConnekioSmsSenderTests : TestBase, IClassFixture<SmsWireMock
         var headers = _fixture.Server.LogEntries.Single().RequestMessage?.Headers;
         headers.Should().ContainKey("Authorization");
         headers!["Authorization"].ToString().Should().Contain("Basic");
+    }
+
+    [Fact]
+    public async Task should_return_unknown_failure_on_http_timeout_when_caller_did_not_cancel()
+    {
+        const string phoneNumber = "1001234567";
+        using var loggerProvider = new RecordingLoggerProvider();
+        var sender = _CreateSender(
+            httpClientFactory: new ThrowingHttpClientFactory(
+                new TaskCanceledException($"Timed out sending to 20{phoneNumber}.", new TimeoutException())
+            ),
+            logger: loggerProvider.CreateLogger<ConnekioSmsSender>()
+        );
+
+        var result = await sender.SendAsync(SmsRequests.Single(code: 20, number: phoneNumber), AbortToken);
+
+        result.Success.Should().BeFalse();
+        result.FailureKind.Should().Be(SmsFailureKind.Unknown);
+        var entry = loggerProvider.Entries.Should().ContainSingle().Subject;
+        entry.Exception.Should().BeNull();
+        entry.Message.Should().Contain(nameof(TaskCanceledException)).And.NotContain(phoneNumber);
     }
 }

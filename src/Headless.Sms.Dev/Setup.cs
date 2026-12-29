@@ -4,6 +4,7 @@ using Headless.Checks;
 using Headless.Context;
 using Headless.Hosting;
 using Headless.Sms.Dev;
+using Headless.Sms.Dev.Internal;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -301,6 +302,7 @@ internal sealed record DevSmsRegistration(string? Name)
         });
 
         services.TryAddSingleton<ISmsCaptureStore>(static sp => sp.GetRequiredService<SmsCaptureStore>());
+        services.TryAddSingleton<DevSmsFileWriteLocks>();
 
         if (name is null)
         {
@@ -336,7 +338,8 @@ internal sealed record DevSmsRegistration(string? Name)
             sp.GetRequiredService<IOptionsMonitor<DevSmsOptions>>().Get(name),
             sp.GetRequiredService<SmsCaptureStore>(),
             name ?? string.Empty,
-            sp.GetService<ICorrelationIdProvider>()
+            sp.GetService<ICorrelationIdProvider>(),
+            sp.GetRequiredService<DevSmsFileWriteLocks>()
         );
     }
 

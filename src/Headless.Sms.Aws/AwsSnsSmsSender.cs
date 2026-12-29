@@ -78,13 +78,14 @@ internal sealed class AwsSnsSmsSender(
                 SmsFailureKind.Unknown
             );
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception e)
+        catch (AmazonSimpleNotificationServiceException e)
         {
-            logger.LogSmsSendException(e, destinationCount: 1);
+            // Log only non-PII tracking fields — provider exception messages can embed the destination number.
+            logger.LogSnsRejectedSms(destinationCount: 1, e.ErrorCode, (int)e.StatusCode, e.RequestId);
 
             // Classify from the SNS SDK's typed exception contract; anything unlisted falls back to the
             // shared transport classifier.
@@ -98,6 +99,13 @@ internal sealed class AwsSnsSmsSender(
             };
 
             return SendSingleSmsResponse.FromException(e, kind);
+        }
+        catch (Exception e)
+        {
+            // Log only the exception type name so request or destination details stay out of log sinks.
+            logger.LogSmsSendException(destinationCount: 1, e.GetType().Name);
+
+            return SendSingleSmsResponse.FromException(e, SmsFailureKinds.FromException(e));
         }
     }
 }
@@ -116,7 +124,21 @@ internal static partial class AwsSnsSmsSenderLog
         EventId = 2,
         EventName = "SmsSendException",
         Level = LogLevel.Error,
-        Message = "Failed to send SMS using AWS to {DestinationCount} recipients"
+        Message = "Failed to send SMS using AWS to {DestinationCount} recipients. ExceptionType={ExceptionType}"
     )]
-    internal static partial void LogSmsSendException(this ILogger logger, Exception exception, int destinationCount);
+    internal static partial void LogSmsSendException(this ILogger logger, int destinationCount, string exceptionType);
+
+    [LoggerMessage(
+        EventId = 3,
+        EventName = "SnsRejectedSms",
+        Level = LogLevel.Error,
+        Message = "Amazon SNS rejected SMS send to {DestinationCount} recipients. ErrorCode={ErrorCode}, HttpStatusCode={HttpStatusCode}, RequestId={RequestId}"
+    )]
+    internal static partial void LogSnsRejectedSms(
+        this ILogger logger,
+        int destinationCount,
+        string? errorCode,
+        int httpStatusCode,
+        string? requestId
+    );
 }

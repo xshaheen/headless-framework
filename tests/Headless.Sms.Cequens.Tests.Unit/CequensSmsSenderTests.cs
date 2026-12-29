@@ -1,9 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers.Text;
 using System.Net;
+using System.Net.Sockets;
 using Headless.Hosting;
 using Headless.Sms;
 using Headless.Sms.Cequens;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -127,7 +130,7 @@ public sealed class CequensSmsSenderTests : TestBase, IClassFixture<SmsWireMockF
     }
 
     [Fact]
-    public async Task should_fall_back_to_the_static_token_when_sign_in_fails()
+    public async Task should_use_static_token_without_calling_token_endpoint_when_sign_in_fails()
     {
         var time = new FakeTimeProvider();
         _StubTokenError();
@@ -137,19 +140,318 @@ public sealed class CequensSmsSenderTests : TestBase, IClassFixture<SmsWireMockF
         var result = await sender.SendAsync(SmsRequests.Single(), AbortToken);
 
         result.Success.Should().BeTrue();
+        _TokenCalls().Should().Be(0);
     }
 
     [Fact]
-    public async Task should_fail_with_auth_failure_when_no_token_is_available()
+    public async Task should_use_static_token_without_calling_token_endpoint_even_when_sign_in_succeeds()
     {
         var time = new FakeTimeProvider();
-        _StubTokenError();
-        using var sender = _CreateSender(time);
+        _StubTokenOk("dynamic-token");
+        _StubSendOk();
+        using var sender = _CreateSender(time, staticToken: "static-token");
+
+        var result = await sender.SendAsync(SmsRequests.Single(), AbortToken);
+
+        result.Success.Should().BeTrue();
+        _TokenCalls().Should().Be(0);
+        var sendEntry = _fixture
+            .Server.FindLogEntries(Request.Create().WithPath("/sms").UsingPost())
+            .Should()
+            .ContainSingle()
+            .Subject;
+        sendEntry.RequestMessage!.Headers!["Authorization"].Should().ContainSingle("Bearer static-token");
+    }
+
+    [Fact]
+    public async Task should_not_retry_on_unauthorized_when_using_static_token()
+    {
+        var time = new FakeTimeProvider();
+        _StubTokenOk("dynamic-token");
+        _fixture
+            .Server.Given(Request.Create().WithPath("/sms").UsingPost())
+            .RespondWith(Response.Create().WithStatusCode(HttpStatusCode.Unauthorized).WithBody("unauthorized"));
+        using var sender = _CreateSender(time, staticToken: "static-token");
 
         var result = await sender.SendAsync(SmsRequests.Single(), AbortToken);
 
         result.Success.Should().BeFalse();
         result.FailureKind.Should().Be(SmsFailureKind.AuthFailure);
+        _TokenCalls().Should().Be(0);
+        _SendCalls().Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, SmsFailureKind.AuthFailure)]
+    [InlineData(HttpStatusCode.Forbidden, SmsFailureKind.AuthFailure)]
+    [InlineData(HttpStatusCode.TooManyRequests, SmsFailureKind.RateLimited)]
+    [InlineData(HttpStatusCode.InternalServerError, SmsFailureKind.Unknown)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, SmsFailureKind.Unknown)]
+    public async Task should_classify_token_endpoint_http_errors(HttpStatusCode statusCode, SmsFailureKind expectedKind)
+    {
+        var time = new FakeTimeProvider();
+        _fixture
+            .Server.Given(Request.Create().WithPath("/auth").UsingPost())
+            .RespondWith(Response.Create().WithStatusCode(statusCode).WithBody("error"));
+        using var sender = _CreateSender(time);
+
+        var result = await sender.SendAsync(SmsRequests.Single(), AbortToken);
+
+        result.Success.Should().BeFalse();
+        result.FailureKind.Should().Be(expectedKind);
+    }
+
+    [Fact]
+    public async Task should_classify_token_endpoint_transport_fault_as_transient()
+    {
+        var time = new FakeTimeProvider();
+        var options = new OptionsMonitorWrapper<CequensSmsOptions>(
+            new CequensSmsOptions
+            {
+                SingleSmsEndpoint = "https://sms.example.test/sms",
+                TokenEndpoint = "https://sms.example.test/auth",
+                ApiKey = "api-key",
+                UserName = "user",
+                SenderName = "SENDER",
+            }
+        );
+        using var sender = new CequensSmsSender(
+            new ThrowingHttpClientFactory(
+                new HttpRequestException(
+                    HttpRequestError.ConnectionError,
+                    "Connection refused",
+                    new SocketException((int)SocketError.ConnectionRefused)
+                )
+            ),
+            SetupCequens.HttpClientName,
+            time,
+            options,
+            optionsName: null,
+            NullLogger<CequensSmsSender>.Instance
+        );
+
+        var result = await sender.SendAsync(SmsRequests.Single(), AbortToken);
+
+        result.Success.Should().BeFalse();
+        result.FailureKind.Should().Be(SmsFailureKind.Transient);
+    }
+
+    [Fact]
+    public async Task should_not_cache_empty_access_token()
+    {
+        var time = new FakeTimeProvider();
+        const string scenario = "empty-token";
+        _fixture
+            .Server.Given(Request.Create().WithPath("/auth").UsingPost())
+            .InScenario(scenario)
+            .WillSetStateTo("valid")
+            .RespondWith(
+                Response.Create().WithStatusCode(HttpStatusCode.OK).WithBody("""{"data":{"access_token":""}}""")
+            );
+        _fixture
+            .Server.Given(Request.Create().WithPath("/auth").UsingPost())
+            .InScenario(scenario)
+            .WhenStateIs("valid")
+            .RespondWith(
+                Response
+                    .Create()
+                    .WithStatusCode(HttpStatusCode.OK)
+                    .WithBody("""{"data":{"access_token":"tok-valid"}}""")
+            );
+        _StubSendOk();
+        using var sender = _CreateSender(time);
+
+        var first = await sender.SendAsync(SmsRequests.Single(), AbortToken);
+        var second = await sender.SendAsync(SmsRequests.Single(), AbortToken);
+
+        first.Success.Should().BeFalse();
+        first.FailureKind.Should().Be(SmsFailureKind.AuthFailure);
+        second.Success.Should().BeTrue();
+        _TokenCalls().Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData(-60, false)]
+    [InlineData(20, false)]
+    [InlineData(20, true)]
+    public async Task should_not_cache_expired_or_short_lived_jwt_for_ten_minutes(
+        long expOffsetSeconds,
+        bool expAsString
+    )
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var exp = time.GetUtcNow().ToUnixTimeSeconds() + expOffsetSeconds;
+        var payload = expAsString ? $$"""{"exp":"{{exp}}"}""" : $$"""{"exp":{{exp}}}""";
+        _StubTokenOk(_BuildJwt(payload));
+        _StubSendOk();
+        using var sender = _CreateSender(time);
+
+        var first = await sender.SendAsync(SmsRequests.Single(), AbortToken);
+        var second = await sender.SendAsync(SmsRequests.Single(), AbortToken);
+
+        first.Success.Should().BeTrue();
+        second.Success.Should().BeTrue();
+        _TokenCalls().Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData("""{"exp":1893456000000}""")]
+    [InlineData("""{"exp":-99999999999999}""")]
+    [InlineData("""{"exp":-62135596800}""")]
+    [InlineData("""{"exp":"1893456000"}""")]
+    [InlineData("""{"exp":"not-a-number"}""")]
+    [InlineData("""{"exp":null}""")]
+    [InlineData("""[1,2,3]""")]
+    public async Task should_handle_malformed_or_out_of_range_jwt_exp_claims_without_failing_send(string payloadJson)
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        _StubTokenOk(_BuildJwt(payloadJson));
+        _StubSendOk();
+        using var sender = _CreateSender(time);
+
+        var result = await sender.SendAsync(SmsRequests.Single(), AbortToken);
+
+        result.Success.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_not_evict_freshly_refreshed_token_on_stale_concurrent_unauthorized()
+    {
+        var time = new FakeTimeProvider();
+        var authCalls = 0;
+        var callerASucceeded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bothSentFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstSendCount = 0;
+
+        using var handler = new StubHttpMessageHandler(
+            async (request, ct) =>
+            {
+                if (request.RequestUri!.AbsolutePath.EndsWith("/auth", StringComparison.Ordinal))
+                {
+                    var n = Interlocked.Increment(ref authCalls);
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent($$$"""{"data":{"access_token":"tok-{{{n}}}"}}"""),
+                    };
+                }
+
+                var bearer = request.Headers.Authorization?.Parameter;
+                if (string.Equals(bearer, "tok-1", StringComparison.Ordinal))
+                {
+                    var slot = Interlocked.Increment(ref firstSendCount);
+                    if (slot == 2)
+                    {
+                        bothSentFirst.TrySetResult();
+                    }
+
+                    await bothSentFirst.Task.WaitAsync(ct);
+
+                    if (slot == 2)
+                    {
+                        // Hold Caller B's 401 until Caller A has already refreshed to tok-2 and succeeded.
+                        await callerASucceeded.Task.WaitAsync(ct);
+                    }
+
+                    return new HttpResponseMessage(HttpStatusCode.Unauthorized)
+                    {
+                        Content = new StringContent("stale"),
+                    };
+                }
+
+                if (string.Equals(bearer, "tok-2", StringComparison.Ordinal))
+                {
+                    callerASucceeded.TrySetResult();
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+            }
+        );
+
+        var options = new OptionsMonitorWrapper<CequensSmsOptions>(
+            new CequensSmsOptions
+            {
+                SingleSmsEndpoint = "https://sms.example.test/sms",
+                TokenEndpoint = "https://sms.example.test/auth",
+                ApiKey = "api-key",
+                UserName = "user",
+                SenderName = "SENDER",
+            }
+        );
+        using var sender = new CequensSmsSender(
+            new HandlerHttpClientFactory(handler),
+            SetupCequens.HttpClientName,
+            time,
+            options,
+            optionsName: null,
+            NullLogger<CequensSmsSender>.Instance
+        );
+
+        var results = await Task.WhenAll(
+            sender.SendAsync(SmsRequests.Single(), AbortToken).AsTask(),
+            sender.SendAsync(SmsRequests.Single(), AbortToken).AsTask()
+        );
+
+        results.Should().AllSatisfy(r => r.Success.Should().BeTrue());
+        authCalls.Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_return_unknown_failure_on_http_timeout_when_caller_did_not_cancel(bool timeoutOnAuth)
+    {
+        const string phoneNumber = "1001234567";
+        var time = new FakeTimeProvider();
+        using var loggerProvider = new RecordingLoggerProvider();
+        using var handler = new StubHttpMessageHandler(
+            (request, _) =>
+            {
+                if (request.RequestUri!.AbsolutePath.EndsWith("/auth", StringComparison.Ordinal))
+                {
+                    if (timeoutOnAuth)
+                    {
+                        throw new TaskCanceledException($"Timed out auth for 20{phoneNumber}.", new TimeoutException());
+                    }
+
+                    return Task.FromResult(
+                        new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent("""{"data":{"access_token":"tok"}}"""),
+                        }
+                    );
+                }
+
+                throw new TaskCanceledException($"Timed out send for 20{phoneNumber}.", new TimeoutException());
+            }
+        );
+
+        var options = new OptionsMonitorWrapper<CequensSmsOptions>(
+            new CequensSmsOptions
+            {
+                SingleSmsEndpoint = "https://sms.example.test/sms",
+                TokenEndpoint = "https://sms.example.test/auth",
+                ApiKey = "api-key",
+                UserName = "user",
+                SenderName = "SENDER",
+            }
+        );
+        using var sender = new CequensSmsSender(
+            new HandlerHttpClientFactory(handler),
+            SetupCequens.HttpClientName,
+            time,
+            options,
+            optionsName: null,
+            loggerProvider.CreateLogger<CequensSmsSender>()
+        );
+
+        var result = await sender.SendAsync(SmsRequests.Single(code: 20, number: phoneNumber), AbortToken);
+
+        result.Success.Should().BeFalse();
+        result.FailureKind.Should().Be(SmsFailureKind.Unknown);
+        var entry = loggerProvider.Entries.Should().ContainSingle().Subject;
+        entry.Exception.Should().BeNull();
+        entry.Message.Should().Contain(nameof(TaskCanceledException)).And.NotContain(phoneNumber);
     }
 
     [Fact]
@@ -189,5 +491,17 @@ public sealed class CequensSmsSenderTests : TestBase, IClassFixture<SmsWireMockF
 
         // Cequens documents no error contract, so a 5xx is not assumed to be retryable.
         result.FailureKind.Should().Be(SmsFailureKind.Unknown);
+    }
+
+    private static string _BuildJwt(string payloadJson)
+    {
+        var header = Base64Url.EncodeToString(Encoding.UTF8.GetBytes("""{"alg":"HS256","typ":"JWT"}"""));
+        var payload = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(payloadJson));
+        return $"{header}.{payload}.sig";
+    }
+
+    private sealed class HandlerHttpClientFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
     }
 }

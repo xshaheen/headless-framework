@@ -31,6 +31,23 @@ internal static class VictoryLinkResponseCodes
         };
     }
 
+    public static string GetLogDescription(string code)
+    {
+        return code switch
+        {
+            _Ok
+            or _OkQueued
+            or _UserError
+            or _CreditError
+            or _LanguageError
+            or _SmsError
+            or _SenderError
+            or _SendingRateError
+            or _OtherError => GetCodeMeaning(code),
+            _ => "Unknown response code",
+        };
+    }
+
     public static bool IsSuccess(string code)
     {
         return code is _Ok or _OkQueued;
@@ -43,6 +60,7 @@ internal static class VictoryLinkResponseCodes
             _CreditError => SmsFailureKind.OutOfCredit,
             _SendingRateError => SmsFailureKind.RateLimited,
             _UserError => SmsFailureKind.InvalidRecipient,
+            _SenderError => SmsFailureKind.Configuration,
             _ => SmsFailureKind.Unknown,
         };
     }

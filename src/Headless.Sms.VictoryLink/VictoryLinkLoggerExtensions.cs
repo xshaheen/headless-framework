@@ -26,7 +26,7 @@ internal static partial class VictoryLinkLoggerExtensions
         EventId = 3,
         EventName = "SmsSendException",
         Level = LogLevel.Error,
-        Message = "Failed to send SMS using VictoryLink API to {DestinationCount} destination(s)"
+        Message = "Failed to send SMS using VictoryLink API to {DestinationCount} destination(s). ExceptionType={ExceptionType}"
     )]
-    internal static partial void LogSmsSendException(this ILogger logger, Exception exception, int destinationCount);
+    internal static partial void LogSmsSendException(this ILogger logger, int destinationCount, string exceptionType);
 }

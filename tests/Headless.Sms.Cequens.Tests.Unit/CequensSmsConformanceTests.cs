@@ -42,9 +42,7 @@ public sealed class CequensSmsConformanceTests : SmsSenderConformanceTests, ICla
 
     protected override ISmsSender CreateFaultingSender()
     {
-        // Closed endpoints plus a static token: the token fetch fails fast and falls back to the static token,
-        // so it is the send itself that faults at the transport layer (→ Transient), matching the contract.
-        return _CreateSender("http://localhost:1", staticToken: "static-token");
+        return _CreateSender("http://localhost:1", staticToken: null);
     }
 
     private CequensSmsSender _CreateSender(string baseUrl, string? staticToken)

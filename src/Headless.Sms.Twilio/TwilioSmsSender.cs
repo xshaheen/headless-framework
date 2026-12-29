@@ -105,6 +105,14 @@ internal sealed class TwilioSmsSender(
             return SendSingleSmsResponse.Failed(error, kind);
         }
 
+        if (response is null)
+        {
+            const string error = "twilio:unknown";
+            logger.LogFailedToSendSms(destinationCount: 1, error, SmsFailureKind.Unknown);
+
+            return SendSingleSmsResponse.Failed(error, SmsFailureKind.Unknown);
+        }
+
         if (response.ErrorCode is { } errorCode)
         {
             var error = _CodeError(errorCode);
@@ -112,6 +120,14 @@ internal sealed class TwilioSmsSender(
             logger.LogFailedToSendSms(destinationCount: 1, error, kind);
 
             return SendSingleSmsResponse.Failed(error, kind);
+        }
+
+        if (string.IsNullOrWhiteSpace(response.Sid) || _IsFailedStatus(response.Status))
+        {
+            const string error = "twilio:unknown";
+            logger.LogFailedToSendSms(destinationCount: 1, error, SmsFailureKind.Unknown);
+
+            return SendSingleSmsResponse.Failed(error, SmsFailureKind.Unknown);
         }
 
         return SendSingleSmsResponse.Succeeded(response.Sid);
@@ -258,6 +274,13 @@ internal sealed class TwilioSmsSender(
             TwilioAddressRetention.Obfuscate => MessageResource.AddressRetentionEnum.Obfuscate,
             _ => null,
         };
+    }
+
+    private static bool _IsFailedStatus(MessageResource.StatusEnum? status)
+    {
+        return status == MessageResource.StatusEnum.Failed
+            || status == MessageResource.StatusEnum.Undelivered
+            || status == MessageResource.StatusEnum.Canceled;
     }
 
     private static string _CodeError(int code) => $"twilio:{code.ToString(CultureInfo.InvariantCulture)}";

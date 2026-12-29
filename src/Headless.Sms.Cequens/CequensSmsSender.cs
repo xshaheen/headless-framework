@@ -64,6 +64,11 @@ internal sealed class CequensSmsSender(
         Argument.IsNotEmpty(request.Destinations);
         Argument.IsNotEmpty(request.Text);
 
+        foreach (var destination in request.Destinations)
+        {
+            Argument.IsNotNull(destination, paramName: nameof(request));
+        }
+
         // Cequens accepts a comma-separated recipient list and reports a single status, so the same outcome
         // applies to every recipient.
         var outcome = await _SendAsync(
@@ -91,13 +96,13 @@ internal sealed class CequensSmsSender(
             return await _SendCoreAsync(recipients, messageId, text, destinationCount, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
         catch (Exception e)
         {
-            logger.LogSmsSendException(e, destinationCount);
+            logger.LogSmsSendException(destinationCount, e.GetType().Name);
 
             return SendSingleSmsResponse.FromException(e, SmsFailureKinds.FromException(e));
         }
@@ -122,17 +127,29 @@ internal sealed class CequensSmsSender(
             Recipients = recipients,
         };
 
-        // At most two attempts: a 401 invalidates a stale cached token so the retry re-authenticates.
+        var hasStaticToken = !string.IsNullOrWhiteSpace(_options.Token);
+
+        // At most two attempts for dynamic tokens: a 401 invalidates the stale cached token so the retry
+        // re-authenticates. A configured static token skips sign-in and is not retried on 401.
         for (var attempt = 0; ; attempt++)
         {
-            var jwtToken = await _GetTokenRequestAsync(httpClient, cancellationToken).ConfigureAwait(false)
-                ?? _options.Token;
+            string jwtToken;
+            CachedToken? usedCached = null;
 
-            if (string.IsNullOrEmpty(jwtToken))
+            if (hasStaticToken)
             {
-                logger.LogFailedToGetToken();
+                jwtToken = _options.Token!;
+            }
+            else
+            {
+                var tokenResult = await _GetTokenRequestAsync(httpClient, cancellationToken).ConfigureAwait(false);
+                if (tokenResult.Failure is { } failure)
+                {
+                    return failure;
+                }
 
-                return SendSingleSmsResponse.Failed("Failed to get token from Cequens API", SmsFailureKind.AuthFailure);
+                jwtToken = tokenResult.Token!;
+                usedCached = tokenResult.Cached;
             }
 
             using var httpRequest = new HttpRequestMessage(HttpMethod.Post, _options.SingleSmsEndpoint);
@@ -148,9 +165,9 @@ internal sealed class CequensSmsSender(
                 return SendSingleSmsResponse.Succeeded();
             }
 
-            if (response.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
+            if (!hasStaticToken && response.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
             {
-                _InvalidateToken();
+                _InvalidateToken(usedCached);
 
                 continue;
             }
@@ -174,13 +191,31 @@ internal sealed class CequensSmsSender(
 
     #region Helpers
 
-    // A single immutable holder swapped atomically (reference assignment is atomic), so the fast-path read
-    // outside the lock can never observe a torn token/expiration pair.
-    private CachedToken? _cached;
+    private static readonly TimeSpan _RefreshBuffer = TimeSpan.FromSeconds(30);
+
+    // A single immutable holder swapped atomically with volatile visibility, so the fast-path read
+    // outside the lock never observes a torn token/expiration pair or stale reference.
+    private volatile CachedToken? _cached;
 
     private sealed record CachedToken(string Token, DateTime Expiration);
 
-    private async Task<string?> _GetTokenRequestAsync(HttpClient httpClient, CancellationToken cancellationToken)
+    private readonly record struct TokenAcquireResult(
+        string? Token,
+        CachedToken? Cached,
+        SendSingleSmsResponse? Failure
+    )
+    {
+        public static TokenAcquireResult Succeeded(string token, CachedToken? cached) =>
+            new(token, cached, Failure: null);
+
+        public static TokenAcquireResult Failed(SendSingleSmsResponse failure) =>
+            new(Token: null, Cached: null, failure);
+    }
+
+    private async Task<TokenAcquireResult> _GetTokenRequestAsync(
+        HttpClient httpClient,
+        CancellationToken cancellationToken
+    )
     {
         var now = timeProvider.GetUtcNow().UtcDateTime;
 
@@ -188,7 +223,7 @@ internal sealed class CequensSmsSender(
         var cached = _cached;
         if (cached is not null && cached.Expiration > now)
         {
-            return cached.Token;
+            return TokenAcquireResult.Succeeded(cached.Token, cached);
         }
 
         await _tokenLock.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -199,7 +234,7 @@ internal sealed class CequensSmsSender(
             cached = _cached;
             if (cached is not null && cached.Expiration > now)
             {
-                return cached.Token;
+                return TokenAcquireResult.Succeeded(cached.Token, cached);
             }
 
             try
@@ -215,8 +250,16 @@ internal sealed class CequensSmsSender(
                 if (!response.IsSuccessStatusCode)
                 {
                     logger.LogFailedToGetTokenWithStatusCode(response.StatusCode);
+                    var failureKind = response.StatusCode switch
+                    {
+                        HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => SmsFailureKind.AuthFailure,
+                        HttpStatusCode.TooManyRequests => SmsFailureKind.RateLimited,
+                        _ => SmsFailureKind.Unknown,
+                    };
 
-                    return null;
+                    return TokenAcquireResult.Failed(
+                        SendSingleSmsResponse.Failed("Failed to get token from Cequens API", failureKind)
+                    );
                 }
 
                 var signInResponse = await response
@@ -225,23 +268,36 @@ internal sealed class CequensSmsSender(
 
                 var token = signInResponse?.Data?.AccessToken;
 
-                if (token != null)
+                if (string.IsNullOrWhiteSpace(token))
                 {
-                    _cached = new CachedToken(token, _ComputeTokenExpiration(token, now));
+                    logger.LogFailedToGetToken();
+
+                    return TokenAcquireResult.Failed(
+                        SendSingleSmsResponse.Failed("Failed to get token from Cequens API", SmsFailureKind.AuthFailure)
+                    );
                 }
 
-                return token;
+                CachedToken? newCached = null;
+                var expiration = _ComputeTokenExpiration(token, now);
+                if (expiration > now)
+                {
+                    newCached = new CachedToken(token, expiration);
+                    _cached = newCached;
+                }
+
+                return TokenAcquireResult.Succeeded(token, newCached);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }
             catch (Exception e)
             {
-                // Return null so the caller can fall back to a statically configured token.
-                logger.LogFailedToGetTokenException(e);
+                logger.LogFailedToGetTokenException(e.GetType().Name);
 
-                return null;
+                return TokenAcquireResult.Failed(
+                    SendSingleSmsResponse.FromException(e, SmsFailureKinds.FromException(e))
+                );
             }
         }
         finally
@@ -250,14 +306,19 @@ internal sealed class CequensSmsSender(
         }
     }
 
-    private void _InvalidateToken()
+    private void _InvalidateToken(CachedToken? failedToken)
     {
-        _cached = null;
+        if (failedToken is not null)
+        {
+            Interlocked.CompareExchange(ref _cached, value: null, failedToken);
+        }
     }
 
     /// <summary>
     /// Caches the token until shortly before the JWT's <c>exp</c> claim, falling back to a conservative
-    /// 10-minute window when the token is not a parseable JWT or carries no usable expiry.
+    /// 10-minute window when the token is not a parseable JWT or carries no usable expiry. A parseable
+    /// <c>exp</c> that is already expired or within the refresh buffer returns <see cref="DateTime.MinValue"/>
+    /// so the token is not cached.
     /// </summary>
     private static DateTime _ComputeTokenExpiration(string token, DateTime now)
     {
@@ -273,12 +334,27 @@ internal sealed class CequensSmsSender(
         {
             using var document = JsonDocument.Parse(_Base64UrlDecode(parts[1]));
 
-            if (document.RootElement.TryGetProperty("exp", out var expElement) && expElement.TryGetInt64(out var exp))
+            if (
+                document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("exp", out var expElement)
+            )
             {
-                var refreshAt = DateTimeOffset.FromUnixTimeSeconds(exp).UtcDateTime - TimeSpan.FromSeconds(30);
-
-                return refreshAt > now ? refreshAt : fallback;
+                return fallback;
             }
+
+            if (!_TryReadUnixSeconds(expElement, out var exp))
+            {
+                return fallback;
+            }
+
+            if (exp < DateTimeOffset.MinValue.ToUnixTimeSeconds() || exp > DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+            {
+                return fallback;
+            }
+
+            var expiresAt = DateTimeOffset.FromUnixTimeSeconds(exp).UtcDateTime;
+
+            return expiresAt > now + _RefreshBuffer ? expiresAt - _RefreshBuffer : DateTime.MinValue;
         }
         catch (Exception e) when (e is FormatException or JsonException)
         {
@@ -286,6 +362,22 @@ internal sealed class CequensSmsSender(
         }
 
         return fallback;
+    }
+
+    private static bool _TryReadUnixSeconds(JsonElement expElement, out long exp)
+    {
+        if (expElement.ValueKind == JsonValueKind.Number)
+        {
+            return expElement.TryGetInt64(out exp);
+        }
+
+        if (expElement.ValueKind == JsonValueKind.String)
+        {
+            return long.TryParse(expElement.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out exp);
+        }
+
+        exp = 0;
+        return false;
     }
 
     private static string _Base64UrlDecode(string value)
