@@ -11,10 +11,9 @@ using Microsoft.Extensions.Time.Testing;
 namespace Tests.Provider;
 
 /// <summary>
-/// Pins the release contract: release is scoped to THIS owner's Queued (claimed-but-not-started) rows on both
-/// the explicit-id and the empty-id (release everything) forms. It must never sweep foreign or unowned rows —
-/// the empty form previously combined with the acquire predicate and released every claimable row cluster-wide —
-/// and must never strip Idle owned rows, which are a running chain's claimed descendants.
+/// Pins the release contract: release is scoped to THIS owner's listed Queued (claimed-but-not-started) rows, while an
+/// empty list validates its arguments and releases nothing. It must never sweep foreign or unowned rows and must never
+/// strip Idle owned rows, which are a running chain's claimed descendants.
 /// </summary>
 public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
 {
@@ -28,7 +27,7 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
     private static readonly TimeSpan _Lease = TimeSpan.FromMinutes(5);
 
     [Fact]
-    public async Task release_all_releases_only_this_owners_queued_time_jobs()
+    public async Task release_empty_list_validates_arguments_and_leaves_queued_time_jobs_leased()
     {
         var (provider, _) = _Create();
         var mineQueued = _TimeJob(JobStatus.Queued, _NodeA, _Now.Add(_Lease));
@@ -42,11 +41,18 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
         );
         var unownedBefore = await provider.GetTimeJobByIdAsync(unownedIdle.Id, AbortToken);
 
-        await provider.ReleaseAcquiredTimeJobsAsync([], _NodeA, AbortToken);
+        var nullRows = () => provider.ReleaseAcquiredTimeJobsAsync(null!, _NodeA, AbortToken);
+        var emptyOwner = () => provider.ReleaseAcquiredTimeJobsAsync([], "", AbortToken);
+        await nullRows.Should().ThrowAsync<ArgumentNullException>();
+        await emptyOwner.Should().ThrowAsync<ArgumentException>();
 
-        var released = await provider.GetTimeJobByIdAsync(mineQueued.Id, AbortToken);
-        released!.Status.Should().Be(JobStatus.Idle);
-        released.Lease.State.Should().NotBe(RowLeaseState.Active);
+        var cancelled = await provider.ReleaseAcquiredTimeJobsAsync([], _NodeA, AbortToken);
+        cancelled.Should().BeEmpty();
+
+        var keptQueued = await provider.GetTimeJobByIdAsync(mineQueued.Id, AbortToken);
+        keptQueued!.Status.Should().Be(JobStatus.Queued);
+        keptQueued.Lease.State.Should().Be(RowLeaseState.Active);
+        keptQueued.Lease.Holder.Should().Be(_NodeA);
 
         (await provider.GetTimeJobByIdAsync(mineInProgress.Id, AbortToken))!
             .Status.Should()
@@ -59,7 +65,7 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
         var unownedAfter = await provider.GetTimeJobByIdAsync(unownedIdle.Id, AbortToken);
         unownedAfter!
             .UpdatedAt.Should()
-            .Be(unownedBefore!.UpdatedAt, "an unowned row must not have its CAS token bumped by a foreign release");
+            .Be(unownedBefore!.UpdatedAt, "an unowned row must not have its CAS token bumped by a release");
     }
 
     [Fact]
@@ -88,7 +94,7 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
     }
 
     [Fact]
-    public async Task release_all_releases_only_this_owners_queued_cron_occurrences()
+    public async Task release_empty_list_validates_arguments_and_leaves_queued_cron_occurrences_leased()
     {
         var (provider, _) = _Create();
         var mineQueued = _Occurrence(JobStatus.Queued, _NodeA);
@@ -107,12 +113,18 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
         );
         await provider.InsertCronJobOccurrencesAsync([mineQueued, mineInProgress, foreignQueued], AbortToken);
 
+        var nullRows = () => provider.ReleaseAcquiredCronJobOccurrencesAsync(null!, _NodeA, AbortToken);
+        var emptyOwner = () => provider.ReleaseAcquiredCronJobOccurrencesAsync([], "", AbortToken);
+        await nullRows.Should().ThrowAsync<ArgumentNullException>();
+        await emptyOwner.Should().ThrowAsync<ArgumentException>();
+
         await provider.ReleaseAcquiredCronJobOccurrencesAsync([], _NodeA, AbortToken);
 
         var all = await provider.GetAllCronJobOccurrencesAsync(predicate: null, AbortToken);
-        var released = all.Single(x => x.Id == mineQueued.Id);
-        released.Status.Should().Be(JobStatus.Idle);
-        released.Lease.State.Should().NotBe(RowLeaseState.Active);
+        var keptQueued = all.Single(x => x.Id == mineQueued.Id);
+        keptQueued.Status.Should().Be(JobStatus.Queued);
+        keptQueued.Lease.State.Should().Be(RowLeaseState.Active);
+        keptQueued.Lease.Holder.Should().Be(_NodeA);
         all.Single(x => x.Id == mineInProgress.Id).Status.Should().Be(JobStatus.InProgress);
         var foreign = all.Single(x => x.Id == foreignQueued.Id);
         foreign.Lease.Holder.Should().Be(_NodeB);

@@ -518,36 +518,15 @@ public sealed class InternalJobsManagerTests : TestBase
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task release_acquired_resources_null_and_empty_both_release_everything_owned(bool useNull)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task release_acquired_resources_null_and_empty_release_nothing(bool useNull, bool hasLiveOwner)
     {
-        // The scheduler's fault path cannot know which rows a failed tick claimed, so both the null and the
-        // empty-batch forms must reach the providers as the (owner-scoped) release-everything call.
-        var sut = _CreateSut(liveOwner: _ClaimOwner);
+        var sut = _CreateSut(liveOwner: hasLiveOwner ? _ClaimOwner : null);
 
         await sut.Manager.ReleaseAcquiredResources(useNull ? null : [], AbortToken);
-
-        await sut
-            .Provider.Received(1)
-            .ReleaseAcquiredTimeJobsAsync(Arg.Is<FencedRow<Guid>[]>(x => x.Length == 0), _ClaimOwner, AbortToken);
-        await sut
-            .Provider.Received(1)
-            .ReleaseAcquiredCronJobOccurrencesAsync(
-                Arg.Is<FencedRow<Guid>[]>(x => x.Length == 0),
-                _ClaimOwner,
-                AbortToken
-            );
-    }
-
-    [Fact]
-    public async Task release_acquired_resources_without_a_list_releases_nothing_when_the_node_has_no_live_identity()
-    {
-        // A node that left membership cannot name the rows it claimed without a list; they lapse to reclaim rather
-        // than being released under some other owner.
-        var sut = _CreateSut(liveOwner: null);
-
-        await sut.Manager.ReleaseAcquiredResources([], AbortToken);
 
         await sut.Provider.DidNotReceiveWithAnyArgs().ReleaseAcquiredTimeJobsAsync(default!, default!, AbortToken);
         await sut
@@ -588,7 +567,7 @@ public sealed class InternalJobsManagerTests : TestBase
 
         await sut.Manager.ReleaseAcquiredResources([_ReleaseState(timeJobId, JobType.TimeJob)], AbortToken);
 
-        // A one-type batch must not escalate the other type into the release-everything form.
+        // A one-type batch must not invoke the other type's provider release method.
         await sut
             .Provider.Received(1)
             .ReleaseAcquiredTimeJobsAsync(

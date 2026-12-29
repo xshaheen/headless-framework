@@ -62,15 +62,22 @@ internal static class AcquirePredicateSql
     }
 
     /// <summary>
-    /// A clause that prevents any claim or fallback re-claim from taking a workflow member whose durable cancellation
-    /// was already requested, so an expired queued lease cannot reopen the cancellation grace window.
+    /// A clause that prevents any claim or fallback re-claim from taking a workflow or fan-out group member whose
+    /// durable cancellation was already requested, so an expired queued lease cannot reopen the cancellation grace
+    /// window or re-run a cancelled group branch.
     /// </summary>
-    public static string NotWorkflowCancelRequested(string workflowId, string cancelRequested, string? providerName)
+    public static string NotWorkflowOrGroupCancelRequested(
+        string workflowId,
+        string joinId,
+        string joinPolicy,
+        string cancelRequested,
+        string? providerName
+    )
     {
         var trueLiteral = string.Equals(providerName, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
             ? "TRUE"
             : "1";
-        return $"NOT ({workflowId} IS NOT NULL AND {cancelRequested} = {trueLiteral})";
+        return $"NOT ({cancelRequested} = {trueLiteral} AND ({workflowId} IS NOT NULL OR {joinId} IS NOT NULL OR {joinPolicy} IS NOT NULL))";
     }
 
     /// <summary>

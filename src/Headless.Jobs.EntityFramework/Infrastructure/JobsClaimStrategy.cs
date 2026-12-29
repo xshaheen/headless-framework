@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.CompilerServices;
+using Headless.Fencing;
 using Headless.Jobs.Internal;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -227,7 +228,7 @@ internal static class NativeJobsClaimCompatibility
     }
 }
 
-internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>(
+internal sealed partial class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>(
     IDbContextFactory<TDbContext> dbContextFactory,
     TimeProvider timeProvider,
     IGuidGenerator guidGenerator,
@@ -235,13 +236,17 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
     SchedulerOptionsBuilder optionsBuilder,
     JobsRunFilter? runFilter = null,
     JobsClusterConcurrency? clusterConcurrency = null,
-    JobsMetrics? metrics = null
+    JobsMetrics? metrics = null,
+    ILogger<EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>>? logger = null
 ) : IJobsClaimStrategy<TTimeJob, TCronJob>
     where TDbContext : DbContext
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
     private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
+
+    private readonly ILogger _logger = logger
+        ?? NullLogger<EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>>.Instance;
 
     private readonly TimeSpan _leaseDuration = optionsBuilder.LeaseDuration;
 
@@ -522,6 +527,8 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             set.Value(nameof(CronJobOccurrenceEntity<>.Status), JobStatus.Queued)
                 .DatabaseNow(nameof(CronJobOccurrenceEntity<>.UpdatedAt));
 
+            cancellationToken.ThrowIfCancellationRequested();
+
             var granted = await JobsLeaseGrant
                 .GrantAsync<CronJobOccurrenceEntity<TCronJob>>(
                     JobsLeaseRows.CronOccurrences<TCronJob>(dbContext),
@@ -534,7 +541,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                     owner,
                     reclaimOwn: false,
                     supersededBefore: null,
-                    cancellationToken
+                    CancellationToken.None
                 )
                 .ConfigureAwait(false);
 
@@ -544,27 +551,45 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 continue;
             }
 
-            var updatedAt = await dbContext
-                .RunStatementAsync(
-                    ct =>
-                        context
-                            .AsNoTracking()
-                            .Where(x => x.Id == cronJobOccurrence.Id)
-                            .Select(x => (DateTimeOffset?)x.UpdatedAt)
-                            .SingleOrDefaultAsync(ct),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            if (updatedAt is not { } reloadedUpdatedAt)
+            var grant = granted[0];
+            var yielded = false;
+            try
             {
-                continue;
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var updatedAt = await dbContext
+                    .RunStatementAsync(
+                        ct =>
+                            context
+                                .AsNoTracking()
+                                .Where(x => x.Id == cronJobOccurrence.Id)
+                                .Select(x => (DateTimeOffset?)x.UpdatedAt)
+                                .SingleOrDefaultAsync(ct),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (updatedAt is not { } reloadedUpdatedAt)
+                {
+                    continue;
+                }
+
+                cronJobOccurrence.UpdatedAt = reloadedUpdatedAt;
+                cronJobOccurrence.Status = JobStatus.Queued;
+                _StampLease(cronJobOccurrence, grant, owner);
+                yielded = true;
+
+                yield return cronJobOccurrence;
             }
-
-            cronJobOccurrence.UpdatedAt = reloadedUpdatedAt;
-            cronJobOccurrence.Status = JobStatus.Queued;
-            _StampLease(cronJobOccurrence, granted[0], owner);
-
-            yield return cronJobOccurrence;
+            finally
+            {
+                if (!yielded)
+                {
+                    await _ReleaseAbortedCronOccurrencesAsync([(grant.Id, grant.Generation)]).ConfigureAwait(false);
+                }
+            }
         }
     }
 
@@ -775,6 +800,11 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
 
         _metrics.ClaimConflicts(JobsMetrics.ClaimStrategyCas, lostCount);
 
+        if (claimableOccurrenceIds.Count == 0)
+        {
+            yield break;
+        }
+
         await using var dbContext = await dbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -782,66 +812,82 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
 
         // LEASE-DEADLINE WRITE — commits on its own, outside the wave's transaction, so the expiry is the statement's
         // database clock and not a transaction start. Only the rows this grant takes are returned.
-        Dictionary<Guid, JobsGrantedRow> grants = [];
+        var set = JobsRowSet.For<CronJobOccurrenceEntity<TCronJob>>(dbContext);
+        var condition = _StatusIn(set, JobStatus.Idle, JobStatus.Queued);
+        set.Value(nameof(CronJobOccurrenceEntity<>.Status), JobStatus.Queued)
+            .DatabaseNow(nameof(CronJobOccurrenceEntity<>.UpdatedAt));
 
-        if (claimableOccurrenceIds.Count > 0)
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var grantedRows = await JobsLeaseGrant
+            .GrantAsync<CronJobOccurrenceEntity<TCronJob>>(
+                JobsLeaseRows.CronOccurrences<TCronJob>(dbContext),
+                dbContext,
+                set,
+                claimableOccurrenceIds,
+                condition,
+                deadline: null,
+                _leaseDuration,
+                owner,
+                // Mirrors the acquire predicate's owner arm; the new generation fences off the earlier dispatch.
+                reclaimOwn: true,
+                supersededBefore: null,
+                CancellationToken.None
+            )
+            .ConfigureAwait(false);
+
+        if (grantedRows.Count == 0)
         {
-            var set = JobsRowSet.For<CronJobOccurrenceEntity<TCronJob>>(dbContext);
-            var condition = _StatusIn(set, JobStatus.Idle, JobStatus.Queued);
-            set.Value(nameof(CronJobOccurrenceEntity<>.Status), JobStatus.Queued)
-                .DatabaseNow(nameof(CronJobOccurrenceEntity<>.UpdatedAt));
-
-            grants = (
-                await JobsLeaseGrant
-                    .GrantAsync<CronJobOccurrenceEntity<TCronJob>>(
-                        JobsLeaseRows.CronOccurrences<TCronJob>(dbContext),
-                        dbContext,
-                        set,
-                        claimableOccurrenceIds,
-                        condition,
-                        deadline: null,
-                        _leaseDuration,
-                        owner,
-                        // Mirrors the acquire predicate's owner arm; the new generation fences off the earlier dispatch.
-                        reclaimOwn: true,
-                        supersededBefore: null,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false)
-            ).ToDictionary(x => x.Id);
+            yield break;
         }
 
-        var grantedIds = grants.Keys.ToArray();
-        Dictionary<Guid, DateTimeOffset> updatedAts =
-            grantedIds.Length == 0
-                ? []
-                : await dbContext
-                    .RunStatementAsync(
-                        ct =>
-                            context
-                                .AsNoTracking()
-                                .Where(x => grantedIds.Contains(x.Id))
-                                .Select(x => new { x.Id, x.UpdatedAt })
-                                .ToDictionaryAsync(x => x.Id, x => x.UpdatedAt, ct),
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
+        var grants = grantedRows.ToDictionary(static x => x.Id);
+        var pendingRelease = grantedRows.ToDictionary(static x => x.Id, static x => x.Generation);
 
-        foreach (var result in claimResults)
+        try
         {
-            if (
-                result is null
-                || !grants.TryGetValue(result.Id, out var grant)
-                || !updatedAts.TryGetValue(result.Id, out var updatedAt)
-            )
-            {
-                continue;
-            }
+            cancellationToken.ThrowIfCancellationRequested();
 
-            result.Status = JobStatus.Queued;
-            result.UpdatedAt = updatedAt;
-            _StampLease(result, grant, owner);
-            yield return result;
+            var grantedIds = grants.Keys.ToArray();
+            var updatedAts = await dbContext
+                .RunStatementAsync(
+                    ct =>
+                        context
+                            .AsNoTracking()
+                            .Where(x => grantedIds.Contains(x.Id))
+                            .Select(x => new { x.Id, x.UpdatedAt })
+                            .ToDictionaryAsync(x => x.Id, x => x.UpdatedAt, ct),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            foreach (var result in claimResults)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (
+                    result is null
+                    || !grants.TryGetValue(result.Id, out var grant)
+                    || !updatedAts.TryGetValue(result.Id, out var updatedAt)
+                )
+                {
+                    continue;
+                }
+
+                result.Status = JobStatus.Queued;
+                result.UpdatedAt = updatedAt;
+                _StampLease(result, grant, owner);
+                pendingRelease.Remove(result.Id);
+                yield return result;
+            }
+        }
+        finally
+        {
+            if (pendingRelease.Count > 0)
+            {
+                await _ReleaseAbortedCronOccurrencesAsync([.. pendingRelease.Select(static x => (x.Key, x.Value))])
+                    .ConfigureAwait(false);
+            }
         }
     }
 
@@ -879,8 +925,8 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         // silently shortens the lease. Each descendant then copies the root's stored deadline, so the whole tree
         // expires together.
         //
-        // A crash mid-claim leaves a partially leased tree that heals itself: the caller prunes to the nodes this
-        // attempt claimed, and re-claiming the root after its lease lapses grants every idle descendant afresh.
+        // An in-process cancellation or fault releases every granted node in finally; a hard process crash mid-claim
+        // still heals once the root's lease lapses and the next claim grants every idle descendant afresh.
         var jobs = dbContext.Set<TTimeJob>();
         var candidate = await dbContext
             .RunStatementAsync(
@@ -915,6 +961,8 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         }
         set.Value(nameof(TimeJobEntity.Status), JobStatus.Queued).DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         var granted = await JobsLeaseGrant
             .GrantAsync<TTimeJob>(
                 JobsLeaseRows.TimeJobs<TTimeJob>(dbContext),
@@ -928,7 +976,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 // Mirrors the acquire predicate's owner arm; the new generation fences off the earlier dispatch.
                 reclaimOwn: true,
                 supersededBefore: null,
-                cancellationToken
+                CancellationToken.None
             )
             .ConfigureAwait(false);
 
@@ -937,36 +985,220 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             return null;
         }
 
-        // The frontier walk is shared with the immediate-dispatch acquire, so the deadline-copy discipline has one
-        // relational implementation.
-        var claimedByRoot = await JobsSubtreeLeaseWalk
-            .LeaseNonTimedDescendantsAsync<TTimeJob>(
-                dbContext,
-                granted,
-                owner,
-                _leaseDuration,
-                _maxChainDepth,
-                OnFrontierBeforeLease,
-                sqliteStoreNow: timeProvider.GetUtcNow(),
-                cancellationToken: cancellationToken
-            )
-            .ConfigureAwait(false);
+        var rootGrant = granted[0];
+        var claimedNodes = new Dictionary<Guid, long> { [rootId] = rootGrant.Generation };
+        var claimedByRoot = new Dictionary<Guid, Dictionary<Guid, long>>(1) { [rootId] = claimedNodes };
+        var completed = false;
 
-        var updatedAt = await dbContext
-            .RunStatementAsync(
-                ct =>
-                    jobs.AsNoTracking()
-                        .Where(x => x.Id == rootId)
-                        .Select(x => (DateTimeOffset?)x.UpdatedAt)
-                        .SingleOrDefaultAsync(ct),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
 
-        return updatedAt is { } reloadedUpdatedAt
-            ? new JobsClaimedTree(claimedByRoot[rootId], granted[0].ExpiresAt, reloadedUpdatedAt)
-            : null;
+            // The frontier walk is shared with the immediate-dispatch acquire, so the deadline-copy discipline has one
+            // relational implementation.
+            _ = await JobsSubtreeLeaseWalk
+                .LeaseNonTimedDescendantsAsync<TTimeJob>(
+                    dbContext,
+                    granted,
+                    owner,
+                    _leaseDuration,
+                    _maxChainDepth,
+                    OnFrontierBeforeLease,
+                    sqliteStoreNow: timeProvider.GetUtcNow(),
+                    claimedByRoot: claimedByRoot,
+                    cancellationToken: cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var updatedAt = await dbContext
+                .RunStatementAsync(
+                    ct =>
+                        jobs.AsNoTracking()
+                            .Where(x => x.Id == rootId)
+                            .Select(x => (DateTimeOffset?)x.UpdatedAt)
+                            .SingleOrDefaultAsync(ct),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (updatedAt is not { } reloadedUpdatedAt)
+            {
+                return null;
+            }
+
+            completed = true;
+            return new JobsClaimedTree(claimedNodes, rootGrant.ExpiresAt, reloadedUpdatedAt);
+        }
+        finally
+        {
+            if (!completed)
+            {
+                await _ReleaseAbortedTimeJobTreeAsync(rootId, claimedNodes).ConfigureAwait(false);
+            }
+        }
     }
+
+    private async Task _ReleaseAbortedTimeJobTreeAsync(Guid rootId, Dictionary<Guid, long> claimedNodes)
+    {
+        try
+        {
+            var ordered = claimedNodes.OrderBy(static x => x.Key).ToArray();
+
+            await JobsStoreTransaction
+                .ExecuteAsync(
+                    dbContextFactory,
+                    async (attempt, ct) =>
+                    {
+                        var context = attempt.DbContext;
+                        var descriptor = JobsLeaseRows.TimeJobs<TTimeJob>(context);
+                        var columns = JobsLeaseGrant.Columns<TTimeJob>(context);
+                        var connection = JobsLeaseRows.Connection(context);
+                        var transaction = JobsLeaseRows.Transaction(context)!;
+
+                        foreach (var (nodeId, generation) in ordered)
+                        {
+                            var addressed = JobsLeaseRows.On(descriptor, JobsLeaseRows.TimeJob(nodeId, generation));
+
+                            if (nodeId == rootId)
+                            {
+                                var releaseSet = JobsRowSet
+                                    .For<TTimeJob>(context)
+                                    .Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
+                                    .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+                                var statusEqQueued =
+                                    $"{releaseSet.Column(nameof(TimeJobEntity.Status))} = {releaseSet.Parameter(nameof(TimeJobEntity.Status), JobStatus.Queued)}";
+                                var condition =
+                                    $"{statusEqQueued} AND {JobsClaimedWrite.NotCancelledWorkflowOrGroupCondition(releaseSet)}";
+                                var released = await FencedRows
+                                    .ReleaseAsync<Guid, bool>(
+                                        descriptor,
+                                        connection,
+                                        transaction,
+                                        addressed,
+                                        releaseSet.ToWrite(condition),
+                                        static (_, _) => ValueTask.FromResult(true),
+                                        ct
+                                    )
+                                    .ConfigureAwait(false);
+
+                                if (!released.IsAccepted && released.Before?.Status == LeaseFenceStatus.Current)
+                                {
+                                    // A workflow or fan-out member cancelled after the root grant committed stays Queued
+                                    // with CancelRequested set so the stalled-lease sweep settles it with its group and
+                                    // workflow side effects; expire its lease now so no live lease holds it up.
+                                    var expireSet = JobsRowSet.For<TTimeJob>(context);
+                                    var expireWrite = new FencedRowWrite(
+                                        Set: $"{columns.ExpiresAt} = {expireSet.LeaseParameter(nameof(RowLeaseSnapshot.ExpiresAt), DateTimeOffset.UnixEpoch)}",
+                                        Condition: $"{expireSet.Column(nameof(TimeJobEntity.Status))} = {expireSet.Parameter(nameof(TimeJobEntity.Status), JobStatus.Queued)}",
+                                        Bind: expireSet.ToWrite().Bind
+                                    );
+                                    _ = await FencedRows
+                                        .WriteAsync<Guid, bool>(
+                                            descriptor,
+                                            connection,
+                                            transaction,
+                                            addressed,
+                                            expireWrite,
+                                            static (_, _) => ValueTask.FromResult(true),
+                                            ct
+                                        )
+                                        .ConfigureAwait(false);
+                                }
+
+                                continue;
+                            }
+
+                            var descendantSet = JobsRowSet
+                                .For<TTimeJob>(context)
+                                .Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
+                                .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+                            var descendantCondition =
+                                $"{descendantSet.Column(nameof(TimeJobEntity.Status))} = {descendantSet.Parameter(nameof(TimeJobEntity.Status), JobStatus.Idle)}";
+                            _ = await FencedRows
+                                .ReleaseAsync<Guid, bool>(
+                                    descriptor,
+                                    connection,
+                                    transaction,
+                                    addressed,
+                                    descendantSet.ToWrite(descendantCondition),
+                                    static (_, _) => ValueTask.FromResult(true),
+                                    ct
+                                )
+                                .ConfigureAwait(false);
+                        }
+
+                        await attempt.CommitAsync(ct).ConfigureAwait(false);
+                    },
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            LogAbortedClaimReleaseFailed(_logger, exception, claimedNodes.Count);
+        }
+    }
+
+    private async Task _ReleaseAbortedCronOccurrencesAsync((Guid Id, long Generation)[] rows)
+    {
+        try
+        {
+            var ordered = rows.OrderBy(static x => x.Id).ToArray();
+
+            await JobsStoreTransaction
+                .ExecuteAsync(
+                    dbContextFactory,
+                    async (attempt, ct) =>
+                    {
+                        var context = attempt.DbContext;
+                        var descriptor = JobsLeaseRows.CronOccurrences<TCronJob>(context);
+                        var connection = JobsLeaseRows.Connection(context);
+                        var transaction = JobsLeaseRows.Transaction(context)!;
+
+                        foreach (var (id, generation) in ordered)
+                        {
+                            var addressed = JobsLeaseRows.On(descriptor, JobsLeaseRows.CronOccurrence(id, generation));
+                            var releaseSet = JobsRowSet
+                                .For<CronJobOccurrenceEntity<TCronJob>>(context)
+                                .Value(nameof(CronJobOccurrenceEntity<>.Status), JobStatus.Idle)
+                                .DatabaseNow(nameof(CronJobOccurrenceEntity<>.UpdatedAt));
+                            var condition =
+                                $"{releaseSet.Column(nameof(CronJobOccurrenceEntity<>.Status))} = {releaseSet.Parameter(nameof(CronJobOccurrenceEntity<>.Status), JobStatus.Queued)}";
+                            _ = await FencedRows
+                                .ReleaseAsync<Guid, bool>(
+                                    descriptor,
+                                    connection,
+                                    transaction,
+                                    addressed,
+                                    releaseSet.ToWrite(condition),
+                                    static (_, _) => ValueTask.FromResult(true),
+                                    ct
+                                )
+                                .ConfigureAwait(false);
+                        }
+
+                        await attempt.CommitAsync(ct).ConfigureAwait(false);
+                    },
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            LogAbortedClaimReleaseFailed(_logger, exception, rows.Length);
+        }
+    }
+
+    [LoggerMessage(
+        EventId = 20103,
+        Level = LogLevel.Warning,
+        Message = "Failed to release {Count} portable-claim lease(s) after an aborted claim; the rows will be reclaimed once their lease expires."
+    )]
+    private static partial void LogAbortedClaimReleaseFailed(ILogger logger, Exception exception, int count);
 
     private static string _StatusIn(JobsRowSet set, JobStatus first, JobStatus second)
     {

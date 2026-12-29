@@ -172,8 +172,10 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                           AND {mapping.ScheduledAt} <= DATEADD(second, -1, {SqlDialectTokens.Now})
                           AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: true)}
                           AND {AcquirePredicateSql.NotIncompatibleBackedOff(mapping.IncompatibleBackoffUntil)}
-                          AND {AcquirePredicateSql.NotWorkflowCancelRequested(
+                          AND {AcquirePredicateSql.NotWorkflowOrGroupCancelRequested(
                             mapping.WorkflowId,
+                            mapping.JoinId,
+                            mapping.JoinPolicy,
                             mapping.CancelRequested,
                             "Microsoft.EntityFrameworkCore.SqlServer"
                         )}
@@ -854,8 +856,10 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             + " AND "
             + AcquirePredicateSql.NotIncompatibleBackedOff(mapping.IncompatibleBackoffUntil)
             + " AND "
-            + AcquirePredicateSql.NotWorkflowCancelRequested(
+            + AcquirePredicateSql.NotWorkflowOrGroupCancelRequested(
                 mapping.WorkflowId,
+                mapping.JoinId,
+                mapping.JoinPolicy,
                 mapping.CancelRequested,
                 "Microsoft.EntityFrameworkCore.SqlServer"
             )

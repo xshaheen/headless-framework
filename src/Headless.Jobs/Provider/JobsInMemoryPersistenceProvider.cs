@@ -139,9 +139,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
         }
 
-        // A workflow member with durable cancellation requested must never be newly claimed or re-claimed; if its
-        // prior queued lease expired before starting, the stalled-reclaim sweep transitions it directly to Cancelled.
-        if (job.WorkflowId is not null && job.CancelRequested)
+        // A workflow or fan-out group member with durable cancellation requested must never be newly claimed or
+        // re-claimed; if its prior queued lease expired before starting, the stalled-reclaim sweep transitions it
+        // directly to Cancelled.
+        if (_IsCancelledWorkflowOrGroupMember(job))
         {
             granted = default;
             return false;
@@ -684,6 +685,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             .Values.Where(x =>
                 x.ScheduledAt != null
                 && _CanFallbackClaim(x.Status, x.Lease, now)
+                && !_IsCancelledWorkflowOrGroupMember(x)
                 && _runFilter.Allows(x.Function)
                 && !_IsIncompatibleBackedOff(x, now)
                 && !saturated.Contains(x.Function)
@@ -794,26 +796,27 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         Argument.IsNotNull(rows);
         Argument.IsNotNullOrEmpty(claimOwner);
 
+        if (rows.Length == 0)
+        {
+            return Task.FromResult(Array.Empty<CancelledReleasedTimeJob>());
+        }
+
         var now = _timeProvider.GetUtcNow();
         List<CancelledReleasedTimeJob>? cancelled = null;
-        IEnumerable<(Guid Id, long? Generation)> targets =
-            rows.Length == 0
-                ? _timeJobs.Keys.Select(static id => (id, (long?)null))
-                : rows.Select(static row => (row.Key, (long?)row.Generation));
 
-        foreach (var (id, generation) in targets)
+        foreach (var row in rows)
         {
+            var id = row.Key;
+            var targetGeneration = row.Generation;
             while (_timeJobs.TryGetValue(id, out var job))
             {
-                // Release only this owner's claimed-but-not-started rows (the EF WhereReleasableBy mirror). The
-                // acquire predicate would also sweep foreign and unleased rows on the empty form, and Idle leased
-                // rows are running chains' descendants — stripping them would break continuations.
+                // Release only this owner's claimed-but-not-started rows (the EF WhereReleasableBy mirror). Idle
+                // leased rows are running chains' descendants — stripping them would break continuations.
                 if (!_IsReleasable(job.Status, job.Lease, claimOwner))
                 {
                     break;
                 }
 
-                var targetGeneration = generation ?? job.Lease.Generation;
                 if (_IsCancelledWorkflowOrGroupMember(job))
                 {
                     if (RowLeaseRules.Settle(job.Lease, targetGeneration, now) is not { Wrote: true } settled)
@@ -6324,22 +6327,23 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         Argument.IsNotNull(rows);
         Argument.IsNotNullOrEmpty(claimOwner);
 
-        var now = _timeProvider.GetUtcNow();
-        IEnumerable<(Guid Id, long? Generation)> targets =
-            rows.Length == 0
-                ? _cronOccurrences.Keys.Select(static id => (id, (long?)null))
-                : rows.Select(static row => (row.Key, (long?)row.Generation));
-
-        foreach (var (id, generation) in targets)
+        if (rows.Length == 0)
         {
+            return Task.CompletedTask;
+        }
+
+        var now = _timeProvider.GetUtcNow();
+
+        foreach (var row in rows)
+        {
+            var id = row.Key;
             while (_cronOccurrences.TryGetValue(id, out var occurrence))
             {
-                // Owner-scoped release, mirroring ReleaseAcquiredTimeJobsAsync (never the acquire predicate). The
-                // empty form releases whatever live lease the owner holds; a listed row only its claimed generation.
+                // Owner-scoped release, mirroring ReleaseAcquiredTimeJobsAsync (never the acquire predicate): release
+                // only the listed row at its claimed generation.
                 if (
                     !_IsReleasable(occurrence.Status, occurrence.Lease, claimOwner)
-                    || RowLeaseRules.Release(occurrence.Lease, generation ?? occurrence.Lease.Generation, now)
-                        is not { Wrote: true } released
+                    || RowLeaseRules.Release(occurrence.Lease, row.Generation, now) is not { Wrote: true } released
                 )
                 {
                     break;
@@ -7185,6 +7189,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         return (job.Status == JobStatus.Idle || job.Status == JobStatus.Queued)
             && _runFilter.Allows(job.Function)
+            && !_IsCancelledWorkflowOrGroupMember(job)
             && !_IsIncompatibleBackedOff(job, now)
             && _CanGrant(job.Lease, _ownerId, now);
     }
@@ -7194,6 +7199,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         // Mirror EF WhereCanPeekUsingDatabaseClock: the acquire predicate without its owner arm.
         return (job.Status == JobStatus.Idle || job.Status == JobStatus.Queued)
             && _runFilter.Allows(job.Function)
+            && !_IsCancelledWorkflowOrGroupMember(job)
             && !_IsIncompatibleBackedOff(job, now)
             && !_IsLeaseLive(job.Lease, now);
     }

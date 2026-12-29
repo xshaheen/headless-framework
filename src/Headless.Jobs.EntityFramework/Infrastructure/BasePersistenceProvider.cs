@@ -169,27 +169,6 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         Argument.IsNotNull(rows);
         Argument.IsNotNullOrEmpty(claimOwner);
 
-        // The empty form releases every row this owner claimed but has not started, never a foreign claimable row.
-        if (rows.Length == 0)
-        {
-            rows = await ExecuteReadWithDeadlockRetryAsync(
-                    async (dbContext, ct) =>
-                    {
-                        var releasable = await dbContext
-                            .Set<TTimeJob>()
-                            .AsNoTracking()
-                            .WhereReleasableBy(claimOwner)
-                            .Select(x => new { x.Id, x.Lease.Generation })
-                            .ToArrayAsync(ct)
-                            .ConfigureAwait(false);
-
-                        return releasable.Select(x => JobsLeaseRows.TimeJob(x.Id, x.Generation)).ToArray();
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-
         if (rows.Length == 0)
         {
             return [];
@@ -6712,23 +6691,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         Argument.IsNotNull(rows);
         Argument.IsNotNullOrEmpty(claimOwner);
 
-        // See ReleaseAcquiredTimeJobsAsync: the empty form releases this owner's claimed, unstarted rows only.
         if (rows.Length == 0)
         {
-            rows = await ExecuteReadWithDeadlockRetryAsync(
-                    async (dbContext, ct) =>
-                        await dbContext
-                            .Set<CronJobOccurrenceEntity<TCronJob>>()
-                            .AsNoTracking()
-                            .WhereReleasableBy(claimOwner)
-                            .Select(x => new { x.Id, x.Lease.Generation })
-                            .AsAsyncEnumerable()
-                            .Select(x => JobsLeaseRows.CronOccurrence(x.Id, x.Generation))
-                            .ToArrayAsync(ct)
-                            .ConfigureAwait(false),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            return;
         }
 
         await _ReleaseAcquiredAsync(

@@ -103,7 +103,11 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         // when
         var saturatedPeek = await store.GetEarliestTimeJobsAsync(AbortToken);
         clock.Advance(TimeSpan.FromSeconds(1));
-        await store.ReleaseAcquiredTimeJobsAsync([], saturating[0].Lease.Holder!, AbortToken);
+        await store.ReleaseAcquiredTimeJobsAsync(
+            [JobsLeaseTables.TimeJob(saturating[0].Id, saturating[0].Lease.Generation)],
+            saturating[0].Lease.Holder!,
+            AbortToken
+        );
         var freedPeek = await store.GetEarliestTimeJobsAsync(AbortToken);
 
         // then

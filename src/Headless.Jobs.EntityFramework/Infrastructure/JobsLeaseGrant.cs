@@ -129,8 +129,10 @@ internal static class JobsLeaseGrant
         {
             where +=
                 " AND "
-                + AcquirePredicateSql.NotWorkflowCancelRequested(
+                + AcquirePredicateSql.NotWorkflowOrGroupCancelRequested(
                     set.Column(nameof(TimeJobEntity.WorkflowId)),
+                    set.Column(nameof(TimeJobEntity.JoinId)),
+                    set.Column(nameof(TimeJobEntity.JoinPolicy)),
                     set.Column(nameof(TimeJobEntity.CancelRequested)),
                     context.Database.ProviderName
                 );

@@ -1007,7 +1007,11 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             .BeEquivalentTo([root.Id, child.Id, grandchild.Id]);
 
         // Owner A's tick fails before it starts the root, so it hands back what it claimed but did not start.
-        await host.Persistence.ReleaseAcquiredTimeJobsAsync([], "owner-a@1", ct);
+        await host.Persistence.ReleaseAcquiredTimeJobsAsync(
+            [JobsLeaseTables.TimeJob(claimedByA[0].Id, claimedByA[0].Lease.Generation)],
+            "owner-a@1",
+            ct
+        );
         (await _ReadNodeAsync(root.Id, ct)).Status.Should().Be(JobStatus.Idle);
 
         var claimedByB = await _BuildCas(host, "owner-b@1")

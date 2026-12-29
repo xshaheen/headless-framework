@@ -1188,22 +1188,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         CancellationToken cancellationToken = default
     )
     {
-        // Null and empty both mean "release every row this owner claimed but has not started", as they do in the
-        // providers. That also takes back claims other paths hold for work they are about to start, so only a caller
-        // that is the node's sole claimer may use it; the scheduler loop never does.
         if (resources is null || resources.Length == 0)
         {
-            // Without a list there is no claim owner to read, so release what the node's live identity claimed. A
-            // node with no live identity has nothing it can name here; its claims lapse to reclaim.
-            if (!_ResolveOwnerIdentity().TryGetStampOwner(out var liveOwner))
-            {
-                return;
-            }
-
-            var cronTask = persistenceProvider.ReleaseAcquiredCronJobOccurrencesAsync([], liveOwner, cancellationToken);
-            var timeTask = persistenceProvider.ReleaseAcquiredTimeJobsAsync([], liveOwner, cancellationToken);
-            await Task.WhenAll(cronTask, timeTask).ConfigureAwait(false);
-            await _HandleCancelledReleasedTimeJobsAsync(await timeTask.ConfigureAwait(false)).ConfigureAwait(false);
             return;
         }
 

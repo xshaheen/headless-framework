@@ -600,15 +600,16 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
     {
         using var cancelMidClaim = new CancellationTokenSource();
         var cancelledOnce = 0;
+        Guid? targetTimeJobId = null;
 
         await using var harness = JobWorkflowTestHarness
             .Create()
             .ConfigureServices(services =>
             {
                 services.AddSingleton<IJobStateObserver>(
-                    new CancelOnQueuedCronObserver(() =>
+                    new CancelOnQueuedJobObserver(jobId =>
                     {
-                        if (Interlocked.Exchange(ref cancelledOnce, 1) == 0)
+                        if (jobId == targetTimeJobId && Interlocked.Exchange(ref cancelledOnce, 1) == 0)
                         {
                             cancelMidClaim.Cancel();
                         }
@@ -619,6 +620,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             .AddJob("orders.cron", (_, _) => ValueTask.CompletedTask)
             .Build();
 
+        var overdueAt = harness.Clock.GetUtcNow().AddMinutes(-1);
         var cronId = Guid.NewGuid();
         var store = harness.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         await store.InsertCronJobsAsync(
@@ -642,19 +644,45 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                     CronJobId = cronId,
                     Function = "orders.cron",
                     ContractVersion = JobContract.InitialVersion,
-                    ScheduledAt = harness.Clock.GetUtcNow(),
+                    ScheduledAt = overdueAt,
                 },
             ],
             AbortToken
         );
 
-        var timeJobId = await harness.Scheduler.EnqueueAsync(new ReserveArgs("ord-11"), AbortToken);
+        var preClaimed = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "orders.time",
+            ContractVersion = JobContract.InitialVersion,
+            ScheduledAt = harness.Clock.GetUtcNow().AddMinutes(-2),
+        };
+        await store.AddTimeJobsAsync([preClaimed], AbortToken);
+        var heldBeforeCancel = await store.QueueTimedOutTimeJobsAsync(AbortToken).SingleAsync(AbortToken);
 
-        // First RunUntilIdleAsync is cancelled mid-claim right after the cron occurrence transitions to Queued.
+        var timeJobId = await harness.Scheduler.ScheduleAsync(new ReserveArgs("ord-11"), overdueAt, AbortToken);
+        targetTimeJobId = timeJobId;
+
+        // First RunUntilIdleAsync is cancelled mid-claim inside RunTimedOutTickers right after timeJobId transitions
+        // to Queued and before occId is claimed.
         var actCancelled = () => harness.RunUntilIdleAsync(cancellationToken: cancelMidClaim.Token);
         await actCancelled.Should().ThrowAsync<OperationCanceledException>();
 
-        // The cron occurrence must have been released back to Idle, so an immediate resume runs BOTH jobs.
+        // Only the partially acquired time job from the failed claim was handed back; a separate Queued claim
+        // held before the step is left untouched until explicitly released.
+        (await harness.GetTimeJobAsync(timeJobId, AbortToken))!.Status.Should().Be(JobStatus.Idle);
+        (await store.GetAllCronJobOccurrencesAsync(x => x.Id == occId, AbortToken))
+            .Single()
+            .Status.Should()
+            .Be(JobStatus.Idle);
+        (await harness.GetTimeJobAsync(heldBeforeCancel.Id, AbortToken))!.Status.Should().Be(JobStatus.Queued);
+        await store.ReleaseAcquiredTimeJobsAsync(
+            [JobsLeaseTables.TimeJob(heldBeforeCancel.Id, heldBeforeCancel.Lease.Generation)],
+            heldBeforeCancel.Lease.Holder!,
+            AbortToken
+        );
+
+        // The partially claimed time job was released back to Idle, so an immediate resume runs all due jobs.
         await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
 
         (await harness.GetTimeJobAsync(timeJobId, AbortToken))!
@@ -664,13 +692,13 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         occ.Status.Should().BeOneOf(JobStatus.Succeeded, JobStatus.DueDone);
     }
 
-    private sealed class CancelOnQueuedCronObserver(Action onQueued) : IJobStateObserver
+    private sealed class CancelOnQueuedJobObserver(Action<Guid> onQueued) : IJobStateObserver
     {
         public void OnStateChanged(JobStateTransition transition)
         {
-            if (transition.Type == JobType.CronJobOccurrence && transition.Status == JobStatus.Queued)
+            if (transition.Type == JobType.TimeJob && transition.Status == JobStatus.Queued)
             {
-                onQueued();
+                onQueued(transition.JobId);
             }
         }
     }
