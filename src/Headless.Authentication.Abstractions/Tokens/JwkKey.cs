@@ -5,7 +5,6 @@ using System.Text.Json.Serialization;
 namespace Headless.Authentication;
 
 /// <summary>RFC 7517 public JSON Web Key entry published in a JWKS document.</summary>
-[PublicAPI]
 public sealed record JwkKey
 {
     [JsonPropertyName("kty")]

@@ -11,7 +11,6 @@ namespace Tests;
 /// its bootstrap before it touches storage or reports ready, so a misconfigured host never creates anything it would
 /// then abandon.
 /// </summary>
-[PublicAPI]
 public static class TransportStartupRejectionConformance
 {
     /// <summary>
@@ -35,7 +34,7 @@ public static class TransportStartupRejectionConformance
             configureTransport,
             messaging =>
                 messaging
-                    .Message<StartupProbe>(messageName, MessageLanes.Queue)
+                    .Message(SignalTopic.FromRuntimeName<StartupProbe>(messageName), MessageLanes.Queue)
                     .OnQueue(queue => queue.RequireRoutingAffinity()),
             _ => $"*Routing affinity is required but unsupported for '{messageName}'*",
             cancellationToken
@@ -55,7 +54,10 @@ public static class TransportStartupRejectionConformance
             configureTransport,
             messaging =>
             {
-                messaging.Message<StartupProbe>(EveryInstanceProbeModule.MessageName, MessageLanes.Bus);
+                messaging.Message(
+                    SignalTopic.FromRuntimeName<StartupProbe>(EveryInstanceProbeModule.MessageName),
+                    MessageLanes.Bus
+                );
                 messaging.AddModule<EveryInstanceProbeModule>();
             },
             transport =>

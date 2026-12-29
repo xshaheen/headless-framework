@@ -18,7 +18,6 @@ namespace Headless.Hosting;
 /// environment, such as <c>Host.CreateApplicationBuilder()</c> with no <c>DOTNET_ENVIRONMENT</c>, runs as
 /// <c>Production</c>.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessDevelopmentOnlyRuleServiceCollectionExtensions
 {
     extension(IServiceCollection services)

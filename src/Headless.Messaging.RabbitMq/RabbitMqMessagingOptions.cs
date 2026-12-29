@@ -248,6 +248,11 @@ internal sealed class RabbitMqMessagingOptionsValidator : AbstractValidator<Rabb
         RuleFor(x => x.ExchangeName)
             .Must(name =>
             {
+                if (name.Length > RabbitMqPhysicalAddress.MaxBaseExchangeNameLength)
+                {
+                    return false;
+                }
+
                 try
                 {
                     RabbitMqValidation.ValidateExchangeName(name);
@@ -261,18 +266,27 @@ internal sealed class RabbitMqMessagingOptionsValidator : AbstractValidator<Rabb
             .When(x => !string.IsNullOrWhiteSpace(x.ExchangeName))
             .WithMessage("Invalid ExchangeName format");
 
-        RuleFor(x => x.QueueArguments.MessageLifetime)
-            .InclusiveBetween(TimeSpan.Zero, _MaxMessageLifetime)
-            .WithMessage("QueueArguments.MessageLifetime must be from zero to 3,650 days, the range RabbitMQ accepts");
-        RuleFor(x => x.QueueArguments.DeliveryLimit)
-            .GreaterThan(0)
-            .When(x => x.QueueArguments.DeliveryLimit is not null)
-            .WithMessage("QueueArguments.DeliveryLimit must be greater than 0");
-        RuleFor(x => x.QueueArguments.QueueType)
-            .Equal("quorum", StringComparer.Ordinal)
-            .When(x => x.QueueArguments.DeliveryLimit is not null)
-            .WithMessage(
-                "QueueArguments.DeliveryLimit requires QueueArguments.QueueType \"quorum\": only quorum queues honor it"
-            );
+        RuleFor(x => x.QueueArguments).NotNull().WithMessage("QueueArguments is required");
+        When(
+            x => x.QueueArguments is not null,
+            () =>
+            {
+                RuleFor(x => x.QueueArguments.MessageLifetime)
+                    .InclusiveBetween(TimeSpan.Zero, _MaxMessageLifetime)
+                    .WithMessage(
+                        "QueueArguments.MessageLifetime must be from zero to 3,650 days, the range RabbitMQ accepts"
+                    );
+                RuleFor(x => x.QueueArguments.DeliveryLimit)
+                    .GreaterThan(0)
+                    .When(x => x.QueueArguments.DeliveryLimit is not null)
+                    .WithMessage("QueueArguments.DeliveryLimit must be greater than 0");
+                RuleFor(x => x.QueueArguments.QueueType)
+                    .Equal("quorum", StringComparer.Ordinal)
+                    .When(x => x.QueueArguments.DeliveryLimit is not null)
+                    .WithMessage(
+                        "QueueArguments.DeliveryLimit requires QueueArguments.QueueType \"quorum\": only quorum queues honor it"
+                    );
+            }
+        );
     }
 }

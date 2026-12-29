@@ -7,7 +7,6 @@ namespace Headless.Authentication;
 /// Verifiers never issue sessions or tokens, so both Headless sessions and OpenIddict custom grants can call them.
 /// </summary>
 /// <typeparam name="TCredential">The credential payload verified by this implementation.</typeparam>
-[PublicAPI]
 public interface ICredentialVerifier<in TCredential>
 {
     /// <summary>Verifies <paramref name="credential"/> and returns the verified subject or a typed failure.</summary>

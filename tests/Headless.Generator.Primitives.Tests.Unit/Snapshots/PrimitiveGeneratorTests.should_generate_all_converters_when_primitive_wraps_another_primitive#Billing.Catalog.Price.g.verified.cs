@@ -13,7 +13,6 @@ using System.Numerics;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Headless.Generator.Primitives;
-using Billing.Money;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Serialization;
 using System.ComponentModel;
@@ -36,15 +35,19 @@ public readonly partial struct Price : global::System.IEquatable<Price>
         , global::System.Numerics.IDivisionOperators<Price, Price, Price>
         , global::System.Numerics.IModulusOperators<Price, Price, Price>
         , global::System.Numerics.IComparisonOperators<Price, Price, bool>
+        , global::System.ISpanFormattable
         , global::System.ISpanParsable<Price>
         , global::System.IConvertible
         , global::System.Xml.Serialization.IXmlSerializable
+#if NET8_0_OR_GREATER
+        , global::System.IUtf8SpanFormattable
+#endif
 {
     /// <inheritdoc/>
-    public Type GetUnderlyingPrimitiveType() => typeof(decimal);
+    public global::System.Type GetUnderlyingPrimitiveType() => typeof(decimal);
 
     /// <inheritdoc/>
-    public Amount GetUnderlyingPrimitiveValue() => new Amount(_valueOrThrow);
+    public global::Billing.Money.Amount GetUnderlyingPrimitiveValue() => new global::Billing.Money.Amount(_valueOrThrow);
 
     private decimal _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -62,7 +65,7 @@ public readonly partial struct Price : global::System.IEquatable<Price>
     {
         if (validate)
         {
-            ValidateOrThrow(new Amount(value));
+            ValidateOrThrow(new global::Billing.Money.Amount(value));
         }
         _value = value;
         _isInitialized = true;
@@ -75,7 +78,7 @@ public readonly partial struct Price : global::System.IEquatable<Price>
     /// <param name="value">The value to create Price from</param>
     /// <param name="result">When this method returns, contains the created Price if the conversion succeeded, or null if the conversion failed.</param>
     /// <returns>true if the conversion succeeded; otherwise, false.</returns>
-    public static bool TryCreate(Amount value, [NotNullWhen(true)] out Price? result)
+    public static bool TryCreate(global::Billing.Money.Amount value, [NotNullWhen(true)] out Price? result)
     {
         return TryCreate(value, out result, out _);
     }
@@ -85,8 +88,14 @@ public readonly partial struct Price : global::System.IEquatable<Price>
     /// <param name="result">When this method returns, contains the created Price if the conversion succeeded, or null if the conversion failed.</param>
     /// <param name="errorMessage">When this method returns, contains the error message if the conversion failed; otherwise, null.</param>
     /// <returns>true if the conversion succeeded; otherwise, false.</returns>
-    public static bool TryCreate(Amount value,[NotNullWhen(true)]  out Price? result, [NotNullWhen(false)]  out string? errorMessage)
+    public static bool TryCreate(global::Billing.Money.Amount value,[NotNullWhen(true)]  out Price? result, [NotNullWhen(false)]  out string? errorMessage)
     {
+        if (value.Equals(default))
+        {
+            result = null;
+            errorMessage = "The domain value has not been initialized";
+            return false;
+        }
         var validationResult = Validate(value);
 
         if (!validationResult.IsValid)
@@ -104,7 +113,7 @@ public readonly partial struct Price : global::System.IEquatable<Price>
     /// <summary>Validates the specified value and throws an exception if it is not valid.</summary>
     /// <param name="value">The value to validate</param>
     /// <exception cref="InvalidPrimitiveValueException">Thrown when the value is not valid.</exception>
-    public void ValidateOrThrow(Amount value)
+    public void ValidateOrThrow(global::Billing.Money.Amount value)
     {
         var result = Validate(value);
 
@@ -149,7 +158,7 @@ public readonly partial struct Price : global::System.IEquatable<Price>
         {
             null => 1,
             Price c => CompareTo(c),
-            _ => throw new ArgumentException("Object is not a Price", nameof(obj)),
+            _ => throw new global::System.ArgumentException("Object is not a Price", nameof(obj)),
         };
     }
 
@@ -175,7 +184,7 @@ public readonly partial struct Price : global::System.IEquatable<Price>
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static Price Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new((decimal)Amount.Parse(s, provider));
+    public static Price Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new((decimal)global::Billing.Money.Amount.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -184,7 +193,7 @@ public readonly partial struct Price : global::System.IEquatable<Price>
     /// <inheritdoc/>
     public static bool TryParse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out Price result)
     {
-        if (!Amount.TryParse(s, provider, out var value))
+        if (!global::Billing.Money.Amount.TryParse(s, provider, out var value))
         {
             result = default;
             return false;
@@ -202,6 +211,34 @@ public readonly partial struct Price : global::System.IEquatable<Price>
 
     /// <inheritdoc/>
     public static bool TryParse([NotNullWhen(true)] string? s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out Price result) => TryParse(s is null ? [] : s.AsSpan(), provider, out result);
+
+    #endregion
+
+    #region IFormattable Implementation
+
+    /// <inheritdoc/>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public string ToString([global::System.Diagnostics.CodeAnalysis.StringSyntax(global::System.Diagnostics.CodeAnalysis.StringSyntaxAttribute.NumericFormat)]string? format, global::System.IFormatProvider? formatProvider) => _valueOrThrow.ToString(format, formatProvider);
+
+    /// <inheritdoc/>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public bool TryFormat(global::System.Span<char> destination, out int charsWritten, [global::System.Diagnostics.CodeAnalysis.StringSyntax(global::System.Diagnostics.CodeAnalysis.StringSyntaxAttribute.NumericFormat)]global::System.ReadOnlySpan<char> format, global::System.IFormatProvider? provider)
+    {
+        return ((global::System.ISpanFormattable)_valueOrThrow).TryFormat(destination, out charsWritten, format, provider);
+    }
+
+    #endregion
+
+    #region IUtf8SpanFormattable Implementation
+
+#if NET8_0_OR_GREATER
+    /// <inheritdoc cref="global::System.IUtf8SpanFormattable.TryFormat"/>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public bool TryFormat(global::System.Span<byte> utf8Destination, out int bytesWritten, [global::System.Diagnostics.CodeAnalysis.StringSyntax(global::System.Diagnostics.CodeAnalysis.StringSyntaxAttribute.NumericFormat)]global::System.ReadOnlySpan<char> format, global::System.IFormatProvider? provider)
+    {
+        return ((global::System.IUtf8SpanFormattable)_valueOrThrow).TryFormat(utf8Destination, out bytesWritten, format, provider);
+    }
+#endif
 
     #endregion
 
@@ -248,7 +285,7 @@ public readonly partial struct Price : global::System.IEquatable<Price>
     string global::System.IConvertible.ToString(global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Decimal)_valueOrThrow).ToString(provider);
 
     /// <inheritdoc/>
-    object global::System.IConvertible.ToType(Type conversionType, global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Decimal)_valueOrThrow).ToType(conversionType, provider);
+    object global::System.IConvertible.ToType(global::System.Type conversionType, global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Decimal)_valueOrThrow).ToType(conversionType, provider);
 
     /// <inheritdoc/>
     ushort global::System.IConvertible.ToUInt16(global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Decimal)_valueOrThrow).ToUInt16(provider);
@@ -264,19 +301,24 @@ public readonly partial struct Price : global::System.IEquatable<Price>
     #region IXmlSerializable Implementation
 
     /// <inheritdoc/>
-    public XmlSchema? GetSchema() => null;
+    public global::System.Xml.Schema.XmlSchema? GetSchema() => null;
 
     /// <inheritdoc/>
-    public void ReadXml(XmlReader reader)
+    void global::System.Xml.Serialization.IXmlSerializable.ReadXml(global::System.Xml.XmlReader reader)
     {
+        if (_isInitialized)
+        {
+            throw new global::System.InvalidOperationException("The domain value has already been initialized.");
+        }
+
         var value = reader.ReadElementContentAs<decimal>();
-        ValidateOrThrow(new Amount(value));
-        System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;
-        System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;
+        ValidateOrThrow(new global::Billing.Money.Amount(value));
+        global::System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;
+        global::System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;
     }
 
     /// <inheritdoc/>
-    public void WriteXml(XmlWriter writer) => writer.WriteValue(((decimal)_valueOrThrow).ToXmlString());
+    public void WriteXml(global::System.Xml.XmlWriter writer) => writer.WriteValue(((decimal)_valueOrThrow).ToXmlString());
 
     #endregion
 
@@ -300,14 +342,14 @@ public readonly partial struct Price : global::System.IEquatable<Price>
     [return: NotNullIfNotNull(nameof(value))]
     public static explicit operator decimal?(Price? value) => value is null ? null : (decimal?)value.Value._valueOrThrow;
 
-    /// <summary>Explicit conversion from <see cref = "Amount"/> to <see cref = "Price"/></summary>
+    /// <summary>Explicit conversion from <see cref = "global::Billing.Money.Amount"/> to <see cref = "Price"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static explicit operator Price(Amount value) => new((decimal)value);
+    public static explicit operator Price(global::Billing.Money.Amount value) => new((decimal)value);
 
-    /// <summary>Explicit conversion from <see cref = "Amount"/> (nullable) to <see cref = "Price"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "global::Billing.Money.Amount"/> (nullable) to <see cref = "Price"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static explicit operator Price?(Amount? value) => value is null ? null : new((decimal)value.Value);
+    public static explicit operator Price?(global::Billing.Money.Amount? value) => value is null ? null : new((decimal)value.Value);
 
     #endregion
 

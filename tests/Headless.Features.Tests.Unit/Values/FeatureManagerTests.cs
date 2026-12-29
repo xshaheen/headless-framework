@@ -9,6 +9,7 @@ using Headless.Features.Resources;
 using Headless.Messaging;
 using Headless.MultiTenancy;
 using Headless.Primitives;
+using Headless.Security;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute.ExceptionExtensions;
@@ -46,6 +47,24 @@ public sealed class FeatureManagerTests : TestBase
         );
     }
 
+    [Fact]
+    public async Task should_refuse_a_null_feature_in_a_batch()
+    {
+        // when
+        Func<Task>[] acts =
+        [
+            async () => await _sut.GetAllAsync([null!], AbortToken),
+            async () => await _sut.GetAllAsync([null!], "Provider1", cancellationToken: AbortToken),
+            async () => await _sut.GetVersionedAsync([null!], "Provider1", cancellationToken: AbortToken),
+        ];
+
+        // then
+        foreach (var act in acts)
+        {
+            await act.Should().ThrowAsync<ArgumentException>();
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -72,7 +91,7 @@ public sealed class FeatureManagerTests : TestBase
         }
 
         var read = await _sut.GetVersionedAsync(
-            ["Reports"],
+            [Feature.FromRuntimeName<string?>("Reports")],
             "Provider1",
             "t1",
             fallback: false,
@@ -81,7 +100,7 @@ public sealed class FeatureManagerTests : TestBase
         read.Version.Should().Be("current");
         read.Values.Should().ContainSingle().Which.Value.Should().Be("true");
         var save = () =>
-            _sut.SetVersionedAsync(
+            _sut.SetVersionedAndCommitAsync(
                 new Dictionary<string, string?>(StringComparer.Ordinal) { ["Reports"] = "false" },
                 "Provider1",
                 "t1",
@@ -94,6 +113,7 @@ public sealed class FeatureManagerTests : TestBase
             exception.Error.Code.Should().Be("g:feature_version_mismatch");
             await _bus.DidNotReceive()
                 .PublishAsync(
+                    FeatureTopics.Changed,
                     Arg.Any<FeatureChangedMessage>(),
                     Arg.Any<PublishOptions>(),
                     Arg.Any<CancellationToken>()
@@ -103,7 +123,12 @@ public sealed class FeatureManagerTests : TestBase
         {
             (await save()).Should().Be("committed");
             await _bus.Received(1)
-                .PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), CancellationToken.None);
+                .PublishAsync(
+                    FeatureTopics.Changed,
+                    Arg.Any<FeatureChangedMessage>(),
+                    Arg.Any<PublishOptions>(),
+                    CancellationToken.None
+                );
         }
     }
 
@@ -154,7 +179,11 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var values = await _sut.GetAllAsync(
-            new HashSet<string>(StringComparer.Ordinal) { "FromHigh", "FromLow", "Unset", "Undefined" },
+            [
+                .. new HashSet<string>(StringComparer.Ordinal) { "FromHigh", "FromLow", "Unset", "Undefined" }.Select(
+                    Feature.FromRuntimeName<string?>
+                ),
+            ],
             AbortToken
         );
 
@@ -188,7 +217,11 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var values = await _sut.GetAllAsync(
-            new HashSet<string>(StringComparer.Ordinal) { "Feature1", "Feature2" },
+            [
+                .. new HashSet<string>(StringComparer.Ordinal) { "Feature1", "Feature2" }.Select(
+                    Feature.FromRuntimeName<string?>
+                ),
+            ],
             AbortToken
         );
 
@@ -216,13 +249,20 @@ public sealed class FeatureManagerTests : TestBase
             );
 
         var fromSet = await _sut.GetAllAsync(
-            new HashSet<string>(StringComparer.Ordinal) { "Feature1", "Feature2" },
+            [
+                .. new HashSet<string>(StringComparer.Ordinal) { "Feature1", "Feature2" }.Select(
+                    Feature.FromRuntimeName<string?>
+                ),
+            ],
             AbortToken
         );
         provider.ClearReceivedCalls();
 
         // when
-        var fromArray = await _sut.GetAllAsync(new[] { "Feature1", "Feature2", "Feature1" }, AbortToken);
+        var fromArray = await _sut.GetAllAsync(
+            [.. new[] { "Feature1", "Feature2", "Feature1" }.Select(Feature.FromRuntimeName<string?>)],
+            AbortToken
+        );
 
         // then - the duplicate folds into one entry and the provider is asked about each feature once
         fromArray.Should().BeEquivalentTo(fromSet);
@@ -235,7 +275,10 @@ public sealed class FeatureManagerTests : TestBase
     public async Task should_return_empty_without_reading_definitions_when_batch_read_is_empty()
     {
         // when
-        var values = await _sut.GetAllAsync(new HashSet<string>(StringComparer.Ordinal), AbortToken);
+        var values = await _sut.GetAllAsync(
+            [.. new HashSet<string>(StringComparer.Ordinal).Select(Feature.FromRuntimeName<string?>)],
+            AbortToken
+        );
 
         // then
         values.Should().BeEmpty();
@@ -286,7 +329,12 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var values = await _sut.GetAllAsync(
-            ["FromScoped", "FromLower", "FromScoped", "Undefined"],
+            [
+                Feature.FromRuntimeName<string?>("FromScoped"),
+                Feature.FromRuntimeName<string?>("FromLower"),
+                Feature.FromRuntimeName<string?>("FromScoped"),
+                Feature.FromRuntimeName<string?>("Undefined"),
+            ],
             "Scoped",
             "scope-1",
             fallback: true,
@@ -334,7 +382,7 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var values = await _sut.GetAllAsync(
-            ["FromScoped", "FromLower"],
+            [Feature.FromRuntimeName<string?>("FromScoped"), Feature.FromRuntimeName<string?>("FromLower")],
             "Scoped",
             "scope-1",
             fallback: false,
@@ -362,7 +410,13 @@ public sealed class FeatureManagerTests : TestBase
         _definitionManager.GetFeaturesAsync(AbortToken).Returns([new FeatureDefinition("Defined")]);
 
         // when
-        var undefined = await _sut.GetAllAsync(["Missing"], "Provider1", "key", fallback: true, AbortToken);
+        var undefined = await _sut.GetAllAsync(
+            [Feature.FromRuntimeName<string?>("Missing")],
+            "Provider1",
+            "key",
+            fallback: true,
+            AbortToken
+        );
 
         // then
         undefined.Should().BeEmpty();
@@ -376,7 +430,7 @@ public sealed class FeatureManagerTests : TestBase
     {
         // when / then
         var nullNames = () =>
-            _sut.GetAllAsync((IReadOnlyCollection<string>)null!, "Provider1", cancellationToken: AbortToken);
+            _sut.GetAllAsync((IReadOnlyCollection<Feature>)null!, "Provider1", cancellationToken: AbortToken);
         var nullProvider = () => _sut.GetAllAsync([], null!, cancellationToken: AbortToken);
 
         await nullNames.Should().ThrowAsync<ArgumentNullException>();
@@ -392,11 +446,18 @@ public sealed class FeatureManagerTests : TestBase
         _definitionManager.FindAsync(featureName, AbortToken).Returns(definition);
 
         // when
-        await _sut.SetAsync(featureName, "value", "Provider1", "key1", cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(
+            Feature.FromRuntimeName<string>(featureName),
+            "value",
+            "Provider1",
+            "key1",
+            cancellationToken: AbortToken
+        );
 
         // then
         await _bus.Received(1)
             .PublishAsync(
+                FeatureTopics.Changed,
                 Arg.Is<FeatureChangedMessage>(static m =>
                     m.FeatureNames.Count == 1
                     && m.FeatureNames[0] == featureName
@@ -416,13 +477,14 @@ public sealed class FeatureManagerTests : TestBase
         _provider.DeleteAllAsync("key1", AbortToken).Returns(["Feature1", "Feature2"]);
 
         // when
-        await _sut.DeleteAsync("Provider1", "key1", AbortToken);
+        await _sut.DeleteAndCommitAsync("Provider1", "key1", AbortToken);
 
         // then
         await _provider.Received(1).DeleteAllAsync("key1", AbortToken);
         await _provider.DidNotReceiveWithAnyArgs().ClearAsync(default!, default, AbortToken);
         await _bus.Received(1)
             .PublishAsync(
+                FeatureTopics.Changed,
                 Arg.Is<FeatureChangedMessage>(static m =>
                     m.FeatureNames.Count == 2
                     && m.FeatureNames.Contains("Feature1")
@@ -445,12 +507,13 @@ public sealed class FeatureManagerTests : TestBase
         _provider.DeleteAllAsync("key1", AbortToken).Returns(["Feature1"]);
 
         // when
-        await _sut.DeleteAsync("Provider1", "key1", AbortToken);
+        await _sut.DeleteAndCommitAsync("Provider1", "key1", AbortToken);
 
         // then Feature2 is neither cleared nor announced: nothing changed for it
         await fallbackProvider.DidNotReceiveWithAnyArgs().DeleteAllAsync(default, AbortToken);
         await _bus.Received(1)
             .PublishAsync(
+                FeatureTopics.Changed,
                 Arg.Is<FeatureChangedMessage>(static m => m.FeatureNames.Count == 1 && m.FeatureNames[0] == "Feature1"),
                 Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
                 Arg.Any<CancellationToken>()
@@ -464,11 +527,16 @@ public sealed class FeatureManagerTests : TestBase
         _provider.DeleteAllAsync("key1", AbortToken).Returns([]);
 
         // when
-        await _sut.DeleteAsync("Provider1", "key1", AbortToken);
+        await _sut.DeleteAndCommitAsync("Provider1", "key1", AbortToken);
 
         // then
         await _bus.DidNotReceive()
-            .PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>());
+            .PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Any<FeatureChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -503,7 +571,11 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var result = await _sut.GetVersionedAsync(
-            ["Feature1", "Feature2", "Feature3"],
+            [
+                Feature.FromRuntimeName<string?>("Feature1"),
+                Feature.FromRuntimeName<string?>("Feature2"),
+                Feature.FromRuntimeName<string?>("Feature3"),
+            ],
             "Provider1",
             "key1",
             fallback: true,
@@ -541,7 +613,13 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var act = async () =>
-            await busless.SetAsync(featureName, "value", "Provider1", providerKey: null, cancellationToken: AbortToken);
+            await busless.SetAndCommitAsync(
+                Feature.FromRuntimeName<string>(featureName),
+                "value",
+                "Provider1",
+                providerKey: null,
+                cancellationToken: AbortToken
+            );
 
         // then
         await act.Should().NotThrowAsync();
@@ -563,12 +641,23 @@ public sealed class FeatureManagerTests : TestBase
         const string featureName = "TestFeature";
         var definition = new FeatureDefinition(featureName);
         _definitionManager.FindAsync(featureName, AbortToken).Returns(definition);
-        _bus.PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>())
+        _bus.PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Any<FeatureChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            )
             .ThrowsAsync(new InvalidOperationException("broker down"));
 
         // when
         var act = async () =>
-            await _sut.SetAsync(featureName, "value", "Provider1", providerKey: null, cancellationToken: AbortToken);
+            await _sut.SetAndCommitAsync(
+                Feature.FromRuntimeName<string>(featureName),
+                "value",
+                "Provider1",
+                providerKey: null,
+                cancellationToken: AbortToken
+            );
 
         // then
         await act.Should().NotThrowAsync();
@@ -592,7 +681,12 @@ public sealed class FeatureManagerTests : TestBase
         _definitionManager.FindAsync(featureName, Arg.Any<CancellationToken>()).Returns(definition);
 
         using var cts = new CancellationTokenSource();
-        _bus.PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>())
+        _bus.PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Any<FeatureChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns<Task<PublishReceipt>>(async _ =>
             {
                 await cts.CancelAsync();
@@ -601,12 +695,23 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var act = async () =>
-            await _sut.SetAsync(featureName, "value", "Provider1", providerKey: null, cancellationToken: cts.Token);
+            await _sut.SetAndCommitAsync(
+                Feature.FromRuntimeName<string>(featureName),
+                "value",
+                "Provider1",
+                providerKey: null,
+                cancellationToken: cts.Token
+            );
 
         // then the write is durable, so the announcement runs on its own token and its failure is only logged
         await act.Should().NotThrowAsync();
         await _bus.Received(1)
-            .PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), CancellationToken.None);
+            .PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Any<FeatureChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                CancellationToken.None
+            );
     }
 
     [Fact]
@@ -624,7 +729,7 @@ public sealed class FeatureManagerTests : TestBase
         };
 
         // when
-        await _sut.SetAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
 
         // then
         await _provider
@@ -642,6 +747,7 @@ public sealed class FeatureManagerTests : TestBase
             );
         await _bus.Received(1)
             .PublishAsync(
+                FeatureTopics.Changed,
                 Arg.Is<FeatureChangedMessage>(m =>
                     m.FeatureNames.Count == 2
                     && m.FeatureNames.Contains("Feature1")
@@ -664,7 +770,7 @@ public sealed class FeatureManagerTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Feature1"] = "a", ["Missing"] = "b" };
 
         // when
-        var act = async () => await _sut.SetAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
+        var act = async () => await _sut.SetAndCommitAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
@@ -676,7 +782,12 @@ public sealed class FeatureManagerTests : TestBase
                 Arg.Any<CancellationToken>()
             );
         await _bus.DidNotReceive()
-            .PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>());
+            .PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Any<FeatureChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -691,7 +802,7 @@ public sealed class FeatureManagerTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Feature1"] = "a" };
 
         // when
-        var act = async () => await _sut.SetAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
+        var act = async () => await _sut.SetAndCommitAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
@@ -703,7 +814,12 @@ public sealed class FeatureManagerTests : TestBase
                 Arg.Any<CancellationToken>()
             );
         await _bus.DidNotReceive()
-            .PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>());
+            .PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Any<FeatureChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -730,7 +846,7 @@ public sealed class FeatureManagerTests : TestBase
         };
 
         // when
-        await _sut.SetAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
 
         // then the equal value is stored like the other, and null still clears
         await _provider
@@ -761,7 +877,7 @@ public sealed class FeatureManagerTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Reports"] = "true" };
 
         // when
-        await _sut.SetVersionedAsync(values, "Provider1", "t1", "current", cancellationToken: AbortToken);
+        await _sut.SetVersionedAndCommitAsync(values, "Provider1", "t1", "current", cancellationToken: AbortToken);
 
         // then
         await _provider
@@ -785,8 +901,8 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var act = () =>
-            _sut.SetAsync(
-                "Reports",
+            _sut.SetAndCommitAsync(
+                Feature.FromRuntimeName<string>("Reports"),
                 "true",
                 DefaultValueFeatureValueProvider.ProviderName,
                 providerKey: null,
@@ -797,8 +913,6 @@ public sealed class FeatureManagerTests : TestBase
         (await act.Should().ThrowAsync<ConflictException>())
             .Which.Error.Should()
             .BeOfType<ConflictError>()
-            .Which.Errors.Should()
-            .ContainSingle()
             .Which.Code.Should()
             .Be(FeatureErrors.Codes.FeatureProviderReadonly);
     }
@@ -807,7 +921,7 @@ public sealed class FeatureManagerTests : TestBase
     public async Task should_write_and_announce_nothing_for_an_empty_batch()
     {
         // when
-        await _sut.SetAsync(
+        await _sut.SetAndCommitAsync(
             new Dictionary<string, string?>(StringComparer.Ordinal),
             "Provider1",
             "key1",
@@ -823,7 +937,12 @@ public sealed class FeatureManagerTests : TestBase
                 Arg.Any<CancellationToken>()
             );
         await _bus.DidNotReceive()
-            .PublishAsync(Arg.Any<FeatureChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>());
+            .PublishAsync(
+                FeatureTopics.Changed,
+                Arg.Any<FeatureChangedMessage>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -835,14 +954,13 @@ public sealed class FeatureManagerTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Feature1"] = "a", ["Feature2"] = "b" };
 
         // when
-        var act = async () => await _sut.SetAsync(values, "Unregistered", "key1", cancellationToken: AbortToken);
+        var act = async () =>
+            await _sut.SetAndCommitAsync(values, "Unregistered", "key1", cancellationToken: AbortToken);
 
         // then the error is about the provider, not whichever feature happened to come first
         var error = (await act.Should().ThrowAsync<ConflictException>())
             .Which.Error.Should()
             .BeOfType<ConflictError>()
-            .Which.Errors.Should()
-            .ContainSingle()
             .Which;
         error.Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotFound);
         error.Params.Should().NotBeNull();
@@ -868,7 +986,7 @@ public sealed class FeatureManagerTests : TestBase
         };
 
         // when
-        await _sut.SetAsync(values, "PerValue", "key1", cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(values, "PerValue", "key1", cancellationToken: AbortToken);
 
         // then
         provider.Values.Should().ContainSingle().Which.Should().Be(new KeyValuePair<string, string>("Feature1", "a"));
@@ -961,7 +1079,14 @@ public sealed class FeatureManagerTests : TestBase
         var tenant = Substitute.For<ICurrentTenant>();
         tenant.Id.Returns("tenant-1");
         var principal = Substitute.For<ICurrentPrincipalAccessor>();
-        principal.Principal.Returns(new ClaimsPrincipal());
+        principal.Principal.Returns(
+            new ClaimsPrincipal(
+                new ClaimsIdentity(
+                    [new Claim(UserClaimTypes.TenantId, "tenant-1"), new Claim(UserClaimTypes.EditionId, "edition-1")],
+                    authenticationType: "test"
+                )
+            )
+        );
         _valueProviderManager.ValueProviders.Returns([
             new TenantFeatureValueProvider(store, tenant),
             new EditionFeatureValueProvider(store, tenant, principal),
@@ -974,7 +1099,7 @@ public sealed class FeatureManagerTests : TestBase
         string tenantKey(string name) =>
             FeatureValueCacheItem.CalculateCacheKey(name, TenantFeatureValueProvider.ProviderName, "tenant-1");
         string editionKey(string name) =>
-            FeatureValueCacheItem.CalculateCacheKey(name, EditionFeatureValueProvider.ProviderName, null);
+            FeatureValueCacheItem.CalculateCacheKey(name, EditionFeatureValueProvider.ProviderName, "edition-1");
 
         cache
             .GetAllAsync<FeatureValueCacheItem>(Arg.Any<IEnumerable<string>>(), AbortToken)
@@ -990,7 +1115,11 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var result = await _sut.GetAllAsync(
-            new HashSet<string>(StringComparer.Ordinal) { "FromTenant", "FromEdition" },
+            [
+                .. new HashSet<string>(StringComparer.Ordinal) { "FromTenant", "FromEdition" }.Select(
+                    Feature.FromRuntimeName<string?>
+                ),
+            ],
             AbortToken
         );
 
@@ -1041,8 +1170,17 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var result = batch
-            ? (await _sut.GetAllAsync(new HashSet<string>(StringComparer.Ordinal) { "Feature" }, AbortToken))["Feature"]
-            : await _sut.GetAsync("Feature", cancellationToken: AbortToken);
+            ? (
+                await _sut.GetAllAsync(
+                    [
+                        .. new HashSet<string>(StringComparer.Ordinal) { "Feature" }.Select(
+                            Feature.FromRuntimeName<string?>
+                        ),
+                    ],
+                    AbortToken
+                )
+            )["Feature"]
+            : await _sut.GetValueAsync(Feature.FromRuntimeName<string?>("Feature"), cancellationToken: AbortToken);
 
         // then
         result.Value.Should().Be("tenant-value");
@@ -1066,12 +1204,45 @@ public sealed class FeatureManagerTests : TestBase
         _valueProviderManager.ValueProviders.Returns([tenant]);
 
         // when
-        var act = () => _sut.SetAsync("Billing.Seats", "500", "Tenant", "tenant-1", cancellationToken: AbortToken);
+        var act = () =>
+            _sut.SetAndCommitAsync(
+                Feature.FromRuntimeName<string>("Billing.Seats"),
+                "500",
+                "Tenant",
+                "tenant-1",
+                cancellationToken: AbortToken
+            );
 
         // then
         var error = (await act.Should().ThrowExactlyAsync<ConflictException>()).Which.Error;
         error.Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotAllowed);
         await tenant.DidNotReceiveWithAnyArgs().SetAsync(default!, default!, default, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_not_use_a_default_the_feature_excludes()
+    {
+        // given a default that is on, and a provider list that leaves the default out
+        var export = new FeatureDefinition("Export", "true");
+        export.Providers.Add("Edition");
+        _definitionManager.FindAsync("Export", AbortToken).Returns(export);
+        var edition = Substitute.For<IFeatureValueProvider>();
+        edition.Name.Returns("Edition");
+        edition.GetOrDefaultAsync(export, Arg.Any<string?>(), Arg.Any<CancellationToken>()).Returns((string?)null);
+        var defaults = Substitute.For<IFeatureValueReadProvider>();
+        defaults.Name.Returns(FeatureValueProviderNames.DefaultValue);
+        defaults.GetOrDefaultAsync(export, Arg.Any<string?>(), Arg.Any<CancellationToken>()).Returns("true");
+        _valueProviderManager.ValueProviders.Returns([edition, defaults]);
+        var key = Feature.FromRuntimeName<bool>("Export");
+
+        // when
+        var restricted = async () => await _sut.GetAsync(key, AbortToken);
+
+        // then the feature stays off, and listing the provider turns the default on
+        (await _sut.IsEnabledAsync(key, AbortToken)).Should().BeFalse();
+        await restricted.Should().ThrowAsync<InvalidOperationException>().WithMessage("*list 'DefaultValue'*");
+        export.Providers.Add(FeatureValueProviderNames.DefaultValue);
+        (await _sut.GetAsync(key, AbortToken)).Should().BeTrue();
     }
 
     [Fact]
@@ -1090,9 +1261,91 @@ public sealed class FeatureManagerTests : TestBase
         _valueProviderManager.ValueProviders.Returns([tenant, edition]);
 
         // when
-        var result = await _sut.GetAsync("Billing.Seats", cancellationToken: AbortToken);
+        var result = await _sut.GetValueAsync(
+            Feature.FromRuntimeName<string?>("Billing.Seats"),
+            cancellationToken: AbortToken
+        );
 
         // then
         result.Value.Should().Be("10");
+    }
+
+    [Fact]
+    public async Task should_follow_the_current_definition_when_its_provider_rules_change_between_reads()
+    {
+        // given: a definition a dynamic reload can replace, or code can change in place
+        var seats = new FeatureDefinition("Billing.Seats");
+        _definitionManager.FindAsync("Billing.Seats", AbortToken).Returns(seats);
+        IFeatureValueReadProvider[] providers = [_ReadProvider("Tenant", "500"), _ReadProvider("Edition", "10")];
+        _valueProviderManager.ValueProviders.Returns(providers);
+        var before = await _sut.GetValueAsync(
+            Feature.FromRuntimeName<string?>("Billing.Seats"),
+            cancellationToken: AbortToken
+        );
+
+        // when: the same definition stops accepting the tenant provider
+        seats.Providers.Add("Edition");
+        var changed = await _sut.GetValueAsync(
+            Feature.FromRuntimeName<string?>("Billing.Seats"),
+            cancellationToken: AbortToken
+        );
+
+        // when: a reload publishes a new definition under the name that accepts every provider again
+        _definitionManager.FindAsync("Billing.Seats", AbortToken).Returns(new FeatureDefinition("Billing.Seats"));
+        var reloaded = await _sut.GetValueAsync(
+            Feature.FromRuntimeName<string?>("Billing.Seats"),
+            cancellationToken: AbortToken
+        );
+
+        // then
+        before.Value.Should().Be("500");
+        changed.Value.Should().Be("10");
+        reloaded.Value.Should().Be("500");
+    }
+
+    [Theory]
+    [InlineData("Edition", true, "10")]
+    [InlineData("Edition", false, null)]
+    [InlineData("Default", false, "10")]
+    [InlineData("Missing", true, null)]
+    [InlineData("Missing", false, null)]
+    public async Task should_read_from_the_named_provider_down_and_stop_at_it_without_fallback(
+        string providerName,
+        bool fallback,
+        string? expected
+    )
+    {
+        // given
+        _definitionManager.FindAsync("Billing.Seats", AbortToken).Returns(new FeatureDefinition("Billing.Seats"));
+        IFeatureValueReadProvider[] providers =
+        [
+            _ReadProvider("Tenant", "500"),
+            _ReadProvider("Edition", null),
+            _ReadProvider("Default", "10"),
+        ];
+        _valueProviderManager.ValueProviders.Returns(providers);
+
+        // when
+        var result = await _sut.GetValueAsync(
+            Feature.FromRuntimeName<string?>("Billing.Seats"),
+            providerName,
+            null,
+            fallback,
+            AbortToken
+        );
+
+        // then
+        result.Value.Should().Be(expected);
+    }
+
+    private static IFeatureValueProvider _ReadProvider(string name, string? value)
+    {
+        var provider = Substitute.For<IFeatureValueProvider>();
+        provider.Name.Returns(name);
+        provider
+            .GetOrDefaultAsync(Arg.Any<FeatureDefinition>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(value);
+
+        return provider;
     }
 }

@@ -17,7 +17,6 @@ namespace Headless.Cloudflare;
 /// </para>
 /// <para>Implementations are scoped services and are not thread-safe; read <see cref="Current"/> on the request's own flow.</para>
 /// </remarks>
-[PublicAPI]
 public interface ICloudflareIpLocation
 {
     /// <summary>

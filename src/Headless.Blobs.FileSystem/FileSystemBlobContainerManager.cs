@@ -58,9 +58,17 @@ internal sealed class FileSystemBlobContainerManager : IBlobContainerManager
             return ValueTask.FromResult(false);
         }
 
-        Directory.Delete(directory, recursive: true);
+        try
+        {
+            Directory.Delete(directory, recursive: true);
 
-        return ValueTask.FromResult(true);
+            return ValueTask.FromResult(true);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // A concurrent caller deleted the container directory between Exists and Delete.
+            return ValueTask.FromResult(false);
+        }
     }
 
     private string _ResolveContainerDirectory(string container)

@@ -13,7 +13,6 @@ namespace Headless.Jobs;
 /// <see cref="Payload"/>/<see cref="PayloadType"/> are non-<see langword="null"/> for payload steps. Nodes are
 /// produced by <see cref="JobWorkflowBuilder.Build"/> and never mutate afterward.
 /// </remarks>
-[PublicAPI]
 public sealed class JobWorkflowNode
 {
     internal JobWorkflowNode(

@@ -10,7 +10,6 @@ namespace Headless.Permissions;
 /// Shared storage configuration for the Headless Permissions system. Applied to whichever storage
 /// provider is registered (EF Core, PostgreSQL raw-DDL, or SQL Server raw-DDL).
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class PermissionsStorageOptions
 {
@@ -158,6 +157,14 @@ internal static class PermissionsStorageOptionsRules
     /// valid on each database.
     /// </summary>
     private const int _ColumnMaxLength = 4000;
+
+    /// <summary>The option that sets the length of each key column of the scopes table, in primary-key order.</summary>
+    public static readonly string[] ScopeLengthOptions =
+    [
+        $"{nameof(PermissionsStorageOptions)}.{nameof(PermissionsStorageOptions.PermissionGrantsTenantIdMaxLength)}",
+        $"{nameof(PermissionsStorageOptions)}.{nameof(PermissionsStorageOptions.PermissionGrantsProviderNameMaxLength)}",
+        $"{nameof(PermissionsStorageOptions)}.{nameof(PermissionsStorageOptions.PermissionGrantsProviderKeyMaxLength)}",
+    ];
 
     public static void AddColumnLengthRules(this AbstractValidator<PermissionsStorageOptions> validator)
     {

@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using System.Security.Cryptography;
+using System.Text;
 using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.Sql;
@@ -29,6 +31,7 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
     private readonly RecoveryCodeColumns _r;
     private readonly string _getSql;
     private readonly string _nowSql;
+    private readonly string _subjectLockSql;
     private readonly string _insertPendingIfAbsentSql;
     private readonly string _lockedReadAllSql;
     private readonly string _replacePendingSql;
@@ -82,6 +85,7 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
         );
 
         _nowSql = dialect.Render(new SqlClockedStatement($"SELECT {SqlDialectTokens.Now};"));
+        _subjectLockSql = dialect.Render(new SqlTransactionLock(["SubjectLockKey"]));
 
         _insertPendingIfAbsentSql = dialect.Render(
             new SqlInsertIfAbsent(
@@ -211,9 +215,19 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
             "auth.totp.begin_or_reuse_pending",
             async (connection, transaction, ct) =>
             {
-                // Up to two passes handle the rare case where a concurrent DisableAsync deleted the row between
-                // SqlInsertIfAbsent and SqlLockedRead.
-                for (var pass = 0; pass < 2; pass++)
+                await using (var subjectLockCmd = _Command(connection, transaction, _subjectLockSql))
+                {
+                    _dialect.AddParameter(
+                        subjectLockCmd,
+                        "SubjectLockKey",
+                        SqlColumnType.KeyText(128),
+                        _BuildSubjectLockKey(request.SubjectId)
+                    );
+                    await subjectLockCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                // Retry when a concurrent DisableAsync deletes the row between SqlInsertIfAbsent and SqlLockedRead.
+                for (var pass = 0; pass < 8; pass++)
                 {
                     await using (var insertCmd = _Command(connection, transaction, _insertPendingIfAbsentSql))
                     {
@@ -275,6 +289,7 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
                     if (
                         request.SetupSessionId is { } sessionId
                         && existing.SetupSessionId == sessionId
+                        && string.Equals(existing.TenantId, request.TenantId, StringComparison.Ordinal)
                         && existing.SetupAt + truncatedLifetime > storeNow
                     )
                     {
@@ -308,7 +323,9 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
                     return new TotpPendingUpsertResult { Status = TotpPendingUpsertStatus.AlreadyConfirmed };
                 }
 
-                return new TotpPendingUpsertResult { Status = TotpPendingUpsertStatus.AlreadyConfirmed };
+                throw new InvalidOperationException(
+                    "Concurrent TOTP enrollment modification prevented pending setup creation."
+                );
             },
             cancellationToken
         );
@@ -786,6 +803,16 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
         return await reader.ReadAsync(ct).ConfigureAwait(false)
             ? _ReadAuthenticator(reader, offset: 0, storeNow: _ReadDateTimeOffset(reader, 8))
             : null;
+    }
+
+    private string _BuildSubjectLockKey(string subjectId)
+    {
+        var input = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{_authenticatorsTable}|{subjectId.Length}:{subjectId}"
+        );
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(input));
+        return "auth:totp:" + Convert.ToHexStringLower(digest);
     }
 
     private void _BindPendingParameters(DbCommand command, TotpStorePendingRequest request)

@@ -56,13 +56,15 @@ public sealed class FeatureValueStoreConcurrentFillTests : TestBase
         // given a reader paused between its repository load ("true") and its cache fill
         _PauseFirstScopeLoad();
         _repository
-            .FindAsync(_Feature, _ProviderName, _ProviderKey, Arg.Any<CancellationToken>())
-            .Returns(_ => _storedValue is null ? null : _record);
-        _repository
-            .UpdateAsync(Arg.Any<FeatureValueRecord>(), Arg.Any<CancellationToken>())
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(call =>
             {
-                _storedValue = call.Arg<FeatureValueRecord>().Value;
+                _storedValue = call.ArgAt<IReadOnlyCollection<FeatureValueRecord>>(1).Single().Value;
 
                 return Task.CompletedTask;
             });

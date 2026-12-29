@@ -20,7 +20,6 @@ namespace Headless.Hosting;
 /// <c>provision</c> on every release.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IResourceProvisioner
 {
     /// <summary>
@@ -97,7 +96,6 @@ public interface IResourceProvisioner
 /// Provides provisioners whose set depends on other registrations, such as one queue per registered consumer. It is
 /// asked only when an operation runs, after the container is built.
 /// </summary>
-[PublicAPI]
 public interface IResourceProvisionerSource
 {
     /// <summary>Returns the provisioners this source provides.</summary>

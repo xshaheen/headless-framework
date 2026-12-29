@@ -108,7 +108,7 @@ internal sealed class DbContextMigrationsProvisioner<TDbContext>(IServiceProvide
         }
         catch
         {
-            await scope.DisposeAsync().ConfigureAwait(false);
+            await HeadlessDbContextRuntime.DisposeOwnedScopeAsync(scope, typeof(TDbContext)).ConfigureAwait(false);
             throw;
         }
     }
@@ -120,12 +120,35 @@ internal sealed class DbContextMigrationsProvisioner<TDbContext>(IServiceProvide
 
         public async ValueTask DisposeAsync()
         {
-            if (owned)
+            if (!owned)
+            {
+                await scope.DisposeAsync().ConfigureAwait(false);
+                return;
+            }
+
+            var contextDisposeFailed = false;
+            try
             {
                 await Context.DisposeAsync().ConfigureAwait(false);
             }
-
-            await scope.DisposeAsync().ConfigureAwait(false);
+            catch
+            {
+                contextDisposeFailed = true;
+                throw;
+            }
+            finally
+            {
+                if (contextDisposeFailed)
+                {
+                    await HeadlessDbContextRuntime
+                        .DisposeOwnedScopeAsync(scope, typeof(TDbContext))
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    await scope.DisposeAsync().ConfigureAwait(false);
+                }
+            }
         }
     }
 }

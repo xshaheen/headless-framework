@@ -12,14 +12,15 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="FluentValidation" />
-    <PackageReference Include="Mediator.Abstractions" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Headless.Api.Abstractions\Headless.Api.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Caching.Abstractions\Headless.Caching.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Context\Headless.Context.csproj" />
     <ProjectReference Include="..\Headless.Encryption.Abstractions\Headless.Encryption.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+    <ProjectReference Include="..\Headless.Mediator\Headless.Mediator.csproj" />
     <ProjectReference Include="..\Headless.Testing.Database\Headless.Testing.Database.csproj" />
     <ProjectReference Include="..\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>

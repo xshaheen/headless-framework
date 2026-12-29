@@ -17,7 +17,6 @@ using Extension = Headless.Fencing.RelationalFencingProviderExtension<
 namespace Headless.Fencing;
 
 /// <summary>Chooses SQLite as the fencing provider.</summary>
-[PublicAPI]
 public static class SetupFencingSqlite
 {
     extension(HeadlessFencingSetupBuilder setup)

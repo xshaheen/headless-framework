@@ -9,7 +9,6 @@ namespace Headless.PushNotifications.Apns;
 /// instant, or <see cref="DeliverOnce"/>.
 /// </summary>
 /// <remarks>Without an expiration APNs applies its own storage policy.</remarks>
-[PublicAPI]
 public sealed record ApnsExpiration
 {
     private ApnsExpiration(DateTimeOffset? expiresAt)
@@ -31,12 +30,17 @@ public sealed record ApnsExpiration
 
     /// <summary>Creates an expiration at <paramref name="expiresAt"/>.</summary>
     /// <exception cref="ArgumentOutOfRangeException">
-    /// <paramref name="expiresAt"/> is not after the Unix epoch. APNs reads <c>0</c> as deliver-once, so an earlier
-    /// instant cannot be expressed.
+    /// <paramref name="expiresAt"/> is less than one whole second after the Unix epoch. APNs reads <c>0</c> as
+    /// deliver-once, so an earlier or sub-second epoch instant cannot be expressed.
     /// </exception>
     public static ApnsExpiration At(DateTimeOffset expiresAt)
     {
-        Argument.IsGreaterThan(expiresAt, DateTimeOffset.UnixEpoch);
+        Argument.IsGreaterThan(
+            expiresAt.ToUnixTimeSeconds(),
+            0L,
+            "An APNs expiration instant must be at least one whole second after the Unix epoch; APNs reads 0 as deliver-once.",
+            nameof(expiresAt)
+        );
 
         return new ApnsExpiration(expiresAt);
     }

@@ -122,7 +122,7 @@ internal sealed class LeaseRequestResolver(ICurrentTenant currentTenant, IOption
     /// grant whichever provider holds it.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="duration" /> is outside the bounds.</exception>
-    [MustUseReturnValue]
+    [MustUse("use the truncated duration it returns")]
     public TimeSpan ValidateDuration(TimeSpan duration)
     {
         // Read on every call so a bound changed through options reload applies to the next grant.
@@ -224,6 +224,44 @@ internal sealed class LeaseRequestResolver(ICurrentTenant currentTenant, IOption
         }
 
         return options;
+    }
+
+    internal static bool IsValidKind(string? kind)
+    {
+        if (string.IsNullOrWhiteSpace(kind) || kind.Length > FencingFieldLimits.KindMaxLength)
+        {
+            return false;
+        }
+
+        if (char.IsWhiteSpace(kind[0]) || char.IsWhiteSpace(kind[^1]))
+        {
+            return false;
+        }
+
+        for (var i = 0; i < kind.Length; i++)
+        {
+            var ch = kind[i];
+            if (ch == '\0')
+            {
+                return false;
+            }
+
+            if (char.IsHighSurrogate(ch))
+            {
+                if (i + 1 >= kind.Length || !char.IsLowSurrogate(kind[i + 1]))
+                {
+                    return false;
+                }
+
+                i++;
+            }
+            else if (char.IsLowSurrogate(ch))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static void _ValidateKind(string kind, string paramName)

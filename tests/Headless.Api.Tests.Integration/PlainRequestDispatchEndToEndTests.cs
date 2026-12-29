@@ -5,9 +5,9 @@ using System.Net.Http.Json;
 using Headless;
 using Headless.Api;
 using Headless.Context;
+using Headless.Mediator;
 using Headless.Primitives;
 using Headless.Testing.Tests;
-using Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -84,7 +84,9 @@ public sealed class PlainRequestDispatchEndToEndTests : TestBase
         // given
         _sender
             .Send(Arg.Any<FindWidget>(), Arg.Any<CancellationToken>())
-            .Returns<ValueTask<WidgetView>>(_ => throw Error.NotFound("widget", "missing"));
+            .Returns<ValueTask<WidgetView>>(_ =>
+                throw Error.NotFound("widget:not_found", "The widget does not exist.")
+            );
         await using var app = await _CreateAppAsync();
         using var client = _CreateClient(app);
 

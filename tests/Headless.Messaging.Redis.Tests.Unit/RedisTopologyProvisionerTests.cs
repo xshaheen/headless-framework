@@ -295,6 +295,62 @@ public sealed class RedisTopologyProvisionerTests : TestBase
             );
     }
 
+    [Fact]
+    public void should_sort_topology_groups_ordinally_regardless_of_current_culture()
+    {
+        // given - in en-US culture, "a" sorts before "B" (and "a-b" vs "ab"), whereas ordinal puts uppercase 'B' before 'a'
+        var topology = new MessagingTopology(
+            [
+                new TopologySubscription("alpha", MessageLane.Queue, ConsumerSubscriptionKind.Competing, ["a.event"]),
+                new TopologySubscription("beta", MessageLane.Queue, ConsumerSubscriptionKind.Competing, ["B.event"]),
+            ],
+            []
+        );
+
+        var originalCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+            var groups = RedisTopologyProvisioner.Groups(topology);
+
+            groups
+                .Select(static g => g.Stream)
+                .Should()
+                .Equal("headless:messaging:queue:B.event", "headless:messaging:queue:a.event");
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+        }
+    }
+
+    [Fact]
+    public async Task should_observe_remaining_batch_faults_when_read_groups_is_cancelled()
+    {
+        // given - first stream hangs, second stream faults; cancelling while awaiting first must not leave second unobserved
+        var firstPending = new TaskCompletionSource<StreamGroupInfo[]>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var secondFaulted = new TaskCompletionSource<StreamGroupInfo[]>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        _batch.StreamGroupInfoAsync("headless:messaging:bus:paid", Arg.Any<CommandFlags>()).Returns(firstPending.Task);
+        _batch.StreamGroupInfoAsync(_InvoicesStream, Arg.Any<CommandFlags>()).Returns(secondFaulted.Task);
+        _batch
+            .StreamGroupInfoAsync(_OrdersStream, Arg.Any<CommandFlags>())
+            .Returns(Task.FromResult(Array.Empty<StreamGroupInfo>()));
+
+        using var cts = new CancellationTokenSource();
+        var verifyTask = _CreateSut().VerifyAsync(_Topology, cts.Token);
+        await cts.CancelAsync();
+
+        await FluentActions.Awaiting(() => verifyTask).Should().ThrowAsync<OperationCanceledException>();
+
+        // Complete the second task with an exception after cancellation; observing it avoids UnobservedTaskException.
+        secondFaulted.SetException(_ServerException("ERR no such key"));
+        secondFaulted.Task.IsFaulted.Should().BeTrue();
+    }
+
     private static IEnumerable<(string Stream, string Group)> _AllGroups()
     {
         yield return ("headless:messaging:bus:paid", "billing");

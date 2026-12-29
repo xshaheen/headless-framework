@@ -9,7 +9,6 @@ namespace Headless.Caching;
 /// every built-in store then calls <see cref="IsInvalidated"/>, and a custom store calls it too so all stores agree on a
 /// missing birth time and on an equal timestamp.
 /// </summary>
-[PublicAPI]
 public static class CacheTagInvalidation
 {
     /// <summary>

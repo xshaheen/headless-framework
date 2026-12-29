@@ -20,38 +20,42 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         Argument.IsNotNull(job);
         var intent = job.Clone();
-        var (result, persisted) = await _ExecuteKeyedTransactionAsync(
+        var (writeResult, persisted) = await _ExecuteKeyedTransactionAsync(
                 async (context, ct) =>
                 {
                     // The kernel stamps durable metadata, which must not survive a rolled-back attempt.
                     var candidate = intent.Clone();
-                    var result = await _ScheduleKeyedAsync(context, key, candidate, expectedGeneration, ct)
+                    var writeResult = await _ScheduleKeyedAsync(context, key, candidate, expectedGeneration, ct)
                         .ConfigureAwait(false);
-                    return (result, candidate);
+                    return (writeResult, candidate);
                 },
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        // Preserve the successful input-entity updates without exposing a failed attempt to the caller.
-        job.ScheduledAt = persisted.ScheduledAt;
-        job.Request = persisted.Request;
-        job.RetryDelays = persisted.RetryDelays;
-        job.Id = persisted.Id;
-        job.BusinessKey = persisted.BusinessKey;
-        job.IntentFingerprint = persisted.IntentFingerprint;
-        job.FingerprintAlgorithm = persisted.FingerprintAlgorithm;
-        job.Generation = persisted.Generation;
-        job.IsCurrentGeneration = persisted.IsCurrentGeneration;
-        job.Status = persisted.Status;
-        job.Lease = persisted.Lease;
-        job.CreatedAt = persisted.CreatedAt;
-        job.UpdatedAt = persisted.UpdatedAt;
-        return result;
+        // Preserve the successful input-entity updates without exposing a failed or rejected attempt to the caller.
+        if (writeResult.Result.Disposition is JobScheduleDisposition.Created or JobScheduleDisposition.Replaced)
+        {
+            job.ScheduledAt = persisted.ScheduledAt;
+            job.Request = persisted.Request;
+            job.RetryDelays = persisted.RetryDelays;
+            job.Id = persisted.Id;
+            job.BusinessKey = persisted.BusinessKey;
+            job.IntentFingerprint = persisted.IntentFingerprint;
+            job.FingerprintAlgorithm = persisted.FingerprintAlgorithm;
+            job.Generation = persisted.Generation;
+            job.IsCurrentGeneration = persisted.IsCurrentGeneration;
+            job.Status = persisted.Status;
+            job.Lease = persisted.Lease;
+            job.CreatedAt = persisted.CreatedAt;
+            job.UpdatedAt = persisted.UpdatedAt;
+        }
+
+        return writeResult.Result;
     }
 
     // The supplied-context kernel also serves a caller-owned transaction; it never commits or starts a transaction.
-    private async Task<JobScheduleResult> _ScheduleKeyedAsync(
+    private async Task<KeyedJobWriteResult> _ScheduleKeyedAsync(
         TDbContext context,
         JobKey key,
         TTimeJob job,
@@ -73,11 +77,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
         if (current is not null && expectedGeneration is null)
         {
-            return JobIntentFingerprint.Result(
-                current,
-                JobIntentFingerprint.Matches(job, current)
-                    ? JobScheduleDisposition.Existing
-                    : JobScheduleDisposition.Conflict
+            return new KeyedJobWriteResult(
+                JobIntentFingerprint.Result(
+                    current,
+                    JobIntentFingerprint.Matches(job, current)
+                        ? JobScheduleDisposition.Existing
+                        : JobScheduleDisposition.Conflict
+                )
             );
         }
 
@@ -85,12 +91,25 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             if (current is null)
             {
-                return JobIntentFingerprint.Result<TTimeJob>(job: null, JobScheduleDisposition.NotFound);
+                return new KeyedJobWriteResult(
+                    JobIntentFingerprint.Result<TTimeJob>(job: null, JobScheduleDisposition.NotFound)
+                );
             }
 
             if (current.Generation != expectedGeneration)
             {
-                return JobIntentFingerprint.Result(current, JobScheduleDisposition.StaleGeneration);
+                return new KeyedJobWriteResult(
+                    JobIntentFingerprint.Result(current, JobScheduleDisposition.StaleGeneration)
+                );
+            }
+
+            if (
+                current.Status != JobStatus.Idle
+                || current.Lease.State == RowLeaseState.Active
+                || current.CancelRequested
+            )
+            {
+                return new KeyedJobWriteResult(JobIntentFingerprint.Result(current, JobScheduleDisposition.Conflict));
             }
         }
 
@@ -125,9 +144,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ConfigureAwait(false);
             if (affected != 1)
             {
-                return JobIntentFingerprint.Result(
-                    await _CurrentKey(context, scope, key).SingleAsync(cancellationToken).ConfigureAwait(false),
-                    JobScheduleDisposition.Conflict
+                return new KeyedJobWriteResult(
+                    JobIntentFingerprint.Result(
+                        await _CurrentKey(context, scope, key).SingleAsync(cancellationToken).ConfigureAwait(false),
+                        JobScheduleDisposition.Conflict
+                    )
                 );
             }
 
@@ -145,9 +166,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         job.CreatedAt = job.UpdatedAt = now;
         await context.Set<TTimeJob>().AddAsync(job, cancellationToken).ConfigureAwait(false);
         await context.SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken).ConfigureAwait(false);
-        return JobIntentFingerprint.Result(
-            job,
-            current is null ? JobScheduleDisposition.Created : JobScheduleDisposition.Replaced
+        return new KeyedJobWriteResult(
+            JobIntentFingerprint.Result(
+                job,
+                current is null ? JobScheduleDisposition.Created : JobScheduleDisposition.Replaced
+            ),
+            ReplacedRunId: current?.Id
         );
     }
 
@@ -217,6 +241,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     setter
                         .SetChangedAt()
                         .SetProperty(row => row.CancelRequested, valueExpression: true)
+                        .SetProperty(row => row.CancelRequestedAt, row => row.CancelRequestedAt ?? now)
                         .SetProperty(row => row.Status, JobStatus.Cancelled)
                         .SetProperty(row => row.ExecutedAt, now)
                         .SetProperty(row => row.UpdatedAt, now),
@@ -240,6 +265,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         setter
                             .SetChangedAt()
                             .SetProperty(row => row.CancelRequested, valueExpression: true)
+                            .SetProperty(row => row.CancelRequestedAt, row => row.CancelRequestedAt ?? now)
                             .SetProperty(row => row.UpdatedAt, now),
                     cancellationToken
                 )

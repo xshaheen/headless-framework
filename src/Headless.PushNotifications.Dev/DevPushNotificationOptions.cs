@@ -10,7 +10,6 @@ namespace Headless.PushNotifications.Dev;
 /// The properties use <see langword="set"/> so the <c>UseDevelopment(Action&lt;DevPushNotificationOptions&gt;)</c>
 /// overloads can change an instance the options system already constructed.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class DevPushNotificationOptions
 {

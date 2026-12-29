@@ -14,7 +14,6 @@ namespace Headless.Idempotency;
 /// carries the generation and the lease expiry, so no other table is involved. Fence the operation's own writes with
 /// <c>unit.Idempotency.FenceAsync(admission)</c>.
 /// </remarks>
-[PublicAPI]
 public sealed class IdempotentAdmission
 {
     private IdempotentAdmission(

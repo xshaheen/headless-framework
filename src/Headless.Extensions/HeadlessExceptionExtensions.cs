@@ -5,7 +5,6 @@ using System.Runtime.ExceptionServices;
 namespace System;
 
 /// <summary>Extensions for re-throwing, unwrapping, and rendering <see cref="Exception"/> instances.</summary>
-[PublicAPI]
 public static class HeadlessExceptionExtensions
 {
     /// <summary>
@@ -28,7 +27,6 @@ public static class HeadlessExceptionExtensions
     /// <param name="exception">The exception whose innermost cause is requested; may be <see langword="null"/>.</param>
     /// <returns>The innermost exception, or <see langword="null"/> when <paramref name="exception"/> is <see langword="null"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     [return: NotNullIfNotNull(nameof(exception))]
     public static Exception? GetInnermostException(this Exception? exception)
     {
@@ -71,7 +69,6 @@ public static class HeadlessExceptionExtensions
     /// <param name="maxDepth">The maximum number of nested or aggregated exceptions to include.</param>
     /// <returns>The expanded text, or <see cref="string.Empty"/> when <paramref name="e"/> is <see langword="null"/>.</returns>
     [SystemPure]
-    [JetBrainsPure]
     public static string ExpandMessage(this Exception? e, int maxDepth = 5)
     {
         if (e is null)

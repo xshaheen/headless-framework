@@ -8,7 +8,6 @@ namespace Headless.Caching;
 /// <see cref="InMemoryCacheOptions.MaxItems"/> or <see cref="InMemoryCacheOptions.MaxMemorySize"/>. The refused entry is
 /// not stored and no live entry is evicted. The message never carries the cache key.
 /// </summary>
-[PublicAPI]
 public sealed class CacheCapacityExceededException : Exception
 {
     /// <summary>Initializes a new instance of the <see cref="CacheCapacityExceededException"/> class.</summary>

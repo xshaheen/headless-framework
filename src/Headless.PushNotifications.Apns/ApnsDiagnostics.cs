@@ -16,7 +16,6 @@ namespace Headless.PushNotifications.Apns;
 /// messaging-style semantic convention covers push delivery. The device token is never a tag: it is a stable
 /// device identifier.
 /// </remarks>
-[PublicAPI]
 public static class ApnsDiagnostics
 {
     /// <summary>
@@ -47,7 +46,6 @@ public static class ApnsDiagnostics
 }
 
 /// <summary>Well-known APNs tag names emitted by the framework on metric instruments and activity spans.</summary>
-[PublicAPI]
 public static class ApnsTags
 {
     /// <summary>Send outcome: <c>succeeded</c>, <c>unregistered</c>, or <c>failed</c>.</summary>

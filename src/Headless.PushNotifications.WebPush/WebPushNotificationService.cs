@@ -34,6 +34,7 @@ internal sealed class WebPushNotificationService(
 {
     private static readonly MediaTypeHeaderValue _OctetStreamContentType = new("application/octet-stream");
     private readonly WebPushVapidTokenGenerator _vapidTokenGenerator = new(timeProvider);
+    private volatile bool _disposed;
 
     public async ValueTask<PushNotificationResponse> SendToDeviceAsync(
         string clientIdentifier,
@@ -41,6 +42,8 @@ internal sealed class WebPushNotificationService(
         CancellationToken cancellationToken = default
     )
     {
+        Ensure.NotDisposed(_disposed, this);
+
         var subscription = WebPushSubscription.Parse(clientIdentifier, nameof(clientIdentifier));
         var options = optionsMonitor.Get(optionsName);
         var prepared = WebPushPayloadWriter.Prepare(request, options);
@@ -56,6 +59,7 @@ internal sealed class WebPushNotificationService(
         CancellationToken cancellationToken = default
     )
     {
+        Ensure.NotDisposed(_disposed, this);
         Argument.IsNotNullOrEmpty(clientIdentifiers);
 
         // Validate every subscription before the first network call so one invalid entry never causes a partial send.
@@ -105,6 +109,7 @@ internal sealed class WebPushNotificationService(
 
     public void Dispose()
     {
+        _disposed = true;
         _vapidTokenGenerator.Dispose();
     }
 
@@ -151,6 +156,19 @@ internal sealed class WebPushNotificationService(
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
+        }
+        catch (ObjectDisposedException)
+        {
+            throw;
+        }
+        catch (WebPushEndpointBlockedException e)
+        {
+            if (logger.IsEnabled(LogLevel.Warning))
+            {
+                logger.LogEndpointBlocked();
+            }
+
+            response = PushNotificationResponse.Failed(clientIdentifier, e.Message, PushFailureKind.InvalidPayload);
         }
         catch (Exception e)
         {
@@ -236,6 +254,7 @@ internal sealed class WebPushNotificationService(
         {
             HttpStatusCode.TooManyRequests => PushFailureKind.RateLimited,
             HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => PushFailureKind.AuthFailure,
+            HttpStatusCode.RequestTimeout => PushFailureKind.Transient,
             _ when code >= 500 => PushFailureKind.Transient,
             _ when code is >= 400 and < 500 => PushFailureKind.InvalidPayload,
             _ => PushFailureKind.Unknown,

@@ -11,6 +11,7 @@ using Headless.Sql.Sqlite;
 using Headless.UnitOfWork;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -20,7 +21,6 @@ namespace Tests;
 /// a second file, because SQLite allows one writer per file and a heartbeat would otherwise wait for the test's writes.
 /// Tests reset both files between runs, so the tests of one collection run one at a time.
 /// </summary>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class SqliteJobsCoordinationFixture
     : ICollectionFixture<SqliteJobsCoordinationFixture>,
@@ -97,6 +97,13 @@ public sealed class SqliteJobsCoordinationFixture
         setup.UseSqlite(_membership.ConnectionString);
 
     public void ConfigureStore(DbContextOptionsBuilder db) => db.UseSqlite(ConnectionString);
+
+    public void ConfigureJobsStore(DbContextOptionsBuilder db)
+    {
+        ConfigureStore(db);
+        // The SQLite provider has no default strategy of its own, so EF Core's runs.
+        StrategyOwnedTransactions.Require(db, static dependencies => new NonRetryingExecutionStrategy(dependencies));
+    }
 
     public void ConfigureClaims(JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity> builder) =>
         builder.UsePortableClaims(Dialect);

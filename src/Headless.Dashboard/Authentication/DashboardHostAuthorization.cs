@@ -54,10 +54,18 @@ internal static class DashboardHostAuthorization
         HttpContext context,
         ClaimsPrincipal user,
         IReadOnlyCollection<string> authenticatedSchemes,
-        string? policyName
+        string? policyName,
+        IReadOnlyList<string>? identitySchemes = null
     )
     {
-        return _PassesHostPolicyAsync(context, user, authenticatedSchemes, sessionProperties: null, policyName);
+        return _PassesHostPolicyAsync(
+            context,
+            user,
+            authenticatedSchemes,
+            identitySchemes,
+            sessionProperties: null,
+            policyName
+        );
     }
 
     /// <summary>
@@ -73,27 +81,62 @@ internal static class DashboardHostAuthorization
         string? policyName
     )
     {
-        return _PassesHostPolicyAsync(context, user, authenticatedSchemes: null, sessionProperties, policyName);
+        return _PassesHostPolicyAsync(
+            context,
+            user,
+            authenticatedSchemes: null,
+            identitySchemes: null,
+            sessionProperties,
+            policyName
+        );
     }
 
     private static async Task<bool> _PassesHostPolicyAsync(
         HttpContext context,
         ClaimsPrincipal user,
         IReadOnlyCollection<string>? authenticatedSchemes,
+        IReadOnlyList<string>? identitySchemes,
         AuthenticationProperties? sessionProperties,
         string? policyName
     )
     {
         var policy = await _GetHostPolicyAsync(context, policyName).ConfigureAwait(false);
 
-        // A policy that names its schemes trusts only users those schemes authenticated; a session issued from any
-        // other host scheme must not inherit that trust through copied claims. Only such a policy reads the schemes.
+        // A policy that names its schemes trusts only identities those schemes authenticated; a session issued from
+        // multiple host schemes must not bleed claims from one scheme into a policy that requires another.
         if (policy.AuthenticationSchemes.Count > 0)
         {
             var schemes = authenticatedSchemes ?? DashboardHostSession.GetHostSchemes(sessionProperties);
             if (!policy.AuthenticationSchemes.Any(schemes.Contains))
             {
                 return false;
+            }
+
+            var perIdentity = identitySchemes ?? DashboardHostSession.GetIdentitySchemes(sessionProperties);
+            if (perIdentity is not null)
+            {
+                var allowed = new HashSet<string>(policy.AuthenticationSchemes, StringComparer.Ordinal);
+                var userIdentities = user.Identities.ToArray();
+                if (userIdentities.Length < perIdentity.Count)
+                {
+                    return false;
+                }
+
+                var scoped = new List<ClaimsIdentity>();
+                for (var i = 0; i < perIdentity.Count; i++)
+                {
+                    if (allowed.Contains(perIdentity[i]))
+                    {
+                        scoped.Add(userIdentities[i]);
+                    }
+                }
+
+                if (scoped.Count == 0)
+                {
+                    return false;
+                }
+
+                user = new ClaimsPrincipal(scoped);
             }
         }
 
@@ -104,8 +147,9 @@ internal static class DashboardHostAuthorization
     }
 
     /// <summary>
-    /// Authenticates the host user a session is issued for. The schemes the view policy lists are authenticated
-    /// together when it lists any; otherwise each of <paramref name="fallbackSchemes"/> is tried in turn, a
+    /// Authenticates the host user a session is issued for. Every distinct non-dashboard scheme explicitly listed by
+    /// the dashboard's view, operate, or (for the shell) module view/operate/payload policies is authenticated; when
+    /// any of those policies lists no schemes, each of <paramref name="fallbackSchemes"/> is also tried in turn, a
     /// <see langword="null"/> entry standing for the host's default authenticate scheme.
     /// </summary>
     internal static async Task<HostUser?> AuthenticateHostUserAsync(
@@ -115,34 +159,23 @@ internal static class DashboardHostAuthorization
         IEnumerable<string?> fallbackSchemes
     )
     {
-        var viewPolicy = await _GetHostPolicyAsync(context, HostPolicyName(host, operate: false)).ConfigureAwait(false);
-
-        if (viewPolicy.AuthenticationSchemes.Count > 0)
-        {
-            var identities = new List<ClaimsIdentity>();
-            var schemes = new List<string>();
-            foreach (var scheme in viewPolicy.AuthenticationSchemes)
-            {
-                var result = await context.AuthenticateAsync(scheme).ConfigureAwait(false);
-                if (result is { Succeeded: true, Principal: { } principal })
-                {
-                    identities.AddRange(principal.Identities);
-                    schemes.Add(scheme);
-                }
-            }
-
-            return schemes.Count == 0 ? null : new HostUser(new ClaimsPrincipal(identities), schemes);
-        }
-
         var schemeProvider = context.RequestServices.GetRequiredService<IAuthenticationSchemeProvider>();
-        foreach (var candidate in fallbackSchemes)
-        {
-            var scheme = string.IsNullOrEmpty(candidate)
-                ? (await schemeProvider.GetDefaultAuthenticateSchemeAsync().ConfigureAwait(false))?.Name
-                : candidate;
+        var (explicitSchemes, anyPolicyUsesFallback) = await _CollectSignInSchemesAsync(
+                context,
+                authenticationName,
+                host
+            )
+            .ConfigureAwait(false);
 
+        var identities = new List<ClaimsIdentity>();
+        var identitySchemes = new List<string>();
+        var schemes = new List<string>();
+        var tried = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var scheme in explicitSchemes)
+        {
             if (
-                scheme is null
+                !tried.Add(scheme)
                 || _IsDashboardScheme(
                     await schemeProvider.GetSchemeAsync(scheme).ConfigureAwait(false),
                     authenticationName
@@ -155,11 +188,132 @@ internal static class DashboardHostAuthorization
             var result = await context.AuthenticateAsync(scheme).ConfigureAwait(false);
             if (result is { Succeeded: true, Principal: { } principal })
             {
-                return new HostUser(principal, [scheme]);
+                var authenticated = principal.Identities.Where(static identity => identity.IsAuthenticated).ToArray();
+                if (authenticated.Length > 0)
+                {
+                    foreach (var identity in authenticated)
+                    {
+                        identities.Add(identity);
+                        identitySchemes.Add(scheme);
+                    }
+
+                    schemes.Add(scheme);
+                }
             }
         }
 
-        return null;
+        if (anyPolicyUsesFallback)
+        {
+            foreach (var candidate in fallbackSchemes)
+            {
+                var scheme = string.IsNullOrEmpty(candidate)
+                    ? (await schemeProvider.GetDefaultAuthenticateSchemeAsync().ConfigureAwait(false))?.Name
+                    : candidate;
+
+                if (
+                    scheme is null
+                    || !tried.Add(scheme)
+                    || _IsDashboardScheme(
+                        await schemeProvider.GetSchemeAsync(scheme).ConfigureAwait(false),
+                        authenticationName
+                    )
+                )
+                {
+                    continue;
+                }
+
+                var result = await context.AuthenticateAsync(scheme).ConfigureAwait(false);
+                if (result is { Succeeded: true, Principal: { } principal })
+                {
+                    var authenticated = principal
+                        .Identities.Where(static identity => identity.IsAuthenticated)
+                        .ToArray();
+                    if (authenticated.Length > 0)
+                    {
+                        foreach (var identity in authenticated)
+                        {
+                            identities.Add(identity);
+                            identitySchemes.Add(scheme);
+                        }
+
+                        schemes.Add(scheme);
+                        break;
+                    }
+                }
+            }
+        }
+
+        return schemes.Count == 0 ? null : new HostUser(new ClaimsPrincipal(identities), schemes, identitySchemes);
+    }
+
+    private static async Task<(List<string> ExplicitSchemes, bool AnyPolicyUsesFallback)> _CollectSignInSchemesAsync(
+        HttpContext context,
+        string authenticationName,
+        DashboardHostAuthenticationOptions host
+    )
+    {
+        var policyNames = new HashSet<string>(StringComparer.Ordinal);
+        var includeDefault = false;
+
+        void addPolicy(string? name)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                includeDefault = true;
+            }
+            else
+            {
+                policyNames.Add(name);
+            }
+        }
+
+        addPolicy(HostPolicyName(host, operate: false));
+        addPolicy(HostPolicyName(host, operate: true));
+
+        if (
+            string.Equals(authenticationName, SetupDashboard.AuthenticationName, StringComparison.Ordinal)
+            && context.RequestServices.GetService<DashboardModuleCatalog>() is { } catalog
+        )
+        {
+            foreach (var moduleId in catalog.ModuleIds)
+            {
+                var modulePolicy = catalog.GetPolicy(moduleId);
+                addPolicy(modulePolicy.ViewPolicy);
+                addPolicy(modulePolicy.OperatePolicy);
+                addPolicy(modulePolicy.PayloadPolicy);
+            }
+        }
+
+        var explicitSchemes = new List<string>();
+        var anyPolicyUsesFallback = false;
+
+        if (includeDefault)
+        {
+            var defaultPolicy = await _GetHostPolicyAsync(context, policyName: null).ConfigureAwait(false);
+            if (defaultPolicy.AuthenticationSchemes.Count == 0)
+            {
+                anyPolicyUsesFallback = true;
+            }
+            else
+            {
+                explicitSchemes.AddRange(defaultPolicy.AuthenticationSchemes);
+            }
+        }
+
+        foreach (var policyName in policyNames)
+        {
+            var policy = await _GetHostPolicyAsync(context, policyName).ConfigureAwait(false);
+            if (policy.AuthenticationSchemes.Count == 0)
+            {
+                anyPolicyUsesFallback = true;
+            }
+            else
+            {
+                explicitSchemes.AddRange(policy.AuthenticationSchemes);
+            }
+        }
+
+        return (explicitSchemes, anyPolicyUsesFallback);
     }
 
     // The dashboard's own schemes never prove who the host user is: the session would vouch for itself.
@@ -208,8 +362,12 @@ internal static class DashboardHostAuthorization
         );
     }
 
-    /// <summary>A host user found for session issuance and the schemes that authenticated it.</summary>
-    internal sealed record HostUser(ClaimsPrincipal Principal, IReadOnlyCollection<string> Schemes);
+    /// <summary>A host user found for session issuance, the schemes that authenticated it, and the scheme per identity.</summary>
+    internal sealed record HostUser(
+        ClaimsPrincipal Principal,
+        IReadOnlyCollection<string> Schemes,
+        IReadOnlyList<string> IdentitySchemes
+    );
 
     /// <summary>Requires the session principal to pass the dashboard's host view or operate policy.</summary>
     private sealed record HostPolicyRequirement(string AuthenticationName, bool Operate) : IAuthorizationRequirement;

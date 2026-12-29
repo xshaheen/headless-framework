@@ -5,13 +5,13 @@ namespace Headless.Jobs;
 /// <summary>
 /// Named registration for a single <c>[Job]</c> class. Carries the per-job scheduling knobs the source
 /// generator emits at build time and the scheduler reads at dispatch time. This type is the ABI between the
-/// generated per-assembly <c>JobsModule</c> in every consuming assembly and the
+/// generated <c>AppModule</c> of every project with jobs and the
 /// per-host job registry in <c>Headless.Jobs</c>.
 /// </summary>
 /// <remarks>
 /// <para>
 /// <b>Additive-only evolution policy.</b> This record struct is baked into every consumer assembly's compiled
-/// <c>JobsModule</c>, so its shape is a binary contract. New per-function knobs must be added ONLY as new
+/// <c>AppModule</c>, so its shape is a binary contract. New per-function knobs must be added ONLY as new
 /// optional <see langword="init"/> members carrying a safe default — never reorder, rename, or remove existing members, never
 /// tighten an existing member to <see langword="required"/>, and never convert this to a positional record. Because the
 /// generator (and every hand-written registration) constructs it via an object initializer, adding an optional
@@ -20,7 +20,6 @@ namespace Headless.Jobs;
 /// optional.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public readonly record struct JobFunctionRegistration
 {
     /// <summary>

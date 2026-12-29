@@ -112,4 +112,28 @@ public sealed class ReplaceIfEqualAsyncTests(RedisTestFixture fixture)
         keyTtl.Should().NotBeNull();
         keyTtl!.Value.Should().BeCloseTo(ttl, precision: TimeSpan.FromSeconds(5));
     }
+
+    [Fact]
+    public async Task should_not_shorten_live_finite_ttl_when_new_ttl_is_shorter()
+    {
+        // given
+        var key = _NewKey();
+        var originalTtl = TimeSpan.FromMinutes(10);
+        await Db.StringSetAsync(key, "old-value", originalTtl);
+
+        // when
+        var result = await Loader.ReplaceIfEqualAsync(
+            Db,
+            key,
+            expectedValue: "old-value",
+            newValue: "old-value",
+            newTtl: TimeSpan.FromSeconds(5)
+        );
+
+        // then
+        result.Should().BeTrue();
+        var keyTtl = await Db.KeyTimeToLiveAsync(key);
+        keyTtl.Should().NotBeNull();
+        keyTtl!.Value.Should().BeGreaterThan(TimeSpan.FromMinutes(9));
+    }
 }

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Microsoft.AspNetCore.Builder;
 
@@ -9,7 +10,6 @@ namespace Headless.Api;
 /// Extension members on <see cref="IEndpointConventionBuilder" /> for forwarding endpoint conventions to only a subset
 /// of endpoints, such as MVC controller actions carrying (or omitting) a marker attribute or metadata item.
 /// </summary>
-[PublicAPI]
 public static class EndpointConventionBuilderFilteringExtensions
 {
     extension(IEndpointConventionBuilder builder)
@@ -128,13 +128,17 @@ public static class EndpointConventionBuilderFilteringExtensions
         Func<EndpointBuilder, bool> predicate
     ) : IEndpointConventionBuilder
     {
+        private readonly ConditionalWeakTable<EndpointBuilder, MatchRecord> _matches = [];
+        private bool _evaluationRegistered;
+
         public void Add(Action<EndpointBuilder> convention)
         {
             Argument.IsNotNull(convention);
+            _EnsureEvaluationRegistered();
 
             inner.Add(endpoint =>
             {
-                if (predicate(endpoint))
+                if (_matches.TryGetValue(endpoint, out var record) && record.Matched)
                 {
                     convention(endpoint);
                 }
@@ -147,11 +151,37 @@ public static class EndpointConventionBuilderFilteringExtensions
 
             inner.Finally(endpoint =>
             {
-                if (predicate(endpoint))
+                // Reuse the eligibility captured before any Add or earlier Finally convention on this filtered
+                // builder mutated the filtered metadata.
+                var matched = _matches.GetValue(endpoint, _Evaluate).Matched;
+
+                if (matched)
                 {
                     finallyConvention(endpoint);
                 }
             });
+        }
+
+        private MatchRecord _Evaluate(EndpointBuilder endpoint) =>
+            predicate(endpoint) ? MatchRecord.True : MatchRecord.False;
+
+        private void _EnsureEvaluationRegistered()
+        {
+            if (_evaluationRegistered)
+            {
+                return;
+            }
+
+            _evaluationRegistered = true;
+            inner.Add(endpoint => _matches.AddOrUpdate(endpoint, _Evaluate(endpoint)));
+        }
+
+        private sealed class MatchRecord(bool matched)
+        {
+            public static MatchRecord True { get; } = new(matched: true);
+            public static MatchRecord False { get; } = new(matched: false);
+
+            public bool Matched { get; } = matched;
         }
     }
 }

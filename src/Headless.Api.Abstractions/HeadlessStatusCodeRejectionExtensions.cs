@@ -5,7 +5,6 @@ using Headless.Checks;
 
 namespace Microsoft.AspNetCore.Http;
 
-[PublicAPI]
 public static class HeadlessStatusCodeRejectionExtensions
 {
     /// <summary>

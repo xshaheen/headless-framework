@@ -3,7 +3,6 @@
 namespace Headless.Primitives;
 
 /// <summary>Maximum lengths for the corresponding <see cref="StoredFile"/> properties, intended for storage/validation constraints.</summary>
-[PublicAPI]
 public static class FileConstants
 {
     /// <summary>Maximum length of <see cref="StoredFile.Id"/>.</summary>

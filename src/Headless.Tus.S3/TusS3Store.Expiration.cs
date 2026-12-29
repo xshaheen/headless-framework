@@ -150,6 +150,11 @@ public sealed partial class TusS3Store
 
         foreach (var tenant in await _ListTenantsInProgressAsync(cancellationToken).ConfigureAwait(false))
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+
             scan = await _ScanInProgressUploadsAsync(_unscopedKeys.ForTenant(tenant), cancellationToken)
                 .ConfigureAwait(false);
             await handle(scan).ConfigureAwait(false);
@@ -222,6 +227,11 @@ public sealed partial class TusS3Store
     {
         foreach (var fileId in scan.Orphans)
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+
             await _RemoveOrphanWorkingSetAsync(scan.Keys, fileId).ConfigureAwait(false);
         }
 
@@ -229,6 +239,11 @@ public sealed partial class TusS3Store
 
         foreach (var (fileId, upload) in scan.Abandoned)
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+
             if (
                 await _RemoveAbandonedUploadAsync(scan.Keys, fileId, upload, beforeRemove, cancellationToken)
                     .ConfigureAwait(false)
@@ -238,7 +253,7 @@ public sealed partial class TusS3Store
             }
         }
 
-        if (!scan.Cancelled)
+        if (!scan.Cancelled && !cancellationToken.IsCancellationRequested)
         {
             await _AbortUnrecordedMultipartUploadsAsync(scan.Keys, scan.Tracked, scan.Now, cancellationToken)
                 .ConfigureAwait(false);
@@ -348,8 +363,9 @@ public sealed partial class TusS3Store
         {
             TusS3UploadStatus.Gone => true,
             // The re-sent final PATCH stays the way a completing upload finishes, so the pass waits out the expiry it
-            // had before completing.
-            TusS3UploadStatus.Completing => state.ExpiresAtBeforeCompleting <= now,
+            // had before completing, unless the provider's multipart abort window already discarded its parts.
+            TusS3UploadStatus.Completing => state.ExpiresAtBeforeCompleting <= now
+                || _MultipartUploadLifetimePassed(state),
             // The finished object exists. A client may still re-send the final PATCH to finish it until the expiry it
             // had before completing, and a completion may still be recording it until the grace period has passed.
             TusS3UploadStatus.Committing => state.ExpiresAtBeforeCompleting <= now

@@ -6,7 +6,6 @@ namespace Headless.Coordination;
 /// One heartbeat a node sends to its <see cref="IMembershipStore"/>: the incarnation it refreshes and the duty ages it
 /// publishes with the same write.
 /// </summary>
-[PublicAPI]
 public sealed record MembershipHeartbeatRequest
 {
     /// <summary>The node incarnation the heartbeat refreshes.</summary>

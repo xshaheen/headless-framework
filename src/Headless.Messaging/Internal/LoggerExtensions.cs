@@ -627,7 +627,7 @@ internal static partial class LoggerExtensions
         EventId = 63,
         EventName = "TenantIdHeaderRejected",
         Level = LogLevel.Warning,
-        Message = "Inbound tenant header was rejected because its length ({Length}) exceeds MessageOptions.TenantIdMaxLength. The consume context will observe a null tenant; investigate the producer if this repeats."
+        Message = "Inbound tenant header was rejected because its length ({Length}) exceeds MessageOptions.TenantIdMaxLength or it contains a control character. The consume context will observe a null tenant; investigate the producer if this repeats."
     )]
     internal static partial void TenantIdHeaderRejected(this ILogger logger, int length);
 
@@ -648,7 +648,7 @@ internal static partial class LoggerExtensions
         EventId = 65,
         EventName = "AmbientTenantPropagationDropped",
         Level = LogLevel.Warning,
-        Message = "Ambient ICurrentTenant.Id was rejected by tenant propagation middleware because its length ({Length}) exceeds MessageOptions.TenantIdMaxLength or it is whitespace. The publish proceeds without a stamped tenant; investigate the ambient tenant source if this repeats."
+        Message = "Ambient ICurrentTenant.Id was rejected by tenant propagation middleware because its length ({Length}) exceeds MessageOptions.TenantIdMaxLength or it contains a control character. The publish proceeds without a stamped tenant; investigate the ambient tenant source if this repeats."
     )]
     internal static partial void AmbientTenantPropagationDropped(this ILogger logger, int length);
 
@@ -988,6 +988,18 @@ internal static partial class LoggerExtensions
         Message = "The transactional inbox attempt for message {MessageId} committed durably but draining its unit of work faulted; the attempt is reported as succeeded and the relay recovers any enlisted rows."
     )]
     internal static partial void InboxPostCommitDrainFaulted(this ILogger logger, Exception exception, Guid messageId);
+
+    [LoggerMessage(
+        EventId = 4166,
+        EventName = "InboxFlushFaultedAfterRollbackOnly",
+        Level = LogLevel.Warning,
+        Message = "Saving the handler's changes for message {MessageId} faulted after a command it ran returned an error. The attempt ends with that error, and nothing was committed."
+    )]
+    internal static partial void InboxFlushFaultedAfterRollbackOnly(
+        this ILogger logger,
+        Exception exception,
+        Guid messageId
+    );
 
     [LoggerMessage(
         EventId = 99,
@@ -1335,6 +1347,14 @@ internal static partial class LoggerExtensions
     internal static partial void RetryQueueDispatchFailed(this ILogger logger, Exception exception, Guid storageId);
 
     [LoggerMessage(
+        EventId = 4165,
+        EventName = "RetryClaimReleaseFailed",
+        Level = LogLevel.Warning,
+        Message = "Releasing the claim on message {StorageId} after its persisted retry ran failed; the claim runs out on its own, and the retry pickup then takes the row again if it is still due."
+    )]
+    internal static partial void RetryClaimReleaseFailed(this ILogger logger, Exception exception, Guid storageId);
+
+    [LoggerMessage(
         EventId = 4140,
         EventName = "SequenceGateReadFailed",
         Level = LogLevel.Warning,
@@ -1482,4 +1502,24 @@ internal static partial class LoggerExtensions
         Message = "Message header '{HeaderName}' carries an invalid culture tag '{CultureTag}'; leaving host default culture unchanged."
     )]
     internal static partial void CultureHeaderRejected(this ILogger logger, string headerName, string cultureTag);
+
+    [LoggerMessage(
+        EventId = 4167,
+        EventName = "ConsumerFailedAfterRehearsal",
+        Level = LogLevel.Error,
+        Message = "Consumer '{Consumer}' succeeded in its rehearsal and failed when it ran again. In Development and Test a consumer on the transactional inbox runs twice for each attempt, and the first run is rolled back. Production runs it once and would meet this failure on its first retry. Look for state the consumer changes outside its transaction, such as a static or singleton field, a file, or another service. To run this consumer once, tune it with consumer.Rehearse(false). To turn the rehearsal off for the host, set UnitOfWorkRehearsalOptions.Enabled to false."
+    )]
+    internal static partial void ConsumerFailedAfterRehearsal(
+        this ILogger logger,
+        Exception? exception,
+        string consumer
+    );
+
+    [LoggerMessage(
+        EventId = 4168,
+        EventName = "ConsumeBatchNotRehearsed",
+        Level = LogLevel.Warning,
+        Message = "A batch for consumer '{Consumer}' ran once, without a rehearsal, because a message body could not be read a second time."
+    )]
+    internal static partial void ConsumeBatchNotRehearsed(this ILogger logger, Exception exception, string consumer);
 }

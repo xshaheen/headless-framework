@@ -47,6 +47,7 @@ The default integration setup is one xUnit collection fixture that owns a `Headl
 - `ResetDatabaseAsync()` clears database rows, the host's in-memory caches, and its cached data keys. Reset distributed caches, other singleton state, the `MessagingTestHarness` (`App.Services.ResetMessagingHarnessAsync()`), ambient tenant and user scopes, and external fakes yourself.
 - Assert EF-persisted timestamps with `Should().BeCloseTo(expected, TimeSpan.FromMicroseconds(1))`, not exact equality. The column stores fewer digits than a .NET tick.
 - Use `MessagingTestHarness` to assert messages. Do not query the outbox table: a direct-published message never enters it.
+- Expect a `RunAsync` block and a transactional-inbox consumer to run twice in a `Development` or `Test` host. Assert what was committed, not how many times a fake was called. See [Rehearsed blocks and consumers](#rehearsed-blocks-and-consumers).
 - For tenant isolation, use `TenantWorld`, `TenantIsolationDbAssertions`, and `TenantIsolationHttpAssertions`. Do not hand-roll a forged-claim test: tenant resolution already rejects a principal whose tenant claim disagrees with the resolved tenant.
 - Use `Headless.Testing.Testcontainers` only in integration tests. It needs a running Docker engine.
 - To assert the SQL or plan SQL Server ran, read the test database's Query Store with `SqlServerQueryStore`. Do not query `sys.dm_exec_query_stats`, `sys.dm_exec_sql_text`, or `sys.dm_exec_query_plan`: they scan every database on the server, and on a shared container they fail while another test process's database goes offline or is dropped.
@@ -94,19 +95,19 @@ public sealed class OrderServiceTests : TestBase
 | `task.Bounded(timeout?)` | `System.Threading.Tasks` (no `using` needed) | Waits for a `Task`, `Task<T>`, `ValueTask`, or `ValueTask<T>` for at most `HeadlessTestTaskExtensions.DefaultTimeout` (30 seconds) or the given limit, and until the running test is cancelled. On expiry it throws `TimeoutException` naming the awaited expression: `Waited 30 s for 'released.Task', which did not complete.` A `TimeoutException` the task throws itself passes through unchanged. |
 | `Eventually.UntilAsync(...)` | `Headless.Testing` | Probes a condition, or reads a value until it satisfies a condition, every `Eventually.DefaultInterval` (10 ms) or the given `interval`, for at most `HeadlessTestTaskExtensions.DefaultTimeout` (30 seconds) or the given `timeout`, and until the running test or the given `cancellationToken` is cancelled. The value overloads return the first value that passed. On expiry it throws `TimeoutException` naming the probe and the last value: `Waited 30 s for '_ => store.CountAsync()' to satisfy 'n => n == 3'; the last of 41 probe(s) returned 2.` An async probe receives a token cancelled at the limit, so a probe that hangs ends the wait too. Probe exceptions propagate. `timeProvider` is the poll's own clock and defaults to `TimeProvider.System`. |
 | `services.AddTestTimeProvider()` | `Headless.Testing.DependencyInjection` | Removes every `TimeProvider` registration, registers a `FakeTimeProvider` as `TimeProvider`, and returns it. It replaces the `TimeProvider.System` default that provider packages register. |
-| `SwitchableOptions<TOptions>` | `Headless.Testing` | Thread-safe mutable options holder implementing `IOptions<TOptions>`, `IOptionsSnapshot<TOptions>`, and `IOptionsMonitor<TOptions>`. Exposes `DefaultValue`, `CurrentValue` (get/set), `Set(value)`, `Reset()`, scoped `Use(value)` (restores the previous value on first dispose, supports nesting), and live `OnChange` notifications. |
+| `SwitchableOptions<TOptions>` | `Headless.Testing` | Thread-safe mutable options holder implementing `IOptions<TOptions>`, `IOptionsSnapshot<TOptions>`, and `IOptionsMonitor<TOptions>`. Exposes `DefaultValue`, `CurrentValue` (get/set), `Set(value)`, `Reset()`, scoped `Use(value)` (tracks active scopes so out-of-order disposal removes only its own scope and keeps the top active scope; `Set`, `Reset`, and `CurrentValue =` clear open scopes), and live `OnChange` notifications (notifying every listener and re-notifying on `Use` rollback). |
 | `services.AddSwitchableOptions(...)` | `Headless.Testing.DependencyInjection` | Replaces `IOptions<TOptions>`, `IOptionsSnapshot<TOptions>`, and `IOptionsMonitor<TOptions>` with one `SwitchableOptions<TOptions>` singleton and registers `SwitchableOptions<TOptions>` itself. Pass an explicit `initialValue` or existing `SwitchableOptions<TOptions>` to get the handle back, or call the parameterless overload `AddSwitchableOptions<TOptions>()` to initialize `DefaultValue` from `IOptionsFactory<TOptions>` (keeping configuration bindings, post-configure callbacks, and validators). |
-| `TimerSignalingFakeTimeProvider` | `Headless.Testing` | A `FakeTimeProvider` that reports each timer created against it, so a test advances the clock only after the timer it means to fire exists; an advance that lands first is lost. `WhenTimerCreated(dueTime)` and `WhenTimersCreated(count)` also match timers created before the call, and `WatchForTimer(dueTime)` matches only a later one; all three return the signal, so await it with `.Bounded()`. `WaitForTimerAsync(...)` consumes the timers in creation order, each once (the next one, the next with a given due time, or the next matching a predicate) and returns the due time, and `TryTakeTimer(out dueTime)` takes one without waiting. `AdvanceOnTimerAsync(delta)` consumes one timer and then advances, and `AdvanceUntilAsync(done, step)` repeats that until `done` holds. The `...Async` waits fail after `HeadlessTestTaskExtensions.DefaultTimeout`. `TimersCreated` counts them. |
+| `TimerSignalingFakeTimeProvider` | `Headless.Testing` | A `FakeTimeProvider` that reports every timer created or re-armed via `ITimer.Change` (skipping inert `Timeout.InfiniteTimeSpan` creations and disarms), so a test advances the clock only after the timer it means to fire exists; an advance that lands first is lost. `WhenTimerCreated(dueTime)` and `WhenTimersCreated(count)` also match timers created before the call, and `WatchForTimer(dueTime)` matches only a later one; all three return the signal, so await it with `.Bounded()`. `WaitForTimerAsync(...)` consumes armed timers in creation order (including repeated `CancelAfter` re-arms), each once (the next one, the next with a given due time, or the next matching a predicate under one shared deadline) and returns the due time, and `TryTakeTimer(out dueTime)` takes one without waiting. `AdvanceOnTimerAsync(delta)` consumes one timer and then advances, and `AdvanceUntilAsync(done, step)` repeats that until `done` holds, returning promptly if `done` turns true while waiting. The `...Async` waits fail after `HeadlessTestTaskExtensions.DefaultTimeout`. `TimersCreated` counts them. |
 | `RetryFactAttribute`, `RetryTheoryAttribute` | `Headless.Testing.Retry` | Run the test up to `MaxRetries` total attempts (default 3) and report the last failure. A retry hides a race in the code under test, so reserve them for a dependency you do not control. |
 | `AlphaTestsOrderer` | `Headless.Testing.Order` | Orders test cases alphabetically by method name: `[TestCaseOrderer(typeof(AlphaTestsOrderer))]`. |
-| `TestCurrentUser`, `TestCurrentTenant` | `Headless.Testing` | Settable `ICurrentUser` and `ICurrentTenant` for unit tests. `TestCurrentTenant.Change(id, name)` returns a scope that restores the previous tenant. |
+| `TestCurrentUser`, `TestCurrentTenant` | `Headless.Testing` | Settable `ICurrentUser` and `ICurrentTenant` for unit tests. `TestCurrentUser` gates `UserId`, `AccountId`, `AccountType`, and `Roles` on `IsAuthenticated` and stays consistent with `Principal` claims. `TestCurrentTenant.Change(id, name)` opens an async-local, order-safe scope matching production `CurrentTenant`. |
 | `TestHelpers` | `Headless.Testing` | `CreateXUnitLoggerFactory(...)`, a shared `JsonSerializerOptions`, and `PrettyPrintJson()`. |
 | `RecordedTestActivity.Start()` | `Headless.Testing` | Starts a fully recorded `Activity` on a private source and makes it `Activity.Current`, so a test asserts span tags without an OpenTelemetry pipeline. Dispose it to stop it. |
-| `TelemetryRecorder(sourceName, spans, metrics)` | `Headless.Testing` | Records the stopped activities and meter measurements of one named source through `Activities`, `Measurements`, and `Of(instrument)`. See [Telemetry assertions](#telemetry-assertions). |
+| `TelemetryRecorder(sourceName, spans, metrics)` | `Headless.Testing` | Records the stopped activities (including spans started with a string `parentId`) and meter measurements (including `RawTags` in emission order) of one named source through `Activities`, `Measurements`, and `Of(instrument)`. See [Telemetry assertions](#telemetry-assertions). |
 | `TelemetryRecorder.ForMeterFactory(meterFactory, meterName)` | `Headless.Testing` | Records only the measurements of the meter named `meterName` that `meterFactory` created, such as one host's `IMeterFactory`. It records no spans. See [Counting one host's measurements](#counting-one-hosts-measurements). |
 | `RecordingLoggerProvider` | `Headless.Testing` | Thread-safe in-memory `ILoggerProvider` capturing `RecordedLogEntry` items (structured `Properties`, `OriginalFormat`, `Rendered` text, and async-local `Scopes` tracked across categories and shared hosts), with `CreateLogger<T>()` for direct unit tests. `Dispose()` is a no-op so shared hosts keep recording; `Clear()` resets entries. `WaitForEntryAsync(predicate, timeout, cancellationToken)` returns the first entry that matches. See [Waiting for a log entry](#waiting-for-a-log-entry). |
-| `StubHttpMessageHandler` / `RecordedHttpRequest` | `Headless.Testing` | Thread-safe `HttpMessageHandler` that eagerly captures every request (method, URI, case-insensitive request/content headers, and buffered text body before disposal without consuming the stream for the handler) and answers via a sync/async delegate, canned status/body, `FromException(...)`, or `FromSequence(...)`. Exposes `CallCount`, `Requests`, and `Clear()`. |
-| `ThrowErrorAsync(error)` | `AwesomeAssertions.Specialized` | Asserts an async call throws an exception that carries an equal `Error`: `await act.Should().ThrowErrorAsync(Error.NotFound("Order", id))`. Errors compare by kind, codes, and messages, never by a descriptor's params. Assert a returned error with `error.Should().Be(...)`. |
+| `StubHttpMessageHandler` / `RecordedHttpRequest` | `Headless.Testing` | Thread-safe `HttpMessageHandler` that eagerly captures every request (method, URI, case-insensitive request/content headers, exact raw `BodyBytes`, and decoded text `Body` with UTF-8 fallback for unknown charsets, without making non-seekable `StreamContent` replayable across retries) and answers via a sync/async delegate, canned status/body, `FromException(...)`, or `FromSequence(...)`. Honors cancellation, sets `response.RequestMessage`, and exposes `CallCount`, `Requests`, and `Clear()`. |
+| `ThrowErrorAsync(error)` | `AwesomeAssertions.Specialized` | Asserts an async call throws an exception that carries an equal `Error`: `await act.Should().ThrowErrorAsync(OrderErrors.NotFound())`. Errors compare by kind, codes, and messages, never by `Params`. Assert a returned error with `error.Should().Be(...)`. |
 | `AllBeSecretHashes(algorithmId)` | `AwesomeAssertions.Collections` | Asserts a string collection, such as a queried hash column, holds only PHC-encoded secret hashes of one algorithm. A failure names the index and the reason, never the value. See [hashing.md](hashing.md). |
 | `faker.NullableBool()` | `Bogus` | A random `bool?`. |
 | `ProblemDetailsHttpAssertions.ShouldBeProblemAsync(response, statusCode, errorCode, field?, cancellationToken)` | `Headless.Testing` | Asserts a response is a framework problem with that status and error code, on that field when given. See [Asserting a problem response](#asserting-a-problem-response). |
@@ -184,7 +185,7 @@ await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
 ```
 
 - The response must answer `statusCode` with content type `application/problem+json`.
-- The code counts wherever the framework puts one: the single `error` descriptor that answers such as 401, 403, 404, and 428 carry, the `errors` list of a 409 conflict, or the `errors` map of a 422 validation problem. Omit `field` to accept the code anywhere.
+- The code counts wherever the framework puts one: the single `error` that answers such as 401, 403, 404, 409, and 428 carry, or the `errors` map of a 422 validation problem. Omit `field` to accept the code anywhere.
 - `field` names a key of the 422 `errors` map. Every validation failure is keyed by its camelCase property path, such as `name` or `address.street`. That includes an `Error.Validation(...)`, returned or thrown: a field written as `nameof(request.Name)` answers under `name`. The match is exact, so `"Name"` does not match `name`. Only a 422 carries fields, so naming a field on any other problem fails.
 - Codes match exactly, including app codes such as `orders:already_shipped`.
 - Every failure message quotes the body. A missing code or field also lists the codes the body carries, grouped by field.
@@ -288,15 +289,15 @@ await reset.ResetAsync(connection, AbortToken);
 
 - **PostgreSQL (`ReplicaDelete`, default):** one round trip in one transaction. Runs `SET LOCAL row_security = off;`, probes every owned table in a single `ARRAY[CASE WHEN EXISTS ...]` expression, and only when at least one table holds rows sets `SET LOCAL session_replication_role = replica;` and deletes the dirty tables. Avoids `ACCESS EXCLUSIVE` locks and background-poller deadlocks, handles foreign-key cycles, skips clean tables, never cascades into preserved tables, handles declarative partitioned tables (emitting `ONLY` on plain tables so classic table inheritance does not leak into preserved children), excludes extension-owned tables, and fails loudly (`42501`) when an RLS policy hides rows. Requires superuser or `GRANT SET ON PARAMETER session_replication_role` (PostgreSQL 15+).
 - **PostgreSQL (`DirtyTruncate`):** locks all owned tables in deterministic `ACCESS EXCLUSIVE` order, probes with `SET LOCAL row_security = off;`, and runs one `TRUNCATE TABLE ... CASCADE` over dirty tables. Works without `session_replication_role` privilege. Note that `CASCADE` also empties any preserved or filtered-out table (including tables in sibling schemas) whose foreign key references a dirty reset table.
-- **PostgreSQL (`OrderedDelete`):** deletes only dirty tables in foreign-key topological order with `SET LOCAL row_security = off;`, without `session_replication_role` or `ACCESS EXCLUSIVE` locks. Throws `InvalidOperationException` at `CreateAsync` if resettable tables form a foreign-key cycle. Because foreign-key triggers remain enabled, an `ON DELETE CASCADE` or `ON DELETE SET NULL` foreign key from a preserved or filtered-out table to a dirty reset table still fires.
-- **SQL Server:** discovers tables and system-versioned temporal tables (`temporal_type = 2`) from database-scoped `sys.tables` and `sys.foreign_keys` (safe on shared containers). Deletes dirty tables in topological order (`IF EXISTS (SELECT 1 FROM [s].[t]) DELETE FROM [s].[t];`) with zero `Sch-M` locks on acyclic tables. Foreign-key cycles are isolated into strongly connected components and only disable/re-enable constraints (`NOCHECK CONSTRAINT ALL` → `DELETE` → `WITH CHECK CHECK CONSTRAINT ALL`, keeping `is_not_trusted = 0`) when a table in the cycle holds rows. Dirty temporal tables (or their history tables) automatically have `SYSTEM_VERSIONING` toggled `OFF`, cleared, and restored `ON` in `finally` (guarded on live temporal state so a retry recovers cleanly). Because acyclic constraints remain enabled, `ON DELETE CASCADE` / `ON DELETE SET NULL` foreign keys from preserved or filtered-out tables still fire.
+- **PostgreSQL (`OrderedDelete`):** deletes only dirty tables in foreign-key topological order with `SET LOCAL row_security = off;`, without `session_replication_role` or `ACCESS EXCLUSIVE` locks. Foreign keys declared on leaf partitions map to their partition root for ordering, and delete order follows transitive `ON DELETE CASCADE` paths across preserved or filtered-out tables. Throws `InvalidOperationException` at `CreateAsync` if resettable tables form a foreign-key cycle, including cycles crossing a cascading preserved or filtered-out table (even when the tables are empty). Because foreign-key triggers remain enabled, an `ON DELETE CASCADE` or `ON DELETE SET NULL` foreign key from a preserved or filtered-out table to a dirty reset table still fires.
+- **SQL Server:** discovers tables and system-versioned temporal tables (`temporal_type = 2`) from database-scoped `sys.tables` and `sys.foreign_keys` (safe on shared containers). Deletes dirty tables in topological order (`IF EXISTS (SELECT 1 FROM [s].[t]) DELETE FROM [s].[t];`), following transitive `ON DELETE CASCADE` paths across preserved or filtered-out tables, with zero `Sch-M` locks on acyclic tables. Foreign-key cycles (including cycles crossing a cascading preserved or filtered-out table) are isolated into strongly connected components (ignoring already-disabled foreign keys) and only disable and re-enable the specific enabled in-cycle foreign-key constraints plus any enabled bridge foreign keys from cycle tables to non-resettable tables reachable via `ON DELETE CASCADE` from the cycle when a table in the cycle holds rows, preserving each constraint's original trust state (`WITH CHECK` or `WITH NOCHECK`) and leaving disabled constraints and `CHECK` constraints untouched. Dirty or previously disabled temporal tables (or their history tables) automatically have `SYSTEM_VERSIONING` toggled `OFF`, cleared, and restored `ON` in `finally` with their finite `HISTORY_RETENTION_PERIOD` preserved (guarded on live temporal state so a retry recovers cleanly). Because acyclic constraints remain enabled, `ON DELETE CASCADE` / `ON DELETE SET NULL` foreign keys from preserved or filtered-out tables still fire.
 - **SQLite:** discovers tables from `pragma_table_list` (`schema = 'main'`, `type IN ('table', 'virtual')`, excluding `sqlite_%` internal tables with `ESCAPE '\'` and virtual-table shadow tables). Probes dirty tables in chunked `UNION ALL EXISTS` queries (zero write lock or WAL churn when clean). When dirty, reads `PRAGMA foreign_keys`, turns it `OFF` **outside** the transaction, deletes dirty tables in one transaction, and restores the original `PRAGMA foreign_keys` state in `finally`.
 - **Preserved child referencing a dirty reset table:**
 
 | Engine / Strategy | Effect on a preserved (or filtered-out) table referencing a dirty reset table |
 | --- | --- |
 | PostgreSQL `ReplicaDelete` / SQLite | Preserved rows stay untouched (foreign-key checks are bypassed during the reset). |
-| PostgreSQL `OrderedDelete` / SQL Server | Foreign-key constraints remain active: `NO ACTION`/`RESTRICT` fails with an FK violation; `ON DELETE CASCADE`/`SET NULL` fires on the preserved table. |
+| PostgreSQL `OrderedDelete` / SQL Server | Foreign-key constraints remain active: `NO ACTION`/`RESTRICT` fails with an FK violation; `ON DELETE CASCADE`/`SET NULL` fires on the preserved table, and transitive `ON DELETE CASCADE` paths through preserved or filtered-out tables are folded into delete ordering and cycle detection. |
 | PostgreSQL `DirtyTruncate` | `TRUNCATE ... CASCADE` empties the referencing table whenever its referenced reset table held rows. |
 - **Sequences and identities:** none of the engines restart sequences or identities, so IDs keep counting across resets.
 - **Cancellation:** `CancellationToken` flows natively into every discovery and reset command without closing the caller's connection.
@@ -393,16 +394,16 @@ Every `HeadlessTestServer` has its own `IHostIdentityAccessor.HostName`, so two 
 | Member | Behavior |
 | --- | --- |
 | `InitialTimeProvider` | Set in the object initializer to start on a specific clock, including during provisioning and seeding. The default fake starts at 2000-01-01 UTC. |
-| `TimeProvider` | The clock the host resolves after initialization. |
+| `TimeProvider` | The clock the host resolves after initialization. Readiness checks that need the clock should resolve `TimeProvider` from their `IServiceProvider` parameter. |
 | `AdvanceTime(TimeSpan)`, `SetTime(DateTimeOffset)` | Move the fake clock and return the resulting UTC time. Both throw `InvalidOperationException` when the host runs on another clock. |
 | `ExecuteScopeAsync(...)` | Runs a delegate in a new DI scope, optionally with a `ClaimsPrincipal` or as a tenant (`tenantId:`). Returns the delegate's result when it has one. See [Running a scope as a tenant](#running-a-scope-as-a-tenant). |
 | `CreateClient()` | An `HttpClient` to the in-memory server. |
 | `CreateClient(remoteIpAddress, options)` | An `HttpClient` whose requests reach the application with `HttpContext.Connection.RemoteIpAddress` set to `remoteIpAddress`. `options` defaults to the options `CreateClient()` uses. Also available as an extension method directly on `WebApplicationFactory<TEntryPoint>` in `Microsoft.AspNetCore.Mvc.Testing`. See [Client IP](#client-ip). |
-| `AddReadinessCheck(check, timeout)` | Adds a post-start probe. Call it before `InitializeAsync()`. |
+| `AddReadinessCheck(check, timeout)` | Adds a post-start probe (accepting `IServiceProvider`, or `IServiceProvider` and a `CancellationToken` cancelled when `timeout` elapses). Call it before `InitializeAsync()`. |
 | `ConfigureDatabaseReset(configure)` | Turns on first-party database reset via `Headless.Testing.Database`. Call it before `InitializeAsync()`. Reset is off until you call it. |
 | `ResetDatabaseAsync(cancellationToken)` | Clears application tables, then the host's in-memory caches and cached data keys. See [Database reset](#database-reset). |
 | `DeriveAsync(configureTestServices, configureWebHost, configureHost, timeProvider)` | Starts an initialized variant host with its own host name, on this server's clock or on `timeProvider`. See [Varying host settings per test](#varying-host-settings-per-test). |
-| `EndpointAssertions.ShouldBeValid(services, configure)` | Fails once with every endpoint that clashes with another, every Minimal API request type that does not bind as declared, and, on request, every Mediator message without a validator. See [Endpoint checks](#endpoint-checks). |
+| `EndpointAssertions.ShouldBeValid(services, configure)` | Fails once with every endpoint that clashes with another, every Minimal API request type that does not bind as declared, and, on request, every mediator request without a validator and every error code an endpoint answers but does not declare. See [Endpoint checks](#endpoint-checks). |
 | `services.AddRateLimiterRelease()` | Lets a disposed host leave memory when the application calls `UseRateLimiter`. Call it only on a host you start from your own `WebApplicationFactory<TProgram>`. See [Host release with your own factory](#host-release-with-your-own-factory). |
 | `serviceProvider.SetHttpContext(principal, remoteIp, userAgent)` | Creates a `DefaultHttpContext` on a scoped provider and assigns it to `IHttpContextAccessor`, for code that reads the current request outside a real request. Its feature collection is minimal, so code that reads `IHttpConnectionFeature` directly gets `null`. |
 
@@ -539,7 +540,7 @@ var invoices = await App.ExecuteScopeAsync(
 - The scope's `ICurrentTenant` is changed to `tenantId` for the delegate, and the tenant that was current before is restored afterwards, also when the delegate throws. Pass `tenantId: null` to run with no current tenant.
 - Name the argument (`tenantId:`). A bare `null` is ambiguous with the `ClaimsPrincipal` overload and does not compile.
 - The host must register an `ICurrentTenant` that applies the change: the application's tenancy, or a `TestCurrentTenant` in `configureTestServices`. Without one, or with one that ignores the change such as `NullCurrentTenant`, the call throws `InvalidOperationException` before the delegate runs.
-- A `TestCurrentTenant` is one mutable value for the whole host. Do not run tenant scopes in parallel against it; the application's tenancy keeps each async flow's tenant apart.
+- `TestCurrentTenant.Change(...)` scopes are async-local per execution flow (matching production `CurrentTenant`), so parallel scopes stay isolated and flows that did not inherit the scope (such as background services started earlier) do not see it. Direct `Id` and `Name` assignment sets the default observed when no scope is open.
 
 **Verify:** inside the delegate, `sp.GetRequiredService<ICurrentTenant>().Id` is `"tenant-a"`, and after the call it is the outer tenant again.
 
@@ -553,7 +554,11 @@ public void should_map_only_valid_endpoints()
 {
     EndpointAssertions.ShouldBeValid(
         App.Services,
-        options => options.RequireValidators(typeof(CreateOrder).Assembly).AllowWithoutValidator(typeof(GetOrder))
+        options =>
+            options
+                .RequireValidators(typeof(CreateOrder).Assembly)
+                .AllowWithoutValidator(typeof(GetOrder))
+                .RequireErrorCodes(typeof(Program).Assembly, typeof(CreateOrder).Assembly)
     );
 }
 ```
@@ -562,7 +567,8 @@ public void should_map_only_valid_endpoints()
 | --- | --- | --- |
 | [Two endpoints take the same request](#clashing-endpoints) | 500 with an `AmbiguousMatchException` | Always, MVC actions included |
 | [A request type does not bind as declared](#request-binding) | 400, or a value the declaration does not show | Always, Minimal API only |
-| [A Mediator message has no validator](#messages-without-a-validator) | No validation, so an invalid value reaches the handler | With `RequireValidators` |
+| [A mediator request has no validator](#messages-without-a-validator) | No validation, so an invalid value reaches the handler | With `RequireValidators` |
+| [An endpoint answers an error code it does not declare, or declares one it cannot answer](#undeclared-error-codes) | An answer the OpenAPI document and the generated clients do not know | With `RequireErrorCodes`, MVC actions included |
 
 **Verify:** map one route twice, and expect the test to fail naming both endpoints.
 
@@ -580,12 +586,57 @@ public void should_map_only_valid_endpoints()
 
 ### Messages without a validator
 
-`RequireValidators(assemblies)` names each Mediator request, command, and query of those assemblies that has a public readable property and no registered `IValidator<T>`. Pass the assemblies that declare the messages. Notifications, stream messages, messages without such a property, and abstract, open generic, private nested, or file-local types are left out.
+`RequireValidators(assemblies)` names each mediator request (`IRequest` or `IRequest<TResponse>`) of those assemblies that has a public readable property and no registered `IValidator<T>`. Pass the assemblies that declare the requests. Requests without such a property, and abstract, open generic, private nested, or file-local types are left out.
 
 - Pass a type to `AllowWithoutValidator` only when any value of its properties is acceptable. The failure lists one type per line, so you can copy the first list from it.
-- An allowed type that has a validator now, has no properties, or is no message of the named assemblies fails the test. Remove it.
-- An open generic validator, registered as `typeof(IValidator<>)`, counts for every message, also for one that its type constraints exclude.
+- An allowed type that has a validator now, has no properties, or is no request of the named assemblies fails the test. Remove it.
+- An open generic validator, registered as `typeof(IValidator<>)`, counts for every request, also for one that its type constraints exclude.
 - The check proves that a validator is registered, not that it runs. Keep one test that sends an invalid request and expects 422.
+
+### Undeclared error codes
+
+`RequireErrorCodes(assemblies)` compares the codes each endpoint declares, with `.ProducesErrorCode(...)` or `[ProducesErrorCode]`, with the codes its code can create. Pass every assembly of the application that maps endpoints, handles requests, or creates errors. It reads their compiled code and runs no endpoint, so the test needs no request per error. It does create the services it meets, once, in a scope of their own.
+
+```text
+POST /orders: order:closed through PlaceOrderHandler.Handle → Order.Place → OrderErrors.Closed. Add .ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.Closed).
+```
+
+From an endpoint or an MVC action it follows calls, lambdas, async methods, and iterators. It also follows an interface to the type the host registers, a sent request to its handler and to the application's `IRequestBehavior` types, and a created domain event to its handlers.
+
+- **The application declares what its own code creates.** A code counts when an assembly you passed calls a catalog method, an `Error` factory, or an error constructor, also with a code of a Headless package.
+- **Codes the framework answers itself are never reported:** authorization, `If-Match`, idempotency, rate limits, and any other Headless package. Common codes such as `g:not_found` and validation codes are left out too. Statuses are not compared.
+- **A declared code that no code creates is reported,** except a common code or one from a Headless package's catalog.
+
+| Failure | Do this |
+| --- | --- |
+| Can answer but does not declare | Add the declaration the line ends with. When no client ever gets the code, such as one a caller catches, use `AllowUndeclared("POST /orders", OrderErrors.Codes.Closed, "<why>")` |
+| Declares but no code creates | Remove the declaration. When a middleware or filter answers the code, use `AllowUnreachable(endpoint, code, "<what answers it>")` |
+| A call the check cannot follow | Declare the codes behind the call, and pass the method or endpoint the line starts with to `AllowUnseenCalls("OrderImport.Run", "<which codes>")`. An endpoint that reaches the call gets no "declares but no code creates" report |
+| An assembly that was not passed | Pass it to `RequireErrorCodes`. The check names one that followed code calls directly and that references `Headless.Primitives`, itself or through another assembly |
+| An allowance that excuses nothing | Remove it, or write the endpoint and the method exactly as the failure does |
+
+An allowance without a reason throws `ArgumentException`.
+
+The check fails on a call it cannot follow: a member invoked through reflection, `dynamic`, a function pointer, an interface without an implementation, a request without a handler, a request known only as `IRequest`, a code that is no constant, and a delegate that an endpoint takes from the services, from the code that maps it, or from a field no followed code fills with such a type.
+
+It passes in silence over these, so declare their codes yourself and cover them with a request:
+
+- Middleware, Minimal API endpoint filters, MVC filters, MVC model binders, authorization handlers, and what the host maps with `MapException` or `MapError`.
+- Razor Pages, SignalR hubs, and gRPC services.
+- A message or job that is enqueued, because its errors do not reach this response.
+- A registered type that only the framework calls, such as a `DelegatingHandler` or an EF Core interceptor, and an application object that a method passes to the framework without creating it.
+- A stored delegate when followed code creates another delegate of the same type.
+- A domain event the framework raises itself, such as `EntityCreatedEventData<T>`.
+- The constructor of a service that code asks for by a `Type` value, such as `GetRequiredService(type)`.
+- A service that the tests replace with a double. Run the assertion on a host with the application's own registrations.
+
+It reports more than a client gets where only running the code would tell:
+
+- A code that a caller catches, replaces, or only compares still counts.
+- Each keyed registration of a service counts, whichever key the code asks for. So does each type of the application that implements a service the host cannot create outside a request.
+- A type that followed code creates counts wherever an interface it implements is called. Inside a decorator, each implementation of the decorated interface counts.
+
+**Verify:** remove one `.ProducesErrorCode(...)`, and expect the test to fail naming the endpoint, the code, and the path to it.
 
 ### Request binding
 
@@ -721,7 +772,7 @@ Other types:
 
 - `TestImages` pins every image tag. No fixture uses `:latest`.
 - `SharedTestContainers.NewIsolationPrefix()` generates a unique prefix (`t-` plus 10 lowercase hex digits) safe for `Headless:Prefix`, Redis key prefixes, NATS streams/subjects, Kafka topics/groups, Azure blob container names, and S3 bucket names. Each prefix-isolated fixture exposes one as `KeyPrefix`.
-- `HeadlessRedisFixture.FlushAllAsync(ct)` and the `RedisContainer.FlushAllAsync(ct)` extension (namespace `Testcontainers.Redis`) run `redis-cli FLUSHALL` inside the container, so the next test starts clean without a client connection or `allowAdmin`. On a `HeadlessRedisFixture` subclass that overrides `ShareContainer => true`, `FlushAllAsync` throws `InvalidOperationException` so concurrent test runs cannot wipe each other's keys; isolate keys with `KeyPrefix` (e.g. `Headless:Prefix`) instead.
+- `HeadlessRedisFixture.FlushAllAsync(ct)` and the `RedisContainer.FlushAllAsync(ct)` extension (namespace `Testcontainers.Redis`) run `redis-cli FLUSHALL` inside the container, so the next test starts clean without a client connection or `allowAdmin`, and throw `InvalidOperationException` when `redis-cli` exits non-zero or returns a non-`OK` reply (such as `NOAUTH`). On a `HeadlessRedisFixture` subclass that overrides `ShareContainer => true`, `FlushAllAsync` throws `InvalidOperationException` regardless of whether container sharing is enabled in the environment, so concurrent test runs cannot wipe each other's keys; isolate keys with `KeyPrefix` (e.g. `Headless:Prefix`) instead.
 - `HeadlessNatsFixture` exposes `protected virtual bool EnableJetStream => false`. Override `EnableJetStream => true` to start NATS with `-js` (and keep JetStream shared containers separate from plain NATS shared containers).
 - `RedisBuilder.WithHostPingWaitStrategy()` holds the container start until this container's Redis answers through the mapped host port, compared by its `run_id`. Call it on a `RedisBuilder` you build yourself: the stock check pings inside the container, so a client that connects right after `StartAsync` can be refused while Docker still sets up the port forward, and StackExchange.Redis's default `abortConnect=true` turns that into `RedisConnectionException`. When another Redis or listener answers on the host port, the start fails with `InvalidOperationException`. To restart on another port instead, start the container through `PublishedPortCheck` (see [Port check after start](#port-check-after-start)).
 - `HeadlessRustFsFixture` runs a plain `ContainerBuilder` container. Build a client from its `ConnectionString` and its `AccessKey` and `SecretKey` constants, not from `Container`. To share one RustFS server across test processes, override `protected override bool ShareContainer => true;` in your fixture and give every bucket a name of its own per run: `$"{KeyPrefix}-blobs"`, or your own run id, as in `zad-test-blobs-<runId>`. On a shared server never list, empty, or delete a bucket you did not create, and do not assert on the server-wide bucket list: it holds other runs' buckets. Keep a suite that expects an empty server on the default private container.
@@ -750,7 +801,7 @@ Other types:
 - `HeadlessSqlServerFixture` and `HeadlessPostgreSqlFixture` create a database named `hf_` plus 12 hex digits per fixture, and `ConnectionString` points at it. Use `AdminConnectionString` only for server-level statements.
 - `HeadlessRabbitMqFixture` creates a virtual host per fixture. Pass `VirtualHost` to the client options and `-p` to any `rabbitmqctl` command.
 - For a second database, take its name from `DerivedDatabaseName("suffix")` and create it with `CreateDatabaseAsync` (empty) or `CreateDatabaseFromTemplateAsync` (cloned from the fixture's `TemplateKey` template, throwing `InvalidOperationException` when `TemplateKey` is `null`), so it carries the owner's id and is cleaned up with it.
-- A fixture drops its own databases or virtual host on dispose. Every fixture start also drops those left by a dead test process: a database whose owner's session lock (`sp_getapplock`, `pg_try_advisory_lock`) is free, and a RabbitMQ virtual host with no connection that is at least two minutes old.
+- A fixture drops its own databases or virtual host on dispose. Every fixture start also drops those left by a dead test process: a database whose owner's session lock (`sp_getapplock`, `pg_try_advisory_lock`) is free, and a RabbitMQ virtual host with no connection that is at least two minutes old. If dropping one dead owner's database or virtual host fails, the sweep skips it and continues cleaning up the remaining leftovers so one stuck resource does not block new fixtures.
 - A PostgreSQL, SQL Server, or RabbitMQ fixture on a private container (`ShareContainer => false`, or sharing off) skips the drop and removes the container, so a test may leave that server stopped. Each `rabbitmqctl` command the RabbitMQ fixture runs has a one-minute bound. A command that hangs runs once more within that bound, because `rabbitmqctl` occasionally hangs on ARM64 before it reaches the broker. A command that does not return in time fails the fixture's start or dispose with `TimeoutException` instead of holding the test run. A virtual host whose delete timed out is swept by the next fixture start.
 
 ### PostgreSQL test clock
@@ -761,9 +812,9 @@ Use one clock per dedicated `HeadlessPostgreSqlFixture` database. After the fixt
 2. Call `var clock = await PostgreSqlTestClock.CreateAsync(fixture, fake, cancellationToken);`. Pass `clock.ConnectionString` to the Jobs context and Messaging storage. Give every host that uses these rows the same connection string and set `InitialTimeProvider = fake`.
 3. Wait for the relevant timer or persisted state. Call `await clock.AdvanceAsync(delta, cancellationToken);` to move the database before firing application timers. Calling `fake.Advance`, `App.AdvanceTime` or `App.SetTime` directly moves only the application.
 
-**Verify:** on a connection opened with `clock.ConnectionString`, `SELECT now(), clock_timestamp()` returns the fake instant to microsecond precision, including in an open transaction. The original fixture connection string keeps the server clock.
+**Verify:** on a connection opened with `clock.ConnectionString`, `SELECT now(), clock_timestamp(), statement_timestamp()` returns the fake instant to microsecond precision, including in an open transaction. The original fixture connection string keeps the server clock.
 
-The connection searches the fixture's `headless_test_clock` schema before `pg_catalog` and `public`. Qualify application tables because unqualified creates land in the first schema. All unqualified calls to those two functions on that connection follow the test clock. PostgreSQL timeouts, `CURRENT_TIMESTAMP` and calls qualified with `pg_catalog` still use real time. Use the original connection string to test clock skew or transaction-start semantics. Disposing the fixture removes the clock with its database.
+The connection searches the fixture's `headless_test_clock` schema before `pg_catalog` and `public`. Qualify application tables because unqualified creates land in the first schema. All unqualified calls to those three functions on that connection follow the test clock. PostgreSQL timeouts, `CURRENT_TIMESTAMP`, `transaction_timestamp()`, and calls qualified with `pg_catalog` still use real time. Use the original connection string to test clock skew or transaction-start semantics. Disposing the fixture removes the clock with its database.
 
 ### Template databases
 
@@ -830,7 +881,7 @@ public sealed class TestFixture : HeadlessPostgreSqlFixture
 - The clone is a byte-for-byte copy. Do not store anything that must differ per fixture or that names the database.
 - One fixture builds the template, under a server-wide lock, while fixtures in other processes and checkouts wait for it. Every later fixture start skips the build. When the build throws, the template is discarded and the next fixture start builds it again.
 - The fixture ends every session left in the template after `ProvisionTemplateAsync` returns, so pooled connections need no cleanup.
-- Templates are named `hftpl_` plus a hash of the key. The dead-owner sweep never drops them. A server keeps at most eight: each new build drops the oldest beyond that, so an evicted key costs one rebuild on its next start.
+- Templates are named `hftpl_` plus a hash of the key. The dead-owner sweep never drops them. A server keeps at most eight: each new build drops the oldest beyond that (skipping templates currently being built or cloned and isolating drop failures so housekeeping never fails a fixture's start), so an evicted key costs one rebuild on its next start.
 - `HeadlessSqlServerFixture` has no template option, because SQL Server has no template databases. Its fixtures provision their own database.
 
 **Verify:** the first fixture start runs `ProvisionTemplateAsync` once. Later starts with the same key do not call it, and `SELECT datname FROM pg_database WHERE datistemplate` lists the `hftpl_` template. The host on the clone starts with `setupResources: false`, which proves the template holds every migration: a pending one fails the start with `ResourceProvisioningException`, naming it.
@@ -942,6 +993,40 @@ finally
 - When an image download fails, for example because the registry answers 502, every fixture, `HeadlessResourceReaperFixture`, and `PublishedPortCheck.StartAsync` start the container again after 2 and then 4 seconds. When the third start finds no image either, it throws `DockerImageNotFoundException` ("No such image"). An image name the registry does not know fails at once.
 - `StartAsync` on a container you build yourself does not repeat a failed download: Testcontainers logs the registry's error and then fails with "No such image". Start such a container through `PublishedPortCheck` (see [Port check after start](#port-check-after-start)).
 
+## Rehearsed blocks and consumers
+
+A test host runs as `Development` or `Test`, so it [rehearses](unit-of-work.md#rehearsal-in-development-and-test): an `IUnitOfWorkFactory.RunAsync` block that owns its transaction, and a [consumer on the transactional inbox](messaging/storage.md#rehearsal-of-a-consumer), run twice. The first pass rolls back and the second commits. This is on by default, and it is how your suite proves that a retry in production is safe.
+
+What a test sees:
+
+- **The database:** one set of rows, one outbox row per publish through the unit, and one inbox record. Generated keys can have gaps.
+- **A fake or a substitute that the code calls:** two calls. A test that asserts one call to a fake email sender fails, and production would send that second email on its first retry. Move the call after the commit or behind `unit.Outbox`, and keep the assertion.
+- **An entity the block adds but did not create:** the second pass adds it with the key of the first. SQL Server refuses an explicit key for an `IDENTITY` column. [Create it inside the block](unit-of-work.md#rehearsal-in-development-and-test).
+- **An interceptor or a command recorder:** the commands of both passes.
+- **`OnCompleted`:** one run. **`OnFailed`:** one run with the reason `Rehearsed`, although the call succeeds.
+- **A failure in the second pass only:** the block's or the consumer's own exception, and an error in the test's log that starts with `A RunAsync block succeeded in its rehearsal` (event 15) or `Consumer '…' succeeded in its rehearsal` (event 4167).
+- **`MessagingTestHarness`:** one `Consumed` record, from the second pass; see [its rules](messaging/test-harness.md#rules-and-behavior).
+
+A host on in-memory stores, a resource-less block, and a block on your own connection run once.
+
+Keep the rehearsal on for the suite. Turn it off only where a test must count passes, such as a test of a retry policy, and only for that host:
+
+```csharp
+services.Configure<UnitOfWorkRehearsalOptions>(options => options.Enabled = false);
+```
+
+To turn it off for a whole test project, add the runtime switch to its project file. A host that sets `Enabled` itself still decides for itself:
+
+```xml
+<ItemGroup>
+  <RuntimeHostConfigurationOption Include="Headless.UnitOfWork.Rehearsal" Value="false" />
+</ItemGroup>
+```
+
+**Verify:** in a test, run a block that increments a variable declared outside it. The variable is 2 with the rehearsal on and 1 with it off.
+
+---
+
 ## Tenant isolation
 
 A tenant-isolation test seeds a row as tenant A and probes it as tenant B. The kit spans two packages so `Headless.Testing` carries no EF Core dependency. The HTTP assertion needs only an `HttpClient`, so it works with `HeadlessTestServer.CreateClient()` or any other client.
@@ -1031,7 +1116,8 @@ await TenantIsolationHttpAssertions.ShouldAnswerNotFoundAcrossTenantsAsync(
 
 - The missing-id request runs first as a control and must answer 404. Otherwise the comparison proves nothing.
 - Either request answering `g:tenant_required` or `g:tenant_resolution_failed` fails the assertion as a test-setup problem: the request never reached the endpoint as the probing tenant. Seed the probing tenant in the catalog, and authenticate the client as that tenant.
-- The cross-tenant request must answer 404 with the same content type and the same body, after `traceId`, `timestamp`, and `instance` are removed and each request's own path is replaced with a placeholder. Pass `ignoredMembers` for application-specific per-request members.
+- The cross-tenant and missing-id targets must differ (equal URIs or identical contentless requests throw `ArgumentException`).
+- The cross-tenant request must answer 404 with the same content type, entity-metadata headers (`ETag`, `Last-Modified`, `Location`), and body, after `traceId`, `timestamp`, and `instance` are removed and each request's own path is replaced with a placeholder. Pass `ignoredMembers` for application-specific per-request members.
 - The `Func<HttpRequestMessage>` overload sends any verb or body.
 - Failure messages name the cause: a 2xx returned another tenant's resource, a bare 403 is an existence leak under the convention, and 403 `g:tenant_required` and 409 `g:cross_tenant_write` are reported as the framework answers they are.
 - Run the test host as `Test`: `UseEnvironment("Test")`. The common ASP.NET Core pattern calls `UseExceptionHandler()` only outside Development, so a Development host answers framework exceptions with the developer error page instead of the ProblemDetails bodies this assertion reads.

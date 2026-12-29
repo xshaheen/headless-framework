@@ -4,7 +4,6 @@ namespace Headless.Jobs;
 
 /// <summary>What one function's runs did since a given instant, and what they are doing now.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record JobFunctionStats
 {
     /// <summary>Gets the function.</summary>

@@ -52,6 +52,21 @@ public sealed class TusS3PartSizeTests : TestBase
     }
 
     [Fact]
+    public void should_accept_max_known_length_when_max_part_size_is_not_a_whole_mib()
+    {
+        // given - 10.5 MiB is valid in TusS3StoreOptionsValidator
+        var options = _Options();
+        options.MaxPartSize = (int)((10 * _MiB) + (512 * 1024));
+        var maxLength = TusS3PartSize.MaxKnownLength(options);
+
+        // when
+        var partSize = TusS3PartSize.ForUpload(maxLength, options);
+
+        // then
+        partSize.Should().Be(options.MaxPartSize);
+    }
+
+    [Fact]
     public void should_reject_a_length_needing_parts_above_max_part_size()
     {
         // given - one byte more than the budget holds at MaxPartSize; 10,000 x MaxPartSize is well above that

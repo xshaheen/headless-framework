@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Api;
 
-[PublicAPI]
 public static class SetupCanonicalUrl
 {
     /// <summary>

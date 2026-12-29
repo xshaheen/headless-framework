@@ -9,7 +9,6 @@ namespace Headless.Jobs;
 /// </summary>
 /// <param name="reclaimed">The rows the sweep moved, by transition.</param>
 /// <param name="failures">What failed; at least one.</param>
-[PublicAPI]
 public sealed class JobReclaimException(JobReclaimCounts reclaimed, IEnumerable<Exception> failures)
     : AggregateException("One or more reclaim steps failed; the rows already moved stay moved.", failures)
 {

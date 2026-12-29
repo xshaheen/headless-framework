@@ -17,7 +17,7 @@ public sealed class MessagingMeterIsolationTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<Probe>("metrics.probe", MessageLanes.Bus));
+        services.ConfigureMessaging(messaging => messaging.Message(Probe.Topic, MessageLanes.Bus));
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();
@@ -35,8 +35,8 @@ public sealed class MessagingMeterIsolationTests : TestBase
             MessagingDiagnostics.SourceName
         );
 
-        await firstBus.PublishAsync(new Probe("one"), AbortToken);
-        await secondBus.PublishAsync(new Probe("two"), AbortToken);
+        await firstBus.PublishAsync(Probe.Topic, new Probe("one"), AbortToken);
+        await secondBus.PublishAsync(Probe.Topic, new Probe("two"), AbortToken);
         firstRecorder.Of("messaging.client.sent.messages").Should().ContainSingle();
         firstRecorder.Of("messaging.client.operation.duration").Should().ContainSingle();
 
@@ -44,12 +44,15 @@ public sealed class MessagingMeterIsolationTests : TestBase
             second.GetRequiredService<IMeterFactory>(),
             MessagingDiagnostics.SourceName
         );
-        await secondBus.PublishAsync(new Probe("three"), AbortToken);
+        await secondBus.PublishAsync(Probe.Topic, new Probe("three"), AbortToken);
 
         firstRecorder.Of("messaging.client.sent.messages").Should().ContainSingle();
         secondRecorder.Of("messaging.client.sent.messages").Should().ContainSingle();
         secondRecorder.Of("messaging.client.operation.duration").Should().ContainSingle();
     }
 
-    private sealed record Probe(string Value);
+    private sealed record Probe(string Value)
+    {
+        public static readonly SignalTopic<Probe> Topic = new("metrics.probe");
+    }
 }

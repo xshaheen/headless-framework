@@ -58,11 +58,21 @@ internal sealed class NatsArrivalNames
         string hostPrefix = ""
     )
     {
+        var externalsArray = externals?.ToArray() ?? [];
+        var externalNames = new HashSet<string>(
+            externalsArray.Select(static e => e.MessageName),
+            StringComparer.Ordinal
+        );
         var exact = new Dictionary<string, string>(StringComparer.Ordinal);
         var shardParents = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var name in subscribedNames)
         {
+            if (externalNames.Contains(name))
+            {
+                continue;
+            }
+
             var subject = NatsPhysicalAddress.Subject(hostPrefix, lane, name);
             exact.TryAdd(subject, name);
 
@@ -75,6 +85,11 @@ internal sealed class NatsArrivalNames
         var laneSubjects = new HashSet<string>(exact.Keys, StringComparer.Ordinal);
         foreach (var name in laneNames)
         {
+            if (externalNames.Contains(name))
+            {
+                continue;
+            }
+
             laneSubjects.Add(NatsPhysicalAddress.Subject(hostPrefix, lane, name));
         }
 
@@ -82,7 +97,7 @@ internal sealed class NatsArrivalNames
             exact.ToFrozenDictionary(StringComparer.Ordinal),
             shardParents.ToFrozenDictionary(StringComparer.Ordinal),
             laneSubjects.ToFrozenSet(StringComparer.Ordinal),
-            externals?.ToArray() ?? []
+            externalsArray
         );
     }
 

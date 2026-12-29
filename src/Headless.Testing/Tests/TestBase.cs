@@ -24,16 +24,17 @@ namespace Headless.Testing.Tests;
 /// async setup), and <see cref="DisposeAsync"/> runs after the test body.
 /// Override <see cref="DisposeAsyncCore"/> — not <see cref="DisposeAsync"/> — for teardown work.
 /// </remarks>
-[PublicAPI]
 public abstract class TestBase : IAsyncLifetime
 {
-    private bool _disposed;
+    private int _disposed;
+    private ILoggerProvider? _loggerProvider;
+    private ILoggerFactory? _loggerFactory;
 
     /// <summary>The xUnit log provider wired to the current test's output.</summary>
-    protected ILoggerProvider LoggerProvider { get; private set; }
+    protected ILoggerProvider LoggerProvider => _loggerProvider!;
 
     /// <summary>Logger factory backed by <see cref="LoggerProvider"/>.</summary>
-    protected ILoggerFactory LoggerFactory { get; private set; }
+    protected ILoggerFactory LoggerFactory => _loggerFactory!;
 
     /// <summary>Logger scoped to the concrete test class.</summary>
     protected ILogger Logger { get; }
@@ -64,9 +65,9 @@ public abstract class TestBase : IAsyncLifetime
         var (loggerProvider, loggerFactory) = TestHelpers.CreateXUnitLoggerFactory(
             TestContext.Current.TestOutputHelper
         );
-        LoggerFactory = loggerFactory;
-        LoggerProvider = loggerProvider;
-        Logger = LoggerFactory.CreateLogger(GetType());
+        _loggerFactory = loggerFactory;
+        _loggerProvider = loggerProvider;
+        Logger = _loggerFactory.CreateLogger(GetType());
     }
 
     /// <summary>
@@ -79,35 +80,47 @@ public abstract class TestBase : IAsyncLifetime
     }
 
     /// <summary>
-    /// Disposes the test instance. Delegates to <see cref="DisposeAsyncCore"/> — put cleanup
-    /// logic there, not here.
+    /// Disposes the test instance idempotently. Delegates to <see cref="DisposeAsyncCore"/> — put cleanup
+    /// logic there, not here. Base logging resources are always disposed in <see langword="finally"/> even if a
+    /// derived override throws or omits calling <c>base.DisposeAsyncCore()</c>.
     /// </summary>
     public async ValueTask DisposeAsync()
     {
-        // Do not change this code. Put cleanup code in 'DisposeAsyncCore()' method.
-        await DisposeAsyncCore().ConfigureAwait(false);
-        // Suppress finalization to prevent the finalizer from running.
-        GC.SuppressFinalize(this);
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            // Do not change this code. Put cleanup code in 'DisposeAsyncCore()' method.
+            await DisposeAsyncCore().ConfigureAwait(false);
+        }
+        finally
+        {
+            _DisposeLogging();
+            // Suppress finalization to prevent the finalizer from running.
+            GC.SuppressFinalize(this);
+        }
     }
 
     /// <summary>
     /// Core async teardown called by <see cref="DisposeAsync"/>. Override in derived classes
-    /// to release test resources. Always call <c>await base.DisposeAsyncCore()</c> at the end
-    /// so the base class disposes the logger factory. Idempotent — safe to call more than once.
+    /// to release test resources. Calling <c>await base.DisposeAsyncCore()</c> at the end is
+    /// recommended and idempotent — safe to call more than once.
     /// </summary>
     protected virtual ValueTask DisposeAsyncCore()
     {
-        if (_disposed)
-        {
-            return ValueTask.CompletedTask;
-        }
-
-        LoggerFactory?.Dispose();
-        LoggerFactory = null!;
-        LoggerProvider?.Dispose();
-        LoggerProvider = null!;
-        _disposed = true;
-
+        _DisposeLogging();
         return ValueTask.CompletedTask;
+    }
+
+    private void _DisposeLogging()
+    {
+        var factory = Interlocked.Exchange(ref _loggerFactory, value: null);
+        factory?.Dispose();
+
+        var provider = Interlocked.Exchange(ref _loggerProvider, value: null);
+        provider?.Dispose();
     }
 }

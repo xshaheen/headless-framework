@@ -13,6 +13,7 @@ namespace Headless.Authentication.SqlServer;
 internal static class SqlServerAuthenticationSchemaContribution
 {
     public const string StepVersion = "1";
+    public const string ChallengeRetentionIndexesStepVersion = "2";
 
     private const string _KeyCollation = "Latin1_General_100_BIN2";
 
@@ -39,6 +40,12 @@ internal static class SqlServerAuthenticationSchemaContribution
         var challengesSubjectIdx = dialect.Quote(challengesSubjectIdxName);
         var challengesExpiresIdxName = "IX_" + options.ChallengesTableName + "_ExpiresAt";
         var challengesExpiresIdx = dialect.Quote(challengesExpiresIdxName);
+        var challengesConsumedIdxName = "IX_" + options.ChallengesTableName + "_ConsumedAt";
+        var challengesConsumedIdx = dialect.Quote(challengesConsumedIdxName);
+        var challengesRevokedIdxName = "IX_" + options.ChallengesTableName + "_RevokedAt";
+        var challengesRevokedIdx = dialect.Quote(challengesRevokedIdxName);
+        var challengesExpiredRetentionIdxName = "IX_" + options.ChallengesTableName + "_ExpiredRetention";
+        var challengesExpiredRetentionIdx = dialect.Quote(challengesExpiredRetentionIdxName);
 
         var sessionsPk = dialect.Quote("PK_" + options.SessionsTableName);
         var sessionsSubjectIdxName = "IX_" + options.SessionsTableName + "_SubjectId";
@@ -53,6 +60,10 @@ internal static class SqlServerAuthenticationSchemaContribution
         var sessionsIdleIdx = dialect.Quote(sessionsIdleIdxName);
         var sessionsRevokedIdxName = "IX_" + options.SessionsTableName + "_RevokedAt";
         var sessionsRevokedIdx = dialect.Quote(sessionsRevokedIdxName);
+        var sessionsIdleRetentionIdxName = "IX_" + options.SessionsTableName + "_IdleRetention";
+        var sessionsIdleRetentionIdx = dialect.Quote(sessionsIdleRetentionIdxName);
+        var sessionsAbsoluteRetentionIdxName = "IX_" + options.SessionsTableName + "_AbsoluteRetention";
+        var sessionsAbsoluteRetentionIdx = dialect.Quote(sessionsAbsoluteRetentionIdxName);
 
         var authenticatorsPk = dialect.Quote("PK_" + options.AuthenticatorsTableName);
         var recoveryCodesPk = dialect.Quote("PK_" + options.RecoveryCodesTableName);
@@ -173,6 +184,33 @@ internal static class SqlServerAuthenticationSchemaContribution
                 );
             """;
 
+        var challengeRetentionIndexesSql = $"""
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{challengesConsumedIdxName}' AND object_id = OBJECT_ID(N'{challengesObject}'))
+                CREATE INDEX {challengesConsumedIdx}
+                    ON {challengesTable} ({c.ConsumedAt} ASC)
+                    WHERE {c.ConsumedAt} IS NOT NULL;
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{challengesRevokedIdxName}' AND object_id = OBJECT_ID(N'{challengesObject}'))
+                CREATE INDEX {challengesRevokedIdx}
+                    ON {challengesTable} ({c.RevokedAt} ASC)
+                    WHERE {c.RevokedAt} IS NOT NULL;
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{challengesExpiredRetentionIdxName}' AND object_id = OBJECT_ID(N'{challengesObject}'))
+                CREATE INDEX {challengesExpiredRetentionIdx}
+                    ON {challengesTable} ({c.ExpiresAt} ASC)
+                    WHERE {c.ConsumedAt} IS NULL AND {c.RevokedAt} IS NULL;
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{sessionsIdleRetentionIdxName}' AND object_id = OBJECT_ID(N'{sessionsObject}'))
+                CREATE INDEX {sessionsIdleRetentionIdx}
+                    ON {sessionsTable} ({s.IdleExpiresAt} ASC)
+                    WHERE {s.RevokedAt} IS NULL;
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{sessionsAbsoluteRetentionIdxName}' AND object_id = OBJECT_ID(N'{sessionsObject}'))
+                CREATE INDEX {sessionsAbsoluteRetentionIdx}
+                    ON {sessionsTable} ({s.AbsoluteExpiresAt} ASC)
+                    WHERE {s.RevokedAt} IS NULL;
+            """;
+
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Authentication",
@@ -190,6 +228,11 @@ internal static class SqlServerAuthenticationSchemaContribution
                     StepVersion,
                     "Create authentication challenges, sessions, authenticators, and recovery codes tables.",
                     sql
+                ),
+                new SchemaStep(
+                    ChallengeRetentionIndexesStepVersion,
+                    "Create filtered retention indexes on consumed and revoked challenges.",
+                    challengeRetentionIndexesSql
                 ),
             ],
             hostStateTables:

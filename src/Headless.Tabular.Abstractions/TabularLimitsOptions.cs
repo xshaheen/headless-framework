@@ -3,7 +3,6 @@
 namespace Headless.Tabular;
 
 /// <summary>Per-open resource limits enforced before and during CSV and <c>.xlsx</c> parsing.</summary>
-[PublicAPI]
 public sealed class TabularLimitsOptions
 {
     /// <summary>Maximum encoded input stream size in bytes. Default: 50 MiB.</summary>
@@ -23,18 +22,24 @@ public sealed class TabularLimitsOptions
 }
 
 /// <summary>Zip-bomb protection limits checked on every <c>.xlsx</c> archive before parsing.</summary>
-[PublicAPI]
 public sealed class TabularZipLimitsOptions
 {
     /// <summary>Maximum number of zip entries allowed in an <c>.xlsx</c> archive. Default: 1,000.</summary>
     public int MaxEntries { get; set; } = 1_000;
+
+    /// <summary>
+    /// Maximum bytes read while loading an archive's central directory, including its end records and comment. Stops an
+    /// archive with a huge number of entry headers before all of them are allocated. Default: 4 MiB.
+    /// </summary>
+    public long MaxCentralDirectoryBytes { get; set; } = 4 * 1024 * 1024;
 
     /// <summary>Maximum total declared uncompressed bytes across all entries in an <c>.xlsx</c> archive. Default: 250 MiB.</summary>
     public long MaxUncompressedBytes { get; set; } = 250 * 1024 * 1024;
 
     /// <summary>
     /// Maximum allowed overall or per-entry compression ratio (declared uncompressed bytes / compressed bytes).
-    /// Checked once uncompressed size exceeds <see cref="RatioThresholdBytes" />. Default: 100.
+    /// Must be a finite number greater than 1. Checked once uncompressed size exceeds
+    /// <see cref="RatioThresholdBytes" />. Default: 100.
     /// </summary>
     public double MaxCompressionRatio { get; set; } = 100.0;
 

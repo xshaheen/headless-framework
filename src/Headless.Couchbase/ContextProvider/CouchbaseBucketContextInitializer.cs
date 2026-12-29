@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using Couchbase;
 using Couchbase.Client.Transactions;
 using Couchbase.Linq;
+using Headless.Checks;
 using Headless.Couchbase.Context;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -16,7 +17,6 @@ namespace Headless.Couchbase.ContextProvider;
 /// <c>IDocumentSet&lt;T&gt;</c> property to its Couchbase scope and collection, as declared by
 /// <c>CouchbaseCollectionAttribute</c>. Uses a per-type compiled action cache for efficiency.
 /// </summary>
-[PublicAPI]
 public static class CouchbaseBucketContextInitializer
 {
     /// <summary>
@@ -40,6 +40,15 @@ public static class CouchbaseBucketContextInitializer
     )
         where TContext : CouchbaseBucketContext
     {
+        Argument.IsNotNull(serviceProvider);
+        Argument.IsNotNull(bucket);
+        Argument.IsNotNull(transactions);
+
+        if (defaultScopeName is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(defaultScopeName);
+        }
+
         var initialize = _GetInitializeContextAction<TContext>();
         var context = ActivatorUtilities.CreateInstance<TContext>(serviceProvider, [bucket, transactions]);
 

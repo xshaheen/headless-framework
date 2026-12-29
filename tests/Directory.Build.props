@@ -18,6 +18,13 @@
     <Verify_SponsorshipExemption>OpenSource</Verify_SponsorshipExemption>
     <Verify_SponsorshipExemptionUntil>2027-10</Verify_SponsorshipExemptionUntil>
   </PropertyGroup>
+  <!--
+    A Development or Test host runs every repeatable RunAsync block and transactional consumer twice. The suites count
+    calls, so their default is off; the rehearsal suites turn UnitOfWorkRehearsalOptions.Enabled back on themselves.
+  -->
+  <ItemGroup Label="Rehearsal">
+    <RuntimeHostConfigurationOption Include="Headless.UnitOfWork.Rehearsal" Value="false" />
+  </ItemGroup>
   <ItemGroup Label="Banned APIs">
     <!-- Test containers are never reused: Ryuk does not remove a reused container, so reuse leaks one per configuration
          and checkout, and carries one run's schema and rows into the next. -->

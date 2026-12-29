@@ -723,6 +723,66 @@ public sealed class EfTestInterceptorsTests : TestBase
     }
 
     [Fact]
+    public async Task should_keep_race_interceptors_armed_and_unfired_when_operation_is_already_cancelled()
+    {
+        await using var connection = await _OpenSqliteAsync();
+        await using (var setup = _CreateContext(connection))
+        {
+            await setup.Database.EnsureCreatedAsync(AbortToken);
+        }
+
+        using var canceledCts = new CancellationTokenSource();
+        await canceledCts.CancelAsync();
+
+        var saveRace = new SaveChangesRaceInterceptor<Item>();
+        var saveCallbackCount = 0;
+        saveRace.Arm(() =>
+        {
+            Interlocked.Increment(ref saveCallbackCount);
+            return Task.CompletedTask;
+        });
+
+        await using (var db = _CreateContext(connection, saveRace))
+        {
+            db.Items.Add(new Item { Name = "first" });
+            var canceledSave = () => db.SaveChangesAsync(canceledCts.Token);
+            await canceledSave.Should().ThrowAsync<OperationCanceledException>();
+
+            saveCallbackCount.Should().Be(0);
+            saveRace.Fired.Should().BeFalse();
+
+            // A subsequent non-cancelled save still fires the armed callback.
+            await db.SaveChangesAsync(AbortToken);
+            saveCallbackCount.Should().Be(1);
+            saveRace.Fired.Should().BeTrue();
+        }
+
+        var commandRace = new DbCommandRaceInterceptor("SELECT", "\"Items\"");
+        var commandCallbackCount = 0;
+        commandRace.Arm(() =>
+        {
+            Interlocked.Increment(ref commandCallbackCount);
+            return Task.CompletedTask;
+        });
+
+        await using (var db = _CreateContext(connection, commandRace))
+        {
+            var canceledRead = () => db.Items.ToListAsync(canceledCts.Token);
+            await canceledRead.Should().ThrowAsync<OperationCanceledException>();
+
+            commandCallbackCount.Should().Be(0);
+            commandRace.Fired.Should().BeFalse();
+            commandRace.IsArmed.Should().BeTrue();
+
+            // A subsequent non-cancelled read still fires the armed callback.
+            _ = await db.Items.ToListAsync(AbortToken);
+            commandCallbackCount.Should().Be(1);
+            commandRace.Fired.Should().BeTrue();
+            commandRace.IsArmed.Should().BeFalse();
+        }
+    }
+
+    [Fact]
     public void should_reject_invalid_interceptor_arguments()
     {
         var nullSavePredicate = () => new SaveChangesRaceInterceptor(null!);
@@ -732,6 +792,8 @@ public sealed class EfTestInterceptorsTests : TestBase
         var negativeSaveSkip = () => new SaveChangesFailureInterceptor(static _ => new Exception(), skipMatches: -1);
         var nullCommandPredicate = () => new DbCommandRaceInterceptor((Func<System.Data.Common.DbCommand, bool>)null!);
         var emptyCommandMarkers = () => new DbCommandRaceInterceptor();
+        var noneRaceKinds = () => new DbCommandRaceInterceptor(static _ => true, kinds: DbCommandKinds.None);
+        var unknownRaceKinds = () => new DbCommandRaceInterceptor(static _ => true, kinds: (DbCommandKinds)99);
         var unknownRaceFaultPoint = () => new DbCommandRaceInterceptor(static _ => true, faultPoint: (DbFaultPoint)99);
         var unknownMarkerRaceFaultPoint = () => new DbCommandRaceInterceptor((DbFaultPoint)99, "SELECT");
         var race = new DbCommandRaceInterceptor(static _ => true);
@@ -740,6 +802,11 @@ public sealed class EfTestInterceptorsTests : TestBase
         var nullArmTaskCallback = () => race.Arm(static _ => true, (Func<Task>)null!);
         var nullFailureFactory = () =>
             new DbCommandFailureInterceptor((Func<System.Data.Common.DbCommand, Exception>)null!);
+        var noneFailureKinds = () =>
+            new DbCommandFailureInterceptor(static _ => new Exception(), kinds: DbCommandKinds.None);
+        var unknownFailureKinds = () =>
+            new DbCommandFailureInterceptor(static _ => new Exception(), kinds: (DbCommandKinds)99);
+        var unknownRecorderKinds = () => new DbCommandRecorderInterceptor(matchKinds: (DbCommandKinds)99);
         var nonPositiveMaxFailures = () => new DbCommandFailureInterceptor(static _ => new Exception(), maxFailures: 0);
         var negativeSkipMatches = () => new DbCommandFailureInterceptor(static _ => new Exception(), skipMatches: -1);
         var unknownCommandFaultPoint = () =>
@@ -753,12 +820,17 @@ public sealed class EfTestInterceptorsTests : TestBase
         negativeSaveSkip.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("skipMatches");
         nullCommandPredicate.Should().Throw<ArgumentNullException>().WithParameterName("match");
         emptyCommandMarkers.Should().Throw<ArgumentException>().WithParameterName("markers");
+        noneRaceKinds.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("kinds");
+        unknownRaceKinds.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("kinds");
         unknownRaceFaultPoint.Should().Throw<System.ComponentModel.InvalidEnumArgumentException>();
         unknownMarkerRaceFaultPoint.Should().Throw<System.ComponentModel.InvalidEnumArgumentException>();
         nullArmMatch.Should().Throw<ArgumentNullException>().WithParameterName("match");
         nullArmCallback.Should().Throw<ArgumentNullException>().WithParameterName("callback");
         nullArmTaskCallback.Should().Throw<ArgumentNullException>().WithParameterName("callback");
         nullFailureFactory.Should().Throw<ArgumentNullException>().WithParameterName("exceptionFactory");
+        noneFailureKinds.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("kinds");
+        unknownFailureKinds.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("kinds");
+        unknownRecorderKinds.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("matchKinds");
         nonPositiveMaxFailures.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("maxFailures");
         negativeSkipMatches.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("skipMatches");
         unknownCommandFaultPoint.Should().Throw<System.ComponentModel.InvalidEnumArgumentException>();

@@ -14,7 +14,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Authentication;
 
 /// <summary>Chooses PostgreSQL as the authentication challenge and session store.</summary>
-[PublicAPI]
 public static class SetupAuthenticationPostgreSql
 {
     private const string _PackageName = "Headless.Authentication.PostgreSql";

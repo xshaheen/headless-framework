@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Serializer;
 
 /// <summary>Registers the host's enum naming.</summary>
-[PublicAPI]
 public static class SetupEnumNaming
 {
     /// <summary>

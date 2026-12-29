@@ -9,7 +9,6 @@ namespace Headless.DistributedLocks;
 /// all-or-nothing under one acquire budget, in a canonical order that prevents two composites over overlapping
 /// resource names from deadlocking against each other.
 /// </summary>
-[PublicAPI]
 public static class DistributedReadWriteLockExtensions
 {
     extension(IDistributedReadWriteLock provider)
@@ -350,6 +349,7 @@ public static class DistributedReadWriteLockExtensions
         {
             Argument.IsNotNull(request, paramName: nameof(requests));
             Argument.IsNotNullOrWhiteSpace(request.Resource, paramName: nameof(requests));
+            Argument.IsPortableKey(request.Resource, paramName: nameof(requests));
             Argument.IsNotDefault(request.Mode, paramName: nameof(requests));
             Argument.IsInEnum(request.Mode, paramName: nameof(requests));
             materialized.Add(request);

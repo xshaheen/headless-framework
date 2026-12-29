@@ -7,5 +7,4 @@ namespace Headless.Coordination;
 /// itself is internal infrastructure, so this public marker lets test and tooling code identify the hosted bridge
 /// in the <c>IHostedService</c> graph by type (rename-safe) instead of by a fragile type-name string match.
 /// </summary>
-[PublicAPI]
 public interface IDeadOwnerRecoveryBridge;

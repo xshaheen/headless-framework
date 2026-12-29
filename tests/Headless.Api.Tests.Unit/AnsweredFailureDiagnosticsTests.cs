@@ -145,7 +145,7 @@ public sealed class AnsweredFailureDiagnosticsTests : TestBase
     {
         // given
         var options = _PostConfigure(new ExceptionHandlerOptions());
-        Exception exception = Error.NotFound("Order", 7);
+        Exception exception = Error.NotFound("order:not_found", "The order does not exist.");
         var context = _Context(exception, handledBy);
         context.HttpContext.Features.Set(new AnsweredFailure(exception));
 
@@ -168,7 +168,7 @@ public sealed class AnsweredFailureDiagnosticsTests : TestBase
                 },
             }
         );
-        Exception exception = Error.NotFound("Order", 7);
+        Exception exception = Error.NotFound("order:not_found", "The order does not exist.");
         var context = _Context(exception, ExceptionHandledType.Unhandled);
         context.HttpContext.Features.Set(new AnsweredFailure(exception));
 
@@ -188,7 +188,9 @@ public sealed class AnsweredFailureDiagnosticsTests : TestBase
         // given
         var options = _PostConfigure(new ExceptionHandlerOptions());
         var context = _Context(new InvalidOperationException("page fault"), ExceptionHandledType.Unhandled);
-        context.HttpContext.Features.Set(new AnsweredFailure(Error.NotFound("Order", 7)));
+        context.HttpContext.Features.Set(
+            new AnsweredFailure(Error.NotFound("order:not_found", "The order does not exist."))
+        );
 
         // then
         options.SuppressDiagnosticsCallback!(context).Should().BeFalse();

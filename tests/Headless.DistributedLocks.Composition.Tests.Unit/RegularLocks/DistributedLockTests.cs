@@ -935,6 +935,194 @@ public sealed class DistributedLockTests : TestBase
     }
 
     [Fact]
+    public async Task should_observe_abandoned_release_task_fault_after_dispose_timeout()
+    {
+        // given
+        var releaseTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var storage = Substitute.For<IDistributedLockStorage>();
+        storage
+            .RemoveIfEqualAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask<bool>(releaseTcs.Task));
+        List<int> captured = [];
+        var provider = _CreateProvider(
+            new DistributedLockOptions { DisposeTimeout = TimeSpan.FromSeconds(5) },
+            storage,
+            logger: new DistributedLockTestSupport.CapturingLogger<DistributedLock>(captured)
+        );
+
+        // when
+        var releaseTask = provider.ReleaseAsync("resource", "lock-id", AbortToken);
+        for (var i = 0; i < 10; i++)
+        {
+            await Task.Yield();
+            _timeProvider.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        await releaseTask.Bounded();
+        releaseTcs.SetException(new InvalidOperationException("late fault"));
+
+        // then — abandoned release task fault is observed and logged as BestEffortLockCleanupFailed (EventId 15)
+        await DistributedLockTestSupport.DrainUntilAsync(() => captured.Contains(15), AbortToken);
+        captured.Should().Contain(15);
+    }
+
+    [Fact]
+    public async Task should_not_record_contended_failure_metric_when_cancelled_during_backoff_wait()
+    {
+        // given
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        var provider = _CreateProvider(timeProvider: timeProvider);
+        var resource = _NewResource();
+        await using var held = await provider.AcquireAsync(resource, cancellationToken: AbortToken);
+
+        // Filter measurements by this test's unique Activity resource tag so parallel tests cannot interfere.
+        using var activityListener = new System.Diagnostics.ActivityListener
+        {
+            ShouldListenTo = static s => string.Equals(s.Name, "Headless.DistributedLocks", StringComparison.Ordinal),
+            Sample = static (ref _) => System.Diagnostics.ActivitySamplingResult.AllData,
+        };
+        System.Diagnostics.ActivitySource.AddActivityListener(activityListener);
+
+        var failedReasons = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var meterListener = new MeterListener();
+        meterListener.InstrumentPublished = static (instrument, listener) =>
+        {
+            if (
+                string.Equals(instrument.Meter.Name, "Headless.DistributedLocks", StringComparison.Ordinal)
+                && string.Equals(instrument.Name, "headless.lock.failed", StringComparison.Ordinal)
+            )
+            {
+                listener.EnableMeasurementEvents(instrument);
+            }
+        };
+        meterListener.SetMeasurementEventCallback<int>(
+            (_, _, tags, _) =>
+            {
+                if (
+                    !string.Equals(
+                        System.Diagnostics.Activity.Current?.GetTagItem("headless.lock.resource") as string,
+                        resource,
+                        StringComparison.Ordinal
+                    )
+                )
+                {
+                    return;
+                }
+
+                foreach (var tag in tags)
+                {
+                    if (
+                        tag.Value is string reason
+                        && string.Equals(tag.Key, "headless.lock.reason", StringComparison.Ordinal)
+                    )
+                    {
+                        failedReasons.Enqueue(reason);
+                    }
+                }
+            }
+        );
+        meterListener.Start();
+
+        using var cts = new CancellationTokenSource();
+        var acquireTimeout = TimeSpan.FromSeconds(30);
+
+        // when — waiter blocks on backoff timer, then caller cancels
+        var acquireTask = provider.TryAcquireAsync(
+            resource,
+            new DistributedLockAcquireOptions { AcquireTimeout = acquireTimeout },
+            cts.Token
+        );
+        await timeProvider.WaitForTimerAsync(dueTime => dueTime < acquireTimeout, AbortToken);
+        await cts.CancelAsync();
+
+        // then — throws OperationCanceledException without incrementing contended failure counter
+        await FluentActions.Awaiting(() => acquireTask.Bounded()).Should().ThrowAsync<OperationCanceledException>();
+        failedReasons.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_retry_transient_failure_on_expiration_read_in_get_lock_info()
+    {
+        // given
+        var storage = Substitute.For<IDistributedLockStorage>();
+        storage
+            .GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult<string?>("lease-1"));
+        var attempts = 0;
+        storage
+            .GetExpirationAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (Interlocked.Increment(ref attempts) == 1)
+                {
+                    return ValueTask.FromException<TimeSpan?>(new IOException("transient"));
+                }
+
+                return ValueTask.FromResult<TimeSpan?>(TimeSpan.FromMinutes(5));
+            });
+
+        var provider = _CreateProvider(storage: storage);
+
+        // when
+        var info = await provider.GetLockInfoAsync("resource", AbortToken);
+
+        // then
+        attempts.Should().Be(2);
+        info.Should().NotBeNull();
+        info!.TimeToLive.Should().Be(TimeSpan.FromMinutes(5));
+    }
+
+    [Fact]
+    public async Task should_reject_non_portable_resource_names()
+    {
+        // given
+        var provider = _CreateProvider();
+
+        // when / then
+        await FluentActions
+            .Awaiting(() => provider.TryAcquireAsync("orders:1 ", cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.IsLockedAsync(" orders:1", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.GetLockInfoAsync("orders\01", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+    }
+
+    [Fact]
+    public void should_have_unique_logger_message_event_ids_across_assembly()
+    {
+        // given
+        var eventIds = typeof(DistributedLock)
+            .Assembly.GetTypes()
+            .SelectMany(static type =>
+                type.GetMethods(
+                    System.Reflection.BindingFlags.Public
+                        | System.Reflection.BindingFlags.NonPublic
+                        | System.Reflection.BindingFlags.Static
+                )
+            )
+            .SelectMany(static method =>
+                method
+                    .GetCustomAttributes(typeof(LoggerMessageAttribute), inherit: false)
+                    .Cast<LoggerMessageAttribute>()
+                    .Select(attr => (attr.EventId, Method: $"{method.DeclaringType!.Name}.{method.Name}"))
+            )
+            .ToList();
+
+        // then
+        var duplicates = eventIds.GroupBy(static x => x.EventId).Where(static g => g.Skip(1).Any()).ToList();
+        duplicates.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_acquire_waiting_lock_with_polling_when_no_release_transport_is_configured()
     {
         var provider = _CreateProvider();

@@ -12,7 +12,6 @@ using Microsoft.Extensions.Logging;
 namespace Microsoft.Extensions.Hosting;
 
 /// <summary>Runs a Headless host from its entry point, or answers a command about it instead.</summary>
-[PublicAPI]
 public static class HeadlessHostRunExtensions
 {
     // The value stored for an exception thrown while the host was stopping; only the key's presence matters.

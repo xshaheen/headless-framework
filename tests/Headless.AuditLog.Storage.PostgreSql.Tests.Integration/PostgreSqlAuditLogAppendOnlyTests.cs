@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.AuditLog;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -91,6 +92,27 @@ public sealed class PostgreSqlAuditLogAppendOnlyTests(PostgreSqlAuditLogFixture 
         // then
         deleted.Should().Be(1);
         (await PostgreSqlTestDatabase.CountRowsAsync(fixture.ConnectionString, _Schema, AbortToken)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_keep_a_purge_when_a_callers_transaction_scope_rolls_back()
+    {
+        // given
+        using var host = await _StartHostAsync(appendOnly: true);
+        await PostgreSqlTestDatabase.SaveAsync(host, _Expired, "expired", AbortToken);
+        await PostgreSqlTestDatabase.SaveAsync(host, _Now, "recent", AbortToken);
+        var retention = host.Services.GetRequiredService<IAuditLogRetention<object>>();
+
+        // when
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            (await retention.PurgeAsync(TimeSpan.FromDays(30), limit: 10, AbortToken)).Should().Be(1);
+        }
+
+        // then
+        (await PostgreSqlTestDatabase.ActionsAsync(fixture.ConnectionString, _Schema, "audit_log_entries", AbortToken))
+            .Should()
+            .Equal("recent");
     }
 
     [Fact]

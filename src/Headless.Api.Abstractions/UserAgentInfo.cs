@@ -16,7 +16,6 @@ namespace Headless.Api;
 /// <see cref="Device"/> is always <see cref="DeviceType.Bot"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record UserAgentInfo
 {
     /// <summary>The header value this was parsed from, after any length capping the parser applied.</summary>
@@ -82,7 +81,6 @@ public sealed record UserAgentInfo
 /// <see cref="Phone"/>, phablets report <see cref="Tablet"/>. Callers that persist this value should store the
 /// name rather than the number, so the set can gain members without rewriting stored rows.
 /// </remarks>
-[PublicAPI]
 public enum DeviceType
 {
     /// <summary>The device could not be identified.</summary>

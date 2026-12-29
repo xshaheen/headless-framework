@@ -117,6 +117,25 @@ public sealed class HeadlessTestServerHostStateTests : TestBase
         await sharedCache.DidNotReceiveWithAnyArgs().FlushAsync(CancellationToken.None);
     }
 
+    [Fact]
+    public async Task should_flush_in_memory_cache_registered_only_as_default_cache_when_the_database_resets()
+    {
+        // given
+        await using var connection = await TestSqliteConnection.CreateAsync(AbortToken);
+        var overrideCache = Substitute.For<IInMemoryCache>();
+        await using var server = _CreateResettableServer(connection, services =>
+        {
+            services.AddSingleton<ICache>(overrideCache);
+        });
+        await server.InitializeAsync();
+
+        // when
+        await server.ResetDatabaseAsync(AbortToken);
+
+        // then
+        await overrideCache.Received(1).FlushAsync(Arg.Any<CancellationToken>());
+    }
+
     private static HeadlessTestServer<Program> _CreateResettableServer(
         SqliteConnection connection,
         Action<IServiceCollection> configureTestServices

@@ -3,7 +3,6 @@
 namespace Headless.Tus;
 
 /// <summary>An upload that is about to be removed, as an <see cref="ITusUploadObserver"/> is told about it.</summary>
-[PublicAPI]
 public sealed class TusUploadRemoval
 {
     /// <summary>The upload's file id, which names it in the store.</summary>

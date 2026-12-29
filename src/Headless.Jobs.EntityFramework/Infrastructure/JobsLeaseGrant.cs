@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Data;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Headless.Fencing;
@@ -144,50 +143,37 @@ internal static class JobsLeaseGrant
             ? $"UPDATE {columns.Table} SET {assignments} WHERE {where} RETURNING {string.Join(", ", returning)};"
             : $"UPDATE granted SET {assignments} OUTPUT {string.Join(", ", returning.Select(static c => "inserted." + c))} FROM {columns.Table} AS granted {byId} WHERE {where};";
 
-        var connection = JobsLeaseRows.Connection(context);
-        var openedHere = connection.State != ConnectionState.Open;
+        return await JobsLeaseStatement
+            .ExecuteAsync(
+                context,
+                dialect,
+                sql,
+                command =>
+                {
+                    scope.Bind(command, duration, holder);
+                    extra.Bind?.Invoke(command);
+                },
+                async (reader, ct) =>
+                {
+                    var granted = new List<JobsGrantedRow>(ids.Count);
 
-        if (openedHere)
-        {
-            await context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        }
+                    while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                    {
+                        granted.Add(
+                            new JobsGrantedRow(
+                                await reader.GetFieldValueAsync<Guid>(0, ct).ConfigureAwait(false),
+                                await reader.GetFieldValueAsync<long>(1, ct).ConfigureAwait(false),
+                                await reader.GetFieldValueAsync<DateTimeOffset>(2, ct).ConfigureAwait(false),
+                                await reader.GetFieldValueAsync<int>(3, ct).ConfigureAwait(false)
+                            )
+                        );
+                    }
 
-        try
-        {
-            await using var command = connection.CreateCommand();
-            command.Transaction = JobsLeaseRows.Transaction(context);
-#pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
-            command.CommandText = dialect.Render(new SqlClockedStatement(sql));
-#pragma warning restore CA2100
-            scope.Bind(command, duration, holder);
-            extra.Bind?.Invoke(command);
-
-            var granted = new List<JobsGrantedRow>(ids.Count);
-            await using var reader = await SqlCancellation
-                .ObserveAsync(command.ExecuteReaderAsync(cancellationToken), cancellationToken)
-                .ConfigureAwait(false);
-
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            {
-                granted.Add(
-                    new JobsGrantedRow(
-                        await reader.GetFieldValueAsync<Guid>(0, cancellationToken).ConfigureAwait(false),
-                        await reader.GetFieldValueAsync<long>(1, cancellationToken).ConfigureAwait(false),
-                        await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken).ConfigureAwait(false),
-                        await reader.GetFieldValueAsync<int>(3, cancellationToken).ConfigureAwait(false)
-                    )
-                );
-            }
-
-            return granted;
-        }
-        finally
-        {
-            if (openedHere)
-            {
-                await context.Database.CloseConnectionAsync().ConfigureAwait(false);
-            }
-        }
+                    return granted;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     /// <summary>

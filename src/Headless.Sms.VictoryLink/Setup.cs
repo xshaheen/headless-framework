@@ -16,7 +16,6 @@ namespace Headless.Sms;
 /// <see cref="HeadlessSmsSetupBuilder"/>. Named instances are configured through
 /// <see cref="SetupVictoryLinkNamed"/>.
 /// </summary>
-[PublicAPI]
 public static class SetupVictoryLink
 {
     internal const string HttpClientName = "Headless:VictoryLinkSms";
@@ -173,7 +172,6 @@ public static class SetupVictoryLink
 /// resilience pipeline), and keyed sender; it never shares them with the default sender or other named
 /// instances.
 /// </summary>
-[PublicAPI]
 public static class SetupVictoryLinkNamed
 {
     extension(HeadlessSmsInstanceBuilder instance)

@@ -8,20 +8,21 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Headless.Analyzers;
 
 /// <summary>
-/// Reports a call whose <c>Result</c>, <c>Result&lt;T&gt;</c>, or email, SMS, or push response nobody reads: a call used
-/// as a statement, and a <c>Task&lt;Result&gt;</c> passed on as a plain <c>Task</c>.
+/// Reports a call whose <c>[MustUse]</c> return value nobody reads: a call used as a statement, and a
+/// <c>Task&lt;T&gt;</c> passed on as a plain <c>Task</c>.
 /// </summary>
 /// <remarks>
-/// It runs in every consumer project, on every edit. A project that references none of the types registers no action, and
-/// a call that is not reported allocates nothing.
+/// It runs in every consumer project, on every edit. A project that does not reference <c>MustUseAttribute</c>
+/// registers no action, and a call that is not reported allocates nothing after its first symbol lookup.
 /// </remarks>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
 {
     private const string _PassedOn = "passing it on as a plain Task";
+    private const string _DefaultGuidance = "use the returned value";
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
-    [DiagnosticDescriptors.IgnoredResult, DiagnosticDescriptors.IgnoredSendOutcome];
+    [DiagnosticDescriptors.IgnoredResult];
 
     public override void Initialize(AnalysisContext context)
     {
@@ -29,29 +30,29 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.RegisterCompilationStartAction(static start =>
         {
-            if (OutcomeTypes.Find(start.Compilation) is not { } types)
+            if (MustUseSymbols.Find(start.Compilation) is not { } symbols)
             {
                 return;
             }
 
             start.RegisterOperationAction(
-                operation => _AnalyzeStatement(operation, types),
+                operation => _AnalyzeStatement(operation, symbols),
                 OperationKind.ExpressionStatement
             );
 
-            start.RegisterOperationAction(operation => _AnalyzeReturn(operation, types), OperationKind.Return);
+            start.RegisterOperationAction(operation => _AnalyzeReturn(operation, symbols), OperationKind.Return);
 
-            start.RegisterOperationAction(operation => _AnalyzeArgument(operation, types), OperationKind.Argument);
+            start.RegisterOperationAction(operation => _AnalyzeArgument(operation, symbols), OperationKind.Argument);
 
             start.RegisterOperationAction(
-                operation => _AnalyzeMethodGroup(operation, types),
+                operation => _AnalyzeMethodGroup(operation, symbols),
                 OperationKind.DelegateCreation
             );
         });
     }
 
     /// <summary>Finds a call used as a statement, which includes the body of a lambda or method that returns nothing.</summary>
-    private static void _AnalyzeStatement(OperationAnalysisContext context, OutcomeTypes types)
+    private static void _AnalyzeStatement(OperationAnalysisContext context, MustUseSymbols symbols)
     {
         var expression = ((IExpressionStatementOperation)context.Operation).Operation;
 
@@ -63,65 +64,73 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
         // An assignment has a type too, so only a call or an await counts. That is also why '_ =' stays silent.
         if (expression is IInvocationOperation or IAwaitOperation)
         {
-            _AnalyzeValue(context, types, expression, Use.Statement);
+            _AnalyzeValue(context, symbols, expression, Use.Statement);
         }
     }
 
-    /// <summary>Finds <c>Task&lt;Result&gt;</c> returned as <c>Task</c>, from a lambda, a local function, or a method.</summary>
-    private static void _AnalyzeReturn(OperationAnalysisContext context, OutcomeTypes types)
+    /// <summary>Finds <c>Task&lt;T&gt;</c> returned as <c>Task</c>, from a lambda, a local function, or a method.</summary>
+    private static void _AnalyzeReturn(OperationAnalysisContext context, MustUseSymbols symbols)
     {
-        if (((IReturnOperation)context.Operation).ReturnedValue is { } value && types.IsPlainTask(value.Type))
+        if (((IReturnOperation)context.Operation).ReturnedValue is { } value && symbols.IsPlainTask(value.Type))
         {
-            _AnalyzeValue(context, types, value, Use.Return);
+            _AnalyzeValue(context, symbols, value, Use.Return);
         }
     }
 
     /// <summary>
-    /// Finds a call whose <c>Task&lt;Result&gt;</c> goes straight into a <c>Task</c> parameter, as in
+    /// Finds a call whose <c>Task&lt;T&gt;</c> goes straight into a <c>Task</c> parameter, as in
     /// <c>CancelAsync().Forget()</c>.
     /// </summary>
-    private static void _AnalyzeArgument(OperationAnalysisContext context, OutcomeTypes types)
+    private static void _AnalyzeArgument(OperationAnalysisContext context, MustUseSymbols symbols)
     {
         var value = ((IArgumentOperation)context.Operation).Value;
 
-        if (types.IsPlainTask(value.Type))
+        if (symbols.IsPlainTask(value.Type))
         {
-            _AnalyzeValue(context, types, value, Use.Argument);
+            _AnalyzeValue(context, symbols, value, Use.Argument);
         }
     }
 
     /// <summary>
     /// Walks from a value that <paramref name="use"/> loses to what produced it, once per arm of a conditional, a
-    /// <c>??</c>, or a switch expression, and reports each outcome that nothing else can read.
+    /// <c>??</c>, or a switch expression, and reports each marked value that nothing else can read.
     /// </summary>
-    private static void _AnalyzeValue(OperationAnalysisContext context, OutcomeTypes types, IOperation value, Use use)
+    private static void _AnalyzeValue(
+        OperationAnalysisContext context,
+        MustUseSymbols symbols,
+        IOperation value,
+        Use use
+    )
     {
-        // The outermost node that carries the outcome is the one to report: below it the type can be a task of a task.
-        INamedTypeSymbol? outcome = null;
+        // The outermost node that carries a [MustUse] type is the one to report: below it the type can be a task of a task.
+        var entry = value;
+        ITypeSymbol? typeOutcome = null;
+        MustUseMark typeMark = default;
         var dropped = value;
 
         while (true)
         {
-            if (outcome is null && types.GetOutcome(value.Type) is { } found)
+            if (typeOutcome is null && symbols.TryGetTypeMustUse(value.Type, out var foundType, out var foundMark))
             {
-                outcome = found;
+                typeOutcome = foundType;
+                typeMark = foundMark;
                 dropped = value;
             }
 
             switch (value)
             {
                 case ICoalesceOperation coalesce:
-                    _AnalyzeValue(context, types, coalesce.Value, use);
-                    _AnalyzeValue(context, types, coalesce.WhenNull, use);
+                    _AnalyzeValue(context, symbols, coalesce.Value, use);
+                    _AnalyzeValue(context, symbols, coalesce.WhenNull, use);
                     return;
                 case IConditionalOperation { WhenFalse: { } whenFalse } conditional:
-                    _AnalyzeValue(context, types, conditional.WhenTrue, use);
-                    _AnalyzeValue(context, types, whenFalse, use);
+                    _AnalyzeValue(context, symbols, conditional.WhenTrue, use);
+                    _AnalyzeValue(context, symbols, whenFalse, use);
                     return;
                 case ISwitchExpressionOperation switchExpression:
                     foreach (var arm in switchExpression.Arms)
                     {
-                        _AnalyzeValue(context, types, arm.Value, use);
+                        _AnalyzeValue(context, symbols, arm.Value, use);
                     }
 
                     return;
@@ -135,9 +144,37 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
             value = inner;
         }
 
-        if (outcome is not null && !_IsStillReadable(types, value, dropped, use))
+        if (value is IInvocationOperation invocation)
         {
-            _Report(context, types, dropped, value, outcome, use is Use.Statement ? "this statement" : _PassedOn);
+            var methodMark = symbols.GetMethodMark(invocation.TargetMethod, invocation.Instance?.Type);
+
+            if (
+                methodMark.IsRequired && symbols.UnwrapValueType(invocation.TargetMethod.ReturnType) is { } returnedType
+            )
+            {
+                _Report(
+                    context,
+                    typeOutcome is not null ? dropped : entry,
+                    value,
+                    typeOutcome ?? returnedType,
+                    methodMark.Guidance ?? typeMark.Guidance,
+                    use is Use.Statement ? "this statement" : _PassedOn
+                );
+
+                return;
+            }
+        }
+
+        if (typeOutcome is not null && !_IsStillReadable(symbols, value, dropped, use))
+        {
+            _Report(
+                context,
+                dropped,
+                value,
+                typeOutcome,
+                typeMark.Guidance,
+                use is Use.Statement ? "this statement" : _PassedOn
+            );
         }
     }
 
@@ -172,25 +209,47 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
         return null;
     }
 
-    /// <summary>Finds a method that returns <c>Task&lt;Result&gt;</c> used as a delegate that returns <c>Task</c>.</summary>
-    private static void _AnalyzeMethodGroup(OperationAnalysisContext context, OutcomeTypes types)
+    /// <summary>Finds a method that returns <c>Task&lt;T&gt;</c> used as a delegate that returns <c>Task</c>.</summary>
+    private static void _AnalyzeMethodGroup(OperationAnalysisContext context, MustUseSymbols symbols)
     {
         if (
-            context.Operation is IDelegateCreationOperation { Target: IMethodReferenceOperation reference } creation
-            && types.GetOutcome(reference.Method.ReturnType) is { } outcome
-            && types.IsPlainTask((creation.Type as INamedTypeSymbol)?.DelegateInvokeMethod?.ReturnType)
+            context.Operation is not IDelegateCreationOperation { Target: IMethodReferenceOperation reference } creation
+            || !symbols.IsPlainTask((creation.Type as INamedTypeSymbol)?.DelegateInvokeMethod?.ReturnType)
         )
         {
-            _Report(context, types, reference, reference, outcome, _PassedOn);
+            return;
+        }
+
+        var method = reference.Method;
+        var methodMark = symbols.GetMethodMark(method, reference.Instance?.Type);
+        var hasTypeMark = symbols.TryGetTypeMustUse(method.ReturnType, out var typeOutcome, out var typeMark);
+
+        if (methodMark.IsRequired && symbols.UnwrapValueType(method.ReturnType) is { } returnedType)
+        {
+            _Report(
+                context,
+                reference,
+                reference,
+                typeOutcome ?? returnedType,
+                methodMark.Guidance ?? typeMark.Guidance,
+                _PassedOn
+            );
+
+            return;
+        }
+
+        if (hasTypeMark && typeOutcome is not null)
+        {
+            _Report(context, reference, reference, typeOutcome, typeMark.Guidance, _PassedOn);
         }
     }
 
     private static void _Report(
         OperationAnalysisContext context,
-        OutcomeTypes types,
         IOperation dropped,
         IOperation source,
-        INamedTypeSymbol outcome,
+        ITypeSymbol outcome,
+        string? guidance,
         string how
     )
     {
@@ -203,29 +262,41 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
         var typeName = outcome.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
 
         context.ReportDiagnostic(
-            types.IsResult(outcome)
-                ? Diagnostic.Create(
-                    DiagnosticDescriptors.IgnoredResult,
-                    location,
-                    _GetName(source),
-                    typeName,
-                    how,
-                    outcome.IsGenericType ? "GetValueOrThrow()" : "ThrowIfFailed()"
-                )
-                : Diagnostic.Create(DiagnosticDescriptors.IgnoredSendOutcome, location, _GetName(source), typeName, how)
+            Diagnostic.Create(
+                DiagnosticDescriptors.IgnoredResult,
+                location,
+                _GetName(source),
+                typeName,
+                how,
+                _FormatGuidance(guidance)
+            )
         );
+    }
+
+    private static string _FormatGuidance(string? guidance)
+    {
+        if (string.IsNullOrWhiteSpace(guidance))
+        {
+            return _DefaultGuidance;
+        }
+
+        var trimmed = guidance!.Trim().TrimEnd('.');
+
+        return trimmed.Length == 0 ? _DefaultGuidance : trimmed;
     }
 
     /// <summary>
     /// Whether other code can still read what <paramref name="source"/> holds, or it holds no outcome at all. When in
     /// doubt it can: the rule is an error, so a false report costs more than a miss.
     /// </summary>
-    private static bool _IsStillReadable(OutcomeTypes types, IOperation source, IOperation dropped, Use use)
+    private static bool _IsStillReadable(MustUseSymbols symbols, IOperation source, IOperation dropped, Use use)
     {
         return source switch
         {
             IInvocationOperation invocation => _ReturnsItsArgument(invocation)
-                || (invocation.TargetMethod is { Name: "WhenAny" } method && types.IsPlainTask(method.ContainingType)),
+                || (
+                    invocation.TargetMethod is { Name: "WhenAny" } method && symbols.IsPlainTask(method.ContainingType)
+                ),
             // The caller still holds a variable, a member, or anything else it passes to a method.
             _ when use is Use.Argument => true,
             IFieldReferenceOperation or IPropertyReferenceOperation or IArrayElementReferenceOperation => true,

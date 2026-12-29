@@ -7,7 +7,6 @@ using System.Net.Sockets;
 namespace Headless.Network;
 
 /// <summary>Helpers for discovering the machine's active IPv4 network addresses.</summary>
-[PublicAPI]
 public static class IpAddressHelper
 {
     /// <summary>

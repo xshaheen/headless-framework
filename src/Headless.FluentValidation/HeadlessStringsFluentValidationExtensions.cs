@@ -6,7 +6,6 @@ using Headless.FluentValidation;
 namespace FluentValidation;
 
 /// <summary>FluentValidation extension rules for common string format constraints.</summary>
-[PublicAPI]
 public static class HeadlessStringsFluentValidationExtensions
 {
 #nullable disable // keep the builder nullability-agnostic: binds to nullable and non-nullable properties, preserving the caller's nullability
@@ -18,10 +17,7 @@ public static class HeadlessStringsFluentValidationExtensions
     public static IRuleBuilderOptions<T, string> OnlyIntegers<T>(this IRuleBuilder<T, string> builder)
 #nullable restore
     {
-        return builder
-            .Matches(RegexPatterns.IntegerNumber)
-            .When(x => x is not null)
-            .WithErrorDescriptor(() => FluentValidatorErrors.OnlyNumbers());
+        return builder.Matches(RegexPatterns.IntegerNumber).WithError(() => FluentValidatorErrors.OnlyNumbers());
     }
 
 #nullable disable // keep the builder nullability-agnostic: binds to nullable and non-nullable properties, preserving the caller's nullability
@@ -35,10 +31,7 @@ public static class HeadlessStringsFluentValidationExtensions
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> OnlyDecimals()
         {
-            return builder
-                .Matches(RegexPatterns.DecimalNumber)
-                .When(x => x is not null)
-                .WithErrorDescriptor(() => FluentValidatorErrors.OnlyDecimals());
+            return builder.Matches(RegexPatterns.DecimalNumber).WithError(() => FluentValidatorErrors.OnlyDecimals());
         }
 
         /// <summary>
@@ -49,10 +42,7 @@ public static class HeadlessStringsFluentValidationExtensions
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> Slug()
         {
-            return builder
-                .Matches(RegexPatterns.Slug)
-                .When(x => x is not null)
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidSlug());
+            return builder.Matches(RegexPatterns.Slug).WithError(() => FluentValidatorErrors.InvalidSlug());
         }
 
         /// <summary>
@@ -63,10 +53,7 @@ public static class HeadlessStringsFluentValidationExtensions
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> Username()
         {
-            return builder
-                .Matches(RegexPatterns.Username)
-                .When(x => x is not null)
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidUsername());
+            return builder.Matches(RegexPatterns.Username).WithError(() => FluentValidatorErrors.InvalidUsername());
         }
 
         /// <summary>
@@ -76,10 +63,7 @@ public static class HeadlessStringsFluentValidationExtensions
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> ZipCode()
         {
-            return builder
-                .Matches(RegexPatterns.ZipCode)
-                .When(x => x is not null)
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidZipCode());
+            return builder.Matches(RegexPatterns.ZipCode).WithError(() => FluentValidatorErrors.InvalidZipCode());
         }
 
         /// <summary>
@@ -120,7 +104,7 @@ public static class HeadlessStringsFluentValidationExtensions
 
                     return true;
                 })
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidHexColor());
+                .WithError(() => FluentValidatorErrors.InvalidHexColor());
         }
 
         /// <summary>
@@ -133,7 +117,7 @@ public static class HeadlessStringsFluentValidationExtensions
         {
             return builder
                 .Must(static value => value is null || System.Buffers.Text.Base64.IsValid(value.AsSpan()))
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidBase64());
+                .WithError(() => FluentValidatorErrors.InvalidBase64());
         }
 
         /// <summary>
@@ -145,38 +129,21 @@ public static class HeadlessStringsFluentValidationExtensions
         {
             return builder
                 .Must(static value => value is null || value.AsSpan().Trim().Length == value.Length)
-                .WithErrorDescriptor(() => FluentValidatorErrors.NotTrimmed());
+                .WithError(() => FluentValidatorErrors.NotTrimmed());
         }
 
         /// <summary>
-        /// Validates that the string is a culture/locale name accepted by
-        /// <see cref="CultureInfo.GetCultureInfo(string)"/> (for example <c>en</c> or <c>en-US</c>).
-        /// On ICU-backed runtimes any well-formed BCP-47 tag is accepted, not only installed cultures.
-        /// Passes <see langword="null"/> values through without failure.
+        /// Validates that the string resolves to a known non-invariant runtime culture via
+        /// <see cref="CultureHelper.IsValidCultureCode"/> (for example <c>en</c>, <c>en-US</c>, or <c>zh-CN</c>).
+        /// Rejects blank values, surrounding whitespace, invariant aliases, and unknown synthetic tags without
+        /// populating the runtime's global culture cache. Passes <see langword="null"/> values through without failure.
         /// </summary>
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> Culture()
         {
             return builder
-                .Must(static value =>
-                {
-                    if (value is null)
-                    {
-                        return true;
-                    }
-
-                    try
-                    {
-                        _ = CultureInfo.GetCultureInfo(value);
-
-                        return true;
-                    }
-                    catch (CultureNotFoundException)
-                    {
-                        return false;
-                    }
-                })
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidCulture());
+                .Must(static value => value is null || CultureHelper.IsValidCultureCode(value))
+                .WithError(() => FluentValidatorErrors.InvalidCulture());
         }
     }
 }

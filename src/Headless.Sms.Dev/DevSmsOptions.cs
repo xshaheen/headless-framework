@@ -10,7 +10,6 @@ namespace Headless.Sms.Dev;
 /// The properties use <see langword="set"/> so the <c>UseDevelopment(Action&lt;DevSmsOptions&gt;)</c> overloads can
 /// change an instance the options system already constructed.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class DevSmsOptions
 {

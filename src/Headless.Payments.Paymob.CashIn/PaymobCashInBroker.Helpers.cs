@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using Headless.Payments.Paymob.CashIn.Internal;
 
 namespace Headless.Payments.Paymob.CashIn;
@@ -15,8 +15,12 @@ internal partial class PaymobCashInBroker
         CancellationToken cancellationToken
     )
     {
+        // Serialize eagerly before sending so any serialization fault surfaces immediately instead of being caught
+        // inside PaymobCashInHttp.SendAsync and misreported as Unknown ("may have been applied").
+        var json = JsonSerializer.Serialize(request, CashInJsonOptions.JsonOptions);
+
         using var httpRequest = new HttpRequestMessage(HttpMethod.Post, url);
-        httpRequest.Content = JsonContent.Create(request, options: CashInJsonOptions.JsonOptions);
+        httpRequest.Content = new StringContent(json, Encoding.UTF8, "application/json");
 
         return await PaymobCashInHttp
             .SendAsync(httpClient, httpRequest, classify, cancellationToken)
@@ -30,9 +34,11 @@ internal partial class PaymobCashInBroker
         CancellationToken cancellationToken
     )
     {
+        var json = JsonSerializer.Serialize(request, CashInJsonOptions.JsonOptions);
+
         using var httpRequest = new HttpRequestMessage(HttpMethod.Post, url);
         httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Token", Options.SecretKey);
-        httpRequest.Content = JsonContent.Create(request, options: CashInJsonOptions.JsonOptions);
+        httpRequest.Content = new StringContent(json, Encoding.UTF8, "application/json");
 
         return await PaymobCashInHttp
             .SendAsync(httpClient, httpRequest, classify, cancellationToken)
@@ -56,9 +62,24 @@ internal partial class PaymobCashInBroker
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", authToken.Value);
 
-        return await PaymobCashInHttp
+        var result = await PaymobCashInHttp
             .SendAsync<TResponse>(httpClient, request, classify: null, cancellationToken)
             .ConfigureAwait(false);
+
+        _InvalidateTokenIfUnauthorized(result, authToken.Value);
+
+        return result;
+    }
+
+    private void _InvalidateTokenIfUnauthorized<T>(PaymobCashInResult<T> result, string token)
+    {
+        if (
+            result.Error?.StatusCode is HttpStatusCode.Unauthorized
+            && authenticator is PaymobCashInAuthenticator cashInAuthenticator
+        )
+        {
+            cashInAuthenticator.InvalidateToken(token);
+        }
     }
 
     // Paymob answers a declined charge, refund, or void with 200 and a transaction whose success and pending
@@ -69,8 +90,35 @@ internal partial class PaymobCashInBroker
         return success || pending ? PaymobCashInOutcome.Succeeded : PaymobCashInOutcome.Rejected;
     }
 
-    private static bool _IsTrue(string? flag)
+    private static PaymobCashInOutcome _ClassifyStringFlags(string? success, string? pending)
     {
-        return string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase);
+        var parsedSuccess = _ParseBooleanFlag(success);
+        var parsedPending = _ParseBooleanFlag(pending);
+
+        if (parsedSuccess is true || parsedPending is true)
+        {
+            return PaymobCashInOutcome.Succeeded;
+        }
+
+        // Only explicit "false" on both flags proves a definite rejection; null, empty, or unrecognized text
+        // leaves the outcome unknown so the caller does not retry a payment that may have succeeded.
+        return parsedSuccess is false && parsedPending is false
+            ? PaymobCashInOutcome.Rejected
+            : PaymobCashInOutcome.Unknown;
+    }
+
+    private static bool? _ParseBooleanFlag(string? flag)
+    {
+        if (string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (string.Equals(flag, "false", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return null;
     }
 }

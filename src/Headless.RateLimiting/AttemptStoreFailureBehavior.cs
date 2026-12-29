@@ -5,7 +5,6 @@ namespace Headless.RateLimiting;
 /// <summary>
 /// Decides how direct and partitioned acquisitions handle a counter-store outage or timeout.
 /// </summary>
-[PublicAPI]
 public enum AttemptStoreFailureBehavior
 {
     /// <summary>
@@ -28,5 +27,4 @@ public enum AttemptStoreFailureBehavior
 /// <param name="Purpose">The attempt purpose that failed to acquire.</param>
 /// <param name="IsTimeout"><see langword="true" /> on a deadline or store timeout.</param>
 /// <param name="Exception">The timeout or counter-store exception.</param>
-[PublicAPI]
 public sealed record AttemptStoreFailureContext(string Purpose, bool IsTimeout, Exception Exception);

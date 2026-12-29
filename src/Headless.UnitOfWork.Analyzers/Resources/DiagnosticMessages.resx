@@ -16,10 +16,10 @@
     <value>Message sent outside the unit of work's transaction</value>
   </data>
   <data name="OutboxReceiverMessage" xml:space="preserve">
-    <value>This call commits on its own while unit of work '{0}' is in scope; call it through '{1}' so the message commits with the unit</value>
+    <value>This call commits on its own while unit of work '{0}' is in scope; declare the topic as a CommittedTopic and call it through '{1}' so the message commits with the unit, or send the signal after the unit has committed</value>
   </data>
   <data name="OutboxReceiverDescription" xml:space="preserve">
-    <value>IBus and IQueue never join a transaction, so a message they send goes out even when the unit's work rolls back, and the unit's work can commit while the send is lost. The unit's outbox writes the message inside the unit's transaction. Keep the autonomous call only for a message that must go out even if the unit rolls back.</value>
+    <value>IBus and IQueue never join a transaction, so a message they send goes out even when the unit's work rolls back, and the unit's work can commit while the send is lost. The unit's outbox writes the message inside the unit's transaction, and takes only a CommittedTopic. Keep the autonomous call only for a message that must go out even if the unit rolls back.</value>
   </data>
   <data name="JobsReceiverTitle" xml:space="preserve">
     <value>Job scheduled outside the unit of work's transaction</value>
@@ -28,7 +28,7 @@
     <value>This call commits on its own while unit of work '{0}' is in scope; call it through '{1}' so the job is scheduled with the unit</value>
   </data>
   <data name="JobsReceiverDescription" xml:space="preserve">
-    <value>IJobScheduler, ITimeJobManager, and ICronJobManager from dependency injection write outside any transaction, so a job can exist for work that rolled back, or be missing for work that committed. The unit's Jobs accessors write the job inside the unit's transaction. Cancel, pause, resume, requeue, update, and delete never enlist and are not reported.</value>
+    <value>IJobScheduler, ITimeJobManager, and ICronJobManager from dependency injection write outside any transaction, so a job can exist for work that rolled back, or be missing for work that committed. The unit's Jobs accessors write the job inside the unit's transaction.</value>
   </data>
   <data name="TransactionLocksReceiverTitle" xml:space="preserve">
     <value>Distributed lock taken independently of the unit of work</value>
@@ -65,5 +65,41 @@
   </data>
   <data name="TrackedContextDescription" xml:space="preserve">
     <value>RunAsync throws InvalidOperationException when it begins its own unit of work on a DbContext that tracks an entity, because a replay of the block cannot repeat a change or a read made outside it. An earlier write, save, tracking query, or RunAsync block in the same method leaves entities tracked, and so does the previous round of a loop. Move the work into the block, read with AsNoTracking, or clear the change tracker between two blocks. A block that joins a live unit may run on tracked entities.</value>
+  </data>
+  <data name="ManagerWriteTitle" xml:space="preserve">
+    <value>Permission, setting, or feature written outside the unit of work's transaction</value>
+  </data>
+  <data name="ManagerWriteMessage" xml:space="preserve">
+    <value>This call commits on its own while unit of work '{0}' is in scope; call '{1}' so the change commits with the unit</value>
+  </data>
+  <data name="ManagerWriteDescription" xml:space="preserve">
+    <value>A write whose name ends in AndCommitAsync on IPermissionManager, ISettingManager, or IFeatureManager commits before it returns, so the change stays when the unit rolls back. The unit's Permissions, Settings, and Features writers have the same write without AndCommit in its name, which commits or rolls back with the unit. Keep the call that commits alone only for a change that must stay even if the unit rolls back.</value>
+  </data>
+  <data name="SendInsideBlockTitle" xml:space="preserve">
+    <value>Email, SMS, push, or HTTP write sent inside a unit-of-work block</value>
+  </data>
+  <data name="SendInsideBlockMessage" xml:space="preserve">
+    <value>'{0}' runs inside a block that can roll back or run again, and a send cannot be taken back; enqueue a job through '{1}.Jobs' or a message through '{1}.Outbox', and send from its handler</value>
+  </data>
+  <data name="SendInsideBlockDescription" xml:space="preserve">
+    <value>A block that owns a transaction can roll back, and it runs again after a transient fault when a retry is configured. A send inside it can go out for work that rolled back, or go out twice, and it holds the transaction open while the network answers. A job or a message enqueued on the unit commits with the work, and its handler sends after the commit. A send is not reported when every path through it also calls PreventRetry on the unit.</value>
+  </data>
+  <data name="JobsWithoutTwinTitle" xml:space="preserve">
+    <value>Job operation commits on its own inside a unit of work</value>
+  </data>
+  <data name="JobsWithoutTwinMessage" xml:space="preserve">
+    <value>'{1}' has no transactional form and commits on its own while unit of work '{0}' is in scope; move the call after the unit's block</value>
+  </data>
+  <data name="JobsWithoutTwinDescription" xml:space="preserve">
+    <value>Cancel, pause, resume, requeue, workflow repair, update, and delete of a job commit at once on their own connection. They stay when the unit rolls back, and they can wait on a row the unit has not committed until the command times out. No enlisted counterpart exists, so make the call after the unit commits. No code fix is offered.</value>
+  </data>
+  <data name="EnqueueAfterBlockTitle" xml:space="preserve">
+    <value>Message or job enqueued after the unit-of-work block that it belongs to</value>
+  </data>
+  <data name="EnqueueAfterBlockMessage" xml:space="preserve">
+    <value>'{0}' runs after the block has committed, so it is lost when the process stops in between; enqueue inside the block through '{1}'{2}</value>
+  </data>
+  <data name="EnqueueAfterBlockDescription" xml:space="preserve">
+    <value>The block commits before this call starts. When the process stops, or the call fails, between the two, the work is saved and the message or the job never exists. Enqueued on the unit inside the block, it commits with the work; a message needs a CommittedTopic for that. A publish through IBus after the block is not reported, because it is right for a signal that can be lost.</value>
   </data>
 </root>

@@ -10,6 +10,7 @@ Console demo for the smallest in-process messaging setup.
 - Bus consumer registration with an explicit durable identity and contract version.
 - `IBus.PublishAsync(...)` with callback metadata and `DeliveryMode.Durable`.
 - A custom bus consume middleware.
+- `AppMap.txt`, the committed list of what the demo declares. After a change to a consumer, run `dotnet build demo/Headless.Messaging.Console.Demo -p:UpdateAppMap=true`.
 
 ## Run
 

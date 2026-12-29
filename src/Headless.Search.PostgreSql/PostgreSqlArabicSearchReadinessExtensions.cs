@@ -8,7 +8,6 @@ namespace Headless.Search;
 /// <summary>
 /// Arabic-search extensions for <see cref="PostgreSqlSearchReadinessOptions" />.
 /// </summary>
-[PublicAPI]
 public static class PostgreSqlArabicSearchReadinessExtensions
 {
     private const string _ProbeInput = "أحمد";

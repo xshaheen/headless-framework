@@ -12,7 +12,6 @@ namespace Headless.Api;
 /// Every overload also registers a background warm-up that loads the device database once the host has started. It
 /// does not hold readiness, and it does nothing when the application replaces the parser.
 /// </remarks>
-[PublicAPI]
 public static class SetupUserAgent
 {
     extension(IServiceCollection services)

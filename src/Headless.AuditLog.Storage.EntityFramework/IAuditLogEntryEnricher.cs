@@ -24,7 +24,6 @@ namespace Headless.AuditLog;
 /// registration order. An exception fails the write that produced the row.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IAuditLogEntryEnricher
 {
     /// <summary>Sets the application's own columns on <paramref name="entry"/>.</summary>

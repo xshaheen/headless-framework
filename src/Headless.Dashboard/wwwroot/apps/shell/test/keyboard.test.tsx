@@ -77,6 +77,16 @@ describe('shell keyboard', () => {
     await waitFor(() => expect(shell.router.state.location.pathname).toBe('/jobs/runs'))
   })
 
+  it('goes to the Messaging received messages view with G M', async () => {
+    const user = userEvent.setup()
+    const modules = [moduleManifest('jobs'), moduleManifest('messaging')]
+    const shell = renderShell(shellState(modules), { path: '/jobs/runs', files: moduleFiles(modules) })
+
+    await screen.findByRole('heading', { name: 'Module jobs runs view' })
+    await user.keyboard('gm')
+    await waitFor(() => expect(shell.router.state.location.pathname).toBe('/messaging/received'))
+  })
+
   it('goes with G then a letter while a select has focus, since a select is not a text field', async () => {
     const user = userEvent.setup()
     const modules = [moduleManifest('jobs')]

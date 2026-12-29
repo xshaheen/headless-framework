@@ -10,25 +10,24 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "BoolPrimitive"/></summary>
-public sealed class BoolPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<BoolPrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.BoolPrimitive"/></summary>
+public sealed class BoolPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.BoolPrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, BoolPrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.BoolPrimitive value)
     {
         parameter.Value = (bool)value;
     }
 
-    public override BoolPrimitive Parse(object value)
+    public override global::Headless.Primitives.BoolPrimitive Parse(object value)
     {
         return value switch
         {
-            bool boolValue => new BoolPrimitive(boolValue),
-            string stringValue when !string.IsNullOrEmpty(stringValue) && bool.TryParse(stringValue, out var result) => new BoolPrimitive(result),
+            bool boolValue => new global::Headless.Primitives.BoolPrimitive(boolValue),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && bool.TryParse(stringValue, out var result) => new global::Headless.Primitives.BoolPrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to BoolPrimitive"),
         };
     }

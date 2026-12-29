@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.DataProtection;
 
 /// <summary>Health-check registration extensions for the blob-backed data-protection key ring.</summary>
-[PublicAPI]
 public static class DataProtectionHealthChecksExtensions
 {
     /// <summary>The default registration name of the key-ring health check.</summary>

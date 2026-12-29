@@ -137,6 +137,23 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         act.Should().Throw<OptionsValidationException>().WithMessage("*BasicCredentials*");
     }
 
+    [Theory]
+    [InlineData("admin:pass")]
+    [InlineData("not-valid-base64!!!")]
+    [InlineData("bm9jb2xvbg==")] // "nocolon"
+    [InlineData("OnBhc3M=")] // ":pass"
+    public void add_dashboard_authentication_throws_for_basic_mode_with_malformed_credentials(string credentials)
+    {
+        var act = () =>
+            _ResolveConfig(cfg =>
+            {
+                cfg.Mode = DashboardAuthenticationMode.Basic;
+                cfg.BasicCredentials = credentials;
+            });
+
+        act.Should().Throw<OptionsValidationException>().WithMessage("*BasicCredentials*");
+    }
+
     [Fact]
     public void add_dashboard_authentication_throws_for_api_key_mode_without_key()
     {
@@ -197,10 +214,20 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
             },
             { "SessionIdleTimeout", host => host.SessionIdleTimeout = TimeSpan.Zero },
             { "SessionLifetime", host => host.SessionLifetime = TimeSpan.FromMinutes(-1) },
+            { "SessionLifetime", host => host.SessionLifetime = TimeSpan.MaxValue },
+            {
+                "SessionIdleTimeout",
+                host =>
+                {
+                    host.SessionIdleTimeout = TimeSpan.MaxValue;
+                    host.SessionLifetime = TimeSpan.MaxValue;
+                }
+            },
             { "RevalidationInterval", host => host.Revalidate = (_, _) => ValueTask.FromResult(true) },
             { "RevalidationInterval", host => host.RevalidationInterval = TimeSpan.Zero },
             { "SessionCookieName", host => host.SessionCookieName = "dashboard session" },
             { "SessionCookieName", host => host.SessionCookieName = "dashboard;path=/" },
+            { "SessionCookieName", host => host.SessionCookieName = "dashboard\n" },
             { "SignInUrl", host => host.SignInUrl = "https://console.example/operations" },
             { "SignInUrl", host => host.SignInUrl = "//console.example/operations" },
             { "SignInUrl", host => host.SignInUrl = "/\\console.example/operations" },

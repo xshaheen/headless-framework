@@ -11,7 +11,6 @@ namespace Headless.Jobs;
 /// Compared ordinally across all stores. There is no implicit <see cref="string"/> conversion so misspelled paths fail
 /// at compile time rather than at run time.
 /// </remarks>
-[PublicAPI]
 public sealed record JobDecisionPath
 {
     /// <summary>Initializes a new decision path after validating <paramref name="name"/>.</summary>

@@ -10,30 +10,29 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "FloatPrimitive"/></summary>
-public sealed class FloatPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<FloatPrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.FloatPrimitive"/></summary>
+public sealed class FloatPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.FloatPrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, FloatPrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.FloatPrimitive value)
     {
         parameter.Value = (float)value;
     }
 
-    public override FloatPrimitive Parse(object value)
+    public override global::Headless.Primitives.FloatPrimitive Parse(object value)
     {
         return value switch
         {
-            float floatValue => new FloatPrimitive(floatValue),
-            double doubleValue and >= float.MinValue and <= float.MaxValue => new FloatPrimitive((float)doubleValue),
-            byte byteValue => new FloatPrimitive(byteValue),
-            short shortValue => new FloatPrimitive(shortValue),
-            long longValue => new FloatPrimitive(longValue),
-            int intValue => new FloatPrimitive(intValue),
-            string stringValue when !string.IsNullOrEmpty(stringValue) && float.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new FloatPrimitive(result),
+            float floatValue => new global::Headless.Primitives.FloatPrimitive(floatValue),
+            double doubleValue and >= float.MinValue and <= float.MaxValue => new global::Headless.Primitives.FloatPrimitive((float)doubleValue),
+            byte byteValue => new global::Headless.Primitives.FloatPrimitive(byteValue),
+            short shortValue => new global::Headless.Primitives.FloatPrimitive(shortValue),
+            long longValue => new global::Headless.Primitives.FloatPrimitive(longValue),
+            int intValue => new global::Headless.Primitives.FloatPrimitive(intValue),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && float.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Headless.Primitives.FloatPrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to FloatPrimitive"),
         };
     }

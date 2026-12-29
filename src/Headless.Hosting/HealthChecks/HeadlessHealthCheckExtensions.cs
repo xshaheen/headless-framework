@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,7 +14,6 @@ namespace Headless.Hosting;
 /// Registers the dependency health checks that Headless provider packages contribute, and lets an application remove
 /// any health check registration.
 /// </summary>
-[PublicAPI]
 public static class HeadlessHealthCheckExtensions
 {
     extension(IServiceCollection services)
@@ -211,15 +212,8 @@ public static class HeadlessHealthCheckExtensions
             Argument.IsNotNull(services);
             Argument.IsNotNull(predicate);
 
-            services.PostConfigure<HealthCheckServiceOptions>(options =>
-            {
-                var registrations = options.Registrations;
-
-                foreach (var registration in registrations.Where(predicate).ToList())
-                {
-                    registrations.Remove(registration);
-                }
-            });
+            _GetRemovals(services).Add(predicate);
+            _EnsurePostConfigurePipeline(services, moveToEnd: true);
 
             return services;
         }
@@ -250,6 +244,7 @@ public static class HeadlessHealthCheckExtensions
             _GetResources(services)[name] = resource;
         }
 
+        var buildStates = _GetBuildStates(services);
         string[] allTags = [HeadlessHealthCheckTags.Ready, HeadlessHealthCheckTags.Headless, .. tags];
 
         services.AddHealthChecks();
@@ -264,14 +259,14 @@ public static class HeadlessHealthCheckExtensions
                 }
             }
 
-            options.Registrations.Add(
-                new HealthCheckRegistration(
-                    name,
-                    provider => new HeadlessProbeHealthCheck(provider, probe),
-                    failureStatus: null,
-                    allTags
-                )
+            var added = new HealthCheckRegistration(
+                name,
+                provider => new HeadlessProbeHealthCheck(provider, probe),
+                failureStatus: null,
+                allTags
             );
+            options.Registrations.Add(added);
+            buildStates.GetOrCreateValue(options).Contributed[name] = added;
         });
 
         _ApplyOptions(services, name, sanitize: false);
@@ -306,9 +301,55 @@ public static class HeadlessHealthCheckExtensions
             _GetResources(services)[name] = resource;
         }
 
+        var buildStates = _GetBuildStates(services);
         string[] allTags = [HeadlessHealthCheckTags.Ready, HeadlessHealthCheckTags.Headless, .. tags];
 
+        // Snapshot registrations with this name before the third-party registration runs so an application check
+        // registered under the same name keeps ownership and no duplicate registration survives.
+        services.Configure<HealthCheckServiceOptions>(options =>
+        {
+            var existing = new HashSet<HealthCheckRegistration>(ReferenceEqualityComparer.Instance);
+
+            foreach (var registration in options.Registrations)
+            {
+                if (string.Equals(registration.Name, name, StringComparison.Ordinal))
+                {
+                    existing.Add(registration);
+                }
+            }
+
+            buildStates.GetOrCreateValue(options).PreExisting[name] = existing;
+        });
+
         register(services.AddHealthChecks(), name, allTags);
+
+        services.Configure<HealthCheckServiceOptions>(options =>
+        {
+            var state = buildStates.GetOrCreateValue(options);
+            state.PreExisting.Remove(name, out var existing);
+            existing ??= [];
+
+            var added = options
+                .Registrations.Where(r =>
+                    string.Equals(r.Name, name, StringComparison.Ordinal) && !existing.Contains(r)
+                )
+                .ToList();
+
+            if (existing.Count > 0)
+            {
+                foreach (var duplicate in added)
+                {
+                    options.Registrations.Remove(duplicate);
+                }
+
+                return;
+            }
+
+            if (added.Count > 0)
+            {
+                state.Contributed[name] = added[0];
+            }
+        });
 
         // Runs after the registration method's own Configure call, so the registration exists to adjust.
         _ApplyOptions(services, name, sanitize: true);
@@ -343,16 +384,63 @@ public static class HeadlessHealthCheckExtensions
         {
             resources = new HeadlessHealthCheckResources();
             services.AddSingleton(resources);
-
-            // A post-configuration, so it sees each check after its options turned it off or retuned it.
-            services
-                .AddOptions<HealthCheckServiceOptions>()
-                .PostConfigure<IServiceProvider>(
-                    (options, provider) => _Collapse(options.Registrations, resources, provider)
-                );
+            _EnsurePostConfigurePipeline(services, moveToEnd: false);
         }
 
         return resources;
+    }
+
+    private static HeadlessHealthCheckRemovals _GetRemovals(IServiceCollection services)
+    {
+        if (
+            services
+                .FirstOrDefault(static descriptor => descriptor.ServiceType == typeof(HeadlessHealthCheckRemovals))
+                ?.ImplementationInstance
+            is not HeadlessHealthCheckRemovals removals
+        )
+        {
+            removals = [];
+            services.AddSingleton(removals);
+        }
+
+        return removals;
+    }
+
+    private static HeadlessHealthCheckBuildStates _GetBuildStates(IServiceCollection services)
+    {
+        if (
+            services
+                .FirstOrDefault(static descriptor => descriptor.ServiceType == typeof(HeadlessHealthCheckBuildStates))
+                ?.ImplementationInstance
+            is not HeadlessHealthCheckBuildStates states
+        )
+        {
+            states = new HeadlessHealthCheckBuildStates();
+            services.AddSingleton(states);
+        }
+
+        return states;
+    }
+
+    private static void _EnsurePostConfigurePipeline(IServiceCollection services, bool moveToEnd)
+    {
+        var existing = services.FirstOrDefault(static d =>
+            d.ServiceType == typeof(IPostConfigureOptions<HealthCheckServiceOptions>)
+            && d.ImplementationType == typeof(HeadlessHealthCheckPostConfigure)
+        );
+
+        if (existing is not null)
+        {
+            if (moveToEnd)
+            {
+                services.Remove(existing);
+                services.Add(existing);
+            }
+
+            return;
+        }
+
+        services.AddSingleton<IPostConfigureOptions<HealthCheckServiceOptions>, HeadlessHealthCheckPostConfigure>();
     }
 
     /// <summary>
@@ -360,16 +448,25 @@ public static class HeadlessHealthCheckExtensions
     /// others' tags.
     /// </summary>
     private static void _Collapse(
-        ICollection<HealthCheckRegistration> registrations,
+        HealthCheckServiceOptions options,
         HeadlessHealthCheckResources resources,
+        HeadlessHealthCheckBuildStates buildStates,
         IServiceProvider provider
     )
     {
+        var registrations = options.Registrations;
+        var contributed = buildStates.TryGetValue(options, out var state) ? state.Contributed : null;
         var keyed = new List<(HealthCheckRegistration Registration, string Key, bool Owns)>();
 
         foreach (var registration in registrations)
         {
-            if (resources.TryGetValue(registration.Name, out var resource) && _Key(resource, provider) is { } key)
+            if (
+                contributed is not null
+                && contributed.TryGetValue(registration.Name, out var owned)
+                && ReferenceEquals(owned, registration)
+                && resources.TryGetValue(registration.Name, out var resource)
+                && _Key(resource, provider) is { } key
+            )
             {
                 keyed.Add((registration, key, resource.OwnsConnection));
             }
@@ -440,43 +537,49 @@ public static class HeadlessHealthCheckExtensions
     /// </summary>
     private static void _ApplyOptions(IServiceCollection services, string name, bool sanitize)
     {
+        var buildStates = _GetBuildStates(services);
+
+        // Validate every contributed check's named options at startup even when configured only via IConfiguration.
+        services.AddOptions<HeadlessHealthCheckOptions, HeadlessHealthCheckOptionsValidator>(name);
+
         services
             .AddOptions<HealthCheckServiceOptions>()
             .Configure<IOptionsMonitor<HeadlessHealthCheckOptions>>(
                 (options, monitor) =>
                 {
+                    if (
+                        !buildStates.TryGetValue(options, out var state)
+                        || !state.Contributed.TryGetValue(name, out var registration)
+                    )
+                    {
+                        return;
+                    }
+
                     var settings = monitor.Get(name);
 
                     if (!settings.Enabled)
                     {
-                        _Remove(options.Registrations, name);
+                        options.Registrations.Remove(registration);
+                        state.Contributed.Remove(name);
 
                         return;
                     }
 
-                    foreach (var registration in options.Registrations)
+                    registration.FailureStatus = settings.FailureStatus;
+
+                    if (settings.Timeout is { } timeout)
                     {
-                        if (!string.Equals(registration.Name, name, StringComparison.Ordinal))
-                        {
-                            continue;
-                        }
+                        registration.Timeout = timeout;
+                    }
 
-                        registration.FailureStatus = settings.FailureStatus;
+                    foreach (var tag in settings.Tags)
+                    {
+                        registration.Tags.Add(tag);
+                    }
 
-                        if (settings.Timeout is { } timeout)
-                        {
-                            registration.Timeout = timeout;
-                        }
-
-                        foreach (var tag in settings.Tags)
-                        {
-                            registration.Tags.Add(tag);
-                        }
-
-                        if (sanitize && registration.Factory.Target is not HeadlessSanitizedFactory)
-                        {
-                            registration.Factory = new HeadlessSanitizedFactory(registration.Factory).Create;
-                        }
+                    if (sanitize && registration.Factory.Target is not HeadlessSanitizedFactory)
+                    {
+                        registration.Factory = new HeadlessSanitizedFactory(registration.Factory).Create;
                     }
                 }
             );
@@ -492,27 +595,47 @@ public static class HeadlessHealthCheckExtensions
             return;
         }
 
+        var buildStates = _GetBuildStates(services);
+
         services.Configure<HealthCheckServiceOptions>(options =>
         {
-            foreach (var registration in options.Registrations)
+            if (
+                buildStates.TryGetValue(options, out var state)
+                && state.Contributed.TryGetValue(name, out var registration)
+            )
             {
-                if (string.Equals(registration.Name, name, StringComparison.Ordinal))
-                {
-                    registration.Tags.UnionWith(extra);
-                }
+                registration.Tags.UnionWith(extra);
             }
         });
     }
 
-    private static void _Remove(ICollection<HealthCheckRegistration> registrations, string name)
+    private sealed class HeadlessHealthCheckPostConfigure(IServiceProvider provider)
+        : IPostConfigureOptions<HealthCheckServiceOptions>
     {
-        foreach (
-            var registration in registrations
-                .Where(registration => string.Equals(registration.Name, name, StringComparison.Ordinal))
-                .ToList()
-        )
+        public void PostConfigure(string? name, HealthCheckServiceOptions options)
         {
-            registrations.Remove(registration);
+            // Removals run before resource collapsing so removing one check by name or tag never deletes surviving
+            // checks that share the same dependency.
+            if (provider.GetService<HeadlessHealthCheckRemovals>() is { Count: > 0 } removals)
+            {
+                var registrations = options.Registrations;
+
+                foreach (var predicate in removals)
+                {
+                    foreach (var registration in registrations.Where(predicate).ToList())
+                    {
+                        registrations.Remove(registration);
+                    }
+                }
+            }
+
+            if (
+                provider.GetService<HeadlessHealthCheckResources>() is { Count: > 0 } resources
+                && provider.GetService<HeadlessHealthCheckBuildStates>() is { } buildStates
+            )
+            {
+                _Collapse(options, resources, buildStates, provider);
+            }
         }
     }
 
@@ -520,6 +643,29 @@ public static class HeadlessHealthCheckExtensions
     {
         public HeadlessHealthCheckResources()
             : base(StringComparer.Ordinal) { }
+    }
+
+    private sealed class HeadlessHealthCheckRemovals : List<Func<HealthCheckRegistration, bool>>;
+
+    private sealed class HeadlessHealthCheckBuildStates
+    {
+        private readonly ConditionalWeakTable<HealthCheckServiceOptions, HealthCheckBuildState> _states = [];
+
+        public HealthCheckBuildState GetOrCreateValue(HealthCheckServiceOptions options) =>
+            _states.GetOrCreateValue(options);
+
+        public bool TryGetValue(
+            HealthCheckServiceOptions options,
+            [NotNullWhen(true)] out HealthCheckBuildState? state
+        ) => _states.TryGetValue(options, out state);
+    }
+
+    private sealed class HealthCheckBuildState
+    {
+        public Dictionary<string, HealthCheckRegistration> Contributed { get; } = [with(StringComparer.Ordinal)];
+
+        public Dictionary<string, HashSet<HealthCheckRegistration>> PreExisting { get; } =
+        [with(StringComparer.Ordinal)];
     }
 
     private sealed class RegisteredHealthCheckNames : HashSet<string>

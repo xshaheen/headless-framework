@@ -12,7 +12,6 @@ namespace Headless.Dashboard;
 /// are keyed by the dashboard's authentication name and resolved from the request service scope, so they
 /// can use scoped dependencies.
 /// </remarks>
-[PublicAPI]
 public interface IAuthService
 {
     /// <summary>
@@ -36,7 +35,6 @@ public interface IAuthService
 /// <summary>
 /// Represents the outcome of an authentication attempt.
 /// </summary>
-[PublicAPI]
 public sealed class AuthResult
 {
     /// <summary>
@@ -86,7 +84,6 @@ public sealed class AuthResult
 /// Represents a read-only snapshot of current authentication configuration returned by
 /// <see cref="IAuthService.GetAuthInfo"/> for the dashboard frontend.
 /// </summary>
-[PublicAPI]
 public sealed class AuthInfo
 {
     /// <summary>

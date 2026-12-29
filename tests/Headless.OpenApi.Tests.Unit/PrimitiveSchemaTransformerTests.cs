@@ -5,6 +5,7 @@ using System.Text.Json.Serialization.Metadata;
 using Headless.Generator.Primitives;
 using Headless.OpenApi;
 using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.OpenApi;
 
 namespace Tests;
@@ -158,6 +159,61 @@ public sealed class PrimitiveSchemaTransformerTests : TestBase
         schema.Pattern.Should().Be("^x$");
     }
 
+    [Fact]
+    public async Task should_describe_additional_properties_for_a_dictionary_of_primitives()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+                app.MapPost("/primitive-map", (PrimitiveDictionaryPayload payload) =>
+                        Microsoft.AspNetCore.Http.TypedResults.Ok(payload)
+                    )
+                    .AllowAnonymous(),
+            "v1",
+            AbortToken
+        );
+
+        document.ShouldBeValidOpenApi("dictionary of primitives");
+        var values = document.Schema("PrimitiveDictionaryPayload")["properties"]!["values"]!;
+        values["items"].Should().BeNull();
+        values["additionalProperties"]!.Types().Should().Equal("string");
+        ((string?)values["additionalProperties"]!["format"]).Should().Be("uuid");
+    }
+
+    [Fact]
+    public async Task should_keep_format_and_length_on_nullable_value_type_primitive_header_and_query_parameters()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+                app.MapGet(
+                        "/primitive-params",
+                        (
+                            [Microsoft.AspNetCore.Mvc.FromHeader(Name = "X-User-Id")] TestPrimitive<Guid>? headerUserId,
+                            [Microsoft.AspNetCore.Mvc.FromHeader(Name = "X-Code")] BoundedCode? headerCode,
+                            [Microsoft.AspNetCore.Mvc.FromQuery] TestPrimitive<Guid>? queryUserId
+                        ) => Microsoft.AspNetCore.Http.TypedResults.Ok()
+                    )
+                    .AllowAnonymous(),
+            "v1",
+            AbortToken
+        );
+
+        var operation = document.Operation("/primitive-params", "get");
+        var headerSchema = operation.Parameter("X-User-Id")["schema"]!;
+        headerSchema.Types().Should().Equal("string");
+        ((string?)headerSchema["format"]).Should().Be("uuid");
+
+        var codeSchema = operation.Parameter("X-Code")["schema"]!;
+        codeSchema.Types().Should().Equal("string");
+        ((int?)codeSchema["minLength"]).Should().Be(2);
+        ((int?)codeSchema["maxLength"]).Should().Be(10);
+
+        var querySchema = operation.Parameter("queryUserId")["schema"]!;
+        querySchema.Types().Should().Equal("string");
+        ((string?)querySchema["format"]).Should().Be("uuid");
+    }
+
     private static OpenApiSchema _ObjectSchema() =>
         new()
         {
@@ -188,6 +244,12 @@ public readonly record struct TestPrimitive<T> : IPrimitive<T>
 
 #pragma warning disable CA1000 // False positive: IPrimitive<T> declares Validate as static abstract, so the implementation must be static.
     public static PrimitiveValidationResult Validate(T value) => PrimitiveValidationResult.Ok;
+
+    public static bool TryParse(string? s, out TestPrimitive<T> result)
+    {
+        result = default;
+        return s is not null;
+    }
 #pragma warning restore CA1000
 }
 
@@ -227,7 +289,15 @@ public sealed class BoundedCode : IPrimitive<string>
     public string GetUnderlyingPrimitiveValue() => "";
 
     public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+
+    public static bool TryParse(string? s, out BoundedCode? result)
+    {
+        result = s is null ? null : new BoundedCode();
+        return true;
+    }
 }
+
+public sealed record PrimitiveDictionaryPayload(Dictionary<string, TestPrimitive<Guid>> Values);
 
 /// <summary>A string primitive that declares bounds but opts out of enforcing them.</summary>
 [PrimitiveLength(2, 10, validate: false)]

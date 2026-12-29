@@ -176,6 +176,46 @@ public sealed class DatabaseResetTests : TestBase
         ((long)(await countCmd.ExecuteScalarAsync(AbortToken))!).Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_not_retry_standalone_reset_when_transient_fault_closes_connection()
+    {
+        await using var inner = await _CreateOpenSqliteAsync();
+        await using var closing = new ClosingOnDeadlockConnection(inner);
+
+        var reset = await DatabaseReset.CreateAsync(
+            closing,
+            new DatabaseResetOptions { MaxAttempts = 3, RetryDelay = static _ => TimeSpan.Zero },
+            AbortToken
+        );
+
+        await using (var cmd = inner.CreateCommand())
+        {
+            cmd.CommandText = "INSERT INTO Dummy (Id) VALUES (1);";
+            await cmd.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        var act = async () => await reset.ResetAsync(closing, AbortToken);
+
+        var thrown = await act.Should().ThrowExactlyAsync<FakeDbException>();
+        thrown.Which.SqlState.Should().Be("40P01");
+        closing.TransactionBeginCount.Should().Be(1);
+    }
+
+    [Fact]
+    public void should_clamp_very_large_command_timeout_to_int_max_value()
+    {
+        using var command = new SqliteCommand();
+
+        DatabaseResetSupport.ApplyCommandTimeout(command, TimeSpan.MaxValue);
+        command.CommandTimeout.Should().Be(int.MaxValue);
+
+        DatabaseResetSupport.ApplyCommandTimeout(command, TimeSpan.FromSeconds((double)int.MaxValue + 10));
+        command.CommandTimeout.Should().Be(int.MaxValue);
+
+        DatabaseResetSupport.ApplyCommandTimeout(command, TimeSpan.FromMilliseconds(1));
+        command.CommandTimeout.Should().Be(1);
+    }
+
     private static async Task<SqliteConnection> _CreateOpenSqliteAsync()
     {
         var connection = new SqliteConnection("Data Source=:memory:");
@@ -249,6 +289,45 @@ public sealed class DatabaseResetTests : TestBase
 
             if (TransactionBeginCount <= failuresBeforeSuccess)
             {
+                throw new FakeDbException("40P01");
+            }
+
+            return InnerConnection.BeginTransaction(isolationLevel);
+        }
+
+        protected override DbCommand CreateDbCommand() => InnerConnection.CreateCommand();
+    }
+
+    private sealed class ClosingOnDeadlockConnection(DbConnection inner) : DbConnection
+    {
+        public DbConnection InnerConnection { get; } = inner;
+        public int TransactionBeginCount { get; private set; }
+
+        [AllowNull]
+        public override string ConnectionString
+        {
+            get => InnerConnection.ConnectionString;
+            set => InnerConnection.ConnectionString = value ?? string.Empty;
+        }
+
+        public override string Database => InnerConnection.Database;
+        public override string DataSource => InnerConnection.DataSource;
+        public override string ServerVersion => InnerConnection.ServerVersion;
+        public override ConnectionState State => InnerConnection.State;
+
+        public override void ChangeDatabase(string databaseName) => InnerConnection.ChangeDatabase(databaseName);
+
+        public override void Close() => InnerConnection.Close();
+
+        public override void Open() => InnerConnection.Open();
+
+        protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel)
+        {
+            TransactionBeginCount++;
+
+            if (TransactionBeginCount == 1)
+            {
+                InnerConnection.Close();
                 throw new FakeDbException("40P01");
             }
 

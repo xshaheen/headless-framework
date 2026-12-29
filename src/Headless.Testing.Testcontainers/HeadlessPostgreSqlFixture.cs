@@ -34,7 +34,6 @@ namespace Headless.Testing.Testcontainers;
 /// checkouts, and every fixture's database is a clone of it.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public class HeadlessPostgreSqlFixture : IAsyncLifetime
 {
     // Several modules and their hosts share one server, each fixture with its own connection pools; the default of
@@ -158,8 +157,9 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
     /// <summary>
     /// Gets the key of the template database this fixture's database is cloned from, or <see langword="null"/> (the
     /// default) for an empty database. Change the key whenever what <see cref="ProvisionTemplateAsync"/> builds
-    /// changes, for example by deriving it from the migrations assembly's
-    /// <see cref="System.Reflection.Module.ModuleVersionId"/>; fixtures that return the same key share one template.
+    /// changes — for example by deriving it from the generated EF Core migration script and a seed version constant —
+    /// rather than <see cref="System.Reflection.Module.ModuleVersionId"/>, which changes on every edit under
+    /// deterministic builds and evicts other checkouts' templates. Fixtures that return the same key share one template.
     /// </summary>
     /// <remarks>
     /// The framework version is part of the template's identity, so a framework upgrade builds a new template without
@@ -223,20 +223,31 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
         var image = Image;
         var sharedName = _shared ? SharedTestContainers.ContainerName("postgresql", image, _MaxConnections) : null;
         _container = await SharedTestContainers
-            .StartAsync(sharedName, () => _Build(image, sharedName), cancellationToken)
+            .StartAsync(
+                sharedName,
+                () => _Build(image, sharedName),
+                async (container, ct) =>
+                {
+                    _container = container;
+
+                    try
+                    {
+                        await PortCheck.VerifyAsync(container, allowRestart: !_shared, ct).ConfigureAwait(false);
+                        _ownership = templateKey is null
+                            ? await PostgreSqlDatabaseOwnership
+                                .CreateAsync(() => AdminConnectionString, ct)
+                                .ConfigureAwait(false)
+                            : await _CreateFromTemplateAsync(templateKey, ct).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        _container = null;
+                        throw;
+                    }
+                },
+                cancellationToken
+            )
             .ConfigureAwait(false);
-        await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
-
-        if (templateKey is null)
-        {
-            _ownership = await PostgreSqlDatabaseOwnership
-                .CreateAsync(() => AdminConnectionString, cancellationToken)
-                .ConfigureAwait(false);
-
-            return;
-        }
-
-        _ownership = await _CreateFromTemplateAsync(templateKey, cancellationToken).ConfigureAwait(false);
     }
 
     ValueTask IAsyncLifetime.InitializeAsync()

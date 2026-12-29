@@ -10,7 +10,6 @@ namespace Headless.Idempotency;
 /// <param name="key">The operation's tenant and key.</param>
 /// <param name="generation">The refused attempt's generation.</param>
 /// <param name="reason">What the store found; never <see cref="IdempotentLeaseStatus.Current" />.</param>
-[PublicAPI]
 public sealed class StaleAdmissionException(IdempotencyKey key, long generation, IdempotentLeaseStatus reason)
     : InvalidOperationException(
         $"The idempotent operation '{key.Key}' attempt {generation.ToString(CultureInfo.InvariantCulture)} no longer "

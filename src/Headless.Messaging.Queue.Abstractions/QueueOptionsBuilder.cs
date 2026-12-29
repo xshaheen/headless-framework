@@ -9,7 +9,6 @@ namespace Headless.Messaging;
 /// Supports sequential reuse; concurrent mutation is not supported. Headers are copied when supplied and on every
 /// <see cref="Build"/>. Building preserves canonical defaults and does not validate or accept a message for delivery.
 /// </remarks>
-[PublicAPI]
 public sealed class QueueOptionsBuilder
 {
     private Dictionary<string, string?>? _headers;

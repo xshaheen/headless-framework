@@ -31,7 +31,11 @@ namespace Headless.Testing.AspNetCore;
 /// <c>{id:long}</c>, are not reported.
 /// </para>
 /// <para>
-/// With <see cref="EndpointAssertionOptions.RequireValidators"/>, it also reports Mediator messages without a validator.
+/// With <see cref="EndpointAssertionOptions.RequireValidators"/>, it also reports mediator requests without a validator.
+/// </para>
+/// <para>
+/// With <see cref="EndpointAssertionOptions.RequireErrorCodes"/>, it also reports an error code that an endpoint can answer
+/// but does not declare, and one it declares but cannot answer.
 /// </para>
 /// <para>It reports these declarations of a Minimal API request:</para>
 /// <list type="bullet">
@@ -89,7 +93,6 @@ namespace Headless.Testing.AspNetCore;
 /// endpoint fails the assertion with ASP.NET Core's own exception, one endpoint at a time.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class EndpointAssertions
 {
     /// <summary>
@@ -147,6 +150,38 @@ public static class EndpointAssertions
             stale.Select(_FullNameOf)
         );
 
+        var errorCodes = ErrorCodeCheck.Find(endpoints, services, options);
+
+        _Report(
+            report,
+            "error code(s) an endpoint can answer but does not declare. Declare each one, or pass it to AllowUndeclared "
+                + "with the reason it never reaches a client",
+            errorCodes.Undeclared
+        );
+        _Report(
+            report,
+            "error code(s) an endpoint declares but no code it reaches creates. Remove the declaration, or pass it to "
+                + "AllowUnreachable with what answers the code",
+            errorCodes.Unreachable
+        );
+        _Report(
+            report,
+            "call(s) the error code check cannot follow, so it does not know what they answer. Declare the codes behind "
+                + "each one and pass its method to AllowUnseenCalls with the reason",
+            errorCodes.Unseen
+        );
+        _Report(
+            report,
+            "assembly(ies) that can create errors but were not passed to RequireErrorCodes. Pass them as well",
+            errorCodes.Outside
+        );
+        _Report(
+            report,
+            "error code allowance(s) that excuse nothing. Remove them, or write the endpoint and the method as the "
+                + "failure does",
+            errorCodes.Stale
+        );
+
         if (report.Length > 0)
         {
             _Fail($"Expected every endpoint to be valid, but found:{report}");
@@ -192,7 +227,7 @@ public static class EndpointAssertions
                     findings.Add(finding, users = [with(StringComparer.Ordinal)]);
                 }
 
-                users.Add(_Describe(endpoint));
+                users.Add(Describe(endpoint));
             }
         }
 
@@ -667,11 +702,7 @@ public static class EndpointAssertions
     {
         type = Nullable.GetUnderlyingType(type) ?? type;
 
-        return type == typeof(Uri)
-            || type == typeof(IFormFile)
-            || type.IsEnum
-            || type.GetInterfaces()
-                .Any(static x => x.IsGenericType && x.GetGenericTypeDefinition() == typeof(IParsable<>));
+        return type == typeof(Uri) || type == typeof(IFormFile) || type.IsEnum || _ImplementsIParsable(type);
     }
 
     // A type ASP.NET Core reads from one text value when a parameter or an [AsParameters] member has it.
@@ -683,12 +714,49 @@ public static class EndpointAssertions
             || type == typeof(StringValues)
             || type == typeof(Uri)
             || type.IsEnum
-            || type.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
-                .Any(static x =>
-                    x.Name is "TryParse"
-                    && x.GetParameters() is [{ ParameterType: var text }, ..]
-                    && text == typeof(string)
-                );
+            || _ImplementsIParsable(type)
+            || _HasStaticTryParse(type);
+    }
+
+    private static bool _ImplementsIParsable(Type type) =>
+        type.GetInterfaces()
+            .Any(x =>
+                x.IsGenericType
+                && x.GetGenericTypeDefinition() == typeof(IParsable<>)
+                && x.GetGenericArguments()[0] == type
+            );
+
+    private static bool _HasStaticTryParse(Type type)
+    {
+        var byRef = type.MakeByRefType();
+
+        return type.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
+                .Any(x => _IsTryParseMethod(x, byRef))
+            || type.GetInterfaces()
+                .SelectMany(static x => x.GetMethods(BindingFlags.Public | BindingFlags.Static))
+                .Any(x => _IsTryParseMethod(x, byRef));
+    }
+
+    private static bool _IsTryParseMethod(MethodInfo method, Type byRef)
+    {
+        if (
+            method.Name is not "TryParse"
+            || method.IsGenericMethod
+            || method.IsAbstract
+            || method.ReturnType != typeof(bool)
+        )
+        {
+            return false;
+        }
+
+        return method.GetParameters() switch
+        {
+            [{ ParameterType: var text }, { IsOut: true, ParameterType: var result }] => text == typeof(string)
+                && result == byRef,
+            [{ ParameterType: var text }, { ParameterType: var format }, { IsOut: true, ParameterType: var result }] =>
+                text == typeof(string) && format == typeof(IFormatProvider) && result == byRef,
+            _ => false,
+        };
     }
 
     // ASP.NET Core infers the body for a complex value or an array only when no method of the endpoint lacks one.
@@ -724,7 +792,7 @@ public static class EndpointAssertions
         return $"{type.Name.AsSpan(0, arity)}<{string.Join(", ", type.GetGenericArguments().Select(_NameOf))}>";
     }
 
-    private static string _Describe(Endpoint endpoint)
+    internal static string Describe(Endpoint endpoint)
     {
         if (endpoint is not RouteEndpoint route)
         {
@@ -746,7 +814,7 @@ public static class EndpointAssertions
 
         if (handler >= 0)
         {
-            return $"{_Describe(endpoint)} ({name[(handler + separator.Length)..]})";
+            return $"{Describe(endpoint)} ({name[(handler + separator.Length)..]})";
         }
 
         // The default name of a lambda repeats the verb and the route, which the description already has.
@@ -758,7 +826,7 @@ public static class EndpointAssertions
                 && name.EndsWith(route, StringComparison.Ordinal)
             );
 
-        return isDefault ? _Describe(endpoint) : $"{_Describe(endpoint)} ({name})";
+        return isDefault ? Describe(endpoint) : $"{Describe(endpoint)} ({name})";
     }
 
     // The name as C# writes it, so a reader can copy it into typeof.

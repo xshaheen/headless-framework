@@ -3,7 +3,6 @@
 namespace Headless.Imaging;
 
 /// <summary>Selects whether JPEG and AVIF output store colour (chroma) at half resolution (4:2:0) or in full (4:4:4).</summary>
-[PublicAPI]
 public enum NetVipsChromaSubsampling
 {
     /// <summary>

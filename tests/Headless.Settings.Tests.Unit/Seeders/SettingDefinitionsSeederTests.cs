@@ -126,7 +126,8 @@ public sealed class SettingDefinitionsSeederTests : TestBase
             providers: null,
             isVisibleToClients: false,
             isInherited: true,
-            isEncrypted: false
+            isEncrypted: false,
+            scope: SettingScope.User
         );
 
     /// <summary>A real dynamic store over substituted records, so the seeder's comparison runs as it does in a host.</summary>

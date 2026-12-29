@@ -9,7 +9,6 @@ namespace Headless.Messaging;
 /// Returned by <see cref="ICircuitBreakerMonitor.GetSnapshot(string)"/> and its overloads.
 /// All fields are captured atomically and are safe to hold across async boundaries.
 /// </remarks>
-[PublicAPI]
 public sealed record CircuitBreakerSnapshot
 {
     /// <summary>The current circuit breaker state.</summary>

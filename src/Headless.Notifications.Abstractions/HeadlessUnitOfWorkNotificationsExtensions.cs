@@ -9,7 +9,6 @@ namespace Headless.UnitOfWork;
 /// Adds the enlisted notification dispatcher accessor to <see cref="IUnitOfWork"/>, so send-ledger rows and outbox
 /// fan-out messages commit or roll back atomically with the caller's business writes.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkNotificationsExtensions
 {
     private const string _NotRegisteredMessage =

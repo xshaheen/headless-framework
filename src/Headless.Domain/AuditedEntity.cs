@@ -13,7 +13,6 @@ namespace Headless.Domain;
 /// state. Derive from <see cref="SoftDeletableEntity{TId}"/> instead when the entity also needs soft delete.
 /// </remarks>
 /// <typeparam name="TId">The primary key type.</typeparam>
-[PublicAPI]
 public abstract class AuditedEntity<TId> : Entity<TId>, ICreateAudit, IUpdateAudit
     where TId : IEquatable<TId>
 {
@@ -39,7 +38,6 @@ public abstract class AuditedEntity<TId> : Entity<TId>, ICreateAudit, IUpdateAud
 /// </summary>
 /// <typeparam name="TId">The primary key type.</typeparam>
 /// <typeparam name="TAccountId">The account identifier type.</typeparam>
-[PublicAPI]
 public abstract class AuditedEntity<TId, TAccountId>
     : AuditedEntity<TId>,
         ICreateAudit<TAccountId>,
@@ -69,7 +67,6 @@ public abstract class AuditedEntity<TId, TAccountId>
 /// <typeparam name="TId">The primary key type.</typeparam>
 /// <typeparam name="TAccountId">The account identifier type.</typeparam>
 /// <typeparam name="TAccount">The account entity type.</typeparam>
-[PublicAPI]
 public abstract class AuditedEntity<TId, TAccountId, TAccount>
     : AuditedEntity<TId, TAccountId>,
         ICreateAudit<TAccountId, TAccount>,

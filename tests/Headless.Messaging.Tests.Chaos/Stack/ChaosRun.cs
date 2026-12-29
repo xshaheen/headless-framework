@@ -163,10 +163,10 @@ public sealed class ChaosRun : IAsyncDisposable
         {
             await host
                 .Queue.EnqueueAsync(
+                    ChaosWork.Topic,
                     new ChaosWork(key),
                     new QueueOptions
                     {
-                        MessageName = ChaosModule.WorkName,
                         MessageId = key,
                         DeliveryMode = DeliveryMode.Durable,
                         Delay = delay,
@@ -438,9 +438,9 @@ public sealed class ChaosRun : IAsyncDisposable
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<ChaosWork>(ChaosModule.WorkName, MessageLanes.Queue);
-            messaging.Message<ChaosRequest>(ChaosModule.RequestName, MessageLanes.Queue);
-            messaging.Message<ChaosReply>(ChaosModule.ReplyName, MessageLanes.Queue);
+            messaging.Message(ChaosWork.Topic, MessageLanes.Queue);
+            messaging.Message(ChaosRequest.Topic, MessageLanes.Queue);
+            messaging.Message(ChaosReply.Topic, MessageLanes.Queue);
             messaging.AddModule<ChaosModule>();
         });
 

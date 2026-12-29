@@ -15,7 +15,6 @@ namespace Headless.Idempotency;
 /// from the record as it now is. The retry is bounded; the last conflict propagates to the caller.
 /// </remarks>
 /// <param name="key">The record whose write lost the race.</param>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class IdempotencyRecordConflictException(IdempotencyRecordKey key)
     : InvalidOperationException(

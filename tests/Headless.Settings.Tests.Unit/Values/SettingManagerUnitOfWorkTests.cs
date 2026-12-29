@@ -38,7 +38,9 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
         var hostIdentity = Substitute.For<IHostIdentityAccessor>();
         hostIdentity.HostName.Returns("prod/orders-7d");
         _writer.Name.Returns(_Writer);
+        _writer.StoresEncryptedValues.Returns(true);
         _fallback.Name.Returns(_Fallback);
+        _fallback.StoresEncryptedValues.Returns(true);
         _valueProviderManager.Providers.Returns([_writer, _fallback]);
         _unit.OnCompleted(Arg.Do<Func<ValueTask>>(_afterCommit.Add)).Returns(Substitute.For<IDisposable>());
 
@@ -64,7 +66,7 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
 
         // when the write ran in tenant-a, and the unit completes after the code left it
         await _sut.SetAsync(_unit, _Values("App.Theme", "dark"), _Writer, "tenant-a", cancellationToken: AbortToken);
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(SettingChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(SettingTopics.Changed, default, null, AbortToken);
         _currentTenant.Id.Returns((string?)null);
         await _CommitAsync();
 
@@ -81,6 +83,7 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
         _currentTenant.Received(1).Change("tenant-a", "Tenant A");
         await _bus.Received(1)
             .PublishAsync(
+                SettingTopics.Changed,
                 Arg.Is<SettingChangedMessage>(m =>
                     m.SettingNames.Single() == "App.Theme"
                     && m.ProviderName == _Writer
@@ -125,9 +128,9 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
         // then the stored ciphertext was read inside the unit, not on another connection
         version.Should().Be("v2");
         await _writer.DidNotReceiveWithAnyArgs().GetAllVersionedAsync(default!, default, AbortToken);
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(SettingChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(SettingTopics.Changed, default, null, AbortToken);
         await _CommitAsync();
-        await _bus.ReceivedWithAnyArgs(1).PublishAsync(default(SettingChangedMessage), null, AbortToken);
+        await _bus.ReceivedWithAnyArgs(1).PublishAsync(SettingTopics.Changed, default, null, AbortToken);
     }
 
     [Fact]
@@ -275,10 +278,11 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
         // then
         await _writer.DidNotReceiveWithAnyArgs().DeleteAllAsync(default, AbortToken);
         _valueStore.ReceivedCalls().Should().BeEmpty();
-        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(SettingChangedMessage), null, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(SettingTopics.Changed, default, null, AbortToken);
         await _CommitAsync();
         await _bus.Received(1)
             .PublishAsync(
+                SettingTopics.Changed,
                 Arg.Is<SettingChangedMessage>(m => m.SettingNames.Count == 2),
                 Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
                 CancellationToken.None
@@ -330,10 +334,61 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
     {
         // when
         var act = () =>
-            _sut.SetAsync(null!, _Values("App.Theme", "dark"), _Writer, "tenant-a", cancellationToken: AbortToken);
+            _sut.SetAndCommitAsync(
+                null!,
+                _Values("App.Theme", "dark"),
+                _Writer,
+                "tenant-a",
+                cancellationToken: AbortToken
+            );
 
         // then
         await act.Should().ThrowAsync<ArgumentNullException>();
+    }
+
+    [Fact]
+    public async Task should_refuse_completed_unit_when_enlisted_set_receives_empty_values()
+    {
+        // given
+        _unit.State.Returns(UnitOfWorkState.Completed);
+
+        // when
+        var act = () =>
+            _sut.SetAsync(
+                _unit,
+                new Dictionary<string, string?>(StringComparer.Ordinal),
+                _Writer,
+                "tenant-a",
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        await _writer.DidNotReceiveWithAnyArgs().SetAllEnlistedAsync(default!, default!, default, AbortToken);
+        _valueStore.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_skip_provider_and_callbacks_when_enlisted_set_receives_empty_values_on_active_unit()
+    {
+        // given
+        _unit.State.Returns(UnitOfWorkState.Active);
+
+        // when
+        await _sut.SetAsync(
+            _unit,
+            new Dictionary<string, string?>(StringComparer.Ordinal),
+            _Writer,
+            "tenant-a",
+            AbortToken
+        );
+
+        // then
+        await _writer.DidNotReceiveWithAnyArgs().SetAllEnlistedAsync(default!, default!, default, AbortToken);
+        _valueStore.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+        _bus.ReceivedCalls().Should().BeEmpty();
     }
 
     private SettingDefinition _Define(string name)

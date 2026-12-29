@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Http;
 namespace Headless.Notifications;
 
 /// <summary>Configuration options for HTTP delivery-status callback endpoints (Minimal API and MVC).</summary>
-[PublicAPI]
 public sealed class NotificationCallbackEndpointOptions
 {
     /// <summary>The default maximum allowed raw webhook body size in bytes (256 KiB).</summary>

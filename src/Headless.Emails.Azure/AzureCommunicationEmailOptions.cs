@@ -18,7 +18,6 @@ namespace Headless.Emails.Azure;
 /// Microsoft Entra ID credential (for example <c>DefaultAzureCredential</c>) for managed-identity auth.</description></item>
 /// </list>
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class AzureCommunicationEmailOptions
 {
@@ -129,7 +128,6 @@ internal enum AzureCommunicationEmailAuthMode
     TokenCredential,
 }
 
-[UsedImplicitly]
 internal sealed class AzureCommunicationEmailOptionsValidator : AbstractValidator<AzureCommunicationEmailOptions>
 {
     public AzureCommunicationEmailOptionsValidator()

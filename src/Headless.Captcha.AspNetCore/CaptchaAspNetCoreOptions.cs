@@ -9,7 +9,6 @@ namespace Headless.Captcha;
 /// Where the CAPTCHA filters read the client token from, how much they read, and which verifier an endpoint without
 /// its own provider name uses. Configure it with <c>AddHeadlessCaptchaAspNetCore</c>.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class CaptchaAspNetCoreOptions
 {

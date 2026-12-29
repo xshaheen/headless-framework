@@ -21,7 +21,11 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
                     async (_, _, connection, transaction, ct) =>
                     {
                         await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, ct);
-                        await _ScheduleRecurringAsync(host.Scheduler, ct);
+                        await host.Scheduler.ScheduleRecurringAsync(
+                            new CoordinatedFacadeRequest(Guid.Empty, "recurring"),
+                            _RecurringExpression,
+                            ct
+                        );
                         throw new InjectedFailureException();
                     },
                     AbortToken
@@ -70,8 +74,8 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
             persisted!.Expression.Should().Be(_RecurringExpression);
         });
 
-    private static Task<Guid> _ScheduleRecurringAsync(IJobScheduler scheduler, CancellationToken cancellationToken) =>
-        scheduler.ScheduleRecurringAsync(
+    private static Task<Guid> _ScheduleRecurringAsync(UnitOfWorkJobs jobs, CancellationToken cancellationToken) =>
+        jobs.ScheduleRecurringAsync(
             new CoordinatedFacadeRequest(Guid.Empty, "recurring"),
             _RecurringExpression,
             cancellationToken

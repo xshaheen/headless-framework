@@ -7,7 +7,6 @@ namespace Headless;
 /// violation, deadlock, serialization/snapshot conflict, lock timeout) without depending on the provider's driver
 /// assembly.
 /// </summary>
-[PublicAPI]
 public static class SqlErrorCodes
 {
     /// <summary>PostgreSQL <c>SQLSTATE</c> codes (https://www.postgresql.org/docs/current/errcodes-appendix.html).</summary>
@@ -112,5 +111,21 @@ public static class SqlErrorCodes
 
         /// <summary>The current transaction cannot be committed and cannot support operations that write to the log.</summary>
         public const int UncommittableTransaction = 3930;
+
+        /// <summary>
+        /// Custom error number raised when <c>sp_getapplock</c> returns <c>-1</c> (lock request timed out).
+        /// </summary>
+        public const int ApplicationLockTimeout = 51001;
+
+        /// <summary>
+        /// Custom error number raised when <c>sp_getapplock</c> returns <c>-2</c> (lock request was canceled).
+        /// </summary>
+        public const int ApplicationLockCanceled = 51002;
+
+        /// <summary>
+        /// Custom error number raised when <c>sp_getapplock</c> returns <c>-3</c> (lock request was chosen as a
+        /// deadlock victim, which <c>sp_getapplock</c> reports by return code without raising error <c>1205</c>).
+        /// </summary>
+        public const int ApplicationLockDeadlockVictim = 51003;
     }
 }

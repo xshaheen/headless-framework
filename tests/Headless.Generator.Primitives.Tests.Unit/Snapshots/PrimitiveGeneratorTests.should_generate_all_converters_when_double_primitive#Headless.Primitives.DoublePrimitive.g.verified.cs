@@ -35,6 +35,7 @@ public readonly partial struct DoublePrimitive : global::System.IEquatable<Doubl
         , global::System.Numerics.IDivisionOperators<DoublePrimitive, DoublePrimitive, DoublePrimitive>
         , global::System.Numerics.IModulusOperators<DoublePrimitive, DoublePrimitive, DoublePrimitive>
         , global::System.Numerics.IComparisonOperators<DoublePrimitive, DoublePrimitive, bool>
+        , global::System.ISpanFormattable
         , global::System.ISpanParsable<DoublePrimitive>
         , global::System.IConvertible
         , global::System.Xml.Serialization.IXmlSerializable
@@ -43,7 +44,7 @@ public readonly partial struct DoublePrimitive : global::System.IEquatable<Doubl
 #endif
 {
     /// <inheritdoc/>
-    public Type GetUnderlyingPrimitiveType() => typeof(double);
+    public global::System.Type GetUnderlyingPrimitiveType() => typeof(double);
 
     /// <inheritdoc/>
     public double GetUnderlyingPrimitiveValue() => _valueOrThrow;
@@ -151,7 +152,7 @@ public readonly partial struct DoublePrimitive : global::System.IEquatable<Doubl
         {
             null => 1,
             DoublePrimitive c => CompareTo(c),
-            _ => throw new ArgumentException("Object is not a DoublePrimitive", nameof(obj)),
+            _ => throw new global::System.ArgumentException("Object is not a DoublePrimitive", nameof(obj)),
         };
     }
 
@@ -204,6 +205,21 @@ public readonly partial struct DoublePrimitive : global::System.IEquatable<Doubl
 
     /// <inheritdoc/>
     public static bool TryParse([NotNullWhen(true)] string? s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out DoublePrimitive result) => TryParse(s is null ? [] : s.AsSpan(), provider, out result);
+
+    #endregion
+
+    #region IFormattable Implementation
+
+    /// <inheritdoc/>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public string ToString([global::System.Diagnostics.CodeAnalysis.StringSyntax(global::System.Diagnostics.CodeAnalysis.StringSyntaxAttribute.NumericFormat)]string? format, global::System.IFormatProvider? formatProvider) => _valueOrThrow.ToString(format, formatProvider);
+
+    /// <inheritdoc/>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public bool TryFormat(global::System.Span<char> destination, out int charsWritten, [global::System.Diagnostics.CodeAnalysis.StringSyntax(global::System.Diagnostics.CodeAnalysis.StringSyntaxAttribute.NumericFormat)]global::System.ReadOnlySpan<char> format, global::System.IFormatProvider? provider)
+    {
+        return ((global::System.ISpanFormattable)_valueOrThrow).TryFormat(destination, out charsWritten, format, provider);
+    }
 
     #endregion
 
@@ -263,7 +279,7 @@ public readonly partial struct DoublePrimitive : global::System.IEquatable<Doubl
     string global::System.IConvertible.ToString(global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Double)_valueOrThrow).ToString(provider);
 
     /// <inheritdoc/>
-    object global::System.IConvertible.ToType(Type conversionType, global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Double)_valueOrThrow).ToType(conversionType, provider);
+    object global::System.IConvertible.ToType(global::System.Type conversionType, global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Double)_valueOrThrow).ToType(conversionType, provider);
 
     /// <inheritdoc/>
     ushort global::System.IConvertible.ToUInt16(global::System.IFormatProvider? provider) => ((global::System.IConvertible)(Double)_valueOrThrow).ToUInt16(provider);
@@ -279,19 +295,24 @@ public readonly partial struct DoublePrimitive : global::System.IEquatable<Doubl
     #region IXmlSerializable Implementation
 
     /// <inheritdoc/>
-    public XmlSchema? GetSchema() => null;
+    public global::System.Xml.Schema.XmlSchema? GetSchema() => null;
 
     /// <inheritdoc/>
-    public void ReadXml(XmlReader reader)
+    void global::System.Xml.Serialization.IXmlSerializable.ReadXml(global::System.Xml.XmlReader reader)
     {
+        if (_isInitialized)
+        {
+            throw new global::System.InvalidOperationException("The domain value has already been initialized.");
+        }
+
         var value = reader.ReadElementContentAs<double>();
         ValidateOrThrow(value);
-        System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;
-        System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;
+        global::System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;
+        global::System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;
     }
 
     /// <inheritdoc/>
-    public void WriteXml(XmlWriter writer) => writer.WriteValue(((double)_valueOrThrow).ToXmlString());
+    public void WriteXml(global::System.Xml.XmlWriter writer) => writer.WriteValue(((double)_valueOrThrow).ToXmlString());
 
     #endregion
 

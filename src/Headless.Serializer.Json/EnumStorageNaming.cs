@@ -7,7 +7,6 @@ namespace Headless.Serializer;
 /// The registration asks for the choice because it depends on the database: rows written under one spelling are neither matched by
 /// a filter nor readable under the other.
 /// </remarks>
-[PublicAPI]
 #pragma warning disable CA1008 // The registration has to choose, so a zero member would let an unset value pass as a choice.
 public enum EnumStorageNaming
 {

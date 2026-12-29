@@ -172,9 +172,11 @@ internal enum PendingRequestState
 /// </summary>
 internal sealed class PendingRequestEntry(string requestId, PendingRequest call)
 {
+    private readonly Lock _retentionLock = new();
     private int _state;
     private volatile bool _prepared;
     private volatile PendingRequest? _call = call;
+    private bool _retentionStopped;
     private ITimer? _retentionTimer;
 
     public string RequestId { get; } = requestId;
@@ -221,24 +223,60 @@ internal sealed class PendingRequestEntry(string requestId, PendingRequest call)
     internal void Retire(TimeProvider timeProvider, TimeSpan retention)
     {
         _call = null;
-        _retentionTimer = timeProvider.CreateTimer(
+
+        lock (_retentionLock)
+        {
+            if (_retentionStopped)
+            {
+                return;
+            }
+        }
+
+        var timer = timeProvider.CreateTimer(
             static state =>
             {
                 var entry = (PendingRequestEntry)state!;
                 entry.Owner?.Remove(entry);
-                entry._retentionTimer?.Dispose();
+                entry.StopRetention();
             },
             this,
             retention,
             Timeout.InfiniteTimeSpan
         );
+
+        bool disposeNow;
+        lock (_retentionLock)
+        {
+            if (_retentionStopped)
+            {
+                disposeNow = true;
+            }
+            else
+            {
+                _retentionTimer = timer;
+                disposeNow = false;
+            }
+        }
+
+        if (disposeNow)
+        {
+            timer.Dispose();
+        }
     }
 
     // A call that ended while its request was still being sent, such as one the shutdown aborted, is discarded with no
     // tombstone, so the retention timer has nothing left to remove.
     internal void StopRetention()
     {
-        _retentionTimer?.Dispose();
+        ITimer? timer;
+        lock (_retentionLock)
+        {
+            _retentionStopped = true;
+            timer = _retentionTimer;
+            _retentionTimer = null;
+        }
+
+        timer?.Dispose();
     }
 }
 
@@ -250,6 +288,8 @@ internal sealed class PendingRequest
     );
 
     private readonly TimeProvider _timeProvider;
+    private readonly Lock _cleanupLock = new();
+    private bool _cleanedUp;
     private ITimer? _timeoutTimer;
     private CancellationTokenRegistration _cancellation;
     private string? _tenantId;
@@ -315,7 +355,7 @@ internal sealed class PendingRequest
 
     internal void Arm(TimeSpan dueIn, CancellationToken cancellationToken)
     {
-        _timeoutTimer = _timeProvider.CreateTimer(
+        var timer = _timeProvider.CreateTimer(
             static state =>
             {
                 var request = (PendingRequest)state!;
@@ -326,12 +366,51 @@ internal sealed class PendingRequest
             Timeout.InfiniteTimeSpan
         );
 
+        bool alreadyCleanedUp;
+        lock (_cleanupLock)
+        {
+            if (_cleanedUp)
+            {
+                alreadyCleanedUp = true;
+            }
+            else
+            {
+                _timeoutTimer = timer;
+                alreadyCleanedUp = false;
+            }
+        }
+
+        if (alreadyCleanedUp)
+        {
+            timer.Dispose();
+            return;
+        }
+
         if (cancellationToken.CanBeCanceled)
         {
-            _cancellation = cancellationToken.UnsafeRegister(
+            var registration = cancellationToken.UnsafeRegister(
                 static (state, token) => ((PendingRequest)state!)._TryCancel(token),
                 this
             );
+
+            bool disposeRegistration;
+            lock (_cleanupLock)
+            {
+                if (_cleanedUp)
+                {
+                    disposeRegistration = true;
+                }
+                else
+                {
+                    _cancellation = registration;
+                    disposeRegistration = false;
+                }
+            }
+
+            if (disposeRegistration)
+            {
+                registration.Dispose();
+            }
         }
     }
 
@@ -375,8 +454,7 @@ internal sealed class PendingRequest
     internal void Discard()
     {
         _TryEndState();
-        _cancellation.Dispose();
-        _timeoutTimer?.Dispose();
+        _CleanupHandles();
 
         // The caller is rethrowing the send failure, so nobody awaits this outcome; observe a concurrent abort so it is
         // not reported as an unobserved task exception.
@@ -403,8 +481,24 @@ internal sealed class PendingRequest
     // tombstone that no longer holds this call.
     private void _OnFinished()
     {
-        _cancellation.Dispose();
-        _timeoutTimer?.Dispose();
+        _CleanupHandles();
         Entry.Retire(_timeProvider, TimeoutDuration);
+    }
+
+    private void _CleanupHandles()
+    {
+        ITimer? timer;
+        CancellationTokenRegistration registration;
+        lock (_cleanupLock)
+        {
+            _cleanedUp = true;
+            timer = _timeoutTimer;
+            _timeoutTimer = null;
+            registration = _cancellation;
+            _cancellation = default;
+        }
+
+        registration.Dispose();
+        timer?.Dispose();
     }
 }

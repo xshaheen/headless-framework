@@ -10,7 +10,6 @@ namespace Headless.Primitives;
 /// it answers the same error when an endpoint returns it. Derive from <see cref="ErrorException"/> or one of its kinds
 /// when the base class is free.
 /// </remarks>
-[PublicAPI]
 public interface IHasError
 {
     /// <summary>The error the exception carries.</summary>

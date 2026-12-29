@@ -12,11 +12,12 @@ namespace Headless.EntityFramework;
 /// in the EF save's unit of work, so outbox rows persist atomically with the business data.
 /// </summary>
 /// <remarks>
-/// The save pipeline hands over the unit that owns its transaction (its own, or the caller's begun with
-/// <c>IUnitOfWorkFactory.BeginAsync(db)</c> / <c>RunAsync(db, …)</c>). Publishing each event through that unit's
-/// <c>Outbox</c> places the stored row inside the unit's transaction; the unit dispatches it to the broker after
-/// the commit and discards it on rollback. <see cref="IBus"/> is deliberately not used here: it publishes
-/// autonomously, so its rows would survive the save's rollback. Register via
+/// The save pipeline hands over the unit that owns its transaction (its own, or the caller's from
+/// <c>IUnitOfWorkFactory.RunAsync(db, …)</c> or <c>Enlist(db, transaction)</c>). An entity raises its events as plain
+/// objects, so each one is published under the <see cref="CommittedTopic{T}"/> the host knows for its type. Publishing
+/// each event through that unit's <c>Outbox</c> places the stored row inside the unit's transaction; the unit dispatches
+/// it to the broker after the commit and discards it on rollback. <see cref="IBus"/> is deliberately not used here: it
+/// publishes autonomously, so its rows would survive the save's rollback. Register via
 /// <c>AddHeadlessDbContextServices(...).AddIntegrationEventOutbox()</c>. Requires a messaging setup
 /// (<c>AddHeadlessMessaging</c>) with an outbox storage provider.
 /// </remarks>
@@ -60,25 +61,12 @@ internal sealed class OutboxIntegrationEventDispatcher(IntegrationEventPublishIn
                 SuppressAmbientBusinessContext = true,
                 IsRetainedForTransactionReplay = true,
             };
-            if (batch is not null)
-            {
-                // The writer still checks the handle's liveness on every publish of the batch.
-                var publishInBatch = invokerCache.GetBatchPublishInvoker(integrationEvent.Payload.GetType());
-                await publishInBatch(batch, integrationEvent.Payload, options, cancellationToken).ConfigureAwait(false);
-
-                continue;
-            }
-
-            var publish = invokerCache.GetPublishInvoker(integrationEvent.Payload.GetType());
-            // Read at the call site: the binding checks the handle's liveness per publish, and taking it is free.
-            await publish(unitOfWork.Outbox, integrationEvent.Payload, options, cancellationToken)
-                .ConfigureAwait(false);
+            // The writer still checks the handle's liveness on every publish of the batch.
+            var publish = invokerCache.GetInvoker(integrationEvent.Payload.GetType());
+            await publish(batch, integrationEvent.Payload, options, cancellationToken).ConfigureAwait(false);
         }
 
-        if (batch is not null)
-        {
-            await batch.FlushAsync(cancellationToken).ConfigureAwait(false);
-        }
+        await batch.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public void Dispatch(IUnitOfWork unitOfWork, IReadOnlyList<EventContext<object>> integrationEvents)
@@ -96,7 +84,7 @@ internal sealed class OutboxIntegrationEventDispatcher(IntegrationEventPublishIn
         DispatchAsync(unitOfWork, integrationEvents, CancellationToken.None).GetAwaiter().GetResult();
     }
 
-    // Fail loud rather than dispatch non-atomically. A resource-less unit (BeginAsync() with no db) coordinates
+    // Fail loud rather than dispatch non-atomically. A resource-less unit (RunAsync with no db) coordinates
     // nothing transactional, so an outbox write under it would still be autonomous; the guard is on the resource,
     // not on the unit's presence. Surface the mis-wire instead of silently shipping a message a caller rollback
     // can no longer recall.

@@ -127,6 +127,38 @@ public sealed class ReplyListenerSupervisorTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_reset_backoff_or_log_ready_when_conditional_ready_is_not_live()
+    {
+        // given — first pass fails so backoff advances past the 1s initial delay
+        _supervisor.Start();
+        var first = await _passes.NextAsync();
+        first.Outcome.SetException(new InvalidOperationException("broker unreachable"));
+        var firstDelay = await _clock.WaitForTimerAsync(AbortToken);
+        firstDelay.Should().Be(TimeSpan.FromSeconds(1));
+        _clock.Advance(firstDelay);
+
+        // when — second pass calls Ready(address, isLive: false) and exits because the connection already dropped
+        var second = await _passes.NextAsync();
+        _supervisor.Ready(_Address, static () => false);
+        second.Outcome.SetResult("connection dropped before ready");
+
+        var secondDelay = await _clock.WaitForTimerAsync(AbortToken);
+
+        // then — address was withheld, backoff did not reset, Ready was never logged, and Lost has no ready address
+        _supervisor.WaitForAddressAsync(AbortToken).IsCompleted.Should().BeFalse();
+        secondDelay.Should().BeGreaterThan(firstDelay, "a pass that was never live must not reset reconnect backoff");
+        _logs
+            .Entries.Should()
+            .NotContain(e => string.Equals(e.EventId.Name, "ReplyListenerReady", StringComparison.Ordinal));
+        var lost = _logs.Entries.Single(e =>
+            string.Equals(e.EventId.Name, "ReplyListenerLost", StringComparison.Ordinal)
+        );
+        lost["ReplyAddress"].Should().BeNull();
+
+        await _supervisor.DisposeAsync();
+    }
+
+    [Fact]
     public async Task should_double_the_delay_across_failed_passes_and_restart_it_once_a_pass_is_ready()
     {
         // given

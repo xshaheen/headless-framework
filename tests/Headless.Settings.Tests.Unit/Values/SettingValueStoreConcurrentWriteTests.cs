@@ -61,10 +61,15 @@ public sealed class SettingValueStoreConcurrentWriteTests : TestBase
         // given a first writer whose commit lets a second writer commit and update the cache before it returns
         var updates = 0;
         _repository
-            .UpdateAsync(Arg.Any<SettingValueRecord>(), Arg.Any<CancellationToken>())
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<CancellationToken>()
+            )
             .Returns(async call =>
             {
-                _storedValue = call.Arg<SettingValueRecord>().Value;
+                _storedValue = call.ArgAt<IReadOnlyCollection<SettingValueRecord>>(1).Single().Value;
 
                 if (Interlocked.Increment(ref updates) == 1)
                 {

@@ -58,6 +58,7 @@ public sealed class HybridCacheStrictTenancyTests : TestBase
         published.Headers.Should().NotContainKey(Headers.TenantId);
         var applicationPublish = () =>
             harness.Publisher.PublishAsync(
+                HybridCacheTopics.Invalidated,
                 new CacheInvalidationMessage { InstanceId = "app", Key = "key" },
                 cancellationToken: AbortToken
             );

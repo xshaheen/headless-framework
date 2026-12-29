@@ -3,7 +3,6 @@
 namespace Headless.Cloudflare;
 
 /// <summary>A URL to purge together with the request headers its cache key uses.</summary>
-[PublicAPI]
 public sealed record CloudflarePurgeFile
 {
     /// <summary>Gets the absolute <c>http</c> or <c>https</c> URL to purge.</summary>

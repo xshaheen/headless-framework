@@ -4,7 +4,6 @@ using Headless.Checks;
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public sealed class CashInOrdersPageRequest
 {
     private CashInOrdersPageRequest() { }
@@ -15,33 +14,33 @@ public sealed class CashInOrdersPageRequest
 
     public CashInOrdersPageRequest WithIndex(int index)
     {
+        Argument.IsPositive(index);
+
         Query["page"] = index.ToString(CultureInfo.InvariantCulture);
         return this;
     }
 
     public CashInOrdersPageRequest WithPageSize(int size)
     {
+        Argument.IsPositive(size);
+
         Query["page_size"] = size.ToString(CultureInfo.InvariantCulture);
         return this;
     }
 
     public CashInOrdersPageRequest WithOrderId(string id)
     {
-        if (!string.IsNullOrWhiteSpace(id))
-        {
-            Query["order_id"] = id;
-        }
+        Argument.IsNotNullOrWhiteSpace(id);
 
+        Query["order_id"] = id;
         return this;
     }
 
     public CashInOrdersPageRequest WithMerchantOrderId(string id)
     {
-        if (!string.IsNullOrWhiteSpace(id))
-        {
-            Query["merchant_order_id"] = id;
-        }
+        Argument.IsNotNullOrWhiteSpace(id);
 
+        Query["merchant_order_id"] = id;
         return this;
     }
 
@@ -67,8 +66,18 @@ public sealed class CashInOrdersPageRequest
         return this;
     }
 
-    public CashInOrdersPageRequest WithAmountFilter(int? from, int? to)
+    public CashInOrdersPageRequest WithAmountFilter(long? from, long? to)
     {
+        if (from.HasValue)
+        {
+            Argument.IsPositiveOrZero(from.Value, paramName: nameof(from));
+        }
+
+        if (to.HasValue)
+        {
+            Argument.IsPositiveOrZero(to.Value, paramName: nameof(to));
+        }
+
         if (from.HasValue && to.HasValue)
         {
             Argument.Range(from.Value, to.Value);
@@ -76,19 +85,37 @@ public sealed class CashInOrdersPageRequest
 
         if (from is not null)
         {
-            Query["amount_from"] = @from.Value.ToString(CultureInfo.InvariantCulture);
+            Query["amount_from"] = from.Value.ToString(CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            Query.Remove("amount_from");
         }
 
         if (to is not null)
         {
             Query["amount_to"] = to.Value.ToString(CultureInfo.InvariantCulture);
         }
+        else
+        {
+            Query.Remove("amount_to");
+        }
 
         return this;
     }
 
-    public CashInOrdersPageRequest WithPaidAmountFilter(int? from, int? to)
+    public CashInOrdersPageRequest WithPaidAmountFilter(long? from, long? to)
     {
+        if (from.HasValue)
+        {
+            Argument.IsPositiveOrZero(from.Value, paramName: nameof(from));
+        }
+
+        if (to.HasValue)
+        {
+            Argument.IsPositiveOrZero(to.Value, paramName: nameof(to));
+        }
+
         if (from.HasValue && to.HasValue)
         {
             Argument.Range(from.Value, to.Value);
@@ -96,12 +123,20 @@ public sealed class CashInOrdersPageRequest
 
         if (from is not null)
         {
-            Query["paid_amount_from"] = @from.Value.ToString(CultureInfo.InvariantCulture);
+            Query["paid_amount_from"] = from.Value.ToString(CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            Query.Remove("paid_amount_from");
         }
 
         if (to is not null)
         {
             Query["paid_amount_to"] = to.Value.ToString(CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            Query.Remove("paid_amount_to");
         }
 
         return this;

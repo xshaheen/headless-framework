@@ -6,7 +6,6 @@ namespace Headless.Emails.Aws.Tracking;
 /// An authentic message of a configured topic. Only <see cref="SesWebhookVerifier"/> creates one, so holding an
 /// instance means the signature was valid.
 /// </summary>
-[PublicAPI]
 public sealed class SesWebhookMessage
 {
     internal SesWebhookMessage() { }

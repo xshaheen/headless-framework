@@ -264,7 +264,11 @@ public static class HeadlessJobsQueryExtensions
     {
         return q.Where(e =>
             e.ParentId == null
-            || (e.ScheduledAt == null && e.RunCondition != RunCondition.OnDecision)
+            || (
+                e.ScheduledAt == null
+                && e.RunCondition != RunCondition.OnDecision
+                && e.Function != JobContract.WorkflowWaitFunction
+            )
             || (
                 e.RunCondition != RunCondition.OnSuccess
                 && e.RunCondition != RunCondition.OnFailure

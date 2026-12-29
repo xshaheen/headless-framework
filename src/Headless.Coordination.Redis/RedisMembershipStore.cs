@@ -45,9 +45,14 @@ internal sealed partial class RedisMembershipStore(
     private MembershipKeys _Keys() => LazyInitializer.EnsureInitialized(ref _keys, _CreateKeys);
 
     private MembershipKeys _CreateKeys() =>
-        new(_ClusterKey("known"), _ClusterKey("live"), $"{Options.KeyPrefix}{{{Options.ClusterName}}}:gen:");
+        new(
+            _ClusterKey("known"),
+            _ClusterKey("live"),
+            _ClusterKey("gen-mirror"),
+            $"{Options.KeyPrefix}{{{Options.ClusterName}}}:gen:"
+        );
 
-    private sealed record MembershipKeys(RedisKey Known, RedisKey Live, string GenKeyPrefix);
+    private sealed record MembershipKeys(RedisKey Known, RedisKey Live, RedisKey GenMirror, string GenKeyPrefix);
 
     private IDatabase Db => multiplexer.GetDatabase();
 
@@ -62,7 +67,7 @@ internal sealed partial class RedisMembershipStore(
             .EvaluateAsync(
                 Db,
                 RedisMembershipAllocateIncarnationScriptDefinition.Instance,
-                new AllocateIncarnationParams(_GenKey(nodeId), _KnownKey(), _GenerationField(nodeId)),
+                new AllocateIncarnationParams(_GenKey(nodeId), _GenMirrorKey(), nodeId.Value),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -182,7 +187,11 @@ internal sealed partial class RedisMembershipStore(
                 new LeaveParams(
                     _KnownKey(),
                     _LiveKey(),
+                    _GenMirrorKey(),
+                    _GenKey(identity.NodeId),
+                    identity.NodeId.Value,
                     identity.ToString(),
+                    identity.Incarnation.Value,
                     _ToMilliseconds(Options.DeadThreshold),
                     descriptor?.Role ?? string.Empty,
                     _MetadataJson(identity, descriptor),
@@ -208,8 +217,8 @@ internal sealed partial class RedisMembershipStore(
                 new ReadParams(
                     _KnownKey(),
                     _LiveKey(),
+                    _GenMirrorKey(),
                     _GenKeyPrefix(),
-                    _GenerationFieldPrefix,
                     _ToMilliseconds(Options.SuspicionThreshold),
                     _ToMilliseconds(Options.DeadThreshold),
                     _OperationalPruneMilliseconds(),
@@ -241,8 +250,9 @@ internal sealed partial class RedisMembershipStore(
                 RedisMembershipReadNodeLivenessScriptDefinition.Instance,
                 new ReadNodeLivenessParams(
                     _KnownKey(),
+                    _GenMirrorKey(),
                     _GenKey(identity.NodeId),
-                    _GenerationField(identity.NodeId),
+                    identity.NodeId.Value,
                     identity.ToString(),
                     identity.Incarnation.Value,
                     _ToMilliseconds(Options.SuspicionThreshold),
@@ -276,9 +286,8 @@ internal sealed partial class RedisMembershipStore(
                 RedisMembershipReadLiveNodesScriptDefinition.Instance,
                 new ReadLiveNodesParams(
                     _LiveKey(),
-                    _KnownKey(),
+                    _GenMirrorKey(),
                     _GenKeyPrefix(),
-                    _GenerationFieldPrefix,
                     _ToMilliseconds(Options.SuspicionThreshold),
                     _ToMilliseconds(Options.DeadThreshold)
                 ),
@@ -297,7 +306,7 @@ internal sealed partial class RedisMembershipStore(
             .EvaluateAsync(
                 Db,
                 RedisMembershipCleanupScriptDefinition.Instance,
-                new CleanupParams(_KnownKey(), _LiveKey(), _GenerationFieldPrefix, _OperationalPruneMilliseconds()),
+                new CleanupParams(_KnownKey(), _LiveKey(), _GenMirrorKey(), _OperationalPruneMilliseconds()),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -397,16 +406,14 @@ internal sealed partial class RedisMembershipStore(
         return _Keys().Known;
     }
 
+    private RedisKey _GenMirrorKey()
+    {
+        return _Keys().GenMirror;
+    }
+
     private RedisKey _GenKey(NodeId nodeId)
     {
         return _Keys().GenKeyPrefix + nodeId.Value;
-    }
-
-    private const string _GenerationFieldPrefix = "__gen:";
-
-    private static string _GenerationField(NodeId nodeId)
-    {
-        return _GenerationFieldPrefix + nodeId.Value;
     }
 
     private string _GenKeyPrefix()
@@ -449,8 +456,9 @@ internal sealed partial class RedisMembershipStore(
         return new(
             _LiveKey(),
             _KnownKey(),
+            _GenMirrorKey(),
             _GenKey(identity.NodeId),
-            _GenerationField(identity.NodeId),
+            identity.NodeId.Value,
             identity.ToString(),
             identity.Incarnation.Value,
             _ToMilliseconds(Options.DeadThreshold),

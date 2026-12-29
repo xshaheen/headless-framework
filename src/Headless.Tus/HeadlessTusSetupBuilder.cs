@@ -14,7 +14,6 @@ namespace Headless.Tus;
 /// surrounds it: the upload endpoints, file locks, and the expired-uploads cleanup. Every contribution is queued;
 /// nothing reaches the service collection until the setup gates pass.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessTusSetupBuilder
 {
     internal HeadlessTusSetupBuilder() { }

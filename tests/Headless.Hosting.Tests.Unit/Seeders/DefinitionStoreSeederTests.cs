@@ -31,6 +31,47 @@ public sealed class DefinitionStoreSeederTests : TestBase
     }
 
     [Fact]
+    public async Task should_retry_internal_timeout_task_canceled_exception_when_caller_token_is_not_canceled()
+    {
+        // given
+        var clock = new FakeTimeProvider();
+        var sut = new TestSeeder(clock, failures: 2, failure: () => new TaskCanceledException("internal timeout"));
+
+        // when
+        var seeding = sut.SeedAsync(AbortToken);
+        while (!seeding.IsCompleted)
+        {
+            clock.Advance(TimeSpan.FromSeconds(31));
+            await Task.Yield();
+        }
+
+        await seeding;
+
+        // then
+        sut.Attempts.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task should_not_retry_when_caller_cancellation_token_is_canceled()
+    {
+        // given
+        using var cts = new CancellationTokenSource();
+        var sut = new TestSeeder(new FakeTimeProvider(), failures: int.MaxValue, failure: () =>
+        {
+            cts.Cancel();
+
+            return new OperationCanceledException(cts.Token);
+        });
+
+        // when
+        var act = () => sut.SeedAsync(cts.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        sut.Attempts.Should().Be(1);
+    }
+
+    [Fact]
     public async Task should_give_up_after_the_last_retry_and_surface_the_error()
     {
         // given

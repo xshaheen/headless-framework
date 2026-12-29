@@ -12,7 +12,6 @@ namespace Headless.Sql;
 /// per scope is sufficient. Use this factory directly when you need independent connections — for example,
 /// to run parallel queries or to manage connection lifetime explicitly.
 /// </remarks>
-[PublicAPI]
 public interface ISqlConnectionFactory
 {
     /// <summary>

@@ -5,7 +5,6 @@ using Headless.Checks;
 
 namespace System.Collections.Generic;
 
-[PublicAPI]
 public static class HeadlessListExtensions
 {
     /// <summary>Inserts the elements of a collection into the <see cref="IList{T}"/> at the specified index.</summary>
@@ -17,11 +16,19 @@ public static class HeadlessListExtensions
     /// be a null reference (<c>Nothing</c> in Visual Basic), but it can contain elements that are a null
     /// reference (<c>Nothing</c> in Visual Basic), if type <typeparamref name="T"/> is a reference type.
     /// </param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="source"/> or <paramref name="items"/> is <see langword="null"/>.
+    /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="index"/> is less than 0 or greater than <see cref="ICollection{T}.Count"/>.
     /// </exception>
-    public static void InsertRange<T>(this IList<T> source, [NonNegativeValue] int index, IEnumerable<T> items)
+    public static void InsertRange<T>(this IList<T> source, int index, IEnumerable<T> items)
     {
+        Argument.IsNotNull(source);
+        Argument.IsNotNull(items);
+        Argument.IsPositiveOrZero(index);
+        Argument.IsLessThanOrEqualTo(index, source.Count);
+
         if (source is List<T> concreteList)
         {
             concreteList.InsertRange(index, items);
@@ -29,9 +36,10 @@ public static class HeadlessListExtensions
             return;
         }
 
+        IEnumerable<T> itemsToInsert = ReferenceEquals(source, items) ? [.. source] : items;
         var currentIndex = index;
 
-        foreach (var item in items)
+        foreach (var item in itemsToInsert)
         {
             source.Insert(currentIndex++, item);
         }
@@ -42,11 +50,19 @@ public static class HeadlessListExtensions
     /// <param name="list">The list to remove range from.</param>
     /// <param name="index">The zero-based starting index of the range of elements to remove.</param>
     /// <param name="count">The number of elements to remove.</param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="list"/> is <see langword="null"/>.
+    /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="index"/> or <paramref name="count"/> is less than 0, or the range they specify falls outside the list.
     /// </exception>
-    public static void RemoveRange<T>(this IList<T> list, [NonNegativeValue] int index, [NonNegativeValue] int count)
+    public static void RemoveRange<T>(this IList<T> list, int index, int count)
     {
+        Argument.IsNotNull(list);
+        Argument.IsPositiveOrZero(index);
+        Argument.IsPositiveOrZero(count);
+        Argument.IsLessThanOrEqualTo(index, list.Count - count);
+
         if (list is List<T> concreteList)
         {
             concreteList.RemoveRange(index, count);
@@ -278,7 +294,7 @@ public static class HeadlessListExtensions
     /// Thrown when <paramref name="targetIndex"/> is outside the range <c>[0, source.Count - 1]</c>, or when no element
     /// matches <paramref name="selector"/>.
     /// </exception>
-    public static void MoveItem<T>(this List<T> source, Predicate<T> selector, [NonNegativeValue] int targetIndex)
+    public static void MoveItem<T>(this List<T> source, Predicate<T> selector, int targetIndex)
     {
         Argument.IsNotNull(source);
         Argument.IsInclusiveBetween(targetIndex, 0, source.Count - 1);
@@ -307,7 +323,6 @@ public static class HeadlessListExtensions
     /// <param name="source">The list to search.</param>
     /// <param name="selector">A predicate that identifies the element to locate.</param>
     /// <returns>The zero-based index of the first matching element, or <c>-1</c> if no element matches.</returns>
-    [MustUseReturnValue]
     public static int FindIndex<T>(this IList<T> source, Predicate<T> selector)
     {
         for (var i = 0; i < source.Count; ++i)
@@ -331,7 +346,6 @@ public static class HeadlessListExtensions
     /// <param name="factory">A factory that creates a new element when no match is found.</param>
     /// <returns>The existing matching element, or the newly created element added to the list.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="source"/> is <see langword="null"/>.</exception>
-    [MustUseReturnValue]
     public static T GetOrAdd<T>(this IList<T> source, Func<T, bool> selector, Func<T> factory)
     {
         Argument.IsNotNull(source);
@@ -359,7 +373,6 @@ public static class HeadlessListExtensions
     /// <param name="list">The list to get the data view over.</param>
     /// <typeparam name="T">The type of the elements in the list.</typeparam>
     /// <returns>A <see cref="ReadOnlySpan{T}"/> over <paramref name="list"/>'s internal buffer.</returns>
-    [MustUseReturnValue]
     public static ReadOnlySpan<T> AsReadOnlySpan<T>(this List<T> list)
     {
         return CollectionsMarshal.AsSpan(list);

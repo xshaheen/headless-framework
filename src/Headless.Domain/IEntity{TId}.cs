@@ -6,7 +6,6 @@ namespace Headless.Domain;
 
 /// <summary>Defines an entity with a strongly typed primary key named <c>Id</c>.</summary>
 /// <typeparam name="TId">The primary key type.</typeparam>
-[PublicAPI]
 public interface IEntity<out TId> : IEntity
     where TId : IEquatable<TId> // The 'notnull' constraint is redundant because type parameter 'TId' is constrained by non-nullable type 'IEquatable<TId>'
 {
@@ -15,7 +14,6 @@ public interface IEntity<out TId> : IEntity
 }
 
 /// <summary>Provides a base implementation for entities with a single primary key.</summary>
-[PublicAPI]
 public abstract class Entity<TId> : Entity, IEntity<TId>
     where TId : IEquatable<TId> // The 'notnull' constraint is redundant because type parameter 'TId' is constrained by non-nullable type 'IEquatable<TId>'
 {
@@ -42,7 +40,7 @@ public abstract class Entity<TId> : Entity, IEntity<TId>
     /// <inheritdoc/>
     protected override bool EqualityComponentsEqual(Entity other)
     {
-        return Id.Equals(((Entity<TId>)other).Id);
+        return EqualityComparer<TId>.Default.Equals(Id, ((Entity<TId>)other).Id);
     }
 
     /// <inheritdoc/>

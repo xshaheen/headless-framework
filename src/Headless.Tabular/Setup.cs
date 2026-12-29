@@ -11,7 +11,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Tabular;
 
 /// <summary>DI registration entry points for the zero-database Headless tabular format and workbook layer.</summary>
-[PublicAPI]
 public static class SetupHeadlessTabular
 {
     extension(IServiceCollection services)

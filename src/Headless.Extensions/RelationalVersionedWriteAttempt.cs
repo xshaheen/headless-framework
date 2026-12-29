@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless;
 
 /// <summary>The state of one attempt of <see cref="RelationalVersionedWrite.ExecuteAsync" />.</summary>
-[PublicAPI]
 public sealed class RelationalVersionedWriteAttempt
 {
     internal bool CommitStarted { get; private set; }

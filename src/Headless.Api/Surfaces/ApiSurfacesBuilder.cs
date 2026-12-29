@@ -6,7 +6,6 @@ using Headless.Checks;
 namespace Headless.Api;
 
 /// <summary>Configuration consumed immediately by AddHeadlessApiSurfaces, not by the deferred options pipeline.</summary>
-[PublicAPI]
 public sealed class ApiSurfacesBuilder
 {
     private readonly Dictionary<string, ApiSurfaceBuilder> _surfaces = [with(StringComparer.OrdinalIgnoreCase)];

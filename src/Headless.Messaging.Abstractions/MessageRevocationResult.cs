@@ -3,7 +3,6 @@
 namespace Headless.Messaging;
 
 /// <summary>The outcome of revoking an accepted scheduled message.</summary>
-[PublicAPI]
 public enum MessageRevocationResult
 {
     /// <summary>No published row exists for this handle.</summary>

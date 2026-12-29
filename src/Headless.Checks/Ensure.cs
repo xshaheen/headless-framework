@@ -12,7 +12,6 @@ namespace Headless.Checks;
 /// embedded in the exception <em>message</em>; unlike <see cref="Argument"/>'s <c>paramName</c>, it is not an
 /// <see cref="ArgumentException.ParamName"/> (state checks throw exceptions that carry no parameter name).
 /// </remarks>
-[PublicAPI]
 public static class Ensure
 {
     /// <summary>Throws an <see cref="InvalidOperationException"/> when <paramref name="condition"/> is <see langword="false"/>.</summary>

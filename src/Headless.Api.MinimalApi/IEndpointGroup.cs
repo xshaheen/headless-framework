@@ -5,20 +5,21 @@ using Microsoft.AspNetCore.Routing;
 namespace Headless.Api;
 
 /// <summary>
-/// A set of Minimal API endpoints that one type maps. The endpoint source generator collects every group in an assembly
-/// into one more group, <c>&lt;AssemblyName&gt;.EndpointsModule</c>, which maps them all.
+/// A set of Minimal API endpoints that one type maps. The build adds every group of a project to that project's generated
+/// <c>&lt;AssemblyName&gt;.AppModule</c>, so <c>services.AddModule&lt;AppModule&gt;()</c> and
+/// <see cref="RouteBuilderExtensions.MapEndpoints(IEndpointRouteBuilder)"/>, each called once, map them all.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Nothing maps implicitly: call <see cref="RouteBuilderExtensions.MapEndpoints{TGroup}"/> with the generated module, or
-/// with a single group, on the application or on a route group whose prefix and conventions should apply to all of it.
+/// A type is a group when it implements this interface itself or through a base type. It is never constructed, so a
+/// handler takes its services as parameters rather than from a constructor.
 /// </para>
 /// <para>
-/// The generator finds a type that names <see cref="IEndpointGroup"/> in its own base list. The type is never
-/// constructed, so a handler takes its services as parameters rather than from a constructor.
+/// Never call <see cref="Map"/> yourself: <c>MapEndpoints()</c> maps every group once, so a direct call maps the group a
+/// second time. To put every group under a route prefix or a policy, call <c>MapEndpoints()</c> on a route group. To
+/// give one group its own prefix or policy, apply it inside its <see cref="Map"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IEndpointGroup
 {
     /// <summary>Maps this group's endpoints on <paramref name="endpoints"/>.</summary>

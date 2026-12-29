@@ -5,7 +5,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Settings.SqlServer;
 
 /// <summary>Options for the SQL Server settings storage provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SqlServerSettingsOptions : RelationalSettingsOptions
 {

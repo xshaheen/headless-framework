@@ -5,7 +5,6 @@ namespace Headless.Messaging.Testing;
 /// <summary>
 /// Configures one <see cref="MessagingTestHarness.ResetAsync(MessagingHarnessResetOptions, CancellationToken)"/> call.
 /// </summary>
-[PublicAPI]
 public sealed class MessagingHarnessResetOptions
 {
     /// <summary>

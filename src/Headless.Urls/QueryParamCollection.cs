@@ -7,7 +7,6 @@ namespace Headless.Urls;
 /// <summary>
 /// Represents a URL query as a collection of name/value pairs. Insertion order is preserved.
 /// </summary>
-[PublicAPI]
 public sealed class QueryParamCollection : IReadOnlyNameValueList<object?>
 {
     private readonly NameValueList<QueryParamValue> _values = new(caseSensitiveNames: true);

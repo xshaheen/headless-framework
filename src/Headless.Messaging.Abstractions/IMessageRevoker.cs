@@ -8,7 +8,6 @@ namespace Headless.Messaging;
 /// Applications must authorize access to stored handles. Use Jobs for keyed, replaceable,
 /// tenant-scoped, or transactional deadlines. Revoke only after the publishing transaction commits.
 /// </remarks>
-[PublicAPI]
 public interface IMessageRevoker
 {
     /// <summary>Attempts to delete an accepted scheduled message by its durable storage handle.</summary>

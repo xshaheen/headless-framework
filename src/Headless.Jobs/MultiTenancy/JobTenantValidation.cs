@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.MultiTenancy;
+
 namespace Headless.Jobs;
 
 /// <summary>
@@ -38,8 +40,11 @@ internal static class JobTenantValidation
         return crossTenant;
     }
 
-    /// <summary>Rejects a blank or over-length explicit tenant identifier.</summary>
-    internal static void ValidateExplicitTenantId(string tenantId)
+    /// <summary>
+    /// Rejects a blank, over-length, surrounding-whitespace, control-character, or unpaired-surrogate tenant identifier.
+    /// Never prints the identifier in exception messages.
+    /// </summary>
+    internal static void ValidateTenantId(string tenantId)
     {
         if (string.IsNullOrWhiteSpace(tenantId))
         {
@@ -49,8 +54,60 @@ internal static class JobTenantValidation
         if (tenantId.Length > JobsTenancyOptions.TenantIdMaxLength)
         {
             throw new JobValidationException(
-                $"The tenant identifier length ({tenantId.Length}) exceeds the maximum of {JobsTenancyOptions.TenantIdMaxLength}."
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The tenant identifier length ({tenantId.Length}) exceeds the maximum of {JobsTenancyOptions.TenantIdMaxLength}."
+                )
             );
+        }
+
+        if (!JobContract.HasPortableCharacters(tenantId))
+        {
+            throw new JobValidationException(
+                "A tenant identifier cannot have surrounding white space or contain control characters or invalid Unicode."
+            );
+        }
+    }
+
+    /// <summary>
+    /// Repeats the root's checks on the tenant the schedule pipeline ended with. Application middleware runs after
+    /// <see cref="TenantPropagationScheduleMiddleware"/>, so it can still change the tenant or mark a system job.
+    /// </summary>
+    internal static void ValidateFinalTenant(
+        BaseJobEntity job,
+        string? ambientTenantId,
+        bool rejectCrossTenant,
+        bool tenantRequired
+    )
+    {
+        if (job is CronJobEntity)
+        {
+            if (job.TenantId is not null)
+            {
+                throw new JobValidationException(CronSystemScopeMessage);
+            }
+
+            return;
+        }
+
+        if (job.IsSystemJob)
+        {
+            ValidateSystemJob(job.TenantId, ambientPresent: !string.IsNullOrWhiteSpace(ambientTenantId));
+
+            return;
+        }
+
+        if (job.TenantId is { } tenantId)
+        {
+            ValidateTenantId(tenantId);
+            CheckCrossTenant(tenantId, ambientTenantId, rejectCrossTenant);
+
+            return;
+        }
+
+        if (tenantRequired)
+        {
+            throw new MissingTenantContextException();
         }
     }
 

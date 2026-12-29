@@ -2,6 +2,7 @@
   <PropertyGroup>
     <RootNamespace>Tests</RootNamespace>
     <OutputType>Exe</OutputType>
+    <GenerateHeadlessAppModule>true</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
@@ -26,12 +27,6 @@
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
     <ProjectReference Include="..\Headless.Caching.Hybrid.Tests.Harness\Headless.Caching.Hybrid.Tests.Harness.csproj" />
     <ProjectReference Include="..\Headless.UnitOfWork.Tests.Harness\Headless.UnitOfWork.Tests.Harness.csproj" />
-    <ProjectReference
-      Include="..\..\src\Headless.Messaging.SourceGenerator\Headless.Messaging.SourceGenerator.csproj"
-      OutputItemType="Analyzer"
-      ReferenceOutputAssembly="false"
-      PrivateAssets="all"
-    />
   </ItemGroup>
   <ItemGroup>
     <None

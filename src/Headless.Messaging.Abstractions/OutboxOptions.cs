@@ -4,7 +4,7 @@ namespace Headless.Messaging;
 
 /// <summary>
 /// Configures a publish or enqueue enlisted in the caller's unit of work through <c>unit.Outbox</c>, with
-/// explicit message name, correlation, custom headers, and an optional delivery delay or schedule.
+/// correlation, custom headers, and an optional delivery delay or schedule.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -21,7 +21,6 @@ namespace Headless.Messaging;
 /// comparison (key/value sequence with <see cref="StringComparer.Ordinal" /> on keys).
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record OutboxOptions : MessageOptions
 {
     /// <summary>

@@ -4,7 +4,6 @@ using Headless.Messaging.Persistence;
 
 namespace Headless.Messaging.Storage.PostgreSql.EntityFramework;
 
-[PublicAPI]
 public sealed class PostgreSqlEntityFrameworkMessagingOptions
 {
     /// <summary>

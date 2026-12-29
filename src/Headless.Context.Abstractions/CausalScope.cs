@@ -17,7 +17,6 @@ namespace Headless.Context;
 /// so a task that outlives the scope joins the enclosing scope's operation instead. An explicit id on a publish or a
 /// schedule always wins over the scope.
 /// </remarks>
-[PublicAPI]
 public static class CausalScope
 {
     /// <summary>

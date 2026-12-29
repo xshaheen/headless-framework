@@ -9,7 +9,6 @@ namespace Headless.EntityFramework.Testing;
 /// <param name="Kind">Which command execution entry point ran (<c>Reader</c>, <c>NonQuery</c>, or <c>Scalar</c>).</param>
 /// <param name="CommandText">The SQL text executed by the command.</param>
 /// <param name="Parameters">Snapshot of parameter names and values in parameter order.</param>
-[PublicAPI]
 public sealed record RecordedDbCommand(
     DbCommandKinds Kind,
     string CommandText,

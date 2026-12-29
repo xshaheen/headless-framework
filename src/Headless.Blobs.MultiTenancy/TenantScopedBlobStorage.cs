@@ -53,6 +53,7 @@ internal class TenantScopedBlobStorage(IBlobStorage inner, TenantBlobScope scope
     )
     {
         Argument.IsNotNull(blobs);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var scoped = Scope.Resolve(container);
 
@@ -95,6 +96,7 @@ internal class TenantScopedBlobStorage(IBlobStorage inner, TenantBlobScope scope
     )
     {
         Argument.IsNotNull(paths);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var scoped = Scope.Resolve(container);
 
@@ -157,7 +159,6 @@ internal class TenantScopedBlobStorage(IBlobStorage inner, TenantBlobScope scope
         return Inner.ExistsAsync(Scope.Apply(location), cancellationToken);
     }
 
-    [MustDisposeResource]
     public async ValueTask<BlobDownloadResult?> OpenReadStreamAsync(
         BlobLocation location,
         CancellationToken cancellationToken = default
@@ -454,7 +455,7 @@ internal sealed partial class TenantBlobScope(
     }
 
     [GeneratedRegex(
-        "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+        @"^[a-z0-9]+(?:-[a-z0-9]+)*\z",
         RegexOptions.CultureInvariant,
         RegexPatterns.MatchTimeoutMilliseconds
     )]

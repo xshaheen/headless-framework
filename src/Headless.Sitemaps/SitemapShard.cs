@@ -14,7 +14,6 @@ namespace Headless.Sitemaps;
 /// buffer for the next shard. Await <see cref="WriteToAsync"/> inside the callback; calling it after the
 /// callback has returned throws <see cref="InvalidOperationException"/>.
 /// </remarks>
-[PublicAPI]
 public sealed class SitemapShard
 {
     // Cleared when the onShard callback returns, so a late WriteToAsync fails loudly instead of

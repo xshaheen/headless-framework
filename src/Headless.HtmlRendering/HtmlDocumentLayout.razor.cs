@@ -9,7 +9,6 @@ namespace Headless.HtmlRendering;
 /// Minimal RTL/LTR-aware HTML5 document shell that automatically sets <c>lang</c> and <c>dir</c> from the active
 /// <see cref="HtmlRenderContext"/>.
 /// </summary>
-[PublicAPI]
 public sealed partial class HtmlDocumentLayout : HtmlComponentBase
 {
     /// <summary>Gets or sets the HTML document <c>&lt;title&gt;</c>.</summary>

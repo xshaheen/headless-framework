@@ -11,7 +11,6 @@ namespace Headless;
 /// <see cref="CreateActivitySource"/> and <see cref="CreateMeter"/> to obtain its own
 /// instance, enabling consumers to subscribe selectively per subsystem.
 /// </summary>
-[PublicAPI]
 public static class HeadlessDiagnostics
 {
     /// <summary>Shared name prefix applied to every Headless ActivitySource and Meter.</summary>

@@ -3,12 +3,12 @@
 namespace Headless.Jobs;
 
 /// <summary>
-/// Declares a job class that the Jobs source generator registers in the assembly's generated <c>JobsModule</c>.
+/// Declares a job class, which the build registers in the project's generated <c>AppModule</c>.
 /// </summary>
 /// <remarks>
 /// Apply it to a non-abstract, non-generic <see langword="public"/> or <see langword="internal"/> top-level class that
-/// implements exactly one of <see cref="IJob"/> or <see cref="IJob{TArgs}"/>. A module adds every job in its assembly
-/// with <c>AddModule&lt;TAssemblyNamespace.JobsModule&gt;()</c>.
+/// implements exactly one of <see cref="IJob"/> or <see cref="IJob{TArgs}"/>. A host adds every job of the project with
+/// <c>services.AddModule&lt;MyApp.AppModule&gt;()</c>.
 /// <para>
 /// The attribute carries the job's intrinsic defaults. Everything it declares is checked at build time, so an invalid
 /// identity or cron expression fails the build rather than a run.
@@ -19,7 +19,6 @@ namespace Headless.Jobs;
 /// the owning module or service. The identity is persisted with every scheduled run, so renaming it orphans existing
 /// rows.
 /// </param>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = false)]
 public sealed class JobAttribute(string identity) : Attribute
 {

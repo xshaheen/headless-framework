@@ -13,7 +13,6 @@ namespace Headless.Idempotency;
 /// admission of the key reads it from <see cref="IdempotentAdmission.RecoveryPoint" /> and resumes after that step
 /// instead of running it again. The store never interprets the name or the bytes.
 /// </remarks>
-[PublicAPI]
 public sealed class IdempotentRecoveryPoint
 {
     private readonly byte[] _state;

@@ -8,7 +8,6 @@ namespace Headless.Idempotency;
 /// <see cref="IIdempotencyAdmissionAccessor" /> implementation backed by <see cref="AmbientValue{T}" />, providing
 /// async-flow-isolated admission context across HTTP requests, messaging consumers, background jobs, and tests.
 /// </summary>
-[PublicAPI]
 public sealed class AsyncLocalIdempotencyAdmissionAccessor : IIdempotencyAdmissionAccessor
 {
     /// <summary>
@@ -24,7 +23,6 @@ public sealed class AsyncLocalIdempotencyAdmissionAccessor : IIdempotencyAdmissi
     public IdempotentAdmission? Admission => _current.Current;
 
     /// <inheritdoc />
-    [MustDisposeResource]
     public IDisposable Change(IdempotentAdmission? admission)
     {
         return _current.Push(admission);

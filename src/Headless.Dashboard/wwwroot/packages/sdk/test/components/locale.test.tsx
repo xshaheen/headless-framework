@@ -90,6 +90,16 @@ describe('display time zone', () => {
 
     expect(screen.getByTestId('chip').textContent).toBe('UTC')
   })
+
+  it('canonicalizes a stored IANA time zone alias so TimeZoneField selects the active zone instead of UTC', () => {
+    localStorage.setItem('headless-dashboard:time-zone', 'US/Eastern')
+
+    renderPage()
+
+    const select = screen.getByLabelText('Time zone') as HTMLSelectElement
+    expect(screen.getByTestId('chip').textContent).toBe('America/New_York')
+    expect(select.value).toBe('America/New_York')
+  })
 })
 
 describe('Gregorian calendar', () => {

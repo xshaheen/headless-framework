@@ -9,7 +9,6 @@ using NpgsqlTypes;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class PostgreSqlMembershipFixture
     : HeadlessPostgreSqlFixture,

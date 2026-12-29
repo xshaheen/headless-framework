@@ -39,7 +39,11 @@ public static class BrokerAddressDisplay
 
         if (
             !endpoint.Contains("://", StringComparison.Ordinal)
-            && endpoint.Contains('@', StringComparison.Ordinal)
+            && (
+                endpoint.Contains('@', StringComparison.Ordinal)
+                || endpoint.Contains('?', StringComparison.Ordinal)
+                || endpoint.Contains('#', StringComparison.Ordinal)
+            )
             && Uri.TryCreate(_DummyScheme + "://" + endpoint, UriKind.Absolute, out var inferredUri)
         )
         {
@@ -49,9 +53,17 @@ public static class BrokerAddressDisplay
                 : displayEndpoint;
         }
 
-        if (Uri.TryCreate(endpoint, UriKind.Absolute, out var absoluteUri))
+        if (
+            endpoint.Contains("://", StringComparison.Ordinal)
+            && Uri.TryCreate(endpoint, UriKind.Absolute, out var absoluteUri)
+        )
         {
-            return string.IsNullOrEmpty(absoluteUri.UserInfo) ? endpoint : _RemoveCredentials(absoluteUri);
+            return
+                string.IsNullOrEmpty(absoluteUri.UserInfo)
+                && string.IsNullOrEmpty(absoluteUri.Query)
+                && string.IsNullOrEmpty(absoluteUri.Fragment)
+                ? endpoint
+                : _RemoveCredentials(absoluteUri);
         }
 
         return endpoint;

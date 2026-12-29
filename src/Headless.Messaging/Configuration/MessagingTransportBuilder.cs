@@ -22,7 +22,6 @@ namespace Headless.Messaging;
 /// connection or a setting.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class MessagingTransportBuilder
 {
     internal MessagingTransportBuilder(MessagingSetupBuilder setup, string name)

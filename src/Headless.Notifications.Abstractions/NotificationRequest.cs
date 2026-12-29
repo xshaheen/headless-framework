@@ -8,7 +8,6 @@ namespace Headless.Notifications;
 /// time, from <see cref="EventId"/> and the recipient identifier, in its <see cref="INotificationRecipientResolver"/>
 /// and <see cref="INotificationRenderer"/>.
 /// </remarks>
-[PublicAPI]
 public sealed record NotificationRequest
 {
     /// <summary>
@@ -66,7 +65,6 @@ public sealed record NotificationRequest
 }
 
 /// <summary>The natural unique key of a single send-ledger row.</summary>
-[PublicAPI]
 public sealed record NotificationLedgerKey
 {
     /// <summary>Gets the normalized tenant identifier (empty string for host scope).</summary>
@@ -86,7 +84,6 @@ public sealed record NotificationLedgerKey
 }
 
 /// <summary>Identifies one recipient of a logical notification. The address is resolved at send time.</summary>
-[PublicAPI]
 public sealed record NotificationRecipient
 {
     /// <summary>Gets the recipient kind (for example <c>user</c>, <c>customer</c>, or <c>device</c>).</summary>
@@ -106,7 +103,6 @@ public sealed record NotificationRecipient
 }
 
 /// <summary>Describes what dispatch did for one <c>(recipient, channel)</c> pair.</summary>
-[PublicAPI]
 #pragma warning disable CA1008 // Every dispatched pair yields one of these three outcomes; zero is intentionally invalid so default(T) cannot pass as Enqueued.
 public enum NotificationDispatchOutcome
 #pragma warning restore CA1008
@@ -122,7 +118,6 @@ public enum NotificationDispatchOutcome
 }
 
 /// <summary>The dispatch outcome of one recipient and channel.</summary>
-[PublicAPI]
 public sealed record NotificationDispatchEntry
 {
     /// <summary>Gets the send-ledger row identifier, or <see langword="null"/> when deduplicated without a lookup.</summary>
@@ -151,7 +146,6 @@ public sealed record NotificationDispatchEntry
 }
 
 /// <summary>The aggregate result of dispatching a <see cref="NotificationRequest"/>.</summary>
-[PublicAPI]
 public sealed record NotificationDispatchResult
 {
     /// <summary>Gets the logical event identifier.</summary>

@@ -14,7 +14,6 @@ namespace Headless.Permissions;
 /// <summary>
 /// Registers the PostgreSQL raw-DDL storage provider for Headless Permissions.
 /// </summary>
-[PublicAPI]
 public static class SetupPermissionsPostgreSql
 {
     extension(HeadlessPermissionsSetupBuilder setup)

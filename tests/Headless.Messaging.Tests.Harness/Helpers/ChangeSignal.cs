@@ -6,7 +6,6 @@ namespace Tests.Helpers;
 /// Wakes waiters each time a recorder changes its state, so a test waits on a condition instead of polling it. The
 /// owner calls <see cref="Notify"/> after every update has been applied.
 /// </summary>
-[PublicAPI]
 public sealed class ChangeSignal
 {
     private readonly Lock _lock = new();

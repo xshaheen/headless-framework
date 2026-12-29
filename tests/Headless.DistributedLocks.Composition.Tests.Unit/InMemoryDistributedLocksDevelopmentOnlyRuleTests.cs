@@ -23,12 +23,9 @@ public sealed class InMemoryDistributedLocksDevelopmentOnlyRuleTests : TestBase
         var failures = await _RunStartupValidatorsAsync(provider);
 
         // then
-        failures
-            .OfType<DevelopmentOnlyRuleException>()
-            .Should()
-            .ContainSingle()
-            .Which.RuleIds.Should()
-            .Equal("DistributedLocks.InMemory");
+        var failure = failures.OfType<DevelopmentOnlyRuleException>().Should().ContainSingle().Which;
+        failure.RuleIds.Should().Equal("DistributedLocks.InMemory");
+        failure.Message.Should().Contain("Use a distributed lock provider instead.");
     }
 
     [Fact]

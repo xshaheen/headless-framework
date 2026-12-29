@@ -89,7 +89,6 @@ internal sealed class GrantedPoliciesReader(
 /// Reads which permissions a principal is granted and which named policies it satisfies, for example to include in
 /// the configuration an application returns to its front end.
 /// </summary>
-[PublicAPI]
 public interface IGrantedPoliciesReader
 {
     /// <summary>Resolves what the principal in <paramref name="context"/> is granted.</summary>

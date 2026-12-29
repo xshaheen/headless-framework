@@ -50,20 +50,28 @@ internal sealed class Queue : IQueue
         );
     }
 
-    public Task<PublishReceipt> EnqueueAsync<T>(T? contentObj, CancellationToken cancellationToken = default)
+    public Task<PublishReceipt> EnqueueAsync<T>(
+        SignalTopic<T> topic,
+        T? message,
+        CancellationToken cancellationToken = default
+    )
+        where T : class
     {
-        return EnqueueAsync(contentObj, options: null, cancellationToken);
+        return EnqueueAsync(topic, message, options: null, cancellationToken);
     }
 
     public Task<PublishReceipt> EnqueueAsync<T>(
-        T? contentObj,
+        SignalTopic<T> topic,
+        T? message,
         QueueOptions? options,
         CancellationToken cancellationToken = default
     )
+        where T : class
     {
         return _publisher.PublishAsync(
             MessageLane.Queue,
-            contentObj,
+            topic,
+            message,
             options,
             unitOfWork: null,
             requireCoordination: false,

@@ -43,7 +43,8 @@ export interface DetailPanelProps {
   detachTo?: To
 }
 
-const focusable = 'a[href], button:not([disabled]), input, select, textarea, [tabindex="0"]'
+const focusable =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]'
 
 /**
  * The open object, docked under its list in a `PageFrame`: one title row (state dot, name, id with copy, tabs,

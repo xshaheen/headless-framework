@@ -7,7 +7,6 @@ namespace Headless.Fencing;
 /// The values are persisted, so they never change. They differ from the lease table's, where Active is 0, because the
 /// state column's default of 0 must mean that the row was never granted.
 /// </remarks>
-[PublicAPI]
 #pragma warning disable CA1028 // The state is stored in a smallint column, as the lease table's is; short reads it without a conversion.
 public enum RowLeaseState : short
 #pragma warning restore CA1028

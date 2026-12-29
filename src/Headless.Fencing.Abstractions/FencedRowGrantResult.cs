@@ -8,7 +8,6 @@ namespace Headless.Fencing;
 
 /// <summary>The result of a grant on a row lease: the acquired attempt, or the attempt that kept the row.</summary>
 /// <typeparam name="TKey">The row's key type.</typeparam>
-[PublicAPI]
 public sealed class FencedRowGrantResult<TKey>
     where TKey : notnull
 {

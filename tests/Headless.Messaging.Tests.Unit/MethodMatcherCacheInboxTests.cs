@@ -67,7 +67,9 @@ public sealed class MethodMatcherCacheInboxTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SelectorTestMessage>(contract, MessageLanes.Both));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message(SignalTopic.FromRuntimeName<SelectorTestMessage>(contract), MessageLanes.Both)
+        );
         services.AddHeadlessMessaging(setup =>
         {
             if (lane is MessageLane.Bus)

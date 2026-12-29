@@ -135,32 +135,39 @@ public sealed class SqlServerFencingLockingTests(SqlServerFencingFixture fixture
         await using var host = await fixture.CreateHostAsync(cancellationToken: AbortToken);
         var granted = await host.Leases.GrantAsync(kind, resource, _LongDuration, AbortToken);
 
-        await using var fencing = await fixture.BeginUnitAsync(host, AbortToken);
-        await fencing.Unit.Leases.FenceAsync(granted.Lease!, AbortToken);
+        await fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Leases.FenceAsync(granted.Lease!, AbortToken);
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var call = host.Leases.GrantAsync(kind, resource, _LongDuration, cts.Token).AsTask();
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+#pragma warning disable HF2004 // The rival grant runs outside the unit on purpose, to wait on the row that the unit holds.
+                var call = host.Leases.GrantAsync(kind, resource, _LongDuration, cts.Token).AsTask();
+#pragma warning restore HF2004
 
-        // The server waits until the grant queues on the fenced row, so the cancel cannot reach the call before its
-        // command does.
-        await fixture.ScalarAsync(
-            """
-            WHILE NOT EXISTS (
-                SELECT 1 FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()
-            )
-                WAITFOR DELAY '00:00:00.010';
-            SELECT 1;
-            """,
+                // The server waits until the grant queues on the fenced row, so the cancel cannot reach the call before its
+                // command does.
+                await fixture.ScalarAsync(
+                    """
+                    WHILE NOT EXISTS (
+                        SELECT 1 FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()
+                    )
+                        WAITFOR DELAY '00:00:00.010';
+                    SELECT 1;
+                    """,
+                    AbortToken
+                );
+                await cts.CancelAsync();
+
+                // The driver throws OperationCanceledException itself when the cancel lands in a reader read, and SqlException when
+                // it lands in the command; the call reports either as the cancellation.
+                await FluentActions.Awaiting(() => call).Should().ThrowAsync<OperationCanceledException>();
+
+                (await unit.Leases.SettleAsync(granted.Lease!, AbortToken)).Should().Be(LeaseSettlementStatus.Settled);
+            },
             AbortToken
         );
-        await cts.CancelAsync();
-
-        // The driver throws OperationCanceledException itself when the cancel lands in a reader read, and SqlException when
-        // it lands in the command; the call reports either as the cancellation.
-        await FluentActions.Awaiting(() => call).Should().ThrowAsync<OperationCanceledException>();
-
-        (await fencing.Unit.Leases.SettleAsync(granted.Lease!, AbortToken)).Should().Be(LeaseSettlementStatus.Settled);
-        await fencing.CommitAsync(AbortToken);
         (await host.Leases.GrantAsync(kind, resource, _LongDuration, AbortToken))
             .Status.Should()
             .Be(LeaseGrantStatus.Granted);

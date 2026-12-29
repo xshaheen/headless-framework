@@ -5,7 +5,6 @@ using Tests.Capabilities;
 namespace Tests.Guarantees;
 
 /// <summary>The behavior area a guarantee belongs to.</summary>
-[PublicAPI]
 public enum GuaranteeArea
 {
     Publish,
@@ -28,7 +27,6 @@ public enum GuaranteeArea
 }
 
 /// <summary>Where a guarantee stands in its lifecycle: no test yet, bound to a passing test, or quarantined.</summary>
-[PublicAPI]
 public enum GuaranteeStatus
 {
     /// <summary>At least one bound test or supported manifest scenario proves it.</summary>
@@ -50,7 +48,6 @@ public enum GuaranteeStatus
 /// its evidence.
 /// </param>
 /// <param name="Status">The lifecycle state.</param>
-[PublicAPI]
 public sealed record MessagingGuarantee(
     string Id,
     GuaranteeArea Area,
@@ -73,7 +70,6 @@ public sealed record MessagingGuarantee(
 }
 
 /// <summary>The catalogue of critical messaging guarantees and their evidence state.</summary>
-[PublicAPI]
 public static class MessagingGuarantees
 {
     public static IReadOnlyList<MessagingGuarantee> All { get; } =
@@ -651,6 +647,12 @@ public static class MessagingGuarantees
             GuaranteeArea.Storage,
             realSystem: true,
             "The EF Core storage variants pass the same storage conformance suite as the ADO.NET providers."
+        ),
+        _Bound(
+            "MSG-STORE-06",
+            GuaranteeArea.Storage,
+            realSystem: true,
+            "A storage call given no transaction commits on its own, also when the caller's TransactionScope rolls back."
         ),
         // Coordination and dead-owner reclaim
         _Bound(

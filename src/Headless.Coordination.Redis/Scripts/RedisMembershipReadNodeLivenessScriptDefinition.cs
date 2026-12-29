@@ -24,8 +24,7 @@ internal sealed class RedisMembershipReadNodeLivenessScriptDefinition : RedisScr
             end
 
             -- Resolve the node's current generation mirror-first (matching the read script), gen: key fallback.
-            -- The mirror is a bare decimal string written by the allocate/heartbeat scripts; reading it avoids a second key when present.
-            local current = redis.call('hget', @knownKey, @generationField)
+            local current = redis.call('hget', @genMirrorKey, @nodeId)
             if current == false then
               current = redis.call('get', @genKey)
             end
@@ -45,7 +44,7 @@ internal sealed class RedisMembershipReadNodeLivenessScriptDefinition : RedisScr
               return nil
             end
 
-            if ageMs >= tonumber(@hardMs) then
+            if payload['left'] == true or ageMs >= tonumber(@hardMs) then
               return @deadState
             elseif ageMs >= tonumber(@softMs) then
               return @suspectedState
@@ -61,8 +60,9 @@ internal sealed class RedisMembershipReadNodeLivenessScriptDefinition : RedisScr
 [StructLayout(LayoutKind.Auto)]
 internal readonly record struct ReadNodeLivenessParams(
     RedisKey knownKey,
+    RedisKey genMirrorKey,
     RedisKey genKey,
-    string generationField,
+    string nodeId,
     string member,
     long incarnation,
     long softMs,

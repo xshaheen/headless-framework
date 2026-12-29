@@ -25,8 +25,11 @@ namespace Headless.Sql;
 /// retried however late it was raised. Only a command that ran past its timeout is not, because another attempt would
 /// hold the caller, and load the database, for the whole timeout again.
 /// </para>
+/// <para>
+/// The read never joins the caller's <c>TransactionScope</c>, so it holds no locks for that scope and does not see what
+/// the scope has not committed yet.
+/// </para>
 /// </remarks>
-[PublicAPI]
 public static class SqlAutonomousRead
 {
     /// <summary>Runs <paramref name="body" /> on a new connection, retrying a transient fault.</summary>

@@ -829,4 +829,19 @@ public sealed class JobStepValuesAndFailTests : TestBase
         var actSetAfterLoss = () => lostFenceState.SetResult(key, new SampleResult("stale"));
         actSetAfterLoss.Should().Throw<InvalidOperationException>();
     }
+
+    [Fact]
+    public void resolve_max_group_read_bytes_honors_configured_per_value_limit_above_default_cap()
+    {
+        var largeLimit = JobValueLimits.DefaultMaxGroupReadBytes + 1024;
+
+        var resolved = JobValueLimits.ResolveMaxGroupReadBytes(maxFanOutWidth: 4, maxJobValueBytes: largeLimit);
+        var defaultResolved = JobValueLimits.ResolveMaxGroupReadBytes(
+            maxFanOutWidth: 512,
+            maxJobValueBytes: JobValueLimits.DefaultMaxJobValueBytes
+        );
+
+        resolved.Should().Be(largeLimit);
+        defaultResolved.Should().Be(JobValueLimits.DefaultMaxGroupReadBytes);
+    }
 }

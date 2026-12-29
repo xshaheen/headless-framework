@@ -5,7 +5,6 @@ namespace Headless.HtmlRendering;
 /// <summary>
 /// The rendered HTML markup and automatically derived plain-text fallback for an email template.
 /// </summary>
-[PublicAPI]
 public sealed record RenderedEmail
 {
     /// <summary>Gets the rendered HTML email body.</summary>

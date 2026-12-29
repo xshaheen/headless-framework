@@ -13,7 +13,6 @@ namespace Headless.Imaging;
 /// <c>NetVips.Native</c> package bundles it, or the host installs libvips 8.15 or later. The contributors check this
 /// when they are first resolved and throw <see cref="InvalidOperationException" /> naming both fixes.
 /// </remarks>
-[PublicAPI]
 public static class SetupNetVips
 {
     extension(HeadlessImagingSetupBuilder setup)

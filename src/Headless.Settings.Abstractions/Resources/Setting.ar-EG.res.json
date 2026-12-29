@@ -5,6 +5,7 @@
     "setting_provider_not_found": "مفيش مزوّد إعدادات باسم {@providerName}.",
     "setting_provider_readonly": "مزوّد الإعدادات {@providerKey} للقراءة بس ومينفعش يتعدّل.",
     "setting_provider_not_allowed": "الإعداد {@settingName} مش بيسمح للمزوّد {@providerName}.",
+    "setting_scope_not_allowed": "الإعداد {@settingName} مش بيقبل قيمة أضيق من المستوى {@settingScope} والمزوّد بيحفظ قيم المستوى {@providerScope}.",
     "setting_user_not_available": "مفيش مستخدم متاح يتستخدم مع مزوّد الإعدادات.",
     "setting_tenant_not_available": "مفيش جهة متاحة تتستخدم مع مزوّد الإعدادات."
   }

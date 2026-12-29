@@ -6,7 +6,6 @@ namespace Headless.Dashboard;
 /// Represents a discovered messaging node in the dashboard federation.
 /// Each node serves its own Messaging module, which the dashboard reaches through forwarding when the node is picked.
 /// </summary>
-[PublicAPI]
 public sealed class DashboardNode
 {
     /// <summary>Unique identifier assigned by the discovery backend (service ID in Consul, UID in Kubernetes).</summary>
@@ -15,7 +14,10 @@ public sealed class DashboardNode
     /// <summary>Human-readable service name used to identify the node in the dashboard UI.</summary>
     public required string Name { get; set; }
 
-    /// <summary>Host name or IP address where the node's dashboard API is reachable.</summary>
+    /// <summary>
+    /// Absolute <c>http</c> or <c>https</c> address where the node's dashboard API is reachable. An IPv6 host stands
+    /// in brackets (for example <c>https://[::1]</c>), and the address may carry a base path.
+    /// </summary>
     public required string Address { get; set; }
 
     /// <summary>TCP port where the node's dashboard API is listening.</summary>

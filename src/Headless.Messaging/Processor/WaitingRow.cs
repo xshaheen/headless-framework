@@ -12,5 +12,5 @@ internal sealed class WaitingRow(MediumMessage message)
     public bool SeenWaiting { get; set; }
 
     /// <summary>The passes left before this row is held again.</summary>
-    public int PassesUntilHold { get; set; }
+    public long PassesUntilHold { get; set; }
 }

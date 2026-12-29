@@ -10,25 +10,24 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "CharPrimitive"/></summary>
-public sealed class CharPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<CharPrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.CharPrimitive"/></summary>
+public sealed class CharPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.CharPrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, CharPrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.CharPrimitive value)
     {
         parameter.Value = (char)value;
     }
 
-    public override CharPrimitive Parse(object value)
+    public override global::Headless.Primitives.CharPrimitive Parse(object value)
     {
         return value switch
         {
-            char charValue => new CharPrimitive(charValue),
-            string stringValue when !string.IsNullOrEmpty(stringValue) && char.TryParse(stringValue, out var charValue) => new CharPrimitive(charValue),
+            char charValue => new global::Headless.Primitives.CharPrimitive(charValue),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && char.TryParse(stringValue, out var charValue) => new global::Headless.Primitives.CharPrimitive(charValue),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to CharPrimitive"),
         };
     }

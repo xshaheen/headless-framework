@@ -526,6 +526,217 @@ public sealed class SqlServerDistributedLockTests(SqlServerDistributedLockFixtur
         (await _WaitUntilSessionLockFreeAsync(resource, TimeSpan.FromSeconds(5))).Should().BeTrue();
     }
 
+    [Fact]
+    public async Task should_not_deadlock_when_lost_token_callback_synchronously_releases_lock()
+    {
+        // given — a monitored lock whose liveness probe fails and fires ConnectionLostToken
+        var timeProvider = new FakeTimeProvider();
+        var storage = _CreateStorage(timeProvider, probeGateAcquiredAsync: () =>
+            throw new TimeoutException("Simulated probe failure.")
+        );
+        var resource = Faker.Random.AlphaNumeric(12);
+        var handle = await storage.TryAcquireAsync(
+            resource,
+            Guid.NewGuid().ToString("N"),
+            isShared: false,
+            observeLoss: true,
+            AbortToken
+        );
+        handle.Should().NotBeNull();
+
+        var callbackFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registration = handle!.ConnectionLostToken.Register(() =>
+        {
+            handle.ReleaseAsync(AbortToken).AsTask().GetAwaiter().GetResult();
+            callbackFinished.TrySetResult();
+        });
+
+        try
+        {
+            // when — the probe fails and fires the callback
+            timeProvider.Advance(TimeSpan.FromSeconds(30));
+
+            // then — synchronous release inside the callback completes without deadlocking on _probeTask
+            await callbackFinished.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        }
+        finally
+        {
+            if (callbackFinished.Task.IsCompletedSuccessfully)
+            {
+                await registration.DisposeAsync();
+                await storage.DisposeAsync();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task should_exclude_lost_lock_from_inspection_and_query_database_instead()
+    {
+        // given — a monitored lock whose holding SQL Server session is killed and whose probe detects the loss
+        var timeProvider = new FakeTimeProvider();
+        await using var storage = _CreateStorage(timeProvider, pooling: false);
+        var resource = Faker.Random.AlphaNumeric(12);
+        var handle = await storage.TryAcquireAsync(
+            resource,
+            Guid.NewGuid().ToString("N"),
+            isShared: false,
+            observeLoss: true,
+            AbortToken
+        );
+        handle.Should().NotBeNull();
+
+        var holdingSessionId = await _FindSessionHoldingAppLockAsync(resource);
+        var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = handle!.ConnectionLostToken.Register(() => lost.TrySetResult());
+
+        // when — kill the holding session so SQL Server releases the applock, then trigger the probe
+        await _KillAsync(holdingSessionId);
+        (await _WaitUntilSessionLockFreeAsync(resource, TimeSpan.FromSeconds(5))).Should().BeTrue();
+        timeProvider.Advance(TimeSpan.FromSeconds(30));
+        await lost.Task.Bounded();
+
+        // then — inspection skips the dead registry entry and queries SQL Server
+        (await storage.IsLockedAsync(resource, cancellationToken: AbortToken)).Should().BeFalse();
+        (await storage.GetLocksCountAsync(resource, cancellationToken: AbortToken)).Should().Be(0);
+        (await storage.GetLocalLeaseIdAsync(resource, AbortToken)).Should().BeNull();
+        (await storage.ListActiveLocksAsync(AbortToken)).Should().BeEmpty();
+        (await storage.GetActiveLocksCountAsync(AbortToken)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_throw_and_not_leak_session_lock_when_disposed_before_or_during_acquire()
+    {
+        // Case 1: disposed before TryAcquireAsync
+        var resource1 = Faker.Random.AlphaNumeric(12);
+        await using var disposedStorage = _CreateStorage();
+        await disposedStorage.DisposeAsync();
+
+        var acquireAfterDispose = async () =>
+            await disposedStorage.TryAcquireAsync(
+                resource1,
+                Guid.NewGuid().ToString("N"),
+                isShared: false,
+                observeLoss: false,
+                AbortToken
+            );
+
+        await acquireAfterDispose.Should().ThrowAsync<ObjectDisposedException>();
+        (await _CanTakeExclusiveSessionLockAsync(resource1)).Should().BeTrue();
+
+        // Case 2: disposed concurrently right after TryAcquireSessionAsync grants the session applock
+        var resource2 = Faker.Random.AlphaNumeric(12);
+        SqlServerConnectionScopedLockStorage? racingStorage = null;
+        racingStorage = _CreateStorage(afterAcquireSessionAsync: async () => await racingStorage!.DisposeAsync());
+
+        var acquireDuringDispose = async () =>
+            await racingStorage.TryAcquireAsync(
+                resource2,
+                Guid.NewGuid().ToString("N"),
+                isShared: false,
+                observeLoss: false,
+                AbortToken
+            );
+
+        await acquireDuringDispose.Should().ThrowAsync<ObjectDisposedException>();
+        (await _WaitUntilSessionLockFreeAsync(resource2, TimeSpan.FromSeconds(5))).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_not_race_release_and_storage_dispose_on_same_held_lock()
+    {
+        // given — determine which of two lease ids ConcurrentDictionary enumerates first in this process so
+        // DisposeAsync reliably pauses on the first lock's probe while still holding the snapshot that contains
+        // the second lock.
+        var leaseA = Guid.NewGuid().ToString("N");
+        var leaseB = Guid.NewGuid().ToString("N");
+        var orderProbe = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        orderProbe[leaseA] = 1;
+        orderProbe[leaseB] = 2;
+        var firstLeaseId = orderProbe.Keys.First();
+        var secondLeaseId = orderProbe.Keys.Last();
+
+        var timeProvider = new FakeTimeProvider();
+        var probeOwnsGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeProbe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var storage = _CreateStorage(
+            timeProvider,
+            probeGateAcquiredAsync: async () =>
+            {
+                probeOwnsGate.TrySetResult();
+                await resumeProbe.Task.Bounded();
+            },
+            beforeReleaseAsync: async () =>
+            {
+                releaseStarted.TrySetResult();
+                await resumeRelease.Task.Bounded();
+            }
+        );
+
+        var resourceA = Faker.Random.AlphaNumeric(12);
+        var resourceB = Faker.Random.AlphaNumeric(12);
+        var handleA = await storage.TryAcquireAsync(
+            resourceA,
+            leaseA,
+            isShared: false,
+            observeLoss: string.Equals(leaseA, firstLeaseId, StringComparison.Ordinal),
+            AbortToken
+        );
+        var handleB = await storage.TryAcquireAsync(
+            resourceB,
+            leaseB,
+            isShared: false,
+            observeLoss: string.Equals(leaseB, firstLeaseId, StringComparison.Ordinal),
+            AbortToken
+        );
+        handleA.Should().NotBeNull();
+        handleB.Should().NotBeNull();
+
+        var secondHandle = string.Equals(leaseA, secondLeaseId, StringComparison.Ordinal) ? handleA! : handleB!;
+        var secondResource = string.Equals(leaseA, secondLeaseId, StringComparison.Ordinal) ? resourceA : resourceB;
+
+        // Pause DisposeAsync on the first lock's liveness probe after it has started iterating _heldByLeaseId.
+        timeProvider.Advance(TimeSpan.FromSeconds(30));
+        await probeOwnsGate.Task.Bounded();
+
+        var disposeTask = storage.DisposeAsync().AsTask();
+
+        // when — the second lock begins a clean release while DisposeAsync is paused on the first lock, then
+        // DisposeAsync resumes and reaches the second lock's slot.
+        var releaseTask = secondHandle.ReleaseAsync(AbortToken).AsTask();
+        await releaseStarted.Task.Bounded();
+
+        resumeProbe.TrySetResult();
+        await disposeTask.Bounded();
+
+        resumeRelease.TrySetResult();
+        await releaseTask.Bounded();
+
+        // then — release completes cleanly without ObjectDisposedException or false loss signal
+        secondHandle.ConnectionLostToken.IsCancellationRequested.Should().BeFalse();
+        (await _CanTakeExclusiveSessionLockAsync(secondResource)).Should().BeTrue();
+    }
+
+    private async Task<short> _FindSessionHoldingAppLockAsync(string resource)
+    {
+        await using var connection = await _OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT TOP (1) request_session_id
+            FROM sys.dm_tran_locks
+            WHERE resource_type = N'APPLICATION'
+              AND request_status = N'GRANT'
+              AND resource_description LIKE N'%' + @resource + N'%'
+              AND request_session_id <> @@SPID;
+            """;
+        command.Parameters.AddWithValue("resource", _Encode(resource));
+        var result = await command.ExecuteScalarAsync(AbortToken);
+        result.Should().NotBeNull("the holding session must be found in sys.dm_tran_locks");
+
+        return Convert.ToInt16(result, CultureInfo.InvariantCulture);
+    }
+
     private async Task<bool> _WaitUntilSessionLockFreeAsync(string resource, TimeSpan within)
     {
         // Unpooled, so closing the probe ends its session and frees the lock it took. A blocking sp_getapplock queues

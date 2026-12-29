@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections;
+using Headless.Logging;
 using Headless.Logging.Internal;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Logging;
 
 namespace Tests;
 
@@ -66,6 +68,31 @@ public sealed class LoggedEntryTests : TestBase
         LoggedEntry.HasProperty("TenantId").Should().BeFalse();
     }
 
+    [Fact]
+    public void should_find_classified_tags_of_a_logger_message_state_and_enumerable_key_value_states()
+    {
+        // given: a LoggerMessageState carrying a classified parameter, dictionaries, and a non-list enumerable state
+        var messageState = new LoggerMessageState();
+        var index = messageState.ReserveClassifiedTagSpace(1);
+        messageState.ClassifiedTagArray[index] = new("TenantId", "acme", HeadlessDataClassifications.Identifier);
+        var dictionary = new Dictionary<string, object?>(StringComparer.Ordinal) { ["TenantId"] = "acme" };
+        var ignoreCaseDictionary = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["tenantid"] = "acme",
+        };
+        var enumerableStruct = new EnumerableState("TenantId", "acme");
+
+        // when / then
+        _HasProperty(messageState, "TenantId").Should().BeTrue();
+        _HasProperty(messageState, "Other").Should().BeFalse();
+        _HasProperty(dictionary, "TenantId").Should().BeTrue();
+        _HasProperty(dictionary, "Other").Should().BeFalse();
+        _HasProperty(ignoreCaseDictionary, "tenantid").Should().BeTrue();
+        _HasProperty(ignoreCaseDictionary, "TenantId").Should().BeFalse();
+        _HasProperty(enumerableStruct, "TenantId").Should().BeTrue();
+        _HasProperty(enumerableStruct, "Other").Should().BeFalse();
+    }
+
     private static bool _HasProperty<TState>(TState state, string key)
     {
         using var entry = LoggedEntry.Enter(state);
@@ -84,6 +111,16 @@ public sealed class LoggedEntryTests : TestBase
         public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
         {
             yield return this[0];
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private readonly struct EnumerableState(string key, object? value) : IEnumerable<KeyValuePair<string, object?>>
+    {
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator()
+        {
+            yield return new(key, value);
         }
 
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();

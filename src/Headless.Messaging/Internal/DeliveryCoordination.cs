@@ -108,6 +108,21 @@ internal interface IInboxTransactionRunner
     );
 
     /// <summary>
+    /// Runs <paramref name="handler" /> inside an inbox transaction as <see cref="ExecuteAsync" /> does, up to the row
+    /// write, then rolls everything back and settles nothing. The caller runs the handler again in a new scope, so the
+    /// unit's failure callbacks receive <see cref="UnitOfWorkFailureReason.Rehearsed" />.
+    /// </summary>
+    /// <param name="storageId">The row, or the first row of a batch, the faults and logs name.</param>
+    /// <param name="handler">The handler; a fault it throws is the attempt's outcome, as in <see cref="ExecuteAsync" />.</param>
+    /// <param name="cancellationToken">The attempt's token.</param>
+    /// <exception cref="InboxAttemptNotStartedException">The attempt failed before the handler ran.</exception>
+    Task RehearseAsync(
+        Guid storageId,
+        Func<IUnitOfWork, CancellationToken, Task> handler,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
     /// Runs one attempt of a batch inside one inbox transaction. <paramref name="handler" /> runs the batch and returns
     /// how each row settles: the rows it completed and the failure state of the rows it failed. Every row's write joins
     /// the transaction, so the handler's writes and every row's outcome commit or roll back together.

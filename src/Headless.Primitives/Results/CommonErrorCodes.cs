@@ -10,11 +10,17 @@ namespace Headless.Primitives;
 /// <remarks>
 /// Each failure status has its own default code, so a client can tell an unauthenticated, a forbidden, and a conflict
 /// error apart by <c>code</c> alone: <see cref="Unauthenticated"/> (401), <see cref="Forbidden"/> (403), and
-/// <see cref="Conflict"/> (409).
+/// <see cref="Conflict"/> (409). A problem response of a status listed here carries that code when the failure names no
+/// other.
 /// </remarks>
-[PublicAPI]
 public static class CommonErrorCodes
 {
+    /// <summary>
+    /// The request itself could not be read, such as a missing or malformed body: the default code of an invalid request
+    /// (400) error.
+    /// </summary>
+    public const string InvalidRequest = "g:invalid_request";
+
     /// <summary>
     /// The request lacks valid authentication credentials: the default code of an unauthenticated (401) error created
     /// from a message alone.
@@ -27,6 +33,9 @@ public static class CommonErrorCodes
     /// </summary>
     public const string Forbidden = "g:forbidden";
 
+    /// <summary>What the request asked for does not exist: the code of a 404 response whose error names no other.</summary>
+    public const string NotFound = "g:not_found";
+
     /// <summary>The operation conflicts with the current state of the resource or a business rule: the default code of a
     /// conflict (409) error created from a message alone.
     /// </summary>
@@ -38,7 +47,7 @@ public static class CommonErrorCodes
     /// </summary>
     public const string PreconditionFailed = "g:precondition_failed";
 
-    /// <summary>A field value failed validation without a more specific descriptor code.</summary>
+    /// <summary>A field value failed validation without a more specific code.</summary>
     public const string ValidationFailed = "g:validation_failed";
 
     /// <summary>The caller exceeded an HTTP rate or attempt limit. Maps to 429.</summary>
@@ -57,6 +66,14 @@ internal sealed class CommonErrorCodesCatalog : IResourceCatalog
     public IReadOnlyList<ResourceCatalogEntry> Entries { get; } =
     [
         new(
+            CommonErrorCodes.InvalidRequest,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(CommonErrorCodes.InvalidRequest),
+            _Group
+        ),
+        new(
             CommonErrorCodes.Unauthenticated,
             ResourceCatalogKind.Error,
             _Package,
@@ -70,6 +87,14 @@ internal sealed class CommonErrorCodesCatalog : IResourceCatalog
             _Package,
             _TypeName,
             nameof(CommonErrorCodes.Forbidden),
+            _Group
+        ),
+        new(
+            CommonErrorCodes.NotFound,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(CommonErrorCodes.NotFound),
             _Group
         ),
         new(

@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Coordination.Redis;
 
 /// <summary>Options for the Redis coordination backing store.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class RedisCoordinationOptions
 {

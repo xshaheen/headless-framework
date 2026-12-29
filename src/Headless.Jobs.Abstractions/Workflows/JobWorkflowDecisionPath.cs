@@ -6,7 +6,6 @@ namespace Headless.Jobs;
 /// One immutable declared path on a frozen decider <see cref="JobWorkflowNode"/>. An empty path has a
 /// <see langword="null"/> <see cref="Root"/>.
 /// </summary>
-[PublicAPI]
 public sealed class JobWorkflowDecisionPath
 {
     internal JobWorkflowDecisionPath(JobDecisionPath path, JobWorkflowNode? root)

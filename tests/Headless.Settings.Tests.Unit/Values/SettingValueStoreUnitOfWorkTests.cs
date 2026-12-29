@@ -4,8 +4,10 @@ using System.Data;
 using Headless;
 using Headless.Caching;
 using Headless.Settings;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute.ExceptionExtensions;
@@ -17,6 +19,7 @@ public sealed class SettingValueStoreUnitOfWorkTests : TestBase
     private const string _Provider = "Tenant";
     private const string _Key = "tenant-a";
 
+    private readonly ISettingDefinitionManager _definitionManager = Substitute.For<ISettingDefinitionManager>();
     private readonly ISettingValueRecordRepository _repository = Substitute.For<ISettingValueRecordRepository>();
     private readonly ICache<SettingValueCacheItem> _cache = Substitute.For<ICache<SettingValueCacheItem>>();
     private readonly IUnitOfWork _unit = Substitute.For<IUnitOfWork>();
@@ -28,6 +31,7 @@ public sealed class SettingValueStoreUnitOfWorkTests : TestBase
         var guidGenerator = Substitute.For<IGuidGenerator>();
         guidGenerator.Create().Returns(_ => Guid.NewGuid());
         _unit.OnCompleted(Arg.Do<Func<ValueTask>>(_afterCommit.Add)).Returns(Substitute.For<IDisposable>());
+        _definitionManager.GetAllAsync(Arg.Any<CancellationToken>()).Returns([]);
 
         // After the commit the store reads the written names back and inserts them into an empty cache.
         _cache
@@ -47,7 +51,7 @@ public sealed class SettingValueStoreUnitOfWorkTests : TestBase
 
         _sut = new SettingValueStore(
             _repository,
-            Substitute.For<ISettingDefinitionManager>(),
+            _definitionManager,
             guidGenerator,
             _cache,
             Options.Create(new SettingManagementOptions()),
@@ -243,17 +247,116 @@ public sealed class SettingValueStoreUnitOfWorkTests : TestBase
     }
 
     [Fact]
-    public async Task should_register_nothing_when_an_enlisted_delete_finds_no_values()
+    public async Task should_settle_cache_after_commit_without_deleting_when_an_enlisted_delete_finds_no_values()
     {
         // given
+        _definitionManager.GetAllAsync(Arg.Any<CancellationToken>()).Returns([new SettingDefinition("A")]);
         _repository.GetListEnlistedAsync(_unit, _Provider, _Key, AbortToken).Returns([]);
 
-        // when
+        // when the delete finds no rows and the unit is never completed
         var removed = await _sut.DeleteEnlistedAsync(_unit, _Provider, _Key, AbortToken);
 
-        // then
+        // then nothing is deleted in storage, one post-commit callback is registered, and the cache stays untouched
         removed.Should().BeEmpty();
-        _afterCommit.Should().BeEmpty();
+        _afterCommit.Should().ContainSingle();
+        await _repository
+            .DidNotReceiveWithAnyArgs()
+            .SaveEnlistedAsync(default!, default!, default!, default!, AbortToken);
+        _cache.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_repair_stale_cache_when_enlisted_delete_is_retried_after_cache_outage()
+    {
+        // given defined settings A (with a DB row) and B (stale in cache), and a cache outage on the first unit
+        var rows = new Dictionary<string, SettingValueRecord>(StringComparer.Ordinal)
+        {
+            ["A"] = new(Guid.NewGuid(), "A", "1", _Provider, _Key),
+        };
+        _definitionManager
+            .GetAllAsync(Arg.Any<CancellationToken>())
+            .Returns([new SettingDefinition("A"), new SettingDefinition("B")]);
+        _repository
+            .GetListEnlistedAsync(_unit, _Provider, _Key, Arg.Any<CancellationToken>())
+            .Returns(_ => [.. rows.Values]);
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), _Provider, _Key, Arg.Any<CancellationToken>())
+            .Returns(call => [.. rows.Values.Where(x => call.ArgAt<HashSet<string>>(0).Contains(x.Name))]);
+        _repository
+            .WhenForAnyArgs(x => x.SaveEnlistedAsync(default!, default!, default!, default!, AbortToken))
+            .Do(call =>
+            {
+                foreach (var deleted in call.ArgAt<IReadOnlyCollection<SettingValueRecord>>(3))
+                {
+                    rows.Remove(deleted.Name);
+                }
+            });
+
+        var entries = new Dictionary<string, SettingValueCacheItem>(StringComparer.Ordinal)
+        {
+            [_CacheKey("A")] = new("1"),
+            [_CacheKey("B")] = new("stale"),
+        };
+        var outage = true;
+        _WireRetryableCache(entries, () => outage);
+
+        // when the first unit deletes while the cache is down and commits
+        var firstRemoved = await _sut.DeleteEnlistedAsync(_unit, _Provider, _Key, AbortToken);
+        firstRemoved.Should().Equal("A");
+        _cache.ReceivedCalls().Should().BeEmpty();
+        await _CommitAsync();
+
+        rows.Should().BeEmpty();
+        firstRemoved.Should().Equal("A");
+        entries[_CacheKey("A")].Value.Should().Be("1");
+        entries[_CacheKey("B")].Value.Should().Be("stale");
+
+        // and after recovery a second unit repeats the delete and finds no rows
+        outage = false;
+        _afterCommit.Clear();
+        var secondRemoved = await _sut.DeleteEnlistedAsync(_unit, _Provider, _Key, AbortToken);
+        secondRemoved.Should().BeEmpty();
+        await _CommitAsync();
+
+        // then both values read as absent and the returned list was not mutated after commit
+        secondRemoved.Should().BeEmpty();
+        (await _sut.GetOrDefaultAsync("A", _Provider, _Key, AbortToken)).Should().BeNull();
+        (await _sut.GetOrDefaultAsync("B", _Provider, _Key, AbortToken)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_log_check_warning_and_not_throw_when_post_commit_delete_check_fails()
+    {
+        // given an empty enlisted delete whose post-commit definition lookup fails
+        _repository.GetListEnlistedAsync(_unit, _Provider, _Key, AbortToken).Returns([]);
+        _definitionManager
+            .GetAllAsync(Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("catalog down"));
+        var logs = new RecordingLoggerProvider();
+        using var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(builder =>
+            builder.AddProvider(logs)
+        );
+        var sut = new SettingValueStore(
+            _repository,
+            _definitionManager,
+            Substitute.For<IGuidGenerator>(),
+            _cache,
+            Options.Create(new SettingManagementOptions()),
+            loggerFactory.CreateLogger<SettingValueStore>()
+        );
+        await sut.DeleteEnlistedAsync(_unit, _Provider, _Key, AbortToken);
+
+        // when the unit commits
+        var act = _CommitAsync;
+
+        // then it does not throw and logs the cache-check warning event
+        await act.Should().NotThrowAsync();
+        logs.Entries.Should()
+            .Contain(entry =>
+                entry.Level == LogLevel.Warning
+                && entry.EventId.Id == 3
+                && entry.EventId.Name == "FailedToCheckSettingCacheAfterDelete"
+            );
     }
 
     [Fact]
@@ -292,6 +395,49 @@ public sealed class SettingValueStoreUnitOfWorkTests : TestBase
         _repository.ReceivedCalls().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_refuse_completed_unit_when_enlisted_set_all_receives_empty_values()
+    {
+        // given
+        _unit.State.Returns(UnitOfWorkState.Completed);
+
+        // when
+        var act = () =>
+            _sut.SetAllEnlistedAsync(
+                _unit,
+                new Dictionary<string, string?>(StringComparer.Ordinal),
+                _Provider,
+                _Key,
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        _repository.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_skip_repository_and_callbacks_when_enlisted_set_all_receives_empty_values_on_active_unit()
+    {
+        // given
+        _unit.State.Returns(UnitOfWorkState.Active);
+
+        // when
+        await _sut.SetAllEnlistedAsync(
+            _unit,
+            new Dictionary<string, string?>(StringComparer.Ordinal),
+            _Provider,
+            _Key,
+            AbortToken
+        );
+
+        // then
+        _repository.ReceivedCalls().Should().BeEmpty();
+        _cache.ReceivedCalls().Should().BeEmpty();
+        _afterCommit.Should().BeEmpty();
+    }
+
     /// <summary>The value each cache key was inserted with, read from the calls the cache received.</summary>
     private Dictionary<string, string?> _InsertedValues()
     {
@@ -307,6 +453,110 @@ public sealed class SettingValueStoreUnitOfWorkTests : TestBase
     private static string _CacheKey(string name)
     {
         return SettingValueCacheItem.CalculateCacheKey(name, _Provider, _Key);
+    }
+
+    private void _WireRetryableCache(Dictionary<string, SettingValueCacheItem> entries, Func<bool> isOutage)
+    {
+        _cache
+            .GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                if (isOutage())
+                {
+                    throw new IOException("cache unavailable");
+                }
+
+                var result = new Dictionary<string, CacheValue<SettingValueCacheItem>>(StringComparer.Ordinal);
+                foreach (var key in call.Arg<IEnumerable<string>>())
+                {
+                    result[key] = entries.TryGetValue(key, out var item)
+                        ? new CacheValue<SettingValueCacheItem>(item, hasValue: true)
+                        : CacheValue<SettingValueCacheItem>.NoValue;
+                }
+
+                return ValueTask.FromResult<IDictionary<string, CacheValue<SettingValueCacheItem>>>(result);
+            });
+        _cache
+            .GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var key = call.ArgAt<string>(0);
+                return ValueTask.FromResult(
+                    entries.TryGetValue(key, out var item)
+                        ? new CacheValue<SettingValueCacheItem>(item, hasValue: true)
+                        : CacheValue<SettingValueCacheItem>.NoValue
+                );
+            });
+        _cache
+            .TryInsertAllAsync(
+                Arg.Any<IDictionary<string, SettingValueCacheItem>>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                if (isOutage())
+                {
+                    throw new IOException("cache unavailable");
+                }
+
+                var inserted = 0;
+                foreach (var (key, item) in call.Arg<IDictionary<string, SettingValueCacheItem>>())
+                {
+                    if (entries.TryAdd(key, item))
+                    {
+                        inserted++;
+                    }
+                }
+
+                return ValueTask.FromResult(inserted);
+            });
+        _cache
+            .TryReplaceIfEqualAsync(
+                Arg.Any<string>(),
+                Arg.Any<SettingValueCacheItem>(),
+                Arg.Any<SettingValueCacheItem>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                if (isOutage())
+                {
+                    throw new IOException("cache unavailable");
+                }
+
+                var key = call.ArgAt<string>(0);
+                var expected = call.ArgAt<SettingValueCacheItem>(1);
+                var replacement = call.ArgAt<SettingValueCacheItem>(2);
+                if (!entries.TryGetValue(key, out var current) || !Equals(current, expected))
+                {
+                    return ValueTask.FromResult(false);
+                }
+
+                entries[key] = replacement;
+                return ValueTask.FromResult(true);
+            });
+        _cache
+            .RemoveAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                if (isOutage())
+                {
+                    throw new IOException("cache unavailable");
+                }
+
+                var removed = 0;
+                foreach (var key in call.Arg<IEnumerable<string>>())
+                {
+                    if (entries.Remove(key))
+                    {
+                        removed++;
+                    }
+                }
+
+                return ValueTask.FromResult(removed);
+            });
     }
 
     private async Task _CommitAsync()

@@ -36,7 +36,7 @@ internal static class EdgeCacheDirectives
 
         if (
             response.Headers.SetCookie.Count > 0
-            || (!allowAuthenticated && context.User.Identity?.IsAuthenticated == true)
+            || (!allowAuthenticated && ClaimsPrincipalAuthentication.IsAuthenticated(context.User))
             || _ForbidsSharing(response.Headers.CacheControl)
         )
         {

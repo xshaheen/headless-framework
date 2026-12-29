@@ -6,7 +6,6 @@ namespace Headless.Jobs;
 /// Immutable static compensation declaration attached to a <see cref="JobWorkflowNode"/> at build time via
 /// <c>CompensateWith</c>.
 /// </summary>
-[PublicAPI]
 public sealed class JobWorkflowStaticCompensation
 {
     internal JobWorkflowStaticCompensation(

@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Http;
 namespace Headless.Tus;
 
 /// <summary>An upload that has just finished, as an <see cref="ITusUploadFinishHandler"/> sees it.</summary>
-[PublicAPI]
 public sealed class TusFinishedUpload
 {
     /// <summary>

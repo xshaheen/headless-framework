@@ -26,16 +26,9 @@ internal sealed class OutboxStoreBatch(MessagePublisher publisher, IUnitOfWork u
         OutboxOptions? options,
         CancellationToken cancellationToken
     )
+        where T : class
     {
-        return publisher.PublishAsync(
-            MessageLane.Bus,
-            contentObj,
-            options,
-            unitOfWork,
-            requireCoordination: true,
-            this,
-            cancellationToken
-        );
+        return publisher.PublishBatchedAsync(contentObj, options, unitOfWork, this, cancellationToken);
     }
 
     public async Task FlushAsync(CancellationToken cancellationToken)

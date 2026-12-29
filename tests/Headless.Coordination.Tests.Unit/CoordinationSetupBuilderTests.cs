@@ -23,7 +23,14 @@ public sealed class CoordinationSetupBuilderTests
         var action = () => services.AddHeadlessCoordination(static _ => { });
 
         // then
-        action.Should().Throw<InvalidOperationException>().WithMessage("*exactly one provider*");
+        action
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*exactly one provider*")
+            .WithMessage("*UsePostgreSql*")
+            .WithMessage("*UseRedis*")
+            .WithMessage("*UseSqlite*")
+            .WithMessage("*UseSqlServer*");
     }
 
     [Fact]

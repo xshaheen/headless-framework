@@ -17,7 +17,6 @@ namespace Headless.Api;
 /// API endpoints, route groups, or every controller at once, use the <c>VaryByAcceptLanguage()</c> endpoint convention
 /// from <c>Headless.Api</c>. Problem responses written by the framework carry <c>Accept-Language</c> already.
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Method | AttributeTargets.Class)]
 public sealed class VaryByAcceptLanguageAttribute : Attribute, IAsyncAlwaysRunResultFilter
 {

@@ -8,7 +8,6 @@ using tusdotnet.Interfaces;
 namespace Headless.Tus;
 
 /// <summary>Extension methods to back TUS file locks with Headless distributed locks.</summary>
-[PublicAPI]
 public static class SetupTusDistributedLocks
 {
     extension(HeadlessTusSetupBuilder setup)

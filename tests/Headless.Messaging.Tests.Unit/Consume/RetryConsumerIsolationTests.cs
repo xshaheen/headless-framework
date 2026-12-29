@@ -14,6 +14,8 @@ namespace Tests.Consume;
 public sealed record IsolatedPipelineOrder(string Id)
 {
     public const string Name = "tests.pipeline.isolated-order";
+
+    public static readonly SignalTopic<IsolatedPipelineOrder> Topic = new(Name);
 }
 
 /// <summary>Hands every <see cref="IsolatedPipelineOrder"/> to the test's <see cref="PipelineProbe"/>.</summary>
@@ -45,6 +47,12 @@ public sealed class RetryConsumerIsolationTests : TestBase
     private static readonly TimeSpan _PastRetryDelay = (_RetryDelay * 1.2) + PipelineHosts.PollInterval;
 
     private readonly TaskCompletionSource _slowGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // PipelineProbe notifies WhenAttemptsAsync before invoking Behavior, so tests wait on this signal
+    // after _slowRetries records the retry instead of racing _Behavior's entry.
+    private readonly TaskCompletionSource _firstSlowRetryBlocked = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
     private readonly ConcurrentQueue<string> _slowRetries = new();
 
     [Fact]
@@ -78,18 +86,29 @@ public sealed class RetryConsumerIsolationTests : TestBase
 
         // then: every one of the other consumer's retries ran while the slow consumer's first retry was still running
         await host.WithinBoundAsync(Task.WhenAll(otherIds.Select(id => probe.WhenCompletedAsync(id, 1))), AbortToken);
-        await host.WithinBoundAsync(probe.WhenAttemptsAsync(slowInDueOrder[0], 2), AbortToken);
+        await host.WithinBoundAsync(_firstSlowRetryBlocked.Task, AbortToken);
         _slowRetries.Should().Equal([slowInDueOrder[0]], "the slow consumer runs one retry at a time");
 
         // and: its queued rows keep their claims well past the lease the pickup stamped, so no pickup can take them
         var policy = host.GetRequiredService<IOptions<MessagingOptions>>().Value.RetryPolicy;
         var keeperTick = _KeeperTick(policy);
+        var renewalInterval = policy.ResolveLeaseRenewalInterval();
+        keeperTick.Should().BeLessThan(renewalInterval);
         var pickedUpAt = host.Clock.GetUtcNow();
+        var nextRenewalDueAt = pickedUpAt + renewalInterval;
+        await _WhenLeaseLoopParkedAsync(host, keeperArmedAfter, keeperTick);
         while (host.Clock.GetUtcNow() - pickedUpAt < policy.DispatchTimeout * 2)
         {
-            await _WhenKeeperParkedAsync(host, keeperArmedAfter, keeperTick);
-            keeperArmedAfter = host.Clock.WaitMark;
+            var stepMark = host.Clock.WaitMark;
+            var renewalsBefore = host.Storage.CallsFinished(StorageOperation.RenewReceiveLease);
             await host.RunRetryPickupAsync(keeperTick, AbortToken, awaitHandedOffWork: false);
+            await _WhenLeaseLoopParkedAsync(host, stepMark, keeperTick);
+            if (host.Clock.GetUtcNow() >= nextRenewalDueAt)
+            {
+                await host.WaitForCallsAsync(StorageOperation.RenewReceiveLease, renewalsBefore + 1, AbortToken);
+                await _WhenLeaseLoopParkedAsync(host, stepMark, renewalInterval);
+                nextRenewalDueAt = host.Clock.GetUtcNow() + renewalInterval;
+            }
         }
 
         var claimable = await host.Storage.Inner.GetReceivedMessagesOfNeedRetryAsync(
@@ -148,7 +167,8 @@ public sealed class RetryConsumerIsolationTests : TestBase
 
         // and: the first claim takes four of the slow consumer's rows; the first one blocks and the rest wait behind it
         await host.RunRetryPickupAsync(_PastRetryDelay, AbortToken, awaitHandedOffWork: false);
-        await host.WithinBoundAsync(probe.WhenAttemptsAsync(firstClaim[0], 2), AbortToken);
+        await host.WithinBoundAsync(_firstSlowRetryBlocked.Task, AbortToken);
+        _slowRetries.Should().Equal([firstClaim[0]]);
         var deferralsBefore = host.Storage.CallsFinished(StorageOperation.DeferReceivedRetry);
 
         // when: the next pickup claims the slow consumer's last two rows and the other consumer's rows
@@ -209,7 +229,8 @@ public sealed class RetryConsumerIsolationTests : TestBase
             failed = await _WaitForRowsAsync(stopped, slowIds.Length, _IsWaitingForRetry);
             slowInDueOrder = _InDueOrder(failed, slowIds);
             await stopped.RunRetryPickupAsync(_PastRetryDelay, AbortToken, awaitHandedOffWork: false);
-            await stopped.WithinBoundAsync(probe.WhenAttemptsAsync(slowInDueOrder[0], 2), AbortToken);
+            await stopped.WithinBoundAsync(_firstSlowRetryBlocked.Task, AbortToken);
+            _slowRetries.Should().Equal([slowInDueOrder[0]]);
 
             // when
             await stopped.ShutDownAsync(AbortToken);
@@ -255,6 +276,7 @@ public sealed class RetryConsumerIsolationTests : TestBase
         }
 
         _slowRetries.Enqueue(id);
+        _firstSlowRetryBlocked.TrySetResult();
         return new ValueTask(_slowGate.Task.WaitAsync(cancellationToken));
     }
 
@@ -269,9 +291,7 @@ public sealed class RetryConsumerIsolationTests : TestBase
 
     private static void _ConfigureServices(IServiceCollection services)
     {
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<IsolatedPipelineOrder>(IsolatedPipelineOrder.Name, MessageLanes.Both)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(IsolatedPipelineOrder.Topic, MessageLanes.Both));
     }
 
     // The keeper of a queued row passes on this tick, so one pickup per tick gives it every pass it counts to a renewal.
@@ -283,31 +303,32 @@ public sealed class RetryConsumerIsolationTests : TestBase
     }
 
     /// <summary>
-    /// Waits, without moving time, until the keeper of the queued rows has run the pass the last advance released and
-    /// waits on its next tick: a tick-long wait armed after <paramref name="armedAfter"/>.
+    /// Waits, without moving time, until a lease-keeping loop (the queued rows' keeper or the running attempt's lease
+    /// renewal loop) has run the pass the last advance released and waits on its next <paramref name="interval"/>: a
+    /// wait of that length armed after <paramref name="armedAfter"/>.
     /// </summary>
     /// <remarks>
-    /// The keeper's pass runs on a thread-pool continuation after its tick fires on the advancing thread, and nothing else
-    /// the driver waits for depends on it. Under load that continuation can run many steps late; each step it misses is a
-    /// pass it never counts, so its renewal falls past the claim's end and the next pickup takes the queued rows back.
-    /// Each renewal call is bounded by a one-tick timeout too, so the keeper's own wait is told apart once no such timeout
-    /// is pending.
+    /// Each pass runs on a thread-pool continuation after its timer fires on the advancing thread, and nothing else the
+    /// driver waits for depends on it. Under load that continuation can run many steps late; each step it misses delays
+    /// its renewal past the claim's end so the next pickup takes the rows back or cancels the running attempt. Each
+    /// renewal call is bounded by a timeout of at most <paramref name="interval"/> too, so the loop's own wait is told
+    /// apart once no such timeout is pending.
     /// </remarks>
-    private static async Task _WhenKeeperParkedAsync(SimulationHost host, long armedAfter, TimeSpan keeperTick)
+    private static async Task _WhenLeaseLoopParkedAsync(SimulationHost host, long armedAfter, TimeSpan interval)
     {
         while (true)
         {
             var mark = host.Clock.WaitMark;
             await host.WithinBoundAsync(
                 host.Clock.WhenNoTimerDueWithinAsync(
-                    keeperTick,
+                    interval,
                     static state => state is CancellationTokenSource,
                     AbortToken
                 ),
                 AbortToken
             );
 
-            if (host.Clock.WaitMark == mark && host.Clock.PendingWaitsArmedSince(armedAfter).Contains(keeperTick))
+            if (host.Clock.WaitMark == mark && host.Clock.PendingWaitsArmedSince(armedAfter).Contains(interval))
             {
                 return;
             }
@@ -342,7 +363,7 @@ public sealed class RetryConsumerIsolationTests : TestBase
         await using var scope = host.Services.CreateAsyncScope();
         await scope
             .ServiceProvider.GetRequiredService<IQueue>()
-            .EnqueueAsync(new IsolatedPipelineOrder(id), AbortToken);
+            .EnqueueAsync(IsolatedPipelineOrder.Topic, new IsolatedPipelineOrder(id), AbortToken);
     }
 
     private static async Task<IReadOnlyList<MessageView>> _RowsAsync(SimulationHost host)

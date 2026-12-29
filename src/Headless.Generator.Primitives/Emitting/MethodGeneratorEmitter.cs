@@ -60,6 +60,30 @@ internal static class MethodGeneratorEmitter
             .AppendLine("? result, [NotNullWhen(false)]  out string? errorMessage)")
             .OpenBracket();
 
+        if (data.ParentPrimitives.Count != 0)
+        {
+            if (data.WrappedTypeIsValueType)
+            {
+                builder
+                    .AppendLine("if (value.Equals(default))")
+                    .OpenBracket()
+                    .AppendLine("result = null;")
+                    .AppendLine("errorMessage = \"The domain value has not been initialized\";")
+                    .AppendLine("return false;")
+                    .CloseBracket();
+            }
+            else
+            {
+                builder
+                    .AppendLine("if (value is null)")
+                    .OpenBracket()
+                    .AppendLine("result = null;")
+                    .AppendLine("errorMessage = \"Value cannot be null.\";")
+                    .AppendLine("return false;")
+                    .CloseBracket();
+            }
+        }
+
         if (data.StringLengthAttributeValidation is not null)
         {
             var (minValue, maxValue) = data.StringLengthAttributeValidation.Value;
@@ -71,6 +95,17 @@ internal static class MethodGeneratorEmitter
                 var minValueText = minValue.ToString(CultureInfo.InvariantCulture);
                 var maxValueText = maxValue.ToString(CultureInfo.InvariantCulture);
 
+                if (data.ParentPrimitives.Count == 0 && !data.WrappedTypeIsValueType)
+                {
+                    builder
+                        .AppendLine("if (value is null)")
+                        .OpenBracket()
+                        .AppendLine("result = null;")
+                        .AppendLine("errorMessage = \"Value cannot be null.\";")
+                        .AppendLine("return false;")
+                        .CloseBracket();
+                }
+
                 builder
                     .Append("if (value.Length is ")
                     .AppendIf(hasMinValue, $"< {minValueText}")
@@ -79,7 +114,7 @@ internal static class MethodGeneratorEmitter
                     .AppendLine(")")
                     .OpenBracket()
                     .AppendLine("result = null;")
-                    .AppendLine($"errorMessage =\" String length is out of range {minValueText}..{maxValueText}\";")
+                    .AppendLine($"errorMessage = \"String length is out of range {minValueText}..{maxValueText}\";")
                     .AppendLine("return false;")
                     .CloseBracket();
             }
@@ -106,9 +141,45 @@ internal static class MethodGeneratorEmitter
             .AppendParamDescription("value", "The value to validate")
             .AppendExceptionDescription("InvalidPrimitiveValueException", "Thrown when the value is not valid.");
 
+        builder.AppendLine($"public void ValidateOrThrow({primitiveType} value)").OpenBracket();
+
+        if (data.StringLengthAttributeValidation is not null)
+        {
+            var (minValue, maxValue) = data.StringLengthAttributeValidation.Value;
+            var hasMinValue = minValue >= 0;
+            var hasMaxValue = maxValue != int.MaxValue;
+
+            if (hasMinValue || hasMaxValue)
+            {
+                var minValueText = minValue.ToString(CultureInfo.InvariantCulture);
+                var maxValueText = maxValue.ToString(CultureInfo.InvariantCulture);
+
+                if (!data.WrappedTypeIsValueType)
+                {
+                    builder
+                        .AppendLine("if (value is null)")
+                        .OpenBracket()
+                        .AppendLine("throw new InvalidPrimitiveValueException(\"Value cannot be null.\", this);")
+                        .CloseBracket()
+                        .NewLine();
+                }
+
+                builder
+                    .Append("if (value.Length is ")
+                    .AppendIf(hasMinValue, $"< {minValueText}")
+                    .AppendIf(hasMinValue && hasMaxValue, " or ")
+                    .AppendIf(hasMaxValue, $"> {maxValueText}")
+                    .AppendLine(")")
+                    .OpenBracket()
+                    .AppendLine(
+                        $"throw new InvalidPrimitiveValueException(\"String length is out of range {minValueText}..{maxValueText}\", this);"
+                    )
+                    .CloseBracket()
+                    .NewLine();
+            }
+        }
+
         builder
-            .AppendLine($"public void ValidateOrThrow({primitiveType} value)")
-            .OpenBracket()
             .AppendLine($"var result = {data.ValidationMethodName}(value);")
             .NewLine()
             .AppendLine("if (!result.IsValid)")
@@ -229,7 +300,7 @@ internal static class MethodGeneratorEmitter
         if (data.ParentPrimitives.Count != 0)
         {
             var parent = data.ParentPrimitives[0];
-            var parentClassName = parent.Name;
+            var parentClassName = data.WrappedTypeName;
 
             if (primitiveTypeIsValueType)
             {
@@ -265,7 +336,7 @@ internal static class MethodGeneratorEmitter
                     $"Explicit conversion from <see cref = \"{primitiveName}\"/> to <see cref = \"DateTime\"/>"
                 )
                 .AppendMethodAggressiveInliningAttribute()
-                .Append($"public static explicit operator DateTime({primitiveName} value)")
+                .Append($"public static explicit operator {TypeNames.DateTime}({primitiveName} value)")
                 .AppendLine($" => (({underlyingFriendlyName})value.{data.FieldName}).ToDateTime();")
                 .NewLine();
 
@@ -274,7 +345,7 @@ internal static class MethodGeneratorEmitter
                     $"Explicit conversion from <see cref = \"DateTime\"/> to <see cref = \"{primitiveName}\"/>"
                 )
                 .AppendMethodAggressiveInliningAttribute()
-                .Append($"public static explicit operator {primitiveName}(DateTime value)")
+                .Append($"public static explicit operator {primitiveName}({TypeNames.DateTime} value)")
                 .AppendLine($" => new({data.UnderlyingType}.FromDateTime(value));")
                 .NewLine();
         }
@@ -381,48 +452,51 @@ internal static class MethodGeneratorEmitter
 
     /// <summary>Generates string methods</summary>
     /// <param name="builder">The source code builder.</param>
-    public static void GenerateStringMethods(this SourceCodeBuilder builder)
+    /// <param name="fieldName">The name of the field or property that guards initialization.</param>
+    public static void GenerateStringMethods(this SourceCodeBuilder builder, string fieldName)
     {
         builder
             .AppendSummary("Gets the character at the specified index.")
             .AppendLine("public char this[int i]")
             .OpenBracket()
-            .AppendLine("get => _value[i];")
+            .AppendLine($"get => {fieldName}[i];")
             .CloseBracket()
             .NewLine();
         builder
             .AppendSummary("Gets the character at the specified index.")
             .AppendLine("public char this[global::System.Index index]")
             .OpenBracket()
-            .AppendLine("get => _value[index];")
+            .AppendLine($"get => {fieldName}[index];")
             .CloseBracket()
             .NewLine();
         builder
             .AppendSummary("Gets the substring by specified range.")
             .AppendLine("public string this[global::System.Range range]")
             .OpenBracket()
-            .AppendLine("get => _value[range];")
+            .AppendLine($"get => {fieldName}[range];")
             .CloseBracket()
             .NewLine();
         builder
             .AppendSummary("Gets the number of characters.")
             .AppendSummaryBlock("return", "The number of characters in underlying string value.")
-            .AppendLine("public int Length => _value.Length;")
+            .AppendLine($"public int Length => {fieldName}.Length;")
             .NewLine();
         builder
             .AppendSummary("Returns a substring of this string.")
             .AppendMethodAggressiveInliningAttribute()
-            .AppendLine("public string Substring(int startIndex, int length) => _value.Substring(startIndex, length);")
+            .AppendLine(
+                $"public string Substring(int startIndex, int length) => {fieldName}.Substring(startIndex, length);"
+            )
             .NewLine();
         builder
             .AppendSummary("Returns a substring of this string.")
             .AppendMethodAggressiveInliningAttribute()
-            .AppendLine("public string Substring(int startIndex) => _value.Substring(startIndex);")
+            .AppendLine($"public string Substring(int startIndex) => {fieldName}.Substring(startIndex);")
             .NewLine();
         builder
             .AppendSummary("Returns the entire string as an array of characters.")
             .AppendMethodAggressiveInliningAttribute()
-            .AppendLine("public char[] ToCharArray() => _value.ToCharArray();");
+            .AppendLine($"public char[] ToCharArray() => {fieldName}.ToCharArray();");
     }
 
     /// <summary>Generates methods required for implementing ISpanFormattable for the specified type.</summary>
@@ -533,7 +607,7 @@ internal static class MethodGeneratorEmitter
             .AppendMethodAggressiveInliningAttribute()
             .AppendLine(
                 isString
-                    ? $"public static {dataClassName} Parse(string s, {TypeNames.IFormatProvider}? provider) => new(s ?? string.Empty);"
+                    ? $"public static {dataClassName} Parse(string s, {TypeNames.IFormatProvider}? provider) => s is null ? throw new global::System.ArgumentNullException(nameof(s)) : new(s);"
                     : $"public static {dataClassName} Parse(string s, {TypeNames.IFormatProvider}? provider) => Parse(s.AsSpan(), provider);"
             );
 
@@ -550,33 +624,36 @@ internal static class MethodGeneratorEmitter
             )
             .OpenBracket();
 
-        var parsedValue = "value";
-
         if (isString)
         {
-            builder.AppendLine("var value = s.ToString();");
-            builder.AppendLine("if (s.IsEmpty)");
-        }
-        else if (isChar)
-        {
-            builder.AppendLine("var value = s.Length == 1 ? s[0] : default;");
-            builder.AppendLine("if (s.Length != 1)");
-        }
-        else if (isBool)
-        {
-            builder.AppendLine("if (!bool.TryParse(s, out var value))");
-        }
-        else if (data.SerializationFormat is null)
-        {
-            builder.AppendLine($"if (!{underlyingType}.TryParse(s, provider, out var value))");
+            _AppendTryCreateResult(builder, data, "s.ToString()");
         }
         else
         {
-            parsedValue = _AppendTryParseExactCondition(builder, data);
+            var parsedValue = "value";
+
+            if (isChar)
+            {
+                builder.AppendLine("var value = s.Length == 1 ? s[0] : default;");
+                builder.AppendLine("if (s.Length != 1)");
+            }
+            else if (isBool)
+            {
+                builder.AppendLine("if (!bool.TryParse(s, out var value))");
+            }
+            else if (data.SerializationFormat is null)
+            {
+                builder.AppendLine($"if (!{underlyingType}.TryParse(s, provider, out var value))");
+            }
+            else
+            {
+                parsedValue = _AppendTryParseExactCondition(builder, data);
+            }
+
+            builder.OpenBracket().AppendLine("result = default;").AppendLine("return false;").CloseBracket().NewLine();
+            _AppendTryCreateResult(builder, data, parsedValue);
         }
 
-        builder.OpenBracket().AppendLine("result = default;").AppendLine("return false;").CloseBracket().NewLine();
-        _AppendTryCreateResult(builder, data, parsedValue);
         builder.CloseBracket();
 
         #endregion
@@ -594,7 +671,7 @@ internal static class MethodGeneratorEmitter
                     $"public static bool TryParse([NotNullWhen(true)] string? s, {TypeNames.IFormatProvider}? provider, [MaybeNullWhen(false)] out {dataClassName} result)"
                 )
                 .OpenBracket()
-                .AppendLine("if (string.IsNullOrEmpty(s))")
+                .AppendLine("if (s is null)")
                 .OpenBracket()
                 .AppendLine("result = default;")
                 .AppendLine("return false;")
@@ -682,7 +759,7 @@ internal static class MethodGeneratorEmitter
             .AppendLine("null => 1,")
             .AppendLine($"{className} c => CompareTo(c),")
             .AppendLine(
-                $"_ => throw new ArgumentException(\"Object is not a {data.UnescapedClassName}\", nameof(obj)),"
+                $"_ => throw new global::System.ArgumentException(\"Object is not a {data.UnescapedClassName}\", nameof(obj)),"
             )
             .CloseExpressionBracket()
             .CloseBracket();
@@ -713,7 +790,11 @@ internal static class MethodGeneratorEmitter
             .AppendLine("return 1;")
             .CloseBracket()
             .NewLine()
-            .AppendLine("return _value.CompareTo(other._value);")
+            .AppendLine(
+                data.UnderlyingType == PrimitiveUnderlyingType.String
+                    ? $"return string.Compare(_value, other._value, {StaticValues.OrdinalStringComparison});"
+                    : "return _value.CompareTo(other._value);"
+            )
             .CloseBracket();
     }
 
@@ -721,20 +802,32 @@ internal static class MethodGeneratorEmitter
     /// <param name="builder">The source code builder.</param>
     /// <param name="className">The name of the class.</param>
     /// <param name="isValueType">A flag indicating if the type is a value type.</param>
-    public static void GenerateEquatableOperators(this SourceCodeBuilder builder, string className, bool isValueType)
+    /// <param name="isRecord">A flag indicating if the type is a record or record struct.</param>
+    /// <param name="isSealed">A flag indicating if the type is sealed.</param>
+    public static void GenerateEquatableOperators(
+        this SourceCodeBuilder builder,
+        string className,
+        bool isValueType,
+        bool isRecord = false,
+        bool isSealed = true
+    )
     {
-        builder
-            .AppendInheritDoc()
-            .AppendMethodAggressiveInliningAttribute()
-            .AppendLine($"public override bool Equals(object? obj) => obj is {className} other && Equals(other);")
-            .NewLine();
+        if (!isRecord)
+        {
+            builder
+                .AppendInheritDoc()
+                .AppendMethodAggressiveInliningAttribute()
+                .AppendLine($"public override bool Equals(object? obj) => obj is {className} other && Equals(other);")
+                .NewLine();
+        }
 
         var nullable = isValueType ? "" : "?";
+        var equalsModifiers = isRecord && !isValueType && !isSealed ? "public virtual" : "public";
 
         builder
             .AppendInheritDoc()
             .AppendMethodAggressiveInliningAttribute()
-            .AppendLine($"public bool Equals({className}{nullable} other)")
+            .AppendLine($"{equalsModifiers} bool Equals({className}{nullable} other)")
             .OpenBracket();
 
         if (!isValueType)
@@ -751,8 +844,14 @@ internal static class MethodGeneratorEmitter
             .CloseBracket()
             .NewLine()
             .AppendLine("return _value.Equals(other._value);")
-            .CloseBracket()
-            .NewLine();
+            .CloseBracket();
+
+        if (isRecord)
+        {
+            return;
+        }
+
+        builder.NewLine();
 
         builder
             .AppendMethodAggressiveInliningAttribute()
@@ -794,7 +893,7 @@ internal static class MethodGeneratorEmitter
     public static void GenerateIXmlSerializableMethods(this SourceCodeBuilder builder, GeneratorData data)
     {
         builder.AppendInheritDoc();
-        builder.AppendLine("public XmlSchema? GetSchema() => null;").NewLine();
+        builder.AppendLine("public global::System.Xml.Schema.XmlSchema? GetSchema() => null;").NewLine();
 
         var readValue = data switch
         {
@@ -810,12 +909,19 @@ internal static class MethodGeneratorEmitter
         builder.AppendInheritDoc();
 
         builder
-            .AppendLine("public void ReadXml(XmlReader reader)")
+            .AppendLine($"void {TypeNames.IXmlSerializable}.ReadXml(global::System.Xml.XmlReader reader)")
             .OpenBracket()
+            .AppendLine("if (_isInitialized)")
+            .OpenBracket()
+            .AppendLine(
+                "throw new global::System.InvalidOperationException(\"The domain value has already been initialized.\");"
+            )
+            .CloseBracket()
+            .NewLine()
             .AppendLine($"var value = {readValue};")
             .AppendLine($"ValidateOrThrow({data.WrapInParent("value")});")
-            .AppendLine("System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;")
-            .AppendLine("System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;")
+            .AppendLine("global::System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;")
+            .AppendLine("global::System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;")
             .CloseBracket()
             .NewLine();
 
@@ -823,18 +929,20 @@ internal static class MethodGeneratorEmitter
 
         if (string.Equals(data.PrimitiveTypeFriendlyName, "string", StringComparison.Ordinal))
         {
-            builder.AppendLine($"public void WriteXml(XmlWriter writer) => writer.WriteString({data.FieldName});");
+            builder.AppendLine(
+                $"public void WriteXml(global::System.Xml.XmlWriter writer) => writer.WriteString({data.FieldName});"
+            );
         }
         else if (data.SerializationFormat is null)
         {
             builder.AppendLine(
-                $"public void WriteXml(XmlWriter writer) => writer.WriteValue((({data.PrimitiveTypeFriendlyName}){data.FieldName}).ToXmlString());"
+                $"public void WriteXml(global::System.Xml.XmlWriter writer) => writer.WriteValue((({data.PrimitiveTypeFriendlyName}){data.FieldName}).ToXmlString());"
             );
         }
         else
         {
             builder.AppendLine(
-                $"public void WriteXml(XmlWriter writer) => writer.WriteString({data.FieldName}.ToString({data.SerializationFormatLiteral}, {StaticValues.InvariantCulture}));"
+                $"public void WriteXml(global::System.Xml.XmlWriter writer) => writer.WriteString({data.FieldName}.ToString({data.SerializationFormatLiteral}, {StaticValues.InvariantCulture}));"
             );
         }
     }
@@ -947,7 +1055,7 @@ internal static class MethodGeneratorEmitter
 
         builder
             .Append(
-                $"object {TypeNames.IConvertible}.ToType(Type conversionType, {TypeNames.IFormatProvider}? provider)"
+                $"object {TypeNames.IConvertible}.ToType(global::System.Type conversionType, {TypeNames.IFormatProvider}? provider)"
             )
             .AppendLine($" => (({TypeNames.IConvertible}){fieldName}).ToType(conversionType, provider);")
             .NewLine();

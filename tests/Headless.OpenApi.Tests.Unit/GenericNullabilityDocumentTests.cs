@@ -381,6 +381,146 @@ public sealed class GenericNullabilityDocumentTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task should_preserve_nullable_generic_variant_reached_through_a_non_generic_type_while_base_is_building()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+                app.MapGet("/mutual", MutualBox<EnvelopeUser> () => throw new NotSupportedException()).AllowAnonymous(),
+            "v1",
+            AbortToken
+        );
+
+        document.ShouldBeValidOpenApi("mutual recursive generic and non-generic types");
+        var baseBox = document.Schema("MutualBoxOfEnvelopeUser");
+        ((string?)baseBox["properties"]!["value"]!["$ref"]).Should().Be("#/components/schemas/EnvelopeUser");
+        baseBox["properties"]!["value"]!["oneOf"].Should().BeNull();
+
+        var wrapper = document.Schema("MutualWrapper");
+        _ShouldBeNullableReference(
+            wrapper["properties"]!["maybeBox"]!,
+            "#/components/schemas/MutualBoxOfNullableEnvelopeUser"
+        );
+        _ShouldBeNullableReference(
+            document.Schema("MutualBoxOfNullableEnvelopeUser")["properties"]!["value"]!,
+            "#/components/schemas/EnvelopeUser"
+        );
+    }
+
+    [Fact]
+    public async Task should_preserve_explicit_nullable_type_parameter_on_nested_generic_members_and_generic_base_types()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                app.MapGet("/outer", OuterWithNullableInner<EnvelopeUser> () => throw new NotSupportedException())
+                    .AllowAnonymous();
+                app.MapGet("/base-nullable", NullableBaseWrapper<EnvelopeUser> () => throw new NotSupportedException())
+                    .AllowAnonymous();
+            },
+            "v1",
+            AbortToken
+        );
+
+        document.ShouldBeValidOpenApi("explicit T? in nested generic and generic base");
+        var outer = document.Schema("OuterWithNullableInnerOfEnvelopeUser");
+        ((string?)outer["properties"]!["maybeInner"]!["$ref"]).Should().Be(_NullableEnvelope);
+        _ShouldBeNullableUser(document.Schema("DataEnvelopeOfNullableEnvelopeUser"));
+
+        var baseWrapper = document.Schema("NullableBaseWrapperOfEnvelopeUser");
+        _ShouldBeNullableReference(baseWrapper["properties"]!["data"]!, "#/components/schemas/EnvelopeUser");
+        baseWrapper.Required().Should().NotContain("data");
+    }
+
+    [Fact]
+    public async Task should_resolve_each_status_branch_nullability_independently_in_a_typed_results_union()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+                app.MapGet(
+                        "/union",
+                        Results<
+                            Ok<Headless.Primitives.DataEnvelope<EnvelopeUser>>,
+                            Accepted<Headless.Primitives.DataEnvelope<EnvelopeUser?>>
+                        > () =>
+                            TypedResults.Accepted(
+                                (string?)null,
+                                new Headless.Primitives.DataEnvelope<EnvelopeUser?>(null)
+                            )
+                    )
+                    .AllowAnonymous(),
+            "v1",
+            AbortToken
+        );
+
+        document.ShouldBeValidOpenApi("typed results union with distinct generic nullability per status");
+        var responses = document.Operation("/union", "get")["responses"]!;
+        ((string?)responses["200"]!["content"]!["application/json"]!["schema"]!["$ref"]).Should().Be(_Envelope);
+        ((string?)responses["202"]!["content"]!["application/json"]!["schema"]!["$ref"]).Should().Be(_NullableEnvelope);
+    }
+
+    [Fact]
+    public async Task should_not_copy_target_component_description_onto_replaced_ref_siblings_and_should_preserve_ref_deprecated()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+                app.MapGet("/ref-siblings", RefSiblingEnvelopeHolder () => throw new NotSupportedException())
+                    .AllowAnonymous(),
+            "v1",
+            AbortToken
+        );
+
+        document.ShouldBeValidOpenApi("replaced generic ref siblings");
+        var holder = document.Schema("RefSiblingEnvelopeHolder")["properties"]!;
+        ((string?)holder["previous"]!["$ref"]).Should().Be(_NullableEnvelope);
+        holder["previous"]!["description"].Should().BeNull();
+        holder["previous"]!["examples"].Should().BeNull();
+        ((string?)holder["legacy"]!["$ref"]).Should().Be(_NullableEnvelope);
+        ((bool?)holder["legacy"]!["deprecated"]).Should().BeTrue();
+        holder["legacy"]!["description"].Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_publish_valid_distinct_schema_ids_for_generic_array_arguments()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                app.MapGet("/arrays/ints", Headless.Primitives.DataEnvelope<int?[]> () => new([])).AllowAnonymous();
+                app.MapGet("/arrays/guids", Headless.Primitives.DataEnvelope<Guid?[]> () => new([])).AllowAnonymous();
+                app.MapGet("/arrays/nullable-users", Headless.Primitives.DataEnvelope<EnvelopeUser[]?> () => new(null))
+                    .AllowAnonymous();
+            },
+            "v1",
+            AbortToken
+        );
+
+        document.ShouldBeValidOpenApi("generic array arguments");
+        _ResponseReference(document, "/arrays/ints")
+            .Should()
+            .Be("#/components/schemas/DataEnvelopeOfArrayOfNullableint");
+        _ResponseReference(document, "/arrays/guids")
+            .Should()
+            .Be("#/components/schemas/DataEnvelopeOfArrayOfNullableGuid");
+        _ResponseReference(document, "/arrays/nullable-users")
+            .Should()
+            .Be("#/components/schemas/DataEnvelopeOfNullableArrayOfEnvelopeUser");
+
+        document.Schema("DataEnvelopeOfArrayOfNullableint")["properties"]!["data"]!["items"]!
+            .Types()
+            .Should()
+            .BeEquivalentTo(["null", "integer"]);
+        document.Schema("DataEnvelopeOfArrayOfNullableGuid")["properties"]!["data"]!["items"]!
+            .Types()
+            .Should()
+            .BeEquivalentTo(["null", "string"]);
+    }
+
     private sealed class CountingJsonTypeInfoResolver(IJsonTypeInfoResolver inner) : IJsonTypeInfoResolver
     {
         private readonly ConcurrentDictionary<Type, int> _counts = new();
@@ -528,6 +668,33 @@ public sealed class Box<T>
 public sealed class BoxOfNullableEnvelopeUser
 {
     public required string Label { get; init; }
+}
+
+public sealed class MutualBox<T>
+{
+    public required T Value { get; init; }
+
+    public MutualWrapper? Other { get; init; }
+}
+
+public sealed class MutualWrapper
+{
+    public MutualBox<EnvelopeUser?>? MaybeBox { get; init; }
+}
+
+public sealed class OuterWithNullableInner<T>
+{
+    public required Headless.Primitives.DataEnvelope<T?> MaybeInner { get; init; }
+}
+
+public sealed class NullableBaseWrapper<T> : BaseEnvelope<T?>;
+
+public sealed class RefSiblingEnvelopeHolder
+{
+    public required Headless.Primitives.DataEnvelope<EnvelopeUser?> Previous { get; init; }
+
+    [Obsolete("Use Previous instead.")]
+    public Headless.Primitives.DataEnvelope<EnvelopeUser?> Legacy { get; init; } = new(null);
 }
 
 [NonController]

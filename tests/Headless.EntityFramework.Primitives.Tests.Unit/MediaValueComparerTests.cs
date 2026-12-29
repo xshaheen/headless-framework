@@ -192,6 +192,69 @@ public sealed class MediaValueComparerTests : TestBase
     }
 
     [Fact]
+    public void file_comparer_should_compare_metadata_keys_ordinally_with_case_insensitive_comparers()
+    {
+        var comparer = _Comparer(nameof(MediaRow.Attachment));
+
+        var upper = _File(
+            metadata: new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["Author"] = "Alice" }
+        );
+        var lower = _File(
+            metadata: new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["author"] = "Alice" }
+        );
+
+        comparer.Equals(upper, lower).Should().BeFalse();
+        comparer.Equals(lower, upper).Should().BeFalse();
+
+        var ordinalCollisions = _File(
+            metadata: new Dictionary<string, object?>(StringComparer.Ordinal) { ["a"] = 1, ["A"] = 1 }
+        );
+        var caseInsensitiveExtra = _File(
+            metadata: new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["a"] = 1, ["b"] = 999 }
+        );
+
+        comparer.Equals(ordinalCollisions, caseInsensitiveExtra).Should().BeFalse();
+        comparer.Equals(caseInsensitiveExtra, ordinalCollisions).Should().BeFalse();
+
+        var matching = _File(
+            metadata: new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["Author"] = "Alice" }
+        );
+        comparer.Equals(upper, matching).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_save_metadata_key_casing_change_when_dictionary_is_case_insensitive()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(AbortToken);
+        var commands = 0;
+        var options = new DbContextOptionsBuilder<MediaDbContext>()
+            .UseSqlite(connection)
+            .LogTo(_ => commands++, (id, _) => id == RelationalEventId.CommandExecuted, DbContextLoggerOptions.None)
+            .Options;
+        await using var db = new MediaDbContext(options);
+        await db.Database.EnsureCreatedAsync(AbortToken);
+
+        var file = _File(
+            metadata: new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["Author"] = "Alice" }
+        );
+        var row = new MediaRow { Attachment = file };
+        db.Add(row);
+        await db.SaveChangesAsync(AbortToken);
+
+        commands = 0;
+        row.Attachment!.Metadata!.Remove("Author");
+        row.Attachment.Metadata["author"] = "Alice";
+        await db.SaveChangesAsync(AbortToken);
+
+        commands.Should().Be(1);
+
+        await using var reader = new MediaDbContext(options);
+        var saved = await reader.Set<MediaRow>().SingleAsync(AbortToken);
+        saved.Attachment!.Metadata!.Keys.Should().ContainSingle().Which.Should().Be("author");
+    }
+
+    [Fact]
     public async Task should_store_files_and_images_as_json_text_columns_named_after_their_properties()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -297,7 +360,7 @@ public sealed class MediaValueComparerTests : TestBase
 
     private static bool _Is(string? changed, string member) => string.Equals(changed, member, StringComparison.Ordinal);
 
-    private static StoredFile _File(string? changed = null)
+    private static StoredFile _File(string? changed = null, Dictionary<string, object?>? metadata = null)
     {
         return new StoredFile
         {
@@ -315,11 +378,12 @@ public sealed class MediaValueComparerTests : TestBase
             Length = _Is(changed, "Length") ? 2 : 1,
             Private = !_Is(changed, "Private"),
             Md5 = _Is(changed, "Md5") ? "b" : "a",
-            Metadata = new Dictionary<string, object?>(StringComparer.Ordinal)
-            {
-                ["pages"] = _Is(changed, "Metadata") ? 4 : 3,
-                ["source"] = "upload",
-            },
+            Metadata = metadata
+                ?? new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["pages"] = _Is(changed, "Metadata") ? 4 : 3,
+                    ["source"] = "upload",
+                },
         };
     }
 

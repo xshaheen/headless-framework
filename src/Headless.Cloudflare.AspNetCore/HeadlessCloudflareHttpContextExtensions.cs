@@ -7,7 +7,6 @@ using Headless.Cloudflare;
 namespace Microsoft.AspNetCore.Http;
 
 /// <summary>Reads what Cloudflare said about a request, and sets the Cloudflare cache headers of its response.</summary>
-[PublicAPI]
 public static class HeadlessCloudflareHttpContextExtensions
 {
     /// <summary>Returns what Cloudflare said about the request.</summary>

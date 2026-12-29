@@ -144,6 +144,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                     .SetProperty(x => x.ExceptionMessage, _ => null)
                                     .SetProperty(x => x.FailureFingerprint, _ => null)
                                     .SetProperty(x => x.SkippedReason, _ => null)
+                                    .SetProperty(x => x.Disposition, CronOccurrenceDisposition.Accounted)
                                     .SetProperty(x => x.ExecutedAt, _ => null)
                                     .SetProperty(x => x.ElapsedMilliseconds, 0L)
                                     // A requeue is a new run, so the old run's progress would misreport it.

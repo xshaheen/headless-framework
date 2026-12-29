@@ -7,7 +7,6 @@ namespace Headless.Primitives;
 
 /// <summary>Account identifier.</summary>
 /// <example>user-1234</example>
-[PublicAPI]
 [ComplexType]
 #pragma warning disable CA1036 // Override methods on comparable types
 public sealed partial class AccountId : IPrimitive<string>

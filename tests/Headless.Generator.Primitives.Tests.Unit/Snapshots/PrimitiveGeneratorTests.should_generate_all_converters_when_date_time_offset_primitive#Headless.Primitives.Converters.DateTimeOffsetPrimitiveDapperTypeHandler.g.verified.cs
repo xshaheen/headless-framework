@@ -10,25 +10,24 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "DateTimeOffsetPrimitive"/></summary>
-public sealed class DateTimeOffsetPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<DateTimeOffsetPrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.DateTimeOffsetPrimitive"/></summary>
+public sealed class DateTimeOffsetPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.DateTimeOffsetPrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, DateTimeOffsetPrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.DateTimeOffsetPrimitive value)
     {
         parameter.Value = (DateTimeOffset)value;
     }
 
-    public override DateTimeOffsetPrimitive Parse(object value)
+    public override global::Headless.Primitives.DateTimeOffsetPrimitive Parse(object value)
     {
         return value switch
         {
-            global::System.DateTimeOffset dateTimeOffset => new DateTimeOffsetPrimitive(dateTimeOffset),
-            string stringValue when !string.IsNullOrEmpty(stringValue) && global::System.DateTimeOffset.TryParseExact(stringValue, "o", global::System.Globalization.CultureInfo.InvariantCulture, global::System.Globalization.DateTimeStyles.AssumeLocal, out var result) => new DateTimeOffsetPrimitive(result),
+            global::System.DateTimeOffset dateTimeOffset => new global::Headless.Primitives.DateTimeOffsetPrimitive(dateTimeOffset),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && global::System.DateTimeOffset.TryParseExact(stringValue, "o", global::System.Globalization.CultureInfo.InvariantCulture, global::System.Globalization.DateTimeStyles.RoundtripKind, out var result) => new global::Headless.Primitives.DateTimeOffsetPrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to DateTimeOffsetPrimitive"),
         };
     }

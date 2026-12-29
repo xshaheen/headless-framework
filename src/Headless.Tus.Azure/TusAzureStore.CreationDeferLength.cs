@@ -67,6 +67,10 @@ public sealed partial class TusAzureStore : ITusCreationDeferLengthStore
                 );
             }
 
+            // Drop any unverified checksum-trailer tail before finalizing UploadLength so a deferred upload finalized
+            // at VerifiedLength never leaves unverified blocks committed in the finished blob.
+            await _DiscardUnverifiedChunkAsync(_GetBlockBlobClient(fileId), blobInfo).ConfigureAwait(false);
+
             blobInfo.Metadata.UploadLength = uploadLength;
             // A length equal to the bytes the upload already holds finishes it.
             _DecideFinishedDeadline(blobInfo.Metadata, blobInfo.CurrentContentLength);

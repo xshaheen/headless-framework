@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Sequences;
 
 /// <summary>Configures sequence policies, specifying policies per counter name and a fallback default policy.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, ExclusionPaths = ["DefaultPolicy:TimeZone", "Policies:TimeZone"])]
 public sealed class SequencesOptions
 {

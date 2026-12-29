@@ -212,9 +212,20 @@ public sealed class FailureFingerprintTests : TestBase
     [Fact]
     public void should_read_the_error_code_of_an_exception_that_only_implements_the_interface()
     {
-        var exception = new TimeoutWithError(Error.Unavailable(new ErrorDescriptor("orders:busy", "Busy.")));
+        var exception = new TimeoutWithError(Error.Unavailable("orders:busy", "Busy."));
 
         FailureFingerprint.Compute(exception).Should().Be(_Expected(typeof(TimeoutWithError).FullName!, "orders:busy"));
+    }
+
+    [Fact]
+    public void should_hash_closed_generic_exception_type_arguments_without_assembly_names()
+    {
+        var intFingerprint = FailureFingerprint.Compute(new GenericFailureException<int>());
+        var stringFingerprint = FailureFingerprint.Compute(new GenericFailureException<string>());
+
+        intFingerprint.Should().Be(_Expected($"{_Self}+GenericFailureException`1[System.Int32]"));
+        stringFingerprint.Should().Be(_Expected($"{_Self}+GenericFailureException`1[System.String]"));
+        intFingerprint.Should().NotBe(stringFingerprint);
     }
 
     #region Helpers
@@ -266,6 +277,8 @@ public sealed class FailureFingerprintTests : TestBase
     {
         public Error Error => error;
     }
+
+    private sealed class GenericFailureException<T> : Exception;
 
     private static class NestedWorker
     {

@@ -7,7 +7,6 @@ namespace Headless.IpGeolocation;
 /// Every value is optional: databases differ in coverage, and a country-level database leaves the city fields empty.
 /// Names are in the first configured locale the database has a name for.
 /// </remarks>
-[PublicAPI]
 public sealed record IpLocation
 {
     /// <summary>The ISO 3166-1 alpha-2 country code, such as <c>EG</c>.</summary>

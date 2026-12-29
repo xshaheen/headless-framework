@@ -138,7 +138,7 @@ internal sealed class JobsSeeder(
             // provider is registered — is logged as an acquire fault like any other.
             var lockProvider = scopedProvider.GetRequiredKeyedService<IDistributedLock>(JobsKeys.LockProvider);
             lease = await lockProvider
-                .TryAcquireAsync(JobsKeys.CronSeedMigrationResource, _seedLockOptions, cancellationToken)
+                .TryAcquireAsync(JobsKeys.CronSeedMigration, _seedLockOptions, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

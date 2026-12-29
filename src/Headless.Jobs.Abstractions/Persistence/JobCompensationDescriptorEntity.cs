@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// Setters are public so third-party <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}"/> implementations can
 /// hydrate and update descriptors without internal access.
 /// </remarks>
-[PublicAPI]
 public class JobCompensationDescriptorEntity
 {
     /// <summary>Surrogate primary key (UUIDv7).</summary>
@@ -119,7 +118,6 @@ public class JobCompensationDescriptorEntity
 /// <summary>
 /// Lifecycle state of a persisted <see cref="JobCompensationDescriptorEntity"/>.
 /// </summary>
-[PublicAPI]
 public enum JobCompensationDescriptorState
 {
     /// <summary>Descriptor has not yet been materialized into an undo job row.</summary>

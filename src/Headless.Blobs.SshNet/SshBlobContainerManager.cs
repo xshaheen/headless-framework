@@ -122,11 +122,20 @@ internal sealed class SshBlobContainerManager(
                 return false;
             }
 
-            // SFTP rmdir requires an empty directory, so drain contents (depth-first) before removing the root.
-            await _DeleteContentsAsync(client, containerPath, cancellationToken).ConfigureAwait(false);
-            await client.DeleteDirectoryAsync(containerPath, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                // SFTP rmdir requires an empty directory, so drain contents (depth-first) before removing the root.
+                await _DeleteContentsAsync(client, containerPath, cancellationToken).ConfigureAwait(false);
+                await client.DeleteDirectoryAsync(containerPath, cancellationToken).ConfigureAwait(false);
 
-            return true;
+                return true;
+            }
+            catch (SftpPathNotFoundException)
+            {
+                logger.LogDeleteContainerNotFound(containerPath);
+
+                return false;
+            }
         }
         finally
         {
@@ -135,32 +144,73 @@ internal sealed class SshBlobContainerManager(
     }
 
     private static async Task _DeleteContentsAsync(
-        SftpClient client,
+        ISftpClient client,
         string directory,
         CancellationToken cancellationToken
     )
     {
-        await foreach (var file in client.ListDirectoryAsync(directory, cancellationToken).ConfigureAwait(false))
-        {
-            if (file.Name is "." or "..")
-            {
-                continue;
-            }
+        IAsyncEnumerable<ISftpFile> files;
 
-            if (file.IsDirectory)
+        try
+        {
+            files = client.ListDirectoryAsync(directory, cancellationToken);
+        }
+        catch (SftpPathNotFoundException)
+        {
+            return;
+        }
+
+        var enumerator = files.GetAsyncEnumerator(cancellationToken);
+        await using (enumerator.ConfigureAwait(false))
+        {
+            while (true)
             {
-                await _DeleteContentsAsync(client, file.FullName, cancellationToken).ConfigureAwait(false);
-                await client.DeleteDirectoryAsync(file.FullName, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
+                bool hasNext;
+
                 try
                 {
-                    await client.DeleteFileAsync(file.FullName, cancellationToken).ConfigureAwait(false);
+                    hasNext = await enumerator.MoveNextAsync().ConfigureAwait(false);
                 }
                 catch (SftpPathNotFoundException)
                 {
-                    // Concurrently removed; nothing to delete.
+                    return;
+                }
+
+                if (!hasNext)
+                {
+                    break;
+                }
+
+                var file = enumerator.Current;
+
+                if (file.Name is "." or "..")
+                {
+                    continue;
+                }
+
+                if (file.IsDirectory)
+                {
+                    await _DeleteContentsAsync(client, file.FullName, cancellationToken).ConfigureAwait(false);
+
+                    try
+                    {
+                        await client.DeleteDirectoryAsync(file.FullName, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (SftpPathNotFoundException)
+                    {
+                        // Concurrently removed; nothing to delete.
+                    }
+                }
+                else
+                {
+                    try
+                    {
+                        await client.DeleteFileAsync(file.FullName, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (SftpPathNotFoundException)
+                    {
+                        // Concurrently removed; nothing to delete.
+                    }
                 }
             }
         }

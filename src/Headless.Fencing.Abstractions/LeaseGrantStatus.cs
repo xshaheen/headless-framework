@@ -3,7 +3,6 @@
 namespace Headless.Fencing;
 
 /// <summary>The outcome of a grant.</summary>
-[PublicAPI]
 public enum LeaseGrantStatus
 {
     /// <summary>

@@ -12,7 +12,6 @@ namespace Headless.AuditLog;
 /// the first page was read appear on a later page only when they sort after the token. <see cref="ContinuationPageRequest.Size"/>
 /// defaults to 100; storage implementations reject values less than one.
 /// </remarks>
-[PublicAPI]
 public sealed class AuditLogQuery : ContinuationPageRequest
 {
     /// <summary>Creates a query with no filters that returns the newest 100 entries.</summary>

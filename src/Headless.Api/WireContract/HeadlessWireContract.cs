@@ -18,7 +18,6 @@ namespace Headless.Api;
 /// never from a copy that can drift. Error codes are decoupled from HTTP status codes; HTTP statuses are owned by
 /// <c>Result&lt;T&gt;</c>, the exception handler, and per-endpoint <see cref="ProducesErrorCodeAttribute"/> metadata.
 /// </remarks>
-[PublicAPI]
 public static class HeadlessWireContract
 {
     /// <summary>
@@ -276,13 +275,11 @@ public static class HeadlessWireContract
 /// <summary>One error code of the wire contract, with every constant that declares it.</summary>
 /// <param name="Code">The code, such as <c>g:precondition_failed</c>.</param>
 /// <param name="Constants">The constants that declare the code, ordered by qualified name.</param>
-[PublicAPI]
 public sealed record WireErrorCode(string Code, IReadOnlyList<WireCodeConstant> Constants);
 
 /// <summary>One message code of the wire contract, with every constant that declares it.</summary>
 /// <param name="Code">The code, such as <c>order:cancelled</c>.</param>
 /// <param name="Constants">The constants that declare the code, ordered by qualified name.</param>
-[PublicAPI]
 public sealed record WireMessageCode(string Code, IReadOnlyList<WireCodeConstant> Constants);
 
 /// <summary>One <c>public const string</c> that declares an error or message code.</summary>
@@ -295,7 +292,6 @@ public sealed record WireMessageCode(string Code, IReadOnlyList<WireCodeConstant
 /// the <c>Codes</c> class (<c>OrderErrors.Payment</c>), or an <c>*ErrorCodes</c> class and its nesting without the
 /// namespace (<c>CommonErrorCodes</c>).
 /// </param>
-[PublicAPI]
 public sealed record WireCodeConstant(string Code, string Package, string TypeName, string Name, string Group)
 {
     /// <summary>The declaring class and the constant, as <c>{TypeName}.{Name}</c>.</summary>
@@ -306,5 +302,4 @@ public sealed record WireCodeConstant(string Code, string Package, string TypeNa
 /// <param name="Name">The header's wire name, such as <c>If-Match</c>.</param>
 /// <param name="Constant">The <see cref="HttpHeaderNames"/> constant that holds it.</param>
 /// <param name="Package">The name of the assembly that declares the constant.</param>
-[PublicAPI]
 public sealed record WireHeader(string Name, string Constant, string Package);

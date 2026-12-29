@@ -154,7 +154,13 @@ public sealed class RunHeadlessResourcesTests : TestBase
     [InlineData("provision", "--dry-run")]
     [InlineData("provision", "--kind")]
     [InlineData("provision", "--timeout", "0")]
+    [InlineData("provision", "--timeout", "5000000")]
     [InlineData("provision", "--timeout", "soon")]
+    [InlineData("provision", "--force")]
+    [InlineData("verify", "--force")]
+    [InlineData("status", "--force")]
+    [InlineData("list", "--force")]
+    [InlineData("list", "--timeout", "30")]
     public async Task should_exit_2_with_the_usage_and_touch_no_resource_when_the_arguments_are_invalid(
         params string[] arguments
     )

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.AuditLog;
 using Headless.Hosting;
 using Headless.Testing.Tests;
@@ -268,6 +269,26 @@ public sealed class PostgreSqlAuditLogPartitioningTests(PostgreSqlAuditLogFixtur
                 "audit_log_entries_2031_07"
             );
         (await _ActionsInAsync(_Table)).Should().Equal("may");
+    }
+
+    [Fact]
+    public async Task should_keep_partition_changes_when_a_callers_transaction_scope_rolls_back()
+    {
+        // given - January, and the application clock then moves to May
+        var clock = new FakeTimeProvider(new DateTimeOffset(2031, 1, 10, 0, 0, 0, TimeSpan.Zero));
+        using var host = await _StartHostAsync(clock, monthsAhead: 0);
+        clock.SetUtcNow(_Now);
+        var partitions = host.Services.GetRequiredService<IAuditLogPartitions<object>>();
+
+        // when
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            (await partitions.EnsureAsync(AbortToken)).Should().Be(1);
+            (await partitions.DropExpiredAsync(TimeSpan.FromDays(60), AbortToken)).Should().Be(1);
+        }
+
+        // then
+        (await _PartitionsAsync()).Should().Equal("audit_log_entries_2031_05");
     }
 
     [Fact]

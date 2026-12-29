@@ -6,6 +6,7 @@ using System.Net;
 using System.Numerics;
 using System.Reflection;
 using System.Text;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Headless.Logging;
 using Headless.Logging.Internal;
@@ -480,7 +481,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     }
 
     [Fact]
-    public void should_print_a_placeholder_when_a_classified_name_holds_a_sequence_that_throws()
+    public void should_print_a_placeholder_when_a_classified_name_holds_a_collection_that_throws()
     {
         // given
         using var sink = new RecordingLoggerProvider();
@@ -489,13 +490,13 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         );
 
         // when
-        _Logger(provider).LogInformation("Saw {Rows}", new ThrowingSequence());
+        _Logger(provider).LogInformation("Saw {Rows}", new ThrowingCollection());
 
         // then
         sink.Entries.Should()
             .ContainSingle()
             .Which.Message.Should()
-            .Be($"Saw {typeof(ThrowingSequence)} (redaction failed: InvalidOperationException)");
+            .Be($"Saw {typeof(ThrowingCollection)} (redaction failed: InvalidOperationException)");
     }
 
     [Fact]
@@ -684,6 +685,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     [InlineData("exception")]
     [InlineData("file-info")]
     [InlineData("regex")]
+    [InlineData("regex-match")]
     [InlineData("big-integer")]
     public void should_print_a_logged_bcl_value_as_the_provider_would(string kind)
     {
@@ -709,6 +711,7 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
             "exception" => new InvalidOperationException("boom"),
             "file-info" => new FileInfo("orders.csv"),
             "regex" => new Regex("^a+$", RegexOptions.None, TimeSpan.FromSeconds(1)),
+            "regex-match" => Regex.Match("aab", "a+", RegexOptions.None, TimeSpan.FromSeconds(1)),
             "big-integer" => new BigInteger(42),
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, message: null),
         };
@@ -723,6 +726,59 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         var entry = sink.Entries.Should().ContainSingle().Subject;
         entry.Message.Should().Be("Saw " + value, kind);
         entry["Value"].Should().Be(value, kind);
+    }
+
+    [Fact]
+    public void should_pass_an_http_message_through_as_the_same_instance()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink);
+        var logger = _Logger(provider);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://example.test/orders");
+        request.Headers.Add("X-Region", "eu");
+        request.Content = new StringContent("{}");
+        using var response = new HttpResponseMessage(HttpStatusCode.Accepted);
+        response.RequestMessage = request;
+        response.Headers.Add("X-Region", "eu");
+
+        // when
+        logger.LogInformation("Sent {Request}", request);
+        logger.LogInformation("Received {Response}", response);
+        logger.LogInformation("Headers {Headers}", request.Headers);
+
+        // then
+        sink.Entries.Should().HaveCount(3);
+        sink.Entries[0]["Request"].Should().BeSameAs(request);
+        sink.Entries[1]["Response"].Should().BeSameAs(response);
+        sink.Entries[2]["Headers"].Should().BeSameAs(request.Headers);
+    }
+
+    [Fact]
+    public void should_pass_a_json_node_through_as_the_same_instance()
+    {
+        // given: a node inside a document reaches the whole document through its parent
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink);
+        var logger = _Logger(provider);
+        var document = JsonNode.Parse("""{"codes":[1,2],"buyer":{"id":7}}""")!;
+        var codes = document["codes"]!;
+        var buyer = document["buyer"]!;
+
+        // when
+        logger.LogInformation("Codes {Codes}", codes);
+        logger.LogInformation("Buyer {Buyer}", buyer);
+        logger.LogInformation("Id {Id}", buyer["id"]);
+        logger.LogInformation("Document {Document}", document);
+
+        // then
+        sink.Entries.Should().HaveCount(4);
+        sink.Entries[0]["Codes"].Should().BeSameAs(codes);
+        sink.Entries[0].Message.Should().Be("Codes 1, 2");
+        sink.Entries[1]["Buyer"].Should().BeSameAs(buyer);
+        sink.Entries[2]["Id"].Should().BeSameAs(buyer["id"]);
+        sink.Entries[2].Message.Should().Be("Id 7");
+        sink.Entries[3]["Document"].Should().BeSameAs(document);
     }
 
     [Fact]
@@ -835,6 +891,554 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
         sink.Entries.Select(e => e.Message)
             .Should()
             .Equal("Inner Customer { Email = *****, Tier = silver }", "Saw Chatty { Email = *****, Note = noted }");
+    }
+
+    [Fact]
+    public void should_redact_classified_members_of_a_record_that_also_implements_enumerable()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var scopes = new ScopeCapturingProvider();
+        var services = new ServiceCollection();
+        services.AddLogging(logging => logging.ClearProviders().AddProvider(sink).AddProvider(scopes));
+        services.AddHeadlessRedaction(static setup =>
+            setup.ConfigureRedaction(static redaction =>
+                redaction.SetRedactor<StarRedactor>(new DataClassificationSet(HeadlessDataClassifications.Private))
+            )
+        );
+        using var provider = services.BuildServiceProvider();
+        var logger = _Logger(provider);
+        var batch = new ClassifiedBatch(_Email, ["a", "b"]);
+        var nested = new NestedCustomerBatch(new Customer(_Email, "gold"), ["a"]);
+
+        // when
+        logger.LogInformation("Batch {@Batch}", batch);
+        logger.LogInformation("Batch {Batch}", batch);
+        using (logger.BeginScope(batch))
+        {
+            logger.LogInformation("Scoped");
+        }
+
+        logger.LogInformation("Nested {Batch}", nested);
+
+        // then
+        sink.Entries.Should().HaveCount(4);
+        sink.Entries.Should().AllSatisfy(e => e.Message.Should().NotContain(_Email));
+        sink.Entries[0]["@Batch"]
+            .Should()
+            .BeOfType<string>()
+            .Which.Should()
+            .StartWith("ClassifiedBatch { Email = *****");
+        sink.Entries[1]["Batch"]
+            .Should()
+            .BeOfType<string>()
+            .Which.Should()
+            .StartWith("ClassifiedBatch { Email = *****");
+        scopes
+            .Scopes.Should()
+            .ContainSingle()
+            .Which.Should()
+            .BeOfType<string>()
+            .Which.Should()
+            .StartWith("ClassifiedBatch { Email = *****");
+        sink.Entries[3]
+            .Message.Should()
+            .StartWith("Nested NestedCustomerBatch { Owner = Customer { Email = *****, Tier = gold }");
+    }
+
+    [Fact]
+    public void should_redact_a_sequence_implementing_multiple_enumerable_interfaces_when_one_element_type_is_classified()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink);
+        var sequence = new DualSequence([new Customer(_Email, "gold")]);
+
+        // when
+        _Logger(provider).LogInformation("Items {Items}", sequence);
+
+        // then
+        var entry = sink.Entries.Should().ContainSingle().Subject;
+        entry.Message.Should().NotContain(_Email);
+        entry.Message.Should().Be("Items Customer { Email = *****, Tier = gold }");
+    }
+
+    [Fact]
+    public void should_redact_a_classified_collection_subclass_in_an_interface_or_unsealed_slot()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink);
+        var logger = _Logger(provider);
+        var defineInterface = LoggerMessage.Define<IReadOnlyList<string>>(
+            LogLevel.Information,
+            new EventId(101),
+            "Tokens {Tokens}"
+        );
+        var defineList = LoggerMessage.Define<List<string>>(LogLevel.Information, new EventId(102), "Tokens {Tokens}");
+        var classified = new PrivateTokens { _Email };
+        var plain = new List<string> { "open", "closed" };
+        var plainRecord = new AuditRecord(plain);
+
+        // when
+        defineInterface(logger, classified, null);
+        defineList(logger, classified, null);
+        logger.LogInformation("Audit {@Record}", new AuditRecord(classified));
+        defineInterface(logger, plain, null);
+        logger.LogInformation("Audit {@Record}", plainRecord);
+
+        // then
+        sink.Entries.Should().HaveCount(5);
+        sink.Entries[0].Message.Should().Be("Tokens *****");
+        sink.Entries[1].Message.Should().Be("Tokens *****");
+        sink.Entries[2].Message.Should().Be("Audit AuditRecord { Values = ***** }");
+        sink.Entries[3].Message.Should().Be("Tokens open, closed");
+        sink.Entries[3]["Tokens"].Should().BeSameAs(plain);
+        sink.Entries[4]["@Record"].Should().BeSameAs(plainRecord);
+    }
+
+    [Fact]
+    public void should_redact_a_record_that_hides_a_classified_base_member_with_new()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink);
+        var logger = _Logger(provider);
+        var derived = new HidingCustomer(_Email, "derived@example.test", "pro");
+        var derivedParam = new HidingParamCustomer(_Email, "derived@example.test");
+        var derivedNested = new HidingNestedRecord(new Customer(_Email, "gold"), "public");
+        var plain = new HidingPlainRecord("base", "derived");
+
+        // when
+        logger.LogInformation("Saw {Customer}", derived);
+        logger.LogInformation("Saw {@Customer}", derived);
+        logger.LogInformation("Saw {Customer}", derivedParam);
+        logger.LogInformation("Saw {Holder}", derivedNested);
+        logger.LogInformation("Saw {Plain}", plain);
+
+        // then
+        sink.Entries.Should().HaveCount(5);
+        sink.Entries[0].Message.Should().Be("Saw HidingCustomer { Plan = pro, Email = ***** }");
+        sink.Entries[1].Message.Should().Be("Saw HidingCustomer { Plan = pro, Email = ***** }");
+        sink.Entries[2].Message.Should().Be("Saw HidingParamCustomer { Email = ***** }");
+        sink.Entries[3].Message.Should().Be("Saw HidingNestedRecord { Payload = public }");
+        sink.Entries[4]["Plain"].Should().BeSameAs(plain);
+    }
+
+    [Fact]
+    public void should_project_a_record_struct_logged_without_the_capture_prefix()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink);
+        var logger = _Logger(provider);
+
+        // when
+        logger.LogInformation("Saw {Customer}", new CustomerStruct(_Email, "gold"));
+        logger.LogInformation("Saw {Customer}", new MutableCustomerStruct(_Email, "silver"));
+        logger.LogInformation("Saw {Customer}", new CustomToStringRecordStruct(_Email, "gold"));
+        logger.LogInformation("Saw {Customer}", new PlainClassifiedStruct { Email = _Email });
+
+        // then
+        sink.Entries.Should().HaveCount(4);
+        sink.Entries[0].Message.Should().Be("Saw CustomerStruct { Email = *****, Tier = gold }");
+        sink.Entries[0]["Customer"].Should().Be("CustomerStruct { Email = *****, Tier = gold }");
+        sink.Entries[1].Message.Should().Be("Saw MutableCustomerStruct { Email = *****, Tier = silver }");
+        sink.Entries[2].Message.Should().Be("Saw " + typeof(CustomToStringRecordStruct));
+        sink.Entries[3].Message.Should().Be("Saw " + typeof(PlainClassifiedStruct));
+    }
+
+    [Fact]
+    public void should_not_enumerate_a_queryable_or_lazy_sequence_under_a_classified_property_name()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink, static setup =>
+            setup.ClassifyProperty("Rows", HeadlessDataClassifications.Private)
+        );
+        var logger = _Logger(provider);
+        var evaluations = 0;
+        var lazy = new[] { _Email, "bob@example.test" }.Select(value =>
+        {
+            evaluations++;
+
+            return value;
+        });
+        var queryable = new[] { _Email }.AsQueryable();
+        var custom = new SecretToStringSequence([_Email]);
+
+        // when
+        logger.LogInformation("Lazy {Rows}", lazy);
+        logger.LogInformation("Queryable {Rows}", queryable);
+        logger.LogInformation("Custom {Rows}", custom);
+        logger.LogInformation("Member {@Holder}", new ClassifiedSequenceMember(custom));
+
+        // then
+        evaluations.Should().Be(0);
+        custom.Enumerations.Should().Be(0);
+        custom.ToStringCalls.Should().Be(0);
+        sink.Entries.Should().HaveCount(4);
+        sink.Entries[0]["Rows"].Should().Be(lazy.GetType().ToString());
+        sink.Entries[1]["Rows"].Should().Be(queryable.GetType().ToString());
+        sink.Entries[2]["Rows"].Should().Be(typeof(SecretToStringSequence).ToString());
+        sink.Entries[3]
+            .Message.Should()
+            .Be($"Member ClassifiedSequenceMember {{ Rows = {typeof(SecretToStringSequence)} }}");
+    }
+
+    [Fact]
+    public void should_cap_a_materialized_collection_under_a_classified_property_name()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink, static setup =>
+            setup.ClassifyProperty("Rows", HeadlessDataClassifications.Private)
+        );
+        var logger = _Logger(provider);
+        List<string> large = [.. Enumerable.Range(0, 150).Select(static i => $"user-{i}@example.test")];
+        List<string> exact = [.. Enumerable.Range(0, 100).Select(static i => $"user-{i}@example.test")];
+
+        // when
+        logger.LogInformation("Large {Rows}", large);
+        logger.LogInformation("Exact {Rows}", exact);
+
+        // then
+        sink.Entries.Should().HaveCount(2);
+        var largeValues = sink.Entries[0]["Rows"].Should().BeOfType<string[]>().Subject;
+        largeValues.Should().HaveCount(101);
+        largeValues[..100].Should().AllBe("*****");
+        largeValues[100].Should().Be("...");
+
+        var exactValues = sink.Entries[1]["Rows"].Should().BeOfType<string[]>().Subject;
+        exactValues.Should().HaveCount(100);
+        exactValues.Should().AllBe("*****");
+    }
+
+    [Fact]
+    public void should_project_a_sequence_class_with_an_unsafe_member_while_printing_its_elements()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var scopes = new ScopeCapturingProvider();
+        var services = new ServiceCollection();
+        services.AddLogging(logging => logging.ClearProviders().AddProvider(sink).AddProvider(scopes));
+        services.AddHeadlessRedaction(static setup =>
+            setup.ConfigureRedaction(static redaction =>
+                redaction.SetRedactor<StarRedactor>(new DataClassificationSet(HeadlessDataClassifications.Private))
+            )
+        );
+        using var provider = services.BuildServiceProvider();
+        var logger = _Logger(provider);
+        var customer = new Customer(_Email, "gold");
+        var batch = new CustomerBatch(customer, ["a", "b"]);
+        var emptyObjects = new EmptyObjectBatch(customer);
+        var hidingSequence = new HidingSequence(customer, "public", ["a", "b"]);
+        var lazyBatch = new LazyCustomerBatch(customer, ["a", "b"]);
+        var orderList = new OrderList(new PlainHarmlessMeta()) { new(1, "open") };
+        var classifiedOrderList = new OrderList(new ClassifiedHarmlessMeta(_Email)) { new(1, "open") };
+        var orderSet = new HashSet<Order> { new(1, "open") };
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal) { ["a"] = 1 };
+        var defineBatch = LoggerMessage.Define<CustomerBatch>(
+            LogLevel.Information,
+            new EventId(104),
+            "Defined {Batch}"
+        );
+
+        // when
+        logger.LogInformation("Batch {Batch}", batch);
+        logger.LogInformation("Batch {@Batch}", batch);
+        defineBatch(logger, batch, null);
+        using (logger.BeginScope("For {Batch}", batch))
+        {
+            logger.LogInformation("ScopedValue");
+        }
+
+        using (logger.BeginScope(batch))
+        {
+            logger.LogInformation("ScopedSelf");
+        }
+
+        logger.LogInformation("Empty {Batch}", emptyObjects);
+        logger.LogInformation("Empty {@Batch}", emptyObjects);
+        using (logger.BeginScope(emptyObjects))
+        {
+            logger.LogInformation("ScopedEmpty");
+        }
+
+        logger.LogInformation("Hidden {Batch}", hidingSequence);
+        logger.LogInformation("Lazy {Batch}", lazyBatch);
+        logger.LogInformation("Orders {Orders}", orderList);
+        logger.LogInformation("ClassifiedOrders {Orders}", classifiedOrderList);
+        logger.LogInformation("Set {Orders}", orderSet);
+        logger.LogInformation("Counts {Counts}", counts);
+
+        // then
+        sink.Entries.Should().HaveCount(14);
+        sink.Entries[0]["Batch"].Should().Be("a, b");
+        sink.Entries[0].Message.Should().Be("Batch a, b");
+        sink.Entries[1]["@Batch"].Should().Be("a, b");
+        sink.Entries[1].Message.Should().Be("Batch a, b");
+        sink.Entries[2]["Batch"].Should().Be("a, b");
+        sink.Entries[2].Message.Should().Be("Defined a, b");
+        sink.Entries[3].Scopes.Should().Contain(new KeyValuePair<string, object?>("Batch", "a, b"));
+        sink.Entries[5]["Batch"].Should().Be("");
+        sink.Entries[6]["@Batch"].Should().Be("");
+        sink.Entries[8]["Batch"].Should().Be("a, b");
+        sink.Entries[8].Message.Should().Be("Hidden a, b");
+        lazyBatch.Enumerations.Should().Be(0);
+        sink.Entries[9]["Batch"].Should().Be(typeof(LazyCustomerBatch).ToString());
+        sink.Entries[10]["Orders"].Should().BeSameAs(orderList);
+        sink.Entries[10].Message.Should().Be("Orders Order { Id = 1, State = open }");
+        sink.Entries[11]["Orders"].Should().Be("Order { Id = 1, State = open }");
+        sink.Entries[12]["Orders"].Should().BeSameAs(orderSet);
+        sink.Entries[12].Message.Should().Be("Set Order { Id = 1, State = open }");
+        sink.Entries[13]["Counts"].Should().BeSameAs(counts);
+        sink.Entries[13].Message.Should().Be("Counts [a, 1]");
+        scopes.Scopes.Should().ContainInOrder("a, b", "");
+        scopes.Scopes.Should().NotContain(s => ReferenceEquals(s, batch) || ReferenceEquals(s, emptyObjects));
+    }
+
+    [Fact]
+    public void should_pass_values_with_harmless_members_of_open_types_through_as_the_same_instance()
+    {
+        // given: an interface or object member is checked by the value it holds, not by its declared type
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink);
+        var logger = _Logger(provider);
+        var summary = new OrderSummary(new PlainHarmlessMeta()) { new(1, "open") };
+        var hiding = new HidingObjectRecord("base", "derived");
+        var spans = new SpanHolder("abc");
+
+        // when
+        logger.LogInformation("Orders {Orders}", summary);
+        logger.LogInformation("Saw {Record}", hiding);
+        logger.LogInformation("Saw {Text}", spans);
+
+        // then
+        sink.Entries.Should().HaveCount(3);
+        sink.Entries[0]["Orders"].Should().BeSameAs(summary);
+        sink.Entries[1]["Record"].Should().BeSameAs(hiding);
+        sink.Entries[1].Message.Should().Be("Saw HidingObjectRecord { Payload = base, Payload = derived }");
+        sink.Entries[2]["Text"].Should().BeSameAs(spans);
+        sink.Entries[2].Message.Should().Be("Saw abc");
+    }
+
+    [Fact]
+    public void should_check_the_members_of_a_lazy_sequence_without_enumerating_it()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink);
+        var projection = new ClassifiedObjectProjection(provider.GetRequiredService<IRedactorProvider>());
+        var harmless = new LazyTaggedSequence(new PlainHarmlessMeta(), ["a", "b"]);
+        var classified = new LazyTaggedSequence(new ClassifiedHarmlessMeta(_Email), ["a", "b"]);
+
+        // when
+        var harmlessProjected = projection.TryProject(harmless, captured: false, out _);
+        var classifiedProjected = projection.TryProject(classified, captured: false, out var text);
+
+        // then
+        harmlessProjected.Should().BeFalse();
+        classifiedProjected.Should().BeTrue();
+        text.Should().Be(typeof(LazyTaggedSequence).ToString());
+        harmless.Enumerations.Should().Be(0);
+        classified.Enumerations.Should().Be(0);
+    }
+
+    [Fact]
+    public void should_apply_data_classifications_declared_on_interfaces()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink);
+        var logger = _Logger(provider);
+        var explicitEmail = new ExplicitInterfaceEmail(_Email);
+        var defaultEmail = new DefaultInterfaceEmail();
+
+        // when
+        logger.LogInformation("Saw {Value}", new InterfaceClassifiedValue(_Email));
+        logger.LogInformation("Saw {Value}", new DerivedInterfaceClassifiedValue(_Email));
+        logger.LogInformation("Saw {Customer}", new InterfaceEmailRecord(_Email, "gold"));
+        logger.LogInformation("Saw {@Customer}", new InterfaceEmailRecord(_Email, "gold"));
+        logger.LogInformation("Saw {Customer}", explicitEmail);
+        logger.LogInformation("Saw {@Customer}", explicitEmail);
+        logger.LogInformation("Saw {Customer}", defaultEmail);
+        logger.LogInformation("Saw {@Customer}", defaultEmail);
+
+        // then
+        sink.Entries.Should().HaveCount(8);
+        sink.Entries.Should().AllSatisfy(e => e.Message.Should().NotContain(_Email));
+        sink.Entries[0].Message.Should().Be("Saw *****");
+        sink.Entries[0]["Value"].Should().Be("*****");
+        sink.Entries[1].Message.Should().Be("Saw *****");
+        sink.Entries[2].Message.Should().Be("Saw InterfaceEmailRecord { Email = *****, Tier = gold }");
+        sink.Entries[3].Message.Should().Be("Saw InterfaceEmailRecord { Email = *****, Tier = gold }");
+        sink.Entries[4].Message.Should().Be("Saw " + typeof(ExplicitInterfaceEmail));
+        sink.Entries[5].Message.Should().Be("Saw ExplicitInterfaceEmail { Tier = gold }");
+        sink.Entries[6].Message.Should().Be("Saw " + typeof(DefaultInterfaceEmail));
+        sink.Entries[7].Message.Should().Be("Saw DefaultInterfaceEmail { Tier = gold }");
+        explicitEmail.ToStringCalls.Should().Be(0);
+        defaultEmail.ToStringCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public void should_project_types_with_classified_members_that_cannot_be_shown()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink);
+        var logger = _Logger(provider);
+        var indexer = new DerivedFromClassifiedIndexer(_Email);
+        var privateProperty = new DerivedWithPrivateProperty(_Email);
+        var privateField = new DerivedWithPrivateField(_Email);
+        var explicitMember = new ClassifiedExplicitImplementation(_Email);
+
+        // when
+        logger.LogInformation("Saw {Value}", indexer);
+        logger.LogInformation("Saw {@Value}", indexer);
+        logger.LogInformation("Saw {Value}", privateProperty);
+        logger.LogInformation("Saw {@Value}", privateProperty);
+        logger.LogInformation("Saw {Value}", privateField);
+        logger.LogInformation("Saw {@Value}", privateField);
+        logger.LogInformation("Saw {Value}", explicitMember);
+        logger.LogInformation("Saw {@Value}", explicitMember);
+
+        // then
+        sink.Entries.Should().HaveCount(8);
+        sink.Entries.Should().AllSatisfy(e => e.Message.Should().NotContain(_Email));
+        sink.Entries[0].Message.Should().Be("Saw " + typeof(DerivedFromClassifiedIndexer));
+        sink.Entries[1].Message.Should().Be("Saw DerivedFromClassifiedIndexer { Tier = gold }");
+        sink.Entries[2].Message.Should().Be("Saw " + typeof(DerivedWithPrivateProperty));
+        sink.Entries[3].Message.Should().Be("Saw DerivedWithPrivateProperty { Tier = gold }");
+        sink.Entries[4].Message.Should().Be("Saw " + typeof(DerivedWithPrivateField));
+        sink.Entries[5].Message.Should().Be("Saw DerivedWithPrivateField { Tier = gold }");
+        sink.Entries[6].Message.Should().Be("Saw " + typeof(ClassifiedExplicitImplementation));
+        sink.Entries[7].Message.Should().Be("Saw ClassifiedExplicitImplementation { Tier = gold }");
+        indexer.ToStringCalls.Should().Be(0);
+        privateProperty.ToStringCalls.Should().Be(0);
+        privateField.ToStringCalls.Should().Be(0);
+        explicitMember.ToStringCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public void should_treat_memory_types_as_opaque_when_their_element_type_is_not_statically_safe()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink);
+        var logger = _Logger(provider);
+        var defineReadOnly = LoggerMessage.Define<ReadOnlyMemory<Customer>>(
+            LogLevel.Information,
+            new EventId(103),
+            "Items {Items}"
+        );
+        ReadOnlyMemory<Customer> customers = new[] { new Customer(_Email, "gold") };
+        Memory<Customer> mutableCustomers = new[] { new Customer(_Email, "gold") };
+        ReadOnlyMemory<object> objects = new object[] { new Customer(_Email, "gold") };
+        ReadOnlyMemory<Order> orders = new[] { new Order(1, "open") };
+        Memory<int> numbers = new[] { 1, 2 };
+        var text = "hello".AsMemory();
+
+        // when
+        logger.LogInformation("Items {Items}", customers);
+        logger.LogInformation("Items {Items}", mutableCustomers);
+        logger.LogInformation("Items {Items}", objects);
+        defineReadOnly(logger, customers, null);
+        logger.LogInformation("Holder {@Holder}", new MemoryHolder(customers));
+        logger.LogInformation("Items {Items}", orders);
+        logger.LogInformation("Items {Items}", numbers);
+        logger.LogInformation("Items {Items}", text);
+
+        // then
+        sink.Entries.Should().HaveCount(8);
+        sink.Entries[0]["Items"].Should().Be(typeof(ReadOnlyMemory<Customer>).ToString());
+        sink.Entries[1]["Items"].Should().Be(typeof(Memory<Customer>).ToString());
+        sink.Entries[2]["Items"].Should().Be(typeof(ReadOnlyMemory<object>).ToString());
+        sink.Entries[3]["Items"].Should().Be(typeof(ReadOnlyMemory<Customer>).ToString());
+        sink.Entries[4].Message.Should().Be($"Holder MemoryHolder {{ Items = {typeof(ReadOnlyMemory<Customer>)} }}");
+        sink.Entries[5]["Items"].Should().Be(orders);
+        sink.Entries[6]["Items"].Should().Be(numbers);
+        sink.Entries[7]["Items"].Should().Be(text);
+        sink.Entries[7].Message.Should().Be("Items hello");
+    }
+
+    [Fact]
+    public void should_project_an_object_when_an_unsafe_getter_throws()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink);
+        var logger = _Logger(provider);
+        var holder = new ThrowingNestedHolder(new Customer(_Email, "gold"));
+
+        // when
+        logger.LogInformation("Saw {Holder}", holder);
+        logger.LogInformation("Saw {@Holder}", holder);
+
+        // then
+        sink.Entries.Should().HaveCount(2);
+        holder.ToStringCalls.Should().Be(0);
+        sink.Entries[0]["Holder"].Should().Be(typeof(ThrowingNestedHolder).ToString());
+        sink.Entries[0].Message.Should().Be("Saw " + typeof(ThrowingNestedHolder));
+        sink.Entries[1]["@Holder"]
+            .Should()
+            .Be(
+                "ThrowingNestedHolder { Owner = The property accessor threw an exception: InvalidOperationException, Tier = gold }"
+            );
+    }
+
+    [Fact]
+    public void should_not_enumerate_a_leaf_collection_under_a_classified_name_or_member()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink, static setup =>
+            setup.ClassifyProperty("Rows", HeadlessDataClassifications.Private)
+        );
+        var logger = _Logger(provider);
+        var bag = new PersistentBag([_Email, "bob@example.test"]);
+
+        // when
+        logger.LogInformation("Saw {Rows}", bag);
+        logger.LogInformation("Member {@Holder}", new ClassifiedSequenceMember(bag));
+
+        // then
+        bag.Enumerations.Should().Be(0);
+        sink.Entries.Should().HaveCount(2);
+        sink.Entries[0]["Rows"].Should().Be(typeof(PersistentBag).ToString());
+        sink.Entries[1].Message.Should().Be($"Member ClassifiedSequenceMember {{ Rows = {typeof(PersistentBag)} }}");
+    }
+
+    [Fact]
+    public void should_not_run_the_factory_of_a_lazy_subclass()
+    {
+        // given
+        using var sink = new RecordingLoggerProvider();
+        using var provider = _Build(sink);
+        var logger = _Logger(provider);
+        var created = 0;
+        var genericSub = new CustomLazy<Customer>(() =>
+        {
+            created++;
+
+            return new Customer(_Email, "gold");
+        });
+        var concreteSub = new CustomerLazy(() =>
+        {
+            created++;
+
+            return new Customer(_Email, "silver");
+        });
+
+        // when
+        logger.LogInformation("Saw {@Pending}", new Pending(genericSub));
+        logger.LogInformation("Saw {@Lazy}", concreteSub);
+
+        // then
+        created.Should().Be(0);
+        sink.Entries.Should().HaveCount(2);
+        sink.Entries[0].Message.Should().Be($"Saw Pending {{ Next = {typeof(CustomLazy<Customer>)} }}");
+        sink.Entries[1].Message.Should().Be("Saw " + typeof(CustomerLazy));
     }
 
     // The generator rejects a parameter whose declared type has a classified member (LOGGEN035), so the case that
@@ -1143,6 +1747,494 @@ public sealed partial class ClassifiedObjectProjectionTests : TestBase
     private sealed class Kid
     {
         public required Family Owner { get; init; }
+    }
+
+    private sealed record ClassifiedBatch([property: PrivateData] string Email, IReadOnlyList<string> Items)
+        : IEnumerable<string>
+    {
+        public IEnumerator<string> GetEnumerator() => Items.GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed record NestedCustomerBatch(Customer Owner, IReadOnlyList<string> Items) : IEnumerable<string>
+    {
+        public IEnumerator<string> GetEnumerator() => Items.GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class DualSequence(IReadOnlyCollection<Customer> customers)
+        : IEnumerable<string>,
+            IReadOnlyCollection<Customer>
+    {
+        public int Count => customers.Count;
+
+        IEnumerator<string> IEnumerable<string>.GetEnumerator() => Enumerable.Empty<string>().GetEnumerator();
+
+        IEnumerator<Customer> IEnumerable<Customer>.GetEnumerator() => customers.GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => customers.GetEnumerator();
+    }
+
+    [PrivateData]
+    private sealed class PrivateTokens : List<string>;
+
+    private sealed record AuditRecord(IReadOnlyList<string> Values);
+
+    private record BaseCustomerWithProperty([property: PrivateData] string Email);
+
+    private sealed record HidingCustomer : BaseCustomerWithProperty
+    {
+        public HidingCustomer(string baseEmail, string derivedEmail, string plan)
+            : base(baseEmail)
+        {
+            Email = derivedEmail;
+            Plan = plan;
+        }
+
+        public string Plan { get; }
+
+        public new string Email { get; }
+    }
+
+    private record BaseCustomerWithParameter([PrivateData] string Email);
+
+    private sealed record HidingParamCustomer : BaseCustomerWithParameter
+    {
+        public HidingParamCustomer(string baseEmail, string derivedEmail)
+            : base(baseEmail)
+        {
+            Email = derivedEmail;
+        }
+
+        public new string Email { get; }
+    }
+
+    private record BaseNestedRecord(Customer Payload);
+
+    private sealed record HidingNestedRecord : BaseNestedRecord
+    {
+        public HidingNestedRecord(Customer secret, string payload)
+            : base(secret)
+        {
+            Payload = payload;
+        }
+
+        public new string Payload { get; }
+    }
+
+    private record BasePlainRecord(string Label);
+
+    private sealed record HidingPlainRecord : BasePlainRecord
+    {
+        public HidingPlainRecord(string baseLabel, string derivedLabel)
+            : base(baseLabel)
+        {
+            Label = derivedLabel;
+        }
+
+        public new string Label { get; }
+    }
+
+    private readonly record struct CustomerStruct([property: PrivateData] string Email, string Tier);
+
+    private record struct MutableCustomerStruct([property: PrivateData] string Email, string Tier);
+
+    private readonly record struct CustomToStringRecordStruct([property: PrivateData] string Email, string Tier)
+    {
+        public override string ToString() => Email;
+    }
+
+    private struct PlainClassifiedStruct
+    {
+        [PrivateData]
+        public required string Email { get; init; }
+    }
+
+    private sealed record ClassifiedSequenceMember([property: PrivateData] IEnumerable<string> Rows);
+
+    private sealed class SecretToStringSequence(IEnumerable<string> source) : IEnumerable<string>
+    {
+        public int Enumerations { get; private set; }
+
+        public int ToStringCalls { get; private set; }
+
+        public IEnumerator<string> GetEnumerator()
+        {
+            Enumerations++;
+
+            return source.GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        public override string ToString()
+        {
+            ToStringCalls++;
+
+            return _Email;
+        }
+    }
+
+    private sealed class CustomerBatch(Customer owner, IReadOnlyList<string> items) : IReadOnlyList<string>
+    {
+        public Customer Owner => owner;
+
+        public int Count => items.Count;
+
+        public string this[int index] => items[index];
+
+        public IEnumerator<string> GetEnumerator() => items.GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class EmptyObjectBatch(Customer owner) : IReadOnlyList<object>
+    {
+        public Customer Owner => owner;
+
+        public int Count => 0;
+
+        public object this[int index] => throw new ArgumentOutOfRangeException(nameof(index));
+
+        public IEnumerator<object> GetEnumerator() => Enumerable.Empty<object>().GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private class BaseWithCustomer(Customer owner)
+    {
+        public Customer Owner => owner;
+    }
+
+    private sealed class HidingSequence(Customer hiddenOwner, string visibleOwner, IReadOnlyList<string> items)
+        : BaseWithCustomer(hiddenOwner),
+            IReadOnlyList<string>
+    {
+        public new string Owner => visibleOwner;
+
+        public int Count => items.Count;
+
+        public string this[int index] => items[index];
+
+        public IEnumerator<string> GetEnumerator() => items.GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class LazyCustomerBatch(Customer owner, IEnumerable<string> items) : IEnumerable<string>
+    {
+        public Customer Owner => owner;
+
+        public int Enumerations { get; private set; }
+
+        public IEnumerator<string> GetEnumerator()
+        {
+            Enumerations++;
+
+            return items.GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private interface IHarmlessMeta
+    {
+        string Tag { get; }
+    }
+
+    private sealed class PlainHarmlessMeta : IHarmlessMeta
+    {
+        public string Tag => "plain";
+    }
+
+    private sealed class ClassifiedHarmlessMeta(string email) : IHarmlessMeta
+    {
+        public string Tag => "classified";
+
+        [PrivateData]
+        public string Email => email;
+    }
+
+    private sealed class OrderList(IHarmlessMeta meta) : List<Order>
+    {
+        public IHarmlessMeta Meta => meta;
+    }
+
+    private sealed class OrderSummary(IHarmlessMeta meta) : List<Order>
+    {
+        public IHarmlessMeta Meta => meta;
+
+        public override string ToString() => string.Create(CultureInfo.InvariantCulture, $"{Count} orders");
+    }
+
+    private sealed class LazyTaggedSequence(IHarmlessMeta meta, IEnumerable<string> items) : IEnumerable<string>
+    {
+        public IHarmlessMeta Meta => meta;
+
+        public int Enumerations { get; private set; }
+
+        public IEnumerator<string> GetEnumerator()
+        {
+            Enumerations++;
+
+            return items.GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private record BaseObjectRecord(object Payload);
+
+    private sealed record HidingObjectRecord : BaseObjectRecord
+    {
+        public HidingObjectRecord(object hidden, string payload)
+            : base(hidden)
+        {
+            Payload = payload;
+        }
+
+        public new string Payload { get; }
+    }
+
+    private sealed class SpanHolder(string text)
+    {
+        public ReadOnlySpan<char> Text => text;
+
+        public override string ToString() => text;
+    }
+
+    private sealed class InterfacePrivateDataAttribute()
+        : DataClassificationAttribute(HeadlessDataClassifications.Private);
+
+    [InterfacePrivateData]
+    private interface IPrivateType
+    {
+        string Raw { get; }
+    }
+
+    private interface IDerivedPrivateType : IPrivateType;
+
+    private sealed class InterfaceClassifiedValue(string raw) : IPrivateType
+    {
+        public string Raw => raw;
+
+        public override string ToString() => raw;
+    }
+
+    private sealed class DerivedInterfaceClassifiedValue(string raw) : IDerivedPrivateType
+    {
+        public string Raw => raw;
+
+        public override string ToString() => raw;
+    }
+
+    private interface IHasPrivateEmail
+    {
+        [PrivateData]
+        string Email { get; }
+    }
+
+    private sealed record InterfaceEmailRecord(string Email, string Tier) : IHasPrivateEmail;
+
+    private sealed class ExplicitInterfaceEmail(string email) : IHasPrivateEmail
+    {
+        internal int ToStringCalls { get; private set; }
+
+        public string Tier => "gold";
+
+        string IHasPrivateEmail.Email => email;
+
+        public override string ToString()
+        {
+            ToStringCalls++;
+
+            return email;
+        }
+    }
+
+    private interface IHasDefaultPrivateEmail
+    {
+        [PrivateData]
+        string Email => _Email;
+    }
+
+    private sealed class DefaultInterfaceEmail : IHasDefaultPrivateEmail
+    {
+        internal int ToStringCalls { get; private set; }
+
+        public string Tier => "gold";
+
+        public override string ToString()
+        {
+            ToStringCalls++;
+
+            return ((IHasDefaultPrivateEmail)this).Email;
+        }
+    }
+
+    private class BaseWithClassifiedIndexer(string email)
+    {
+        [PrivateData]
+        public string this[int index] => email;
+    }
+
+    private sealed class DerivedFromClassifiedIndexer(string email) : BaseWithClassifiedIndexer(email)
+    {
+        internal int ToStringCalls { get; private set; }
+
+        public string Tier => "gold";
+
+        public override string ToString()
+        {
+            ToStringCalls++;
+
+            return this[0];
+        }
+    }
+
+    private class BaseWithPrivateProperty(string email)
+    {
+        [PrivateData]
+        protected string Email => email;
+    }
+
+    private sealed class DerivedWithPrivateProperty(string email) : BaseWithPrivateProperty(email)
+    {
+        internal int ToStringCalls { get; private set; }
+
+        public string Tier => "gold";
+
+        public override string ToString()
+        {
+            ToStringCalls++;
+
+            return Email;
+        }
+    }
+
+    private class BaseWithPrivateField(string email)
+    {
+        [PrivateData]
+        private readonly string _email = email;
+
+        protected string ReadEmail() => _email;
+    }
+
+    private sealed class DerivedWithPrivateField(string email) : BaseWithPrivateField(email)
+    {
+        internal int ToStringCalls { get; private set; }
+
+        public string Tier => "gold";
+
+        public override string ToString()
+        {
+            ToStringCalls++;
+
+            return ReadEmail();
+        }
+    }
+
+    private interface IUnclassifiedEmail
+    {
+        string Email { get; }
+    }
+
+    private sealed class ClassifiedExplicitImplementation(string email) : IUnclassifiedEmail
+    {
+        internal int ToStringCalls { get; private set; }
+
+        public string Tier => "gold";
+
+        [PrivateData]
+        string IUnclassifiedEmail.Email => email;
+
+        public override string ToString()
+        {
+            ToStringCalls++;
+
+            return email;
+        }
+    }
+
+    private sealed record MemoryHolder(ReadOnlyMemory<Customer> Items);
+
+    private sealed class ThrowingNestedHolder(Customer owner)
+    {
+        public Customer Owner => throw new InvalidOperationException("boom");
+
+        public string Tier => "gold";
+
+        internal int ToStringCalls { get; private set; }
+
+        public override string ToString()
+        {
+            ToStringCalls++;
+
+            return owner.Email;
+        }
+    }
+
+    private sealed class PersistentBag(IReadOnlyCollection<string> source)
+        : IReadOnlyCollection<string>,
+            ICollection,
+            NHibernate.Collection.IPersistentCollection
+    {
+        public int Enumerations { get; private set; }
+
+        public bool WasInitialized => false;
+
+        public int Count => source.Count;
+
+        public bool IsSynchronized => false;
+
+        public object SyncRoot => this;
+
+        public void CopyTo(Array array, int index) => throw new NotSupportedException();
+
+        public IEnumerator<string> GetEnumerator()
+        {
+            Enumerations++;
+
+            return source.GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class CustomLazy<T>(Func<T> factory) : Lazy<T>(factory);
+
+    private sealed class CustomerLazy(Func<Customer> factory) : Lazy<Customer>(factory);
+
+    private sealed class ScopeCapturingProvider : ILoggerProvider
+    {
+        public List<object> Scopes { get; } = [];
+
+        public ILogger CreateLogger(string categoryName) => new ScopeCapturingLogger(Scopes);
+
+        public void Dispose() { }
+
+        private sealed class ScopeCapturingLogger(List<object> scopes) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull
+            {
+                scopes.Add(state);
+
+                return null;
+            }
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(
+                LogLevel logLevel,
+                EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter
+            ) { }
+        }
     }
 
     private sealed class StarRedactor : Redactor

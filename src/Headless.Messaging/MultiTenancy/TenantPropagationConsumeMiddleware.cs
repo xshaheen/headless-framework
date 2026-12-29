@@ -11,7 +11,6 @@ namespace Headless.Messaging;
 /// Sets <see cref="ICurrentTenant"/> to the resolved consume tenant for the inner handler. A message without a tenant
 /// runs with no tenant, never with one the consumer loop happens to carry.
 /// </summary>
-[PublicAPI]
 public sealed class TenantPropagationConsumeMiddleware(
     ICurrentTenant currentTenant,
     ILogger<TenantPropagationConsumeMiddleware>? logger = null

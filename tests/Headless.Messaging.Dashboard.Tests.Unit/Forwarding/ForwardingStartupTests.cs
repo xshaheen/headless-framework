@@ -119,6 +119,10 @@ public sealed class ForwardingStartupTests : TestBase
     [Theory]
     [InlineData("Missing", "which the host does not register")]
     [InlineData("MessagingViewers", "is also a view, operate, or payload policy")]
+    [InlineData("messagingviewers", "is also a view, operate, or payload policy")]
+    [InlineData("MESSAGINGOPERATORS", "is also a view, operate, or payload policy")]
+    [InlineData("headless.dashboard.view", "is also a view, operate, or payload policy")]
+    [InlineData("HEADLESS.DASHBOARD.OPERATE", "is also a view, operate, or payload policy")]
     public async Task should_refuse_to_start_when_the_forwarding_policy_is_missing_or_a_dashboard_policy(
         string policy,
         string expected
@@ -135,8 +139,12 @@ public sealed class ForwardingStartupTests : TestBase
         (await _StartupFailureAsync(start)).Should().Contain(expected);
     }
 
-    [Fact]
-    public async Task should_refuse_to_start_when_the_forwarding_policy_is_the_messaging_payload_policy()
+    [Theory]
+    [InlineData("PayloadReaders")]
+    [InlineData("payloadreaders")]
+    public async Task should_refuse_to_start_when_the_forwarding_policy_is_the_messaging_payload_policy(
+        string forwardingPolicy
+    )
     {
         // when: the payload policy admits people, so a node passing it could read every payload as them
         var start = () =>
@@ -150,15 +158,170 @@ public sealed class ForwardingStartupTests : TestBase
                 options =>
                 {
                     options.Key = null;
-                    options.Policy = "PayloadReaders";
+                    options.Policy = forwardingPolicy;
                 },
                 configure: services =>
-                    services.AddAuthorizationBuilder().AddPolicy("PayloadReaders", policy => policy.RequireRole("ops")),
+                    services
+                        .AddAuthorizationBuilder()
+                        .AddPolicy("PayloadReaders", policy =>
+                            policy
+                                .AddAuthenticationSchemes(MessagingCommandHost.RoleBearerHandler.SchemeName)
+                                .RequireRole("ops")
+                        ),
                 moduleOptions: module => module.PayloadPolicy = "PayloadReaders"
             );
 
         // then
         (await _StartupFailureAsync(start)).Should().Contain("is also a view, operate, or payload policy");
+    }
+
+    [Theory]
+    [InlineData("view")]
+    [InlineData("payload")]
+    public async Task should_refuse_to_start_when_the_forwarding_policy_is_the_same_instance_as_a_dashboard_policy_under_another_name(
+        string aliasedKind
+    )
+    {
+        // given: a forwarding policy registered under another name that reuses the view or payload policy instance
+        var start = () =>
+            ForwardingHost.StartAsync(
+                "node-a",
+                _network,
+                _discovery,
+                _time,
+                _log,
+                AbortToken,
+                options =>
+                {
+                    options.Key = null;
+                    options.Policy = "PeerAlias";
+                },
+                configure: services =>
+                    services.AddAuthorization(options =>
+                    {
+                        options.AddPolicy("DashboardView", policy =>
+                            policy
+                                .AddAuthenticationSchemes(MessagingCommandHost.RoleBearerHandler.SchemeName)
+                                .RequireRole("ops", "viewer")
+                        );
+                        options.AddPolicy("PayloadReaders", policy =>
+                            policy
+                                .AddAuthenticationSchemes(MessagingCommandHost.RoleBearerHandler.SchemeName)
+                                .RequireRole("ops")
+                        );
+                        var target = string.Equals(aliasedKind, "view", StringComparison.Ordinal)
+                            ? "DashboardView"
+                            : "PayloadReaders";
+                        options.AddPolicy("PeerAlias", options.GetPolicy(target)!);
+                    }),
+                moduleOptions: module =>
+                {
+                    module.ViewPolicy = "DashboardView";
+                    module.PayloadPolicy = "PayloadReaders";
+                }
+            );
+
+        // then
+        var message = await _StartupFailureAsync(start);
+        message.Should().Contain("PeerAlias").And.Contain("view, operate, or payload policy");
+    }
+
+    [Fact]
+    public async Task should_refuse_to_start_when_view_policy_is_unset_and_forwarding_policy_is_the_host_default_policy()
+    {
+        // given: host authentication leaves ViewPolicy null so viewers use DefaultPolicy, and Forwarding.Policy names it
+        var start = () =>
+            _StartBareAsync(
+                dashboard =>
+                    dashboard
+                        .WithHostAuthentication()
+                        .ConfigureForwarding(forwarding => forwarding.Policy = "AppUsers")
+                        .AddMessaging(),
+                services =>
+                {
+                    services.AddHeadlessMessaging(setup =>
+                    {
+                        setup.UseInMemory();
+                        setup.UseInMemoryStorage();
+                    });
+                    services.AddAuthorization(options =>
+                    {
+                        options.AddPolicy("AppUsers", policy =>
+                            policy
+                                .AddAuthenticationSchemes(MessagingCommandHost.RoleBearerHandler.SchemeName)
+                                .RequireAuthenticatedUser()
+                        );
+                        options.DefaultPolicy = options.GetPolicy("AppUsers")!;
+                    });
+                }
+            );
+
+        // then
+        var message = await _StartupFailureAsync(start);
+        message.Should().Contain("AppUsers").And.Contain("default authorization policy");
+    }
+
+    [Theory]
+    [InlineData("Headless.Dashboard")]
+    [InlineData("Headless.Dashboard.Session")]
+    public async Task should_refuse_to_start_when_the_forwarding_policy_uses_a_dashboard_authentication_scheme(
+        string dashboardScheme
+    )
+    {
+        // when
+        var start = () =>
+            ForwardingHost.StartAsync(
+                "node-a",
+                _network,
+                _discovery,
+                _time,
+                _log,
+                AbortToken,
+                options =>
+                {
+                    options.Key = null;
+                    options.Policy = "DashboardSchemePolicy";
+                },
+                configure: services =>
+                    services
+                        .AddAuthorizationBuilder()
+                        .AddPolicy("DashboardSchemePolicy", policy =>
+                            policy.AddAuthenticationSchemes(dashboardScheme).RequireAuthenticatedUser()
+                        )
+            );
+
+        // then
+        var message = await _StartupFailureAsync(start);
+        message.Should().Contain("DashboardSchemePolicy").And.Contain("dashboard scheme");
+    }
+
+    [Fact]
+    public async Task should_start_when_forwarding_policy_shares_a_host_scheme_with_view_policy_under_a_separate_policy()
+    {
+        // given: one bearer scheme serves both users and peer services, distinguished by role in separate policies
+        await using var node = await ForwardingHost.StartAsync(
+            "node-a",
+            _network,
+            _discovery,
+            _time,
+            _log,
+            AbortToken,
+            options =>
+            {
+                options.Key = null;
+                options.Policy = "PeerServices";
+            },
+            configure: services =>
+                services
+                    .AddAuthorizationBuilder()
+                    .AddPolicy("PeerServices", policy =>
+                        policy
+                            .AddAuthenticationSchemes(MessagingCommandHost.RoleBearerHandler.SchemeName)
+                            .RequireRole("peer-service")
+                    )
+        );
+
+        node.Should().NotBeNull();
     }
 
     [Fact]
@@ -228,6 +391,37 @@ public sealed class ForwardingStartupTests : TestBase
         var call = _network.Calls.Should().ContainSingle().Subject;
         call.Caller.Should().Be("dashboard");
         call.Uri.Should().Be(new Uri("https://node-b/headless/api/messaging/received"));
+    }
+
+    [Fact]
+    public async Task should_report_no_node_reachable_in_standalone_needs_you_when_discovery_lists_no_node()
+    {
+        // given: a standalone dashboard whose discovery lists no peers
+        await using var dashboard = await _StartStandaloneAsync();
+        using var client = MessagingCommandHost.Client(dashboard);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await MessagingCommandHost.GetAsync(client, "/headless/api/needs-you", cookie, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var messaging = (await MessagingCommandHost.ReadAsync(response, AbortToken))
+            .GetProperty("modules")
+            .EnumerateArray()
+            .Single(module =>
+                string.Equals(
+                    module.GetProperty("id").GetString(),
+                    MessagingDashboardOptions.ModuleId,
+                    StringComparison.Ordinal
+                )
+            );
+        messaging
+            .GetProperty("unavailable")
+            .EnumerateArray()
+            .Select(static source => source.GetString())
+            .Should()
+            .ContainSingle(source => source!.StartsWith("No Messaging node reachable.", StringComparison.Ordinal));
     }
 
     [Fact]

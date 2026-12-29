@@ -36,7 +36,6 @@ namespace Headless.Idempotency;
 /// The last recovery point an attempt recorded, or <see langword="null" /> when none did since the record was inserted,
 /// completed, or reset after its retention.
 /// </param>
-[PublicAPI]
 public sealed record IdempotencyRecordState(
     bool Inserted,
     IdempotencyRecordStatus Status,

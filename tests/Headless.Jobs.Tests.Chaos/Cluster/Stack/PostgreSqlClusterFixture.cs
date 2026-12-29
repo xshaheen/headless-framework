@@ -18,7 +18,6 @@ using Tests.Toxiproxy;
 
 namespace Tests.Cluster;
 
-[UsedImplicitly]
 public sealed class PostgreSqlClusterFixture : ClusterStoreFixture
 {
     private readonly PostgreSqlComponent _postgreSql = new();

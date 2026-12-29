@@ -261,21 +261,17 @@ public sealed class JobsFallbackDutyElectionTests : TestBase
             await holder
                 .Manager.Received(1)
                 .PurgeFinishedJobsAsync(
-                    retention.Succeeded,
-                    failedRetention: null,
-                    cronOccurrenceSucceededRetention: null,
-                    cronOccurrenceFailedRetention: null,
+                    Arg.Is<FinishedJobPurgeRequest>(r =>
+                        r.SucceededRetention == retention.Succeeded
+                        && r.FailedRetention == null
+                        && r.CronOccurrenceSucceededRetention == null
+                        && r.CronOccurrenceFailedRetention == null
+                    ),
                     Arg.Any<CancellationToken>()
                 );
             await standby
                 .Manager.DidNotReceiveWithAnyArgs()
-                .PurgeFinishedJobsAsync(
-                    succeededRetention: null,
-                    failedRetention: null,
-                    cronOccurrenceSucceededRetention: null,
-                    cronOccurrenceFailedRetention: null,
-                    AbortToken
-                );
+                .PurgeFinishedJobsAsync(Arg.Any<FinishedJobPurgeRequest>(), AbortToken);
             duties.Declared("host-b").Should().Contain(JobsFallbackBackgroundService.RetentionDuty);
             duties.Progress("host-a").Should().Contain(JobsFallbackBackgroundService.RetentionDuty);
         }

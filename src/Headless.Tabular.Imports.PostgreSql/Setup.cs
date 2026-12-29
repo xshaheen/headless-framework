@@ -16,7 +16,6 @@ using Extension = Headless.Tabular.Storage.RelationalTabularProviderExtension<
 namespace Headless.Tabular;
 
 /// <summary>Chooses PostgreSQL as the tabular import-run ledger provider.</summary>
-[PublicAPI]
 public static class SetupTabularImportsPostgreSql
 {
     extension(HeadlessTabularImportsSetupBuilder setup)

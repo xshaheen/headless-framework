@@ -6,7 +6,6 @@ using Headless.Checks;
 namespace Headless.Hosting;
 
 /// <summary>Records span exception events through an <see cref="ILogTextMasker"/>.</summary>
-[PublicAPI]
 public static class HeadlessLogTextMaskerExtensions
 {
     extension(ILogTextMasker masker)

@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Api;
 
 /// <summary>Immutable surface defaults. Endpoint metadata can override tenancy and anonymous access.</summary>
-[PublicAPI]
 public sealed class ApiSurfaceDescriptor(
     string surfaceName,
     string? routePrefix,
@@ -22,7 +21,6 @@ public sealed class ApiSurfaceDescriptor(
 }
 
 /// <summary>Immutable document identity for a surface; API Explorer groups remain independent.</summary>
-[PublicAPI]
 public sealed class ApiSurfaceOpenApiDescriptor(string documentName, string title)
 {
     public string DocumentName { get; } = Argument.IsNotNullOrWhiteSpace(documentName);

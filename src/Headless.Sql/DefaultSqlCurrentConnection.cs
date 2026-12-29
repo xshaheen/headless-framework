@@ -18,7 +18,6 @@ namespace Headless.Sql;
 /// <param name="factory">
 /// The factory used to create a new connection when one is not yet open.
 /// </param>
-[PublicAPI]
 public sealed class DefaultSqlCurrentConnection(ISqlConnectionFactory factory) : ISqlCurrentConnection
 {
     private DbConnection? _connection;

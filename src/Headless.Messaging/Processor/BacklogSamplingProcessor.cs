@@ -107,18 +107,13 @@ internal sealed class BacklogSamplingProcessor : IProcessor, IDisposable
 
         foreach (var outbox in _serviceProvider.GetService<MessagingOutboxes>()?.Secondaries ?? [])
         {
-            // An additional outbox holds only published rows, so only its published half is read.
-            if (outbox.Storage.GetMonitoringApi() is not RelationalMonitoringApi monitoring)
-            {
-                continue;
-            }
-
+            var monitoring = outbox.Storage.GetMonitoringApi();
             var databaseName = _DatabaseName(outbox.Relational);
             sources.Add(
                 new StorageSource(
                     $"{outbox.Name} ({databaseName})",
                     () => outbox.IsInitialized,
-                    monitoring.GetPublishedBacklogAsync,
+                    monitoring.GetBacklogAsync,
                     includeReceived: false,
                     databaseName
                 )

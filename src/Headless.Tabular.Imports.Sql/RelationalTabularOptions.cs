@@ -5,7 +5,6 @@ using FluentValidation;
 namespace Headless.Tabular;
 
 /// <summary>Connection and command options shared by every relational tabular import provider.</summary>
-[PublicAPI]
 public abstract class RelationalTabularOptions
 {
     /// <summary>

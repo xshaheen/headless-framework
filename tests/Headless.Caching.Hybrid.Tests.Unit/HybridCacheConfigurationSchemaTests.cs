@@ -194,4 +194,34 @@ public sealed class HybridCacheConfigurationSchemaTests
         bareOptions.DefaultLocalExpiration.Should().Be(TimeSpan.FromMinutes(5));
         bareOptions.InstanceId.Should().BeNull();
     }
+
+    [Fact]
+    public void should_reject_timer_and_timeout_durations_exceeding_max_timer_ceiling()
+    {
+        var validator = new HybridCacheOptionsValidator();
+        var maxTimerDuration = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+        var overCeiling = maxTimerDuration + TimeSpan.FromMilliseconds(1);
+
+        validator.Validate(new HybridCacheOptions { AutoRecoveryDelay = overCeiling }).IsValid.Should().BeFalse();
+        validator
+            .Validate(new HybridCacheOptions { DistributedCacheSoftTimeout = overCeiling })
+            .IsValid.Should()
+            .BeFalse();
+        validator
+            .Validate(new HybridCacheOptions { DistributedCacheHardTimeout = overCeiling })
+            .IsValid.Should()
+            .BeFalse();
+
+        validator
+            .Validate(
+                new HybridCacheOptions
+                {
+                    AutoRecoveryDelay = maxTimerDuration,
+                    DistributedCacheSoftTimeout = maxTimerDuration - TimeSpan.FromMilliseconds(1),
+                    DistributedCacheHardTimeout = maxTimerDuration,
+                }
+            )
+            .IsValid.Should()
+            .BeTrue();
+    }
 }

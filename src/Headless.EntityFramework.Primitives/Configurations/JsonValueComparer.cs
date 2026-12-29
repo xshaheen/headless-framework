@@ -19,7 +19,6 @@ namespace Headless.EntityFramework;
 /// <param name="options">
 /// Serializer options; pass the options of the property's value converter so equality matches the stored text.
 /// </param>
-[PublicAPI]
 public sealed class JsonValueComparer<T>(JsonSerializerOptions options)
     : ValueComparer<T>(
         (left, right) => _AreEqual(left, right, options),

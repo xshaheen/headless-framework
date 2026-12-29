@@ -188,6 +188,20 @@ public sealed class NatsMessagingOptionsTests : TestBase
     }
 
     [Fact]
+    public void should_pass_for_empty_servers_when_validator_and_use_connection()
+    {
+        // given
+        var options = new NatsMessagingOptions { Servers = "" }.UseConnection(_ => Substitute.For<INatsConnection>());
+        var validator = new NatsMessagingOptionsValidator();
+
+        // when
+        var result = validator.Validate(options);
+
+        // then
+        result.IsValid.Should().BeTrue();
+    }
+
+    [Fact]
     public void should_fail_for_negative_pool_size_when_validator()
     {
         var options = new NatsMessagingOptions { ConnectionPoolSize = -1 };

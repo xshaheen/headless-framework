@@ -9,19 +9,18 @@ namespace Headless.Messaging.Benchmarks.Scenarios;
 
 /// <summary>
 /// Measures the per-message consume dispatch path (<see cref="ConsumeMiddlewarePipeline.ExecuteAsync"/>).
-/// Each call exercises the residual hot-path costs on this path:
+/// Each call exercises the residual hot-path cost on this path:
 /// <list type="bullet">
 /// <item>F-2 — middleware resolution (<c>_ResolveMiddleware</c>): GetServices + LINQ/array materialization per call.</item>
-/// <item>F-14 — header copy: <c>new MessageHeader(originHeaders)</c> clones the header dictionary per call.</item>
 /// </list>
 /// Vary <see cref="MiddlewareCount"/> to characterize the F-2 component.
 /// </summary>
 [MemoryDiagnoser]
 public class ConsumeDispatchBenchmarks
 {
-    // The dispatch the Messaging source generator emitted for NoOpBenchmarkConsumer, read from the generated module the
+    // The dispatch the build generated for NoOpBenchmarkConsumer, read from the generated module the
     // way a host's catalog receives it, so the measured path runs the same dispatch a real delivery does.
-    private static readonly MessageConsumerDispatch _GeneratedDispatch = _ReadGeneratedDispatch<MessagingModule>();
+    private static readonly MessageConsumerDispatch _GeneratedDispatch = _ReadGeneratedDispatch<AppModule>();
 
     private ServiceProvider _provider = null!;
     private ConsumeMiddlewarePipeline _pipeline = null!;
@@ -94,6 +93,14 @@ public class ConsumeDispatchBenchmarks
             {
                 [Headers.MessageId] = "msg-1",
                 [Headers.MessageName] = "benchmark.payload",
+                [Headers.Type] = nameof(BenchmarkPayload),
+                [Headers.Intent] = nameof(MessageLane.Bus),
+                [Headers.CorrelationId] = "correlation-1",
+                [Headers.CorrelationSequence] = "0",
+                [Headers.SentTime] = "2026-01-01T00:00:00.0000000+00:00",
+                [Headers.TenantId] = "tenant-1",
+                [Headers.ConsumerIdentity] = NoOpBenchmarkConsumer.Identity,
+                [Headers.ExecutionInstanceId] = "host-1",
             },
             payload
         );

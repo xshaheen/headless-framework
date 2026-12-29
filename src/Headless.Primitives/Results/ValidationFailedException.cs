@@ -11,10 +11,9 @@ namespace Headless.Primitives;
 /// <param name="message">The text for the logs, or <see langword="null"/> for the code and message of <paramref name="error"/>.</param>
 /// <param name="innerException">The exception that caused this failure, if any.</param>
 /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
-[PublicAPI]
 public class ValidationFailedException(ValidationError error, string? message = null, Exception? innerException = null)
     : ErrorException(error, message, innerException)
 {
-    /// <summary>The descriptors of each field that broke a rule, by field name, from the thrown <see cref="ValidationError"/>.</summary>
-    public IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>> Errors => ((ValidationError)Error).Errors;
+    /// <summary>The errors of each field that broke a rule, by field name, from the thrown <see cref="ValidationError"/>.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<ValidationError>> Errors => ((ValidationError)Error).Errors;
 }

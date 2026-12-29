@@ -225,31 +225,38 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                         await using var dbContext = await dbContextFactory
                             .CreateDbContextAsync(ct)
                             .ConfigureAwait(false);
-                        // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
-                        await dbContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
-                        attempt.MarkConnectionOpened();
 
-                        // Reload the claimed roots flat and rebuild their non-timed subtree to MaxChainDepth in memory
-                        // (a recursive .Select is not EF-translatable), then prune to the claim's leased set so deep
-                        // leased nodes are returned and non-idle tails are dropped.
-                        var loaded = await dbContext
-                            .Set<TTimeJob>()
-                            .AsNoTracking()
-                            .Where(x => rootIds.Contains(x.Id) && x.Lease.Holder == owner)
-                            .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
-                            .ToArrayAsync(ct)
-                            .ConfigureAwait(false);
+                        return await JobsHeldConnection
+                            .RunAsync(
+                                dbContext,
+                                attempt,
+                                async token =>
+                                {
+                                    // Reload the claimed roots flat and rebuild their non-timed subtree to MaxChainDepth in
+                                    // memory (a recursive .Select is not EF-translatable), then prune to the claim's leased set
+                                    // so deep leased nodes are returned and non-idle tails are dropped.
+                                    var loaded = await dbContext
+                                        .Set<TTimeJob>()
+                                        .AsNoTracking()
+                                        .Where(x => rootIds.Contains(x.Id) && x.Lease.Holder == owner)
+                                        .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
+                                        .ToArrayAsync(token)
+                                        .ConfigureAwait(false);
 
-                        await MappingExtensions
-                            .AttachNonTimedDescendantsAsync(
-                                dbContext.Set<TTimeJob>().AsNoTracking(),
-                                loaded,
-                                _maxChainDepth,
+                                    await MappingExtensions
+                                        .AttachNonTimedDescendantsAsync(
+                                            dbContext.Set<TTimeJob>().AsNoTracking(),
+                                            loaded,
+                                            _maxChainDepth,
+                                            token
+                                        )
+                                        .ConfigureAwait(false);
+
+                                    return loaded;
+                                },
                                 ct
                             )
                             .ConfigureAwait(false);
-
-                        return loaded;
                     },
                     cancellationToken
                 )
@@ -534,22 +541,26 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                         await using var dbContext = await dbContextFactory
                             .CreateDbContextAsync(ct)
                             .ConfigureAwait(false);
-                        // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
-                        await dbContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
-                        attempt.MarkConnectionOpened();
 
-                        return await dbContext
-                            .Set<CronJobOccurrenceEntity<TCronJob>>()
-                            .AsNoTracking()
-                            .Where(x => wonIds.Contains(x.Id) && x.Lease.Holder == owner)
-                            .Include(x => x.CronJob)
-                            .Select(
-                                MappingExtensions.ForQueueCronJobOccurrence<
-                                    CronJobOccurrenceEntity<TCronJob>,
-                                    TCronJob
-                                >()
+                        return await JobsHeldConnection
+                            .RunAsync(
+                                dbContext,
+                                attempt,
+                                token =>
+                                    dbContext
+                                        .Set<CronJobOccurrenceEntity<TCronJob>>()
+                                        .AsNoTracking()
+                                        .Where(x => wonIds.Contains(x.Id) && x.Lease.Holder == owner)
+                                        .Include(x => x.CronJob)
+                                        .Select(
+                                            MappingExtensions.ForQueueCronJobOccurrence<
+                                                CronJobOccurrenceEntity<TCronJob>,
+                                                TCronJob
+                                            >()
+                                        )
+                                        .ToArrayAsync(token),
+                                ct
                             )
-                            .ToArrayAsync(ct)
                             .ConfigureAwait(false);
                     },
                     cancellationToken

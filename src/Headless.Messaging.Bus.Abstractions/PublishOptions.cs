@@ -3,7 +3,7 @@
 namespace Headless.Messaging;
 
 /// <summary>
-/// Configures a broadcast (bus) publish operation with delivery behavior, explicit message name,
+/// Configures a broadcast (bus) publish operation with delivery behavior,
 /// correlation, custom headers, and an optional delivery delay.
 /// </summary>
 /// <remarks>
@@ -25,7 +25,6 @@ namespace Headless.Messaging;
 /// that the synthesized record equality would otherwise introduce on the dictionary-typed property.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed record PublishOptions : MessageOptions
 {
     /// <summary>

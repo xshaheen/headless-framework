@@ -14,7 +14,6 @@ namespace Headless.Authentication.Identity;
 /// registered, Headless automatically wires a durable store-backed implementation suitable for multi-replica hosts;
 /// otherwise it falls back to a bounded in-memory guard.
 /// </summary>
-[PublicAPI]
 public interface ITotpReplayGuard
 {
     /// <summary>

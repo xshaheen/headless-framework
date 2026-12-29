@@ -25,7 +25,6 @@ namespace Headless.Messaging;
 /// cannot leak into the runtime instance. The <c>CopyTo</c> below must propagate every public mutable
 /// property; a reflection-based test guards against drift.
 /// </remarks>
-[PublicAPI]
 public sealed class MessagingOptions
 {
     /// <summary>
@@ -156,6 +155,13 @@ public sealed class MessagingOptions
     /// again as soon as a pass ends.
     /// </remarks>
     public TimeSpan CleanupInterval { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// Gets or sets the maximum number of delete batches the cleanup processor executes per pass for each store.
+    /// Caps write amplification when a large backlog expires; remaining expired rows are drained on subsequent passes.
+    /// Default is 20. Valid range: 1 to 1,000.
+    /// </summary>
+    public int CleanupMaxBatchesPerRun { get; set; } = 20;
 
     /// <summary>
     /// Gets or sets the maximum number of delayed or failed messages to fetch in a single scheduler cycle.
@@ -449,6 +455,7 @@ public sealed class MessagingOptions
         target.EnablePublishParallelSend = EnablePublishParallelSend;
         target.PublishBatchSize = PublishBatchSize;
         target.CleanupInterval = CleanupInterval;
+        target.CleanupMaxBatchesPerRun = CleanupMaxBatchesPerRun;
         target.SchedulerBatchSize = SchedulerBatchSize;
         target.RetryBatchSize = RetryBatchSize;
         target.OrphanProbeInterval = OrphanProbeInterval;
@@ -564,7 +571,7 @@ public sealed class MessagingOptions
     internal ConsumerMetadata CreateConsumerMetadata(
         Type consumerType,
         Type messageType,
-        string? mappedMessageName,
+        string messageName,
         string consumerIdentity,
         string messageContractVersion,
         MessageLane lane
@@ -597,12 +604,10 @@ public sealed class MessagingOptions
             );
         }
 
-        var resolvedMessageName = mappedMessageName ?? Conventions.GetMessageName(messageType);
-
         return new ConsumerMetadata(
             messageType,
             consumerType,
-            ApplyMessageNamePrefix(resolvedMessageName),
+            ApplyMessageNamePrefix(messageName),
             Concurrency: 1,
             lane,
             consumerIdentity,
@@ -625,6 +630,9 @@ internal sealed class MessagingOptionsValidator : AbstractValidator<MessagingOpt
         RuleFor(x => x.SucceededMessageRetention).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(_MaxMessageRetention);
         RuleFor(x => x.FailedMessageRetention).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(_MaxMessageRetention);
         RuleFor(x => x.CleanupInterval).GreaterThanOrEqualTo(TimeSpan.Zero).LessThanOrEqualTo(_MaxCleanupInterval);
+        RuleFor(x => x.CleanupMaxBatchesPerRun)
+            .InclusiveBetween(1, 1_000)
+            .WithMessage("CleanupMaxBatchesPerRun must be between 1 and 1,000.");
         RuleFor(x => x.InboxCleanupReceiptRetention).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.InboxCleanupAuditRetention).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.InboxOperatorReceiptRetention).GreaterThan(TimeSpan.Zero);

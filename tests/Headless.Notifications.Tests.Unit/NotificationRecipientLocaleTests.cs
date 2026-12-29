@@ -35,11 +35,12 @@ public sealed class NotificationRecipientLocaleTests : TestBase
     public async Task should_render_in_recipient_resolved_locale_beating_publisher_ambient_culture_and_persist_on_ledger()
     {
         var enqueued = new List<NotificationDispatchMessage>();
-        var queue = Substitute.For<IQueue>();
+        var queue = Substitute.For<ICommittedQueue>();
         queue
             .EnqueueAsync(
+                NotificationTopics.Dispatch,
                 Arg.Any<NotificationDispatchMessage>(),
-                Arg.Any<QueueOptions?>(),
+                Arg.Any<QueueOptions>(),
                 Arg.Any<CancellationToken>()
             )
             .Returns(call =>
@@ -145,11 +146,12 @@ public sealed class NotificationRecipientLocaleTests : TestBase
     public async Task should_apply_locale_precedence_request_over_recipient_over_resolver_over_ambient_over_default()
     {
         var enqueued = new List<NotificationDispatchMessage>();
-        var queue = Substitute.For<IQueue>();
+        var queue = Substitute.For<ICommittedQueue>();
         queue
             .EnqueueAsync(
+                NotificationTopics.Dispatch,
                 Arg.Any<NotificationDispatchMessage>(),
-                Arg.Any<QueueOptions?>(),
+                Arg.Any<QueueOptions>(),
                 Arg.Any<CancellationToken>()
             )
             .Returns(call =>

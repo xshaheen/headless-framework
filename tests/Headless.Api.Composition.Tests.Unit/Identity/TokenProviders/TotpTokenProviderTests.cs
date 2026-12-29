@@ -4,6 +4,7 @@ using Headless.Api.Identity;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Identity.TokenProviders;
 
@@ -131,6 +132,42 @@ public sealed class TotpTokenProviderTests : TestBase
 
         // then
         result.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_reject_non_canonical_numeric_spellings_of_valid_code()
+    {
+        // given
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var provider = new TotpTokenProvider<TestUser>(
+            new TotpRfc6238Generator(clock),
+            Options.Create(new TotpTokenProviderOptions())
+        );
+        var user = new TestUser();
+        var securityToken = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+        _userManager.CreateSecurityTokenAsync(user).Returns(Task.FromResult(securityToken));
+        _userManager.GetUserIdAsync(user).Returns(Task.FromResult(user.Id));
+
+        string code;
+        do
+        {
+            clock.Advance(TimeSpan.FromMinutes(3));
+            code = await provider.GenerateAsync("purpose", _userManager, user);
+        } while (code is not ['0', ..]);
+
+        var unpadded = code.TrimStart('0');
+        if (unpadded.Length == 0)
+        {
+            unpadded = "0";
+        }
+
+        // when / then
+        (await provider.ValidateAsync("purpose", code, _userManager, user)).Should().BeTrue();
+        (await provider.ValidateAsync("purpose", $"+{code}", _userManager, user)).Should().BeFalse();
+        (await provider.ValidateAsync("purpose", $" {code}", _userManager, user)).Should().BeFalse();
+        (await provider.ValidateAsync("purpose", $"\t{code}\n", _userManager, user)).Should().BeFalse();
+        (await provider.ValidateAsync("purpose", $"00{code}", _userManager, user)).Should().BeFalse();
+        (await provider.ValidateAsync("purpose", unpadded, _userManager, user)).Should().BeFalse();
     }
 }
 

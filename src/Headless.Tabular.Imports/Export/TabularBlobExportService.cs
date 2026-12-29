@@ -3,21 +3,28 @@
 using System.Security.Cryptography;
 using Headless.Blobs;
 using Headless.Checks;
+using Headless.Tabular.Pipeline;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Tabular.Export;
 
 /// <summary>
 /// Streams CSV and <c>.xlsx</c> exports into <see cref="IBlobStorage" /> with optional size- or row-bounded multi-part
-/// splitting that repeats the header row in every part and optionally mints presigned download URLs.
+/// splitting that repeats headers in every part and optionally mints presigned download URLs.
 /// </summary>
 internal sealed class TabularBlobExportService(
     ITabularWriter writer,
     IServiceProvider serviceProvider,
-    IOptions<TabularImportsOptions> options
+    IOptions<TabularImportsOptions> options,
+    ILogger<TabularBlobExportService>? logger = null
 ) : ITabularBlobExportService
 {
+    private readonly ILogger<TabularBlobExportService> _logger = logger
+        ?? NullLogger<TabularBlobExportService>.Instance;
+
     public async ValueTask<TabularExportResult> ExportToBlobsAsync(
         TabularBlobExportRequest request,
         IReadOnlyList<TabularColumn> columns,
@@ -49,63 +56,118 @@ internal sealed class TabularBlobExportService(
             );
         }
 
-        var blobStorage = _ResolveBlobStorage();
-        var writeOptions = request.WriteOptions ?? new TabularWriteOptions();
         var extension = _ExtensionFor(request.Format);
         var contentType = _ContentTypeFor(request.Format);
+        var isMultiPart = request.MaxPartBytes is not null || request.MaxRowsPerPart is not null;
+        var trimmedPrefix = _ValidatePathPrefixAndLocation(
+            request.Container,
+            request.PathPrefix,
+            isMultiPart,
+            extension
+        );
+        var validatedDownloadName = _ValidateDownloadFileName(
+            request.DownloadFileName,
+            isMultiPart,
+            extension,
+            contentType
+        );
 
-        if (request.MaxPartBytes is null && request.MaxRowsPerPart is null)
+        var blobStorage = _ResolveBlobStorage();
+        var writeOptions = request.WriteOptions ?? new TabularWriteOptions();
+        var uploadedLocations = new List<BlobLocation>();
+
+        try
         {
-            var part = await _WriteAndUploadSinglePartAsync(
-                    blobStorage,
-                    request,
-                    columns,
-                    rows,
-                    writeOptions,
-                    partNumber: 1,
-                    isMultiPart: false,
-                    extension,
-                    contentType,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-
-            return new TabularExportResult
+            if (!isMultiPart)
             {
-                Format = request.Format,
-                TotalRows = part.RowCount,
-                TotalBytes = part.ByteLength,
-                Parts = [part],
-            };
-        }
+                var part = await _WriteAndUploadSinglePartAsync(
+                        blobStorage,
+                        request,
+                        trimmedPrefix,
+                        validatedDownloadName,
+                        columns,
+                        rows,
+                        writeOptions,
+                        partNumber: 1,
+                        isMultiPart: false,
+                        extension,
+                        contentType,
+                        uploadedLocations,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
 
-        var parts = new List<TabularExportPart>();
-        var currentBatch = new List<IReadOnlyList<TabularCellValue>>();
-        long estimatedBytes = _EstimateHeaderBytes(columns);
-        var partNumber = 0;
-        var totalRows = 0;
-        long totalBytes = 0;
+                return new TabularExportResult
+                {
+                    Format = request.Format,
+                    TotalRows = part.RowCount,
+                    TotalBytes = part.ByteLength,
+                    Parts = [part],
+                };
+            }
 
-        await foreach (var row in rows.WithCancellation(cancellationToken).ConfigureAwait(false))
-        {
-            var rowBytes = _EstimateRowBytes(row, request.Format);
+            var parts = new List<TabularExportPart>();
+            var currentBatch = new List<IReadOnlyList<TabularCellValue>>();
+            long estimatedBytes = _EstimateHeaderBytes(columns);
+            var partNumber = 0;
+            var totalRows = 0;
+            long totalBytes = 0;
 
-            var exceedsRowBudget = request.MaxRowsPerPart is { } maxRows && currentBatch.Count >= maxRows;
-            var exceedsByteBudget =
-                request.MaxPartBytes is { } maxBytes && currentBatch.Count > 0 && estimatedBytes + rowBytes > maxBytes;
+            await foreach (var row in rows.WithCancellation(cancellationToken).ConfigureAwait(false))
+            {
+                var rowBytes = _EstimateRowBytes(row, request.Format);
 
-            if (exceedsRowBudget || exceedsByteBudget)
+                var exceedsRowBudget = request.MaxRowsPerPart is { } maxRows && currentBatch.Count >= maxRows;
+                var exceedsByteBudget =
+                    request.MaxPartBytes is { } maxBytes
+                    && currentBatch.Count > 0
+                    && estimatedBytes + rowBytes > maxBytes;
+
+                if (exceedsRowBudget || exceedsByteBudget)
+                {
+                    partNumber++;
+                    var uploaded = await _WriteAndUploadBatchPartAsync(
+                            blobStorage,
+                            request,
+                            trimmedPrefix,
+                            validatedDownloadName,
+                            columns,
+                            currentBatch,
+                            writeOptions,
+                            partNumber,
+                            extension,
+                            contentType,
+                            uploadedLocations,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+
+                    parts.Add(uploaded);
+                    totalRows += uploaded.RowCount;
+                    totalBytes += uploaded.ByteLength;
+                    currentBatch.Clear();
+                    estimatedBytes = _EstimateHeaderBytes(columns);
+                }
+
+                currentBatch.Add(row);
+                estimatedBytes += rowBytes;
+            }
+
+            if (currentBatch.Count > 0 || parts.Count == 0)
             {
                 partNumber++;
                 var uploaded = await _WriteAndUploadBatchPartAsync(
                         blobStorage,
                         request,
+                        trimmedPrefix,
+                        validatedDownloadName,
                         columns,
                         currentBatch,
                         writeOptions,
                         partNumber,
                         extension,
                         contentType,
+                        uploadedLocations,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -113,47 +175,28 @@ internal sealed class TabularBlobExportService(
                 parts.Add(uploaded);
                 totalRows += uploaded.RowCount;
                 totalBytes += uploaded.ByteLength;
-                currentBatch.Clear();
-                estimatedBytes = _EstimateHeaderBytes(columns);
             }
 
-            currentBatch.Add(row);
-            estimatedBytes += rowBytes;
+            return new TabularExportResult
+            {
+                Format = request.Format,
+                TotalRows = totalRows,
+                TotalBytes = totalBytes,
+                Parts = parts,
+            };
         }
-
-        if (currentBatch.Count > 0 || parts.Count == 0)
+        catch
         {
-            partNumber++;
-            var uploaded = await _WriteAndUploadBatchPartAsync(
-                    blobStorage,
-                    request,
-                    columns,
-                    currentBatch,
-                    writeOptions,
-                    partNumber,
-                    extension,
-                    contentType,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-
-            parts.Add(uploaded);
-            totalRows += uploaded.RowCount;
-            totalBytes += uploaded.ByteLength;
+            await _TryDeleteUploadedBlobsAsync(blobStorage, uploadedLocations).ConfigureAwait(false);
+            throw;
         }
-
-        return new TabularExportResult
-        {
-            Format = request.Format,
-            TotalRows = totalRows,
-            TotalBytes = totalBytes,
-            Parts = parts,
-        };
     }
 
     private async ValueTask<TabularExportPart> _WriteAndUploadSinglePartAsync(
         IBlobStorage blobStorage,
         TabularBlobExportRequest request,
+        string trimmedPrefix,
+        string? validatedDownloadName,
         IReadOnlyList<TabularColumn> columns,
         IAsyncEnumerable<IReadOnlyList<TabularCellValue>> rows,
         TabularWriteOptions writeOptions,
@@ -161,6 +204,7 @@ internal sealed class TabularBlobExportService(
         bool isMultiPart,
         string extension,
         string contentType,
+        List<BlobLocation> uploadedLocations,
         CancellationToken cancellationToken
     )
     {
@@ -197,6 +241,8 @@ internal sealed class TabularBlobExportService(
             return await _UploadAndPresignAsync(
                     blobStorage,
                     request,
+                    trimmedPrefix,
+                    validatedDownloadName,
                     fileStream,
                     partNumber,
                     isMultiPart,
@@ -205,6 +251,7 @@ internal sealed class TabularBlobExportService(
                     sha256,
                     extension,
                     contentType,
+                    uploadedLocations,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -221,12 +268,15 @@ internal sealed class TabularBlobExportService(
     private async ValueTask<TabularExportPart> _WriteAndUploadBatchPartAsync(
         IBlobStorage blobStorage,
         TabularBlobExportRequest request,
+        string trimmedPrefix,
+        string? validatedDownloadName,
         IReadOnlyList<TabularColumn> columns,
         List<IReadOnlyList<TabularCellValue>> batch,
         TabularWriteOptions writeOptions,
         int partNumber,
         string extension,
         string contentType,
+        List<BlobLocation> uploadedLocations,
         CancellationToken cancellationToken
     )
     {
@@ -255,6 +305,8 @@ internal sealed class TabularBlobExportService(
             return await _UploadAndPresignAsync(
                     blobStorage,
                     request,
+                    trimmedPrefix,
+                    validatedDownloadName,
                     fileStream,
                     partNumber,
                     isMultiPart: true,
@@ -263,6 +315,7 @@ internal sealed class TabularBlobExportService(
                     sha256,
                     extension,
                     contentType,
+                    uploadedLocations,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -279,6 +332,8 @@ internal sealed class TabularBlobExportService(
     private static async ValueTask<TabularExportPart> _UploadAndPresignAsync(
         IBlobStorage blobStorage,
         TabularBlobExportRequest request,
+        string trimmedPrefix,
+        string? validatedDownloadName,
         Stream content,
         int partNumber,
         bool isMultiPart,
@@ -287,15 +342,11 @@ internal sealed class TabularBlobExportService(
         string sha256,
         string extension,
         string contentType,
+        List<BlobLocation> uploadedLocations,
         CancellationToken cancellationToken
     )
     {
-        var trimmedPrefix = request.PathPrefix.TrimEnd('/');
-        var blobPath =
-            isMultiPart ? $"{trimmedPrefix}-part-{partNumber.ToString("D4", CultureInfo.InvariantCulture)}.{extension}"
-            : trimmedPrefix.EndsWith($".{extension}", StringComparison.OrdinalIgnoreCase) ? trimmedPrefix
-            : $"{trimmedPrefix}.{extension}";
-
+        var blobPath = _BuildBlobPath(trimmedPrefix, partNumber, isMultiPart, extension);
         var location = new BlobLocation(request.Container, blobPath);
 
         var metadata = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -314,17 +365,15 @@ internal sealed class TabularBlobExportService(
         await blobStorage
             .UploadAsync(location, content, contentType, metadata, cancellationToken)
             .ConfigureAwait(false);
+        uploadedLocations.Add(location);
 
         Uri? downloadUrl = null;
         if (request.PresignedDownloadExpiry is { } expiry && blobStorage is IPresignedUrlBlobStorage presigned)
         {
             PresignedDownloadOptions? downloadOptions = null;
-            if (!string.IsNullOrWhiteSpace(request.DownloadFileName))
+            if (validatedDownloadName is not null)
             {
-                var fileName = isMultiPart
-                    ? $"{Path.GetFileNameWithoutExtension(request.DownloadFileName)}-part-{partNumber.ToString("D4", CultureInfo.InvariantCulture)}.{extension}"
-                    : request.DownloadFileName;
-
+                var fileName = _BuildDownloadFileName(validatedDownloadName, partNumber, isMultiPart, extension);
                 downloadOptions = new PresignedDownloadOptions { FileName = fileName, ContentType = contentType };
             }
 
@@ -343,6 +392,104 @@ internal sealed class TabularBlobExportService(
             DownloadUrl = downloadUrl,
         };
     }
+
+    private async ValueTask _TryDeleteUploadedBlobsAsync(IBlobStorage blobStorage, List<BlobLocation> uploadedLocations)
+    {
+        foreach (var location in uploadedLocations)
+        {
+            try
+            {
+                await blobStorage.DeleteAsync(location, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                TabularLog.FailedToDeleteOrphanedExportBlob(_logger, location.Container, location.Path, ex);
+            }
+        }
+    }
+
+    private static string _ValidatePathPrefixAndLocation(
+        string container,
+        string pathPrefix,
+        bool isMultiPart,
+        string extension
+    )
+    {
+        var trimmedPrefix = pathPrefix.TrimEnd('/');
+        if (string.IsNullOrWhiteSpace(trimmedPrefix))
+        {
+            throw new ArgumentException("PathPrefix must contain a non-empty blob path segment.", nameof(pathPrefix));
+        }
+
+        // Validate both the raw prefix (catching trailing ".." segments before suffixing) and the rendered probe path.
+        _ = new BlobLocation(container, trimmedPrefix);
+        var probePath = _BuildBlobPath(trimmedPrefix, partNumber: 1, isMultiPart, extension);
+        _ = new BlobLocation(container, probePath);
+
+        return trimmedPrefix;
+    }
+
+    private static string? _ValidateDownloadFileName(
+        string? downloadFileName,
+        bool isMultiPart,
+        string extension,
+        string contentType
+    )
+    {
+        if (downloadFileName is null)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(downloadFileName))
+        {
+            throw new ArgumentException("DownloadFileName must not be empty or whitespace.", nameof(downloadFileName));
+        }
+
+        if (
+            downloadFileName.Contains('/', StringComparison.Ordinal)
+            || downloadFileName.Contains('\\', StringComparison.Ordinal)
+        )
+        {
+            throw new ArgumentException(
+                "DownloadFileName must not contain directory separators.",
+                nameof(downloadFileName)
+            );
+        }
+
+        var stem = Path.GetFileNameWithoutExtension(downloadFileName);
+        if (
+            string.IsNullOrWhiteSpace(stem)
+            || string.Equals(downloadFileName, ".", StringComparison.Ordinal)
+            || string.Equals(downloadFileName, "..", StringComparison.Ordinal)
+        )
+        {
+            throw new ArgumentException("DownloadFileName must include a file name stem.", nameof(downloadFileName));
+        }
+
+        // Validate the raw name first so control characters in an extension stripped by multi-part naming are caught.
+        _ = new PresignedDownloadOptions { FileName = downloadFileName, ContentType = contentType };
+
+        var probeName = _BuildDownloadFileName(downloadFileName, partNumber: 1, isMultiPart, extension);
+        _ = new PresignedDownloadOptions { FileName = probeName, ContentType = contentType };
+
+        return downloadFileName;
+    }
+
+    private static string _BuildBlobPath(string trimmedPrefix, int partNumber, bool isMultiPart, string extension) =>
+        isMultiPart ? $"{trimmedPrefix}-part-{partNumber.ToString("D4", CultureInfo.InvariantCulture)}.{extension}"
+        : trimmedPrefix.EndsWith($".{extension}", StringComparison.OrdinalIgnoreCase) ? trimmedPrefix
+        : $"{trimmedPrefix}.{extension}";
+
+    private static string _BuildDownloadFileName(
+        string downloadFileName,
+        int partNumber,
+        bool isMultiPart,
+        string extension
+    ) =>
+        isMultiPart
+            ? $"{Path.GetFileNameWithoutExtension(downloadFileName)}-part-{partNumber.ToString("D4", CultureInfo.InvariantCulture)}.{extension}"
+            : downloadFileName;
 
     private IBlobStorage _ResolveBlobStorage()
     {

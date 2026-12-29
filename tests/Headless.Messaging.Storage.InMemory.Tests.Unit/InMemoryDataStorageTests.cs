@@ -781,7 +781,6 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
                 _InboxOp(admitted.InboxGeneration!.IncarnationId, "replay after repair", _OperatorAuthorization()),
                 AbortToken
             );
-        _fakeTimeProvider.Advance(_messagingOptions!.Value.RetryPolicy.InitialDispatchGrace + TimeSpan.FromSeconds(1));
         var child = (await _storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Queue, null, AbortToken)).Single();
 
         forced.Outcome.Should().Be(InboxOperationOutcome.Applied);
@@ -1120,6 +1119,302 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
         toEnd.Any().Should().Be(!waits);
         keptDue.Should().Be(waits);
         movedDue.Should().Be(waits);
+    }
+
+    [Fact]
+    public async Task should_match_message_name_case_sensitively_on_get_messages()
+    {
+        var storage = GetStorage();
+        var monitoring = storage.GetMonitoringApi();
+        await storage.StoreMessageAsync("Orders.Created", CreateMessage(), cancellationToken: AbortToken);
+        await storage.StoreReceivedMessageAsync("Orders.Created", "orders-consumer", CreateMessage(), AbortToken);
+
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Publish,
+                    Name = "orders.created",
+                    PageSize = 10,
+                },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .BeEmpty();
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Subscribe,
+                    Name = "orders.created",
+                    PageSize = 10,
+                },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .BeEmpty();
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Publish,
+                    Name = "Orders.Created",
+                    PageSize = 10,
+                },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .ContainSingle();
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Subscribe,
+                    Name = "Orders.Created",
+                    PageSize = 10,
+                },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_saturate_change_marker_at_max_value_without_throwing()
+    {
+        // given: two stored rows, then the store's clock reaches DateTimeOffset.MaxValue
+        var (storage, _) = _BuildStorage(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero), retryBatchSize: null);
+        var first = await storage.StoreMessageAsync("max-clock-1", CreateMessage(), cancellationToken: AbortToken);
+        var second = await storage.StoreMessageAsync("max-clock-2", CreateMessage(), cancellationToken: AbortToken);
+        _fakeTimeProvider!.SetUtcNow(DateTimeOffset.MaxValue);
+
+        // when: two state-changing writes run at DateTimeOffset.MaxValue
+        var firstUpdated = await storage.ChangePublishStateAsync(
+            first,
+            StatusName.Succeeded,
+            cancellationToken: AbortToken
+        );
+        var secondUpdated = await storage.ChangePublishStateAsync(
+            second,
+            StatusName.Succeeded,
+            cancellationToken: AbortToken
+        );
+
+        // then: neither write throws and the marker saturates at DateTimeOffset.MaxValue
+        firstUpdated.Should().BeTrue();
+        secondUpdated.Should().BeTrue();
+        (await storage.GetLatestMessageChangeMarkerAsync(AbortToken)).Should().Be(DateTimeOffset.MaxValue);
+    }
+
+    [Fact]
+    public async Task should_not_claim_a_delayed_row_that_was_removed_after_candidate_collection()
+    {
+        // given: two delayed rows due within the claim window; a hook deletes the second row while the first is claimed
+        var now = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        InMemoryDataStorage? storageRef = null;
+        Guid secondId = Guid.Empty;
+        var getUtcNowCalls = 0;
+        var hookClock = new CallbackTimeProvider(now, () =>
+        {
+            if (storageRef is not null && secondId != Guid.Empty && ++getUtcNowCalls == 2)
+            {
+                storageRef.PublishedMessages.TryRemove(secondId, out _);
+            }
+        });
+
+        var options = Options.Create(new MessagingOptions());
+        var serializer = new JsonUtf8Serializer(options);
+        var storage = new InMemoryDataStorage(
+            options,
+            serializer,
+            new SequentialGuidGenerator(SequentialGuidType.SqlServer),
+            hookClock,
+            NodeMembership
+        );
+
+        var first = await storage.StoreScheduledMessageAsync(
+            "delayed.first",
+            new MediumMessage
+            {
+                StorageId = Guid.Empty,
+                Origin = CreateMessage("delayed-1", "delayed.first"),
+                Content = string.Empty,
+                Lane = MessageLane.Bus,
+            },
+            now.AddSeconds(70),
+            cancellationToken: AbortToken
+        );
+        var second = await storage.StoreScheduledMessageAsync(
+            "delayed.second",
+            new MediumMessage
+            {
+                StorageId = Guid.Empty,
+                Origin = CreateMessage("delayed-2", "delayed.second"),
+                Content = string.Empty,
+                Lane = MessageLane.Bus,
+            },
+            now.AddSeconds(90),
+            cancellationToken: AbortToken
+        );
+
+        // Arm the hook right before ClaimDelayedMessagesAsync runs (call 1 is `now`, call 2 is `_StampChange(first)`).
+        getUtcNowCalls = 0;
+        secondId = second.StorageId;
+        storageRef = storage;
+
+        // when
+        var claimed = await storage.ClaimDelayedMessagesAsync(AbortToken);
+
+        // then: only the live first row is claimed; the removed second row is skipped
+        claimed.Select(m => m.StorageId).Should().Equal(first.StorageId);
+    }
+
+    [Fact]
+    public async Task should_not_evict_non_inbox_identity_index_when_deleting_inbox_row_with_same_identity()
+    {
+        // given: a non-inbox failed-arrival row and an inbox row sharing (MessageId, ConsumerIdentity, Lane)
+        var (storage, _) = _BuildStorage(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero), retryBatchSize: null);
+        const string messageId = "shared-identity-msg-1";
+        const string consumer = "orders.consumer";
+
+        var firstPoison = await storage.StoreReceivedExceptionMessageAsync(
+            "orders.created",
+            consumer,
+            new MediumMessage
+            {
+                StorageId = Guid.Empty,
+                Origin = CreateMessage(messageId, "orders.created"),
+                Content = string.Empty,
+                Lane = MessageLane.Queue,
+            },
+            "bad-payload",
+            AbortToken
+        );
+        firstPoison.Should().Be(ReceivedExceptionStoreOutcome.Stored);
+
+        var inboxAdmission = await storage.AdmitReceivedMessageAsync(
+            "orders.created",
+            consumer,
+            "v1",
+            new MediumMessage
+            {
+                StorageId = Guid.Empty,
+                Origin = CreateMessage(messageId, "orders.created"),
+                Content = string.Empty,
+                Lane = MessageLane.Queue,
+            },
+            cancellationToken: AbortToken
+        );
+        inboxAdmission.Disposition.Should().Be(InboxAdmissionDisposition.Winner);
+
+        // when: the inbox row is deleted and another failed arrival arrives for the same identity
+        (await storage.DeleteReceivedMessageAsync(inboxAdmission.Message.StorageId, AbortToken)).Should().Be(1);
+        var secondPoison = await storage.StoreReceivedExceptionMessageAsync(
+            "orders.created",
+            consumer,
+            new MediumMessage
+            {
+                StorageId = Guid.Empty,
+                Origin = CreateMessage(messageId, "orders.created"),
+                Content = string.Empty,
+                Lane = MessageLane.Queue,
+            },
+            "bad-payload",
+            AbortToken
+        );
+
+        // then: the non-inbox identity index stayed intact so the duplicate failed arrival is not stored twice
+        secondPoison.Should().Be(ReceivedExceptionStoreOutcome.AlreadyFailed);
+        storage.ReceivedMessages.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_preserve_original_added_timestamp_when_redelivery_refreshes_received_row()
+    {
+        // given: a received row stored at t0 whose initial dispatch grace has elapsed
+        var t0 = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var (storage, _) = _BuildStorage(t0, retryBatchSize: null);
+        const string messageId = "preserve-added-msg-1";
+        var first = await storage.StoreReceivedMessageAsync(
+            "orders.created",
+            "orders.consumer",
+            CreateMessage(messageId, "orders.created"),
+            AbortToken
+        );
+
+        // when: time advances past initial grace and a broker redelivery refreshes the row
+        _fakeTimeProvider!.Advance(TimeSpan.FromMinutes(10));
+        var redelivered = await storage.StoreReceivedMessageAsync(
+            "orders.created",
+            "orders.consumer",
+            CreateMessage(messageId, "orders.created"),
+            AbortToken
+        );
+
+        // then: the existing row is refreshed in place without overwriting its original Added timestamp
+        redelivered.StorageId.Should().Be(first.StorageId);
+        redelivered.Added.Should().Be(t0);
+    }
+
+    [Fact]
+    public async Task should_return_isolated_snapshots_from_monitoring_message_lookups()
+    {
+        // given: one published row and one received row
+        var (storage, _) = _BuildStorage(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero), retryBatchSize: null);
+        var monitoring = storage.GetMonitoringApi();
+        var published = await storage.StoreMessageAsync("snap.pub", CreateMessage(), cancellationToken: AbortToken);
+        var received = await storage.StoreReceivedMessageAsync(
+            "snap.rec",
+            "snap.consumer",
+            CreateMessage(),
+            AbortToken
+        );
+
+        // when: a caller fetches via each single and bulk lookup and mutates the returned MediumMessage objects
+        var pubSingle = await monitoring.GetPublishedMessageAsync(published.StorageId, AbortToken);
+        var pubBulk = await monitoring.GetPublishedMessagesAsync([published.StorageId], AbortToken);
+        var recSingle = await monitoring.GetReceivedMessageAsync(received.StorageId, AbortToken);
+        var recBulk = await monitoring.GetReceivedMessagesAsync([received.StorageId], AbortToken);
+
+        pubSingle!.StatusName.Should().Be(StatusName.Scheduled);
+        recSingle!.StatusName.Should().Be(StatusName.Scheduled);
+        pubBulk.Should().ContainSingle().Which.StatusName.Should().Be(StatusName.Scheduled);
+        recBulk.Should().ContainSingle().Which.StatusName.Should().Be(StatusName.Scheduled);
+
+        foreach (var copy in new[] { pubSingle, pubBulk[0], recSingle, recBulk[0] })
+        {
+            copy.Retries = 99;
+            copy.StatusName = StatusName.Failed;
+            copy.ExceptionInfo = "tampered";
+            copy.Origin.Headers["x-tampered"] = "1";
+        }
+
+        // then: the stored rows remain untouched
+        var freshPub = await monitoring.GetPublishedMessageAsync(published.StorageId, AbortToken);
+        var freshRec = await monitoring.GetReceivedMessageAsync(received.StorageId, AbortToken);
+
+        freshPub!.Retries.Should().Be(0);
+        freshPub.StatusName.Should().Be(StatusName.Scheduled);
+        freshPub.ExceptionInfo.Should().BeNull();
+        freshPub.Origin.Headers.Should().NotContainKey("x-tampered");
+
+        freshRec!.Retries.Should().Be(0);
+        freshRec.StatusName.Should().Be(StatusName.Scheduled);
+        freshRec.ExceptionInfo.Should().BeNull();
+        freshRec.Origin.Headers.Should().NotContainKey("x-tampered");
+    }
+
+    private sealed class CallbackTimeProvider(DateTimeOffset utcNow, Action onGetUtcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow()
+        {
+            onGetUtcNow();
+            return utcNow;
+        }
     }
 
     private (InMemoryDataStorage Storage, IOptions<MessagingOptions> Options) _BuildStorage(

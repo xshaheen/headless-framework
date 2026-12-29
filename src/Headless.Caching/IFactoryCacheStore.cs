@@ -3,7 +3,6 @@
 namespace Headless.Caching;
 
 /// <summary>Store primitive used by <see cref="FactoryCacheCoordinator"/>.</summary>
-[PublicAPI]
 public interface IFactoryCacheStore
 {
     /// <summary>Attempts to get an entry with its logical and physical expiration metadata.</summary>

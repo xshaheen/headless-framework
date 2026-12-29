@@ -508,6 +508,171 @@ public sealed class DistributedSemaphoreProviderTests : TestBase
         releaseSignal.DidNotReceiveWithAnyArgs().Announce(default!, default!);
     }
 
+    [Fact]
+    public async Task should_observe_abandoned_slot_release_task_fault_after_dispose_timeout()
+    {
+        // given
+        var releaseTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var storage = Substitute.For<IDistributedSemaphoreStorage>();
+        storage
+            .ReleaseAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask<bool>(releaseTcs.Task));
+        List<int> captured = [];
+        var provider = new DistributedSemaphoreProvider(
+            storage,
+            Substitute.For<IDistributedLockReleaseSignal>(),
+            new DistributedLockOptions { DisposeTimeout = TimeSpan.FromSeconds(5) },
+            _guidGenerator,
+            _timeProvider,
+            new DistributedLockTestSupport.CapturingLogger<DistributedSemaphoreProvider>(captured)
+        );
+
+        // when
+        var releaseTask = provider.ReleaseAsync("resource", "slot-lease");
+        for (var i = 0; i < 10; i++)
+        {
+            await Task.Yield();
+            _timeProvider.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        await releaseTask.Bounded();
+        releaseTcs.SetException(new InvalidOperationException("late slot release fault"));
+
+        // then
+        await DistributedLockTestSupport.DrainUntilAsync(() => captured.Contains(15), AbortToken);
+        captured.Should().Contain(15);
+    }
+
+    [Fact]
+    public async Task should_not_record_contended_failure_metric_when_cancelled_during_backoff_wait()
+    {
+        // given
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        var provider = _CreateProvider(timeProvider: timeProvider);
+        var resource = "res-" + Faker.Random.AlphaNumeric(8);
+        var semaphore = provider.CreateSemaphore(resource, maxCount: 1);
+        await using var held = await semaphore.AcquireAsync(cancellationToken: AbortToken);
+
+        // Filter measurements by this test's unique Activity resource tag so parallel tests cannot interfere.
+        using var activityListener = new System.Diagnostics.ActivityListener
+        {
+            ShouldListenTo = static s => string.Equals(s.Name, "Headless.DistributedLocks", StringComparison.Ordinal),
+            Sample = static (ref _) => System.Diagnostics.ActivitySamplingResult.AllData,
+        };
+        System.Diagnostics.ActivitySource.AddActivityListener(activityListener);
+
+        var failedReasons = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var meterListener = new MeterListener();
+        meterListener.InstrumentPublished = static (instrument, listener) =>
+        {
+            if (
+                string.Equals(instrument.Meter.Name, "Headless.DistributedLocks", StringComparison.Ordinal)
+                && string.Equals(instrument.Name, "headless.semaphore.failed", StringComparison.Ordinal)
+            )
+            {
+                listener.EnableMeasurementEvents(instrument);
+            }
+        };
+        meterListener.SetMeasurementEventCallback<int>(
+            (_, _, tags, _) =>
+            {
+                if (
+                    !string.Equals(
+                        System.Diagnostics.Activity.Current?.GetTagItem("headless.lock.resource") as string,
+                        resource,
+                        StringComparison.Ordinal
+                    )
+                )
+                {
+                    return;
+                }
+
+                foreach (var tag in tags)
+                {
+                    if (
+                        tag.Value is string reason
+                        && string.Equals(tag.Key, "headless.semaphore.reason", StringComparison.Ordinal)
+                    )
+                    {
+                        failedReasons.Enqueue(reason);
+                    }
+                }
+            }
+        );
+        meterListener.Start();
+
+        using var cts = new CancellationTokenSource();
+        var acquireTimeout = TimeSpan.FromSeconds(30);
+
+        // when
+        var acquireTask = semaphore.TryAcquireAsync(
+            new DistributedLockAcquireOptions { AcquireTimeout = acquireTimeout },
+            cts.Token
+        );
+        await timeProvider.WaitForTimerAsync(dueTime => dueTime < acquireTimeout, AbortToken);
+        await cts.CancelAsync();
+
+        // then
+        await FluentActions.Awaiting(() => acquireTask.Bounded()).Should().ThrowAsync<OperationCanceledException>();
+        failedReasons.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public async Task should_control_release_wake_up_based_on_notify_waiters_option(
+        bool notifyWaitersOnRelease,
+        int expectedAnnounceCount
+    )
+    {
+        // given
+        var releaseSignal = Substitute.For<IDistributedLockReleaseSignal>();
+        var provider = _CreateProvider(releaseSignal: releaseSignal);
+        var semaphore = provider.CreateSemaphore("res-" + Faker.Random.AlphaNumeric(8), maxCount: 1);
+
+        // when
+        var slot = await semaphore.TryAcquireAsync(
+            new DistributedLockAcquireOptions
+            {
+                AcquireTimeout = TimeSpan.Zero,
+                NotifyWaitersOnRelease = notifyWaitersOnRelease,
+            },
+            AbortToken
+        );
+        slot.Should().NotBeNull();
+        await slot!.DisposeAsync();
+
+        // then
+        releaseSignal.Received(expectedAnnounceCount).Announce(Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    [Fact]
+    public async Task should_reject_notify_waiters_false_with_non_zero_timeout_and_non_portable_resource()
+    {
+        // given
+        var provider = _CreateProvider();
+        var semaphore = provider.CreateSemaphore("res-" + Faker.Random.AlphaNumeric(8), maxCount: 1);
+
+        // when / then
+        var nonPortable = () => provider.CreateSemaphore("orders:1 ", maxCount: 1);
+        nonPortable.Should().Throw<ArgumentException>().WithParameterName("resource");
+
+        await FluentActions
+            .Awaiting(() =>
+                semaphore.TryAcquireAsync(
+                    new DistributedLockAcquireOptions
+                    {
+                        AcquireTimeout = TimeSpan.FromSeconds(1),
+                        NotifyWaitersOnRelease = false,
+                    },
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithMessage("*NotifyWaitersOnRelease*");
+    }
+
     private DistributedSemaphoreProvider _CreateProvider(
         DistributedLockOptions? options = null,
         IDistributedLockReleaseSignal? releaseSignal = null,

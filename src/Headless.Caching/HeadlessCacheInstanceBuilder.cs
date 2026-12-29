@@ -10,7 +10,6 @@ namespace Headless.Caching;
 /// Builder for a single named cache instance inside <c>AddHeadlessCaching</c>. Provider packages contribute
 /// exactly one provider per instance through <see cref="RegisterProvider"/>.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessCacheInstanceBuilder
 {
     internal HeadlessCacheInstanceBuilder(string name)

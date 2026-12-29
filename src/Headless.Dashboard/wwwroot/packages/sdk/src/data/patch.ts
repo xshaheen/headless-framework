@@ -116,11 +116,95 @@ interface ArrivedRow {
  */
 export const maxNewRows = 500
 
+/** The version sentinel every dashboard source stamps on a deletion/purge change (`long.MaxValue`). */
+const removedVersion = '9223372036854775807'
+
+function isRemoval(change: Pick<StreamChange, 'version' | 'projection'>) {
+  return !change.projection && change.version === removedVersion
+}
+
 /** Per topic, each arrived object by id, oldest first. */
 const newRows = new WeakMap<QueryClient, Map<string, Map<string, ArrivedRow>>>()
+/** Per topic, unheld removal ids observed while an initial fetch may be in flight; bounded by `maxNewRows`. */
+const recentRemovals = new WeakMap<QueryClient, Map<string, Set<string>>>()
 /** The topics that dropped an arrival at the cap since the operator last showed them. */
 const cappedTopics = new WeakMap<QueryClient, Set<string>>()
 const newRowListeners = new WeakMap<QueryClient, Set<() => void>>()
+
+function recordNewRow(client: QueryClient, change: StreamChange) {
+  let topicRows = newRows.get(client)
+
+  if (!topicRows) {
+    topicRows = new Map()
+    newRows.set(client, topicRows)
+  }
+
+  const arrived = topicRows.get(change.topic)?.get(change.id)
+
+  // A later change of the same object replaces its projection, so a list's filter reads where the row is now; an
+  // older one arriving late does not.
+  if (!arrived || isNewerVersion(change.version, arrived.version)) {
+    const rows = new Map(topicRows.get(change.topic)).set(change.id, {
+      version: change.version,
+      projection: change.projection ?? null,
+    })
+
+    if (rows.size > maxNewRows) {
+      rows.delete(rows.keys().next().value!)
+      cappedTopics.set(client, (cappedTopics.get(client) ?? new Set()).add(change.topic))
+    }
+
+    topicRows.set(change.topic, rows)
+    notifyNewRows(client)
+  }
+}
+
+function deleteNewRow(client: QueryClient, topic: string, id: string) {
+  const arrived = newRows.get(client)?.get(topic)
+
+  if (!arrived?.has(id)) {
+    return
+  }
+
+  const remaining = new Map(arrived)
+  remaining.delete(id)
+  newRows.get(client)?.set(topic, remaining)
+  notifyNewRows(client)
+}
+
+function recordRecentRemoval(client: QueryClient, topic: string, id: string) {
+  let topics = recentRemovals.get(client)
+
+  if (!topics) {
+    topics = new Map()
+    recentRemovals.set(client, topics)
+  }
+
+  let ids = topics.get(topic)
+
+  if (!ids) {
+    ids = new Set()
+    topics.set(topic, ids)
+  }
+
+  ids.delete(id)
+  ids.add(id)
+
+  if (ids.size > maxNewRows) {
+    ids.delete(ids.values().next().value!)
+  }
+}
+
+function consumeRecentRemoval(client: QueryClient, topic: string, id: string) {
+  const ids = recentRemovals.get(client)?.get(topic)
+
+  if (!ids?.has(id)) {
+    return false
+  }
+
+  ids.delete(id)
+  return true
+}
 
 function notifyNewRows(client: QueryClient) {
   for (const listener of [...(newRowListeners.get(client) ?? [])]) {
@@ -175,34 +259,32 @@ export function applyChange(client: QueryClient, change: StreamChange): ChangeOu
   const rows = lists.flatMap(([, data]) => rowsOf(data).filter((item) => item.id === change.id))
   const held = cached !== undefined || rows.length > 0
 
+  if (isRemoval(change)) {
+    deleteNewRow(client, change.topic, change.id)
+
+    if (!held) {
+      recordRecentRemoval(client, change.topic, change.id)
+      return 'ignored'
+    }
+  } else {
+    recentRemovals.get(client)?.get(change.topic)?.delete(change.id)
+  }
+
   if (!held) {
-    let topicRows = newRows.get(client)
-
-    if (!topicRows) {
-      topicRows = new Map()
-      newRows.set(client, topicRows)
-    }
-
-    const arrived = topicRows.get(change.topic)?.get(change.id)
-
-    // A later change of the same object replaces its projection, so a list's filter reads where the row is now; an
-    // older one arriving late does not.
-    if (!arrived || isNewerVersion(change.version, arrived.version)) {
-      const rows = new Map(topicRows.get(change.topic)).set(change.id, {
-        version: change.version,
-        projection: change.projection ?? null,
-      })
-
-      if (rows.size > maxNewRows) {
-        rows.delete(rows.keys().next().value!)
-        cappedTopics.set(client, (cappedTopics.get(client) ?? new Set()).add(change.topic))
-      }
-
-      topicRows.set(change.topic, rows)
-      notifyNewRows(client)
-    }
+    recordNewRow(client, change)
 
     return 'new'
+  }
+
+  const activeLists = client.getQueryCache().findAll({ queryKey: listKey(change.topic), type: 'active' })
+  const missingFromActiveList =
+    !isRemoval(change) &&
+    change.projection !== undefined &&
+    change.projection !== null &&
+    activeLists.some((query) => !rowsOf(query.state.data).some((item) => item.id === change.id))
+
+  if (missingFromActiveList) {
+    recordNewRow(client, change)
   }
 
   const objectIsOlder = cached !== undefined && isNewerVersion(change.version, versionOf(cached))
@@ -298,6 +380,10 @@ export function mergeFetchedObject<T>(client: QueryClient, topic: string, id: st
 
   if (arrived && needsRefetch(merged, arrived)) {
     refetchOlderHolders(client, topic, id, arrived)
+  } else if (consumeRecentRemoval(client, topic, id)) {
+    setTimeout(() => {
+      void client.invalidateQueries({ queryKey: objectKey(topic, id) })
+    }, 0)
   }
 
   return merged
@@ -334,12 +420,22 @@ export function mergeFetchedPage<T extends ListItem>(
     notifyNewRows(client)
   }
 
+  let removedDuringFetch = false
+
   for (const item of items) {
     const row = newRows.get(client)?.get(topic)?.get(item.id)
 
     if (row && needsRefetch(item, row)) {
       refetchOlderHolders(client, topic, item.id, row)
+    } else if (consumeRecentRemoval(client, topic, item.id)) {
+      removedDuringFetch = true
     }
+  }
+
+  if (removedDuringFetch) {
+    setTimeout(() => {
+      void client.invalidateQueries({ queryKey: listKey(topic) })
+    }, 0)
   }
 
   return items.every((item, index) => item === page.items[index]) ? page : { ...page, items }

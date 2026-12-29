@@ -14,7 +14,7 @@
 
 [اللغة: العربية](README.ar.md)
 
-266 packages &bull; One setup grammar &bull; Swap any provider in one line
+264 packages &bull; One setup grammar &bull; Swap any provider in one line
 
 [Why Headless](#why-headless) &bull; [60-second start](#60-second-start) &bull; [One grammar, every domain](#one-grammar-every-domain) &bull; [What is in the box](#what-is-in-the-box) &bull; [Package catalog](#package-catalog)
 
@@ -44,7 +44,7 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 Every service, repository, and handler that injects `ICache` is untouched by that edit. The same holds for `IBlobStorage` across S3, Azure, Cloudflare R2, the file system, Redis, and SFTP; for `IEmailSender` across SES, Azure Communication Services, and SMTP; and for messaging across seven transports.
 
-**You install three packages, not 266.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
+**You install three packages, not 264.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
 
 **Tests do not need Docker to be fast.** Caching, distributed locks, and messaging ship in-memory providers; email, SMS, and push notifications ship dev providers that send nothing; blob storage runs against the local file system. Unit tests exercise the real contract with no containers. When you want the real backend, `Headless.Testing.Testcontainers` supplies the fixtures. The repository itself runs 123 unit-test projects and 63 integration-test projects on that split.
 
@@ -258,7 +258,7 @@ Provider packages are ordinary NuGet packages. To add a custom backend, implemen
 ## Package catalog
 
 <details>
-<summary><strong>All 266 packages, grouped by domain</strong> — expand to browse</summary>
+<summary><strong>All 264 packages, grouped by domain</strong> — expand to browse</summary>
 
 ### API & Web
 
@@ -288,9 +288,9 @@ Foundational building blocks shared across the framework — domain primitives, 
 | [Headless.Hashing.Abstractions](src/Headless.Hashing.Abstractions/README.md) | Secret-hashing contracts and options |
 | [Headless.Hashing](src/Headless.Hashing/README.md) | Secret hashing (PBKDF2) services |
 | [Headless.Hashing.Argon2](src/Headless.Hashing.Argon2/README.md) | Argon2id secret hashing, the default `ISecretHasher` algorithm |
-| [Headless.Checks](src/Headless.Checks/README.md) | Guard clauses, argument validation, and the build rules every Headless project gets |
+| [Headless.Checks](src/Headless.Checks/README.md) | Guard clauses, argument validation, the generated application module, and the build rules every Headless project gets |
 | [Headless.Domain](src/Headless.Domain/README.md) | Domain entities and events, and the `IDomainEventDispatcher` that runs in-process handlers |
-| [Headless.Mediator](src/Headless.Mediator/README.md) | Mediator pipeline behaviors (FluentValidation, request/response logging) |
+| [Headless.Mediator](src/Headless.Mediator/README.md) | Requests with one handler each, validation on every send, and behaviors around them |
 | [Headless.MultiTenancy.Abstractions](src/Headless.MultiTenancy.Abstractions/README.md) | Tenant-context contracts plus the optional tenant catalog's store SPI and models |
 | [Headless.MultiTenancy](src/Headless.MultiTenancy/README.md) | Composition surface for tenant posture across Headless packages |
 | [Headless.MultiTenancy.Storage.EntityFramework](src/Headless.MultiTenancy.Storage.EntityFramework/README.md) | EF Core `ITenantStore` for the optional tenant catalog |
@@ -483,7 +483,6 @@ Distributed message bus with a transactional outbox, retries, delayed delivery, 
 | [Headless.Messaging.Bus.Abstractions](src/Headless.Messaging.Bus.Abstractions/README.md) | Broadcast (pub/sub) publisher contracts |
 | [Headless.Messaging.Queue.Abstractions](src/Headless.Messaging.Queue.Abstractions/README.md) | Point-to-point queue publisher and request client contracts |
 | [Headless.Messaging](src/Headless.Messaging/README.md) | Runtime engine: outbox, retries, delayed delivery, consumer orchestration |
-| [Headless.Messaging.SourceGenerator](src/Headless.Messaging.SourceGenerator/README.md) | Compile-time registration and typed dispatch for `[BusConsumer]` and `[QueueConsumer]` classes |
 | [Headless.Messaging.ClaimCheck](src/Headless.Messaging.ClaimCheck/README.md) | Stores message bodies over a lane's threshold in blob storage and sends only a reference |
 | [Headless.Messaging.Dashboard](src/Headless.Messaging.Dashboard/README.md) | The Messaging module of the dashboard: messages of every outbox, failures, and commands |
 | [Headless.Dashboard.Consul](src/Headless.Dashboard.Consul/README.md) | Consul node discovery and self-registration for the dashboard |
@@ -521,7 +520,6 @@ Distributed background job scheduling with cron expressions, delayed execution, 
 |---------|-------------|
 | [Headless.Jobs.Abstractions](src/Headless.Jobs.Abstractions/README.md) | Job scheduling interfaces |
 | [Headless.Jobs](src/Headless.Jobs/README.md) | Job engine: cron, delays, retries, monitoring |
-| [Headless.Jobs.SourceGenerator](src/Headless.Jobs.SourceGenerator/README.md) | Compile-time code generation for `[Job]`-marked job classes |
 | [Headless.Jobs.Dashboard](src/Headless.Jobs.Dashboard/README.md) | Jobs module of the Headless dashboard |
 | [Headless.Jobs.EntityFramework](src/Headless.Jobs.EntityFramework/README.md) | EF Core job state persistence; uses optional `Headless.Caching.ICache` for cron-expression caching |
 | [Headless.Jobs.EntityFramework.PostgreSql](src/Headless.Jobs.EntityFramework.PostgreSql/README.md) | PostgreSQL atomic claims with `FOR UPDATE SKIP LOCKED` |
@@ -711,14 +709,13 @@ Guarded CSV and `.xlsx` streaming readers and writers, multi-part blob exports, 
 
 ### Unit of Work
 
-Explicit unit of work: begin it on the line you choose from a singleton factory, do business work, and complete it. Messages published through `unit.Outbox` and durable jobs scheduled inside it commit with the transaction, dispatch after it commits, and are discarded on rollback.
+Explicit unit of work: run your business work as a block of a singleton factory's `RunAsync`, which commits when the block returns. Messages published through `unit.Outbox` and durable jobs scheduled inside it commit with the transaction, dispatch after it commits, and are discarded on rollback.
 
 | Package | Description |
 |---------|-------------|
 | [Headless.UnitOfWork.Abstractions](src/Headless.UnitOfWork.Abstractions/README.md) | Unit-of-work contracts: `IUnitOfWorkFactory`, `IUnitOfWork`, `IUnitOfWorkResource`, `IUnitOfWorkFeature` (zero dependencies) |
 | [Headless.UnitOfWork](src/Headless.UnitOfWork/README.md) | The singleton factory, engine, and `AddUnitOfWork()` registration |
-| [Headless.UnitOfWork.EntityFramework](src/Headless.UnitOfWork.EntityFramework/README.md) | EF Core provider: `BeginAsync(db)` / `Enlist(db, tx)` / `RunAsync(db, ...)` |
-| [Headless.UnitOfWork.Analyzers](src/Headless.UnitOfWork.Analyzers/README.md) | Roslyn analyzers and code fixes that flag an autonomous write made while a unit of work is in scope and name the enlisted receiver (`unit.Outbox`, `unit.Jobs`), or a unit begun on a `DbContext` that may already track entities |
+| [Headless.UnitOfWork.EntityFramework](src/Headless.UnitOfWork.EntityFramework/README.md) | EF Core provider: `RunAsync(db, ...)` / `Enlist(db, tx)` |
 
 The raw-ADO providers (`NpgsqlConnection`, `SqlConnection`, `SqliteConnection`) ship in the matching `Headless.Sql.*` package; see [SQL](#sql).
 
@@ -818,6 +815,7 @@ Cross-cutting utilities that belong to no single domain.
 |---------|-------------|
 | [Headless.Dashboard](src/Headless.Dashboard/README.md) | Operations dashboard shell for feature modules, and authentication primitives for dashboards a host writes |
 | [Headless.DevInbox.Dashboard](src/Headless.DevInbox.Dashboard/README.md) | The Dev inbox module of the dashboard: emails, SMS, and push notifications a Development host captured |
+| [Headless.Docs](src/Headless.Docs/README.md) | The framework guides as files in a package, for a coding agent to read offline |
 | [Headless.FluentValidation](src/Headless.FluentValidation/README.md) | FluentValidation extensions |
 | [Headless.Generator.Primitives](src/Headless.Generator.Primitives/README.md) | Primitive types source generator |
 | [Headless.Generator.Primitives.Abstractions](src/Headless.Generator.Primitives.Abstractions/README.md) | Generator abstractions |

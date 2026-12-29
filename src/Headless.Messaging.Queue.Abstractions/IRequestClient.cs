@@ -22,17 +22,22 @@ namespace Headless.Messaging;
 /// transaction for the whole timeout.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IRequestClient
 {
     /// <summary>Sends <paramref name="request"/> and waits for its response.</summary>
     /// <typeparam name="TRequest">The request message type.</typeparam>
     /// <typeparam name="TResponse">The response type the responder returns.</typeparam>
+    /// <param name="topic">The topic of the request. It is a signal, because a request is never stored.</param>
     /// <param name="request">The request payload.</param>
     /// <param name="options">Optional per-call timeout, tenant, correlation, and custom headers.</param>
     /// <param name="cancellationToken">A token that ends the wait. It does not recall a request already sent.</param>
     /// <returns>The responder's response. Never <see langword="null"/>.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="request"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="topic"/> or <paramref name="request"/> is <see langword="null"/>.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="request"/> is of a type derived from <typeparamref name="TRequest"/>.
+    /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     /// <exception cref="RequestTimeoutException">No reply arrived before the timeout.</exception>
     /// <exception cref="RequestFaultedException">The responder answered with a fault reply.</exception>
@@ -53,6 +58,7 @@ public interface IRequestClient
     /// messaging header or control characters.
     /// </exception>
     Task<TResponse> RequestAsync<TRequest, TResponse>(
+        SignalTopic<TRequest> topic,
         TRequest request,
         RequestOptions? options = null,
         CancellationToken cancellationToken = default
@@ -69,11 +75,17 @@ public interface IRequestClient
     /// </remarks>
     /// <typeparam name="TRequest">The request message type.</typeparam>
     /// <typeparam name="TResponse">The response type the responder returns.</typeparam>
+    /// <param name="topic">The topic of the request. It is a signal, because a request is never stored.</param>
     /// <param name="request">The request payload.</param>
     /// <param name="options">Optional per-call timeout, tenant, correlation, and custom headers.</param>
     /// <param name="cancellationToken">A token that ends the wait. It does not recall a request already sent.</param>
     /// <returns>The reply. Never <see langword="null"/>.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="request"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="topic"/> or <paramref name="request"/> is <see langword="null"/>.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="request"/> is of a type derived from <typeparamref name="TRequest"/>.
+    /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     /// <exception cref="RequestTimeoutException">No reply arrived before the timeout.</exception>
     /// <exception cref="RequestFaultedException">The responder answered with a fault reply.</exception>
@@ -93,6 +105,7 @@ public interface IRequestClient
     /// messaging header or control characters.
     /// </exception>
     Task<Reply<TResponse>> GetReplyAsync<TRequest, TResponse>(
+        SignalTopic<TRequest> topic,
         TRequest request,
         RequestOptions? options = null,
         CancellationToken cancellationToken = default

@@ -8,7 +8,6 @@ using Headless.Hosting;
 namespace Headless.Notifications;
 
 /// <summary>Configuration options for the Headless notification dispatch layer.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class NotificationsOptions
 {
@@ -81,6 +80,16 @@ public sealed class NotificationsOptions
     /// neither the request, recipient, <c>IRecipientLocaleResolver</c>, nor ambient culture provides a locale.
     /// </summary>
     public string? DefaultLocale { get; set; }
+
+    /// <summary>
+    /// Gets the opt-in retention policy for terminal send-ledger rows (<see cref="NotificationSendStatus.Sent"/>,
+    /// <see cref="NotificationSendStatus.Failed"/>, <see cref="NotificationSendStatus.Unknown"/>, and
+    /// <see cref="NotificationSendStatus.Denied"/>). Defaults to <see cref="RetentionPolicyOptions.Window"/> =
+    /// <see langword="null"/> (disabled; ledger rows are kept indefinitely). Once terminal rows are purged, their
+    /// natural keys can be dispatched again and late provider webhooks return
+    /// <see cref="NotificationCallbackOutcome.NotFound"/>.
+    /// </summary>
+    public RetentionPolicyOptions Retention { get; } = new();
 }
 
 /// <summary>Validates <see cref="NotificationsOptions"/> at host startup.</summary>
@@ -128,11 +137,12 @@ internal sealed class NotificationsOptionsValidator : AbstractValidator<Notifica
             .Must(static locale => CultureHelper.IsValidCultureCode(locale))
             .When(x => x.DefaultLocale is not null)
             .WithMessage("DefaultLocale must be a valid BCP-47 culture code.");
+
+        RuleFor(x => x.Retention).NotNull().SetValidator(new RetentionPolicyOptionsValidator());
     }
 }
 
 /// <summary>Storage options shared by relational notification ledger providers.</summary>
-[PublicAPI]
 public sealed class NotificationsStorageOptions
 {
     /// <summary>Gets or sets the relational schema name holding the send ledger table. Defaults to <see cref="HeadlessStorageDefaults.Schema"/>.</summary>

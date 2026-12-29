@@ -583,6 +583,98 @@ public sealed class KeyedAsyncLockTests : TestBase
     }
 
     [Fact]
+    public async Task should_preserve_caller_cancellation_token_when_timeout_waiter_is_cancelled()
+    {
+        // given
+        using var keyedLock = new KeyedAsyncLock();
+        var timeProvider = new FakeTimeProvider();
+        using var holder = await keyedLock.LockAsync("timeout-token-key", AbortToken);
+        using var cts = new CancellationTokenSource();
+
+        // when
+        var waiter = keyedLock.LockAsync("timeout-token-key", TimeSpan.FromSeconds(5), timeProvider, cts.Token);
+        await cts.CancelAsync();
+
+        // then
+        var ex = (
+            await FluentActions.Awaiting(async () => await waiter).Should().ThrowAsync<OperationCanceledException>()
+        ).Which;
+        ex.CancellationToken.Should().Be(cts.Token);
+    }
+
+    [Fact]
+    public async Task should_not_deadlock_key_or_leak_entry_when_timeout_exceeds_timer_maximum()
+    {
+        // given
+        using var keyedLock = new KeyedAsyncLock();
+        var timeProvider = new FakeTimeProvider();
+        var holder = await keyedLock.LockAsync("overflow-timeout-key", AbortToken);
+
+        // when
+        var badWaiter = keyedLock.LockAsync("overflow-timeout-key", TimeSpan.MaxValue, timeProvider, AbortToken);
+        var act = async () => await badWaiter;
+        await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+
+        // release holder and confirm key is not deadlocked or leaked
+        holder.Dispose();
+        _SemaphoreCount(keyedLock).Should().Be(0);
+
+        using var reacquired = await keyedLock.LockAsync(
+            "overflow-timeout-key",
+            TimeSpan.FromSeconds(1),
+            timeProvider,
+            AbortToken
+        );
+        reacquired.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_report_disposed_semaphore_during_wait_through_returned_value_task()
+    {
+        // given - simulate Dispose() disposing entry.Semaphore between _TryGetEntry and Wait(0)
+        using var keyedLock = new KeyedAsyncLock();
+        var holder = await keyedLock.LockAsync("race-dispose-key", AbortToken);
+
+        foreach (var shard in _Shards(keyedLock))
+        {
+            var mapField = shard!.GetType().GetField("_map", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var map = (System.Collections.IDictionary)mapField.GetValue(shard)!;
+
+            if (map.Contains("race-dispose-key"))
+            {
+                var entry = map["race-dispose-key"]!;
+                var semaphore = (SemaphoreSlim)entry.GetType().GetProperty("Semaphore")!.GetValue(entry)!;
+                semaphore.Dispose();
+            }
+        }
+
+        // when - calling LockAsync must not throw synchronously; it must return a faulted ValueTask
+        ValueTask<KeyedAsyncLock.Releaser> pending = default;
+        FluentActions.Invoking(() => pending = keyedLock.LockAsync("race-dispose-key", AbortToken)).Should().NotThrow();
+        pending.IsFaulted.Should().BeTrue();
+        await FluentActions.Awaiting(async () => await pending).Should().ThrowAsync<ObjectDisposedException>();
+
+        ValueTask<KeyedAsyncLock.Releaser?> pendingTimed = default;
+        FluentActions
+            .Invoking(() =>
+                pendingTimed = keyedLock.LockAsync(
+                    "race-dispose-key",
+                    TimeSpan.FromSeconds(1),
+                    new FakeTimeProvider(),
+                    AbortToken
+                )
+            )
+            .Should()
+            .NotThrow();
+        pendingTimed.IsFaulted.Should().BeTrue();
+        await FluentActions.Awaiting(async () => await pendingTimed).Should().ThrowAsync<ObjectDisposedException>();
+
+        // suppress holder cleanup on already-disposed semaphore by disposing the outer lock first
+        keyedLock.Dispose();
+        holder.Dispose();
+    }
+
+    [Fact]
     public async Task should_cleanup_ref_count_when_timeout_and_caller_cancellation_race()
     {
         // given

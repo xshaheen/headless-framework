@@ -9,7 +9,6 @@ namespace Headless.Primitives;
 /// Convenience extensions for picking a translation from <see cref="LocalizedText"/> using an explicit
 /// <see cref="ICurrentLocale"/> instance.
 /// </summary>
-[PublicAPI]
 public static class HeadlessLocalizedTextContextExtensions
 {
     extension(LocalizedText text)
@@ -28,7 +27,6 @@ public static class HeadlessLocalizedTextContextExtensions
         /// </param>
         /// <returns>The resolved translation, or <see langword="null"/> when no translation matches.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="text"/> or <paramref name="locale"/> is <see langword="null"/>.</exception>
-        [Pure]
         public string? Pick(ICurrentLocale locale, string? defaultCulture = null, bool fallbackToAny = true)
         {
             Argument.IsNotNull(text);

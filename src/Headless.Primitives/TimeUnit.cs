@@ -9,7 +9,6 @@ namespace Headless.Primitives;
 /// unit suffix: <c>nanos</c> (nanoseconds), <c>micros</c> (microseconds), <c>ms</c> (milliseconds), <c>s</c>
 /// (seconds), <c>m</c> (minutes), <c>h</c> (hours), or <c>d</c> (days). For example, <c>"30s"</c> or <c>"2h"</c>.
 /// </summary>
-[PublicAPI]
 public static class TimeUnit
 {
     /// <summary>Parses <paramref name="value"/> into a <see cref="TimeSpan"/>.</summary>

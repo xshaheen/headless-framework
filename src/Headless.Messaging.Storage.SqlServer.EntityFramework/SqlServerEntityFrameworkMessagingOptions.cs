@@ -4,7 +4,6 @@ using Headless.Messaging.Persistence;
 
 namespace Headless.Messaging.Storage.SqlServer.EntityFramework;
 
-[PublicAPI]
 public sealed class SqlServerEntityFrameworkMessagingOptions
 {
     /// <summary>

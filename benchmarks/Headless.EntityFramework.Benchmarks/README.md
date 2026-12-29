@@ -14,7 +14,7 @@ dotnet run -c Release --project benchmarks/Headless.EntityFramework.Benchmarks -
 `--save-pipeline-probe` prints the change-detection passes and database commands per save. The counts are exact, so
 they are not a BenchmarkDotNet metric.
 
-Three more probes print exact allocations and counts next to a plain `DbContext` that maps the same CLR types:
+More probes print exact allocations and counts:
 
 - `--save-cost-probe [--filter <scenario>]`: bytes per save, change-detection passes, commands, and transactions for
   plain, stamped, tenant-guarded, audited, and aggregate entities over no-op, update, and insert workloads.
@@ -24,6 +24,9 @@ Three more probes print exact allocations and counts next to a plain `DbContext`
 - `--transaction-probe`: commands and transactions of one audited insert and update next to plain EF Core saving the
   same entity row and audit row in one `SaveChanges`. Set `HEADLESS_BENCH_POSTGRES` to a PostgreSQL connection string
   to run it there instead of in-memory SQLite.
+- `--run-probe`: bytes per transaction of `RunAsync` without a database, on a `DbContext`, on a connection, and on a
+  connection of its own, next to the same transaction written by hand. It honors `HEADLESS_BENCH_POSTGRES` too, in a
+  database of its own that it drops at the end.
 - `--stamp-check` and `--audit-row-cost`: whether the stored concurrency stamp matches the entity after an update, and
   the cost per audit row of the tracked write next to one raw multi-row `INSERT` of the same rows.
 

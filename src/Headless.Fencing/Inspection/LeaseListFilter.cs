@@ -14,7 +14,6 @@ namespace Headless.Fencing;
 /// Never empty.
 /// </param>
 /// <param name="State">The state the leases must be in, judged by the store's clock.</param>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed record LeaseListFilter(
     string? TenantId,

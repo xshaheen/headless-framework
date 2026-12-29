@@ -57,6 +57,9 @@ public sealed class ValidationFilterTests : TestBase
         invalid.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         using var body = JsonDocument.Parse(await invalid.Content.ReadAsStringAsync(AbortToken));
         body.RootElement.GetProperty("errors").TryGetProperty("size", out _).Should().BeTrue();
+        // The body was read, so nothing in the answer may say it could not be.
+        body.RootElement.TryGetProperty("error", out _).Should().BeFalse();
+        body.RootElement.TryGetProperty("detail", out _).Should().BeFalse();
     }
 
     [Theory]

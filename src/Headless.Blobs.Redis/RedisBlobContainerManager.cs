@@ -55,12 +55,9 @@ internal sealed class RedisBlobContainerManager(
 
         var (blobsHash, infoHash) = _BuildHashKeys(container);
 
-        // Drop both backing hashes. KeyDelete returns true only when the key existed, so two single-key deletes report
-        // whether either hash was there.
-        var blobsDeleted = await Database.KeyDeleteAsync(blobsHash).ConfigureAwait(false);
-        var infoDeleted = await Database.KeyDeleteAsync(infoHash).ConfigureAwait(false);
-
-        return blobsDeleted || infoDeleted;
+        // Drop both backing hashes in one command so a concurrent upload cannot land between them and survive without
+        // its metadata hash. Both keys share the container hash tag, so they map to the same Redis Cluster slot.
+        return await Database.KeyDeleteAsync([blobsHash, infoHash]).ConfigureAwait(false) > 0;
     }
 
     private (string BlobsHash, string InfoHash) _BuildHashKeys(string container)

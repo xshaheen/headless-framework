@@ -27,7 +27,6 @@ namespace Headless.Redis;
 /// </para>
 /// </remarks>
 // ReSharper disable InconsistentNaming
-[PublicAPI]
 public sealed class HeadlessRedisScriptsLoader(
     IConnectionMultiplexer multiplexer,
     TimeProvider? timeProvider = null,
@@ -37,9 +36,12 @@ public sealed class HeadlessRedisScriptsLoader(
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly AsyncLock _loadScriptsLock = new();
 
-    // 0 = not subscribed, 1 = subscribed. Flipped via Interlocked so the subscribe path and Dispose
-    // never race a non-atomic check-then-act (subscribe ran under _loadScriptsLock, Dispose does not).
-    private int _eventsSubscribed;
+    // Synchronizes ConnectionRestored attach/detach against Dispose so a concurrent load never leaves
+    // a handler attached after Dispose. _OnConnectionRestored is lock-free, so holding this lock around
+    // event subscription cannot deadlock.
+    private readonly Lock _subscriptionLock = new();
+    private bool _eventsSubscribed;
+    private bool _disposed;
 
     // Bounds a single SCRIPT LOAD round-trip so a stalled load cannot wedge _loadScriptsLock
     // indefinitely (the load runs while the lock is held and previously ignored the caller's CT).
@@ -97,6 +99,8 @@ public sealed class HeadlessRedisScriptsLoader(
 
             using (await _loadScriptsLock.LockAsync(cancellationToken).ConfigureAwait(false))
             {
+                _SubscribeConnectionRestored();
+
                 state = Volatile.Read(ref _state);
 
                 if (state.IsLoaded && _ContainsAll(definitions, state))
@@ -127,16 +131,15 @@ public sealed class HeadlessRedisScriptsLoader(
 
                     logger?.LogLoadingLuaScripts(endpoint);
 
-                    // Bound the bulk SCRIPT LOAD: it runs while _loadScriptsLock is held and the
-                    // StackExchange call does not honor a CancellationToken, so a single stalled load
-                    // would wedge the lock for every other caller. Mirror the on-demand path: a
-                    // TimeProvider-driven timeout CTS linked with the caller token (via .WaitAsync)
-                    // lets a stuck load fail fast and release the lock instead of wedging it
-                    // indefinitely.
+                    // Bound the bulk SCRIPT LOAD with real time: it runs while _loadScriptsLock is held and
+                    // StackExchange.Redis does not honor a CancellationToken, so a stalled load would wedge
+                    // the lock. Real time keeps an app or test FakeTimeProvider from freezing or prematurely
+                    // aborting the I/O wait.
                     var loadTasks = missingDefinitions.Select(script => script.LoadAsync(server)).ToArray();
+                    var loadAllTask = Task.WhenAll(loadTasks).WithAggregatedExceptions();
                     LoadedLuaScript[] results;
 
-                    using (var timeoutCts = _timeProvider.CreateCancellationTokenSource(_ScriptLoadTimeout))
+                    using (var timeoutCts = TimeProvider.System.CreateCancellationTokenSource(_ScriptLoadTimeout))
                     using (
                         var loadCts = CancellationTokenSource.CreateLinkedTokenSource(
                             cancellationToken,
@@ -144,10 +147,15 @@ public sealed class HeadlessRedisScriptsLoader(
                         )
                     )
                     {
-                        results = await Task.WhenAll(loadTasks)
-                            .WithAggregatedExceptions()
-                            .WaitAsync(loadCts.Token)
-                            .ConfigureAwait(false);
+                        try
+                        {
+                            results = await loadAllTask.WaitAsync(loadCts.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (loadCts.IsCancellationRequested)
+                        {
+                            loadAllTask.Forget();
+                            throw;
+                        }
                     }
 
                     for (var index = 0; index < missingDefinitions.Length; index++)
@@ -168,8 +176,6 @@ public sealed class HeadlessRedisScriptsLoader(
                 {
                     continue;
                 }
-
-                _SubscribeConnectionRestored();
 
                 var elapsed = _timeProvider.GetElapsedTime(timestamp);
                 logger?.LogScriptsLoadedSuccessfully(elapsed);
@@ -224,6 +230,7 @@ public sealed class HeadlessRedisScriptsLoader(
             // (skipped if another caller already reloaded) drops the stale SHA handles so the next
             // caller reloads against the current topology and resumes the fast EVALSHA path.
             _ResetScripts(versionAtStart);
+            cancellationToken.ThrowIfCancellationRequested();
 
             return await scriptDefinition.EvaluateWithoutScriptCacheAsync(db, parameters).ConfigureAwait(false);
         }
@@ -257,10 +264,16 @@ public sealed class HeadlessRedisScriptsLoader(
     /// <inheritdoc />
     public void Dispose()
     {
-        // Atomically claim the unsubscribe so a concurrent _SubscribeConnectionRestored cannot leave
-        // a handler attached past Dispose (or unhook twice). Only the winner detaches the handler.
-        if (Interlocked.Exchange(ref _eventsSubscribed, 0) == 1)
+        lock (_subscriptionLock)
         {
+            _disposed = true;
+
+            if (!_eventsSubscribed)
+            {
+                return;
+            }
+
+            _eventsSubscribed = false;
             multiplexer.ConnectionRestored -= _OnConnectionRestored;
         }
     }
@@ -299,6 +312,8 @@ public sealed class HeadlessRedisScriptsLoader(
 
             using (await _loadScriptsLock.LockAsync(cancellationToken).ConfigureAwait(false))
             {
+                _SubscribeConnectionRestored();
+
                 state = Volatile.Read(ref _state);
 
                 if (state.IsLoaded && _GetLoadedScript(scriptDefinition, state) is { } currentAfterLock)
@@ -322,11 +337,11 @@ public sealed class HeadlessRedisScriptsLoader(
 
                     logger?.LogLoadingLuaScripts(endpoint);
 
-                    // Bound the SCRIPT LOAD: it runs while _loadScriptsLock is held and the StackExchange
-                    // call does not honor a CancellationToken, so a stalled load would wedge the lock for
-                    // every other caller. A TimeProvider-driven timeout CTS linked with the caller token
-                    // (via .WaitAsync) lets a stuck load fail fast and release the lock instead.
-                    using (var timeoutCts = _timeProvider.CreateCancellationTokenSource(_ScriptLoadTimeout))
+                    // Bound the SCRIPT LOAD with real time: it runs while _loadScriptsLock is held and
+                    // StackExchange.Redis does not honor a CancellationToken, so a stalled load would wedge
+                    // the lock. Real time keeps an app or test FakeTimeProvider from freezing or prematurely
+                    // aborting the I/O wait.
+                    using (var timeoutCts = TimeProvider.System.CreateCancellationTokenSource(_ScriptLoadTimeout))
                     using (
                         var loadCts = CancellationTokenSource.CreateLinkedTokenSource(
                             cancellationToken,
@@ -334,10 +349,17 @@ public sealed class HeadlessRedisScriptsLoader(
                         )
                     )
                     {
-                        loadedScript = await scriptDefinition
-                            .LoadAsync(server)
-                            .WaitAsync(loadCts.Token)
-                            .ConfigureAwait(false);
+                        var loadTask = scriptDefinition.LoadAsync(server);
+
+                        try
+                        {
+                            loadedScript = await loadTask.WaitAsync(loadCts.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (loadCts.IsCancellationRequested)
+                        {
+                            loadTask.Forget();
+                            throw;
+                        }
                     }
 
                     loadedEndpointCount++;
@@ -357,8 +379,6 @@ public sealed class HeadlessRedisScriptsLoader(
                 {
                     continue;
                 }
-
-                _SubscribeConnectionRestored();
 
                 return loadedScript;
             }
@@ -423,11 +443,15 @@ public sealed class HeadlessRedisScriptsLoader(
 
     private void _SubscribeConnectionRestored()
     {
-        // Only the caller that flips 0 -> 1 attaches the handler, so a concurrent subscribe cannot
-        // double-register and Dispose's Interlocked.Exchange observes a consistent flag.
-        if (Interlocked.CompareExchange(ref _eventsSubscribed, 1, 0) == 0)
+        lock (_subscriptionLock)
         {
+            if (_disposed || _eventsSubscribed)
+            {
+                return;
+            }
+
             multiplexer.ConnectionRestored += _OnConnectionRestored;
+            _eventsSubscribed = true;
         }
     }
 

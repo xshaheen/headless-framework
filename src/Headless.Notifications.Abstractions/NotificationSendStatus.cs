@@ -7,7 +7,6 @@ namespace Headless.Notifications;
 /// Explicit numeric values are persisted in storage and must not be renumbered. Consumers switching on this enum
 /// should include a <see langword="default"/> branch.
 /// </remarks>
-[PublicAPI]
 public enum NotificationSendStatus
 {
     /// <summary>Committed to the ledger before any provider call; awaiting execution.</summary>
@@ -47,7 +46,6 @@ public enum NotificationSendStatus
 /// incoming value is strictly greater than the stored value. Repeated or out-of-order callbacks are accepted without
 /// error and leave the stored status intact.
 /// </remarks>
-[PublicAPI]
 public enum NotificationDeliveryStatus
 {
     /// <summary>No delivery-status callback has been recorded yet.</summary>
@@ -79,7 +77,6 @@ public enum NotificationDeliveryStatus
 }
 
 /// <summary>Pure transition rules for <see cref="NotificationDeliveryStatus"/>.</summary>
-[PublicAPI]
 public static class NotificationDeliveryStatusRules
 {
     /// <summary>

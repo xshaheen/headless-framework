@@ -141,6 +141,450 @@ public sealed class HybridCacheL1FillOrderingTests : TestBase
         (await cache.GetAsync<long>(key, AbortToken)).Value.Should().Be(1L);
     }
 
+    [Fact]
+    public async Task should_not_delete_concurrent_l1_write_when_stale_l2_fill_checks_generation_after_commit()
+    {
+        // given — L2 holds old value 1; L1 hook injects a degraded UpsertAsync(key, 2) right after the L2 fill commits to L1
+        using var innerL1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        var l1 = new PostSetHookInMemoryCache(innerL1);
+        using var l2Inner = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        using var l2 = new TogglableRemoteCache(l2Inner);
+        await l2Inner.UpsertAsync("k", 1, TimeSpan.FromMinutes(5), AbortToken);
+
+        var publisher = Substitute.For<IHybridCacheBackplane>();
+        publisher
+            .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.CompletedTask);
+        await using var cache = new HybridCache(
+            l1,
+            l2,
+            publisher,
+            new HybridCacheOptions { InstanceId = "this-node", EnableAutoRecovery = true },
+            timeProvider: _timeProvider
+        );
+
+        var injected = false;
+        l1.AfterSetEntry = async key =>
+        {
+            if (injected)
+            {
+                return;
+            }
+
+            injected = true;
+            _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
+            l2.FailWrites = true;
+            await cache.UpsertAsync(key, 2, TimeSpan.FromMinutes(5), AbortToken);
+        };
+
+        // when — cold L2 read promotes 1 to L1, concurrent degraded write overwrites L1 with 2, then fill runs post-check
+        var read = await cache.GetAsync<int>("k", AbortToken);
+
+        // then — L1 keeps the newer write 2, and auto-recovery replays 2 to L2 instead of dropping it as obsolete
+        read.Value.Should().Be(1);
+        (await innerL1.GetAsync<int>("k", AbortToken)).Value.Should().Be(2);
+
+        l2.FailWrites = false;
+        _timeProvider.Advance(TimeSpan.FromSeconds(5));
+        await cache.RecoveryQueue!.ProcessAsync(AbortToken);
+        (await l2Inner.GetAsync<int>("k", AbortToken)).Value.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_not_fill_l1_from_plain_remote_cache_read_after_concurrent_invalidation()
+    {
+        // given — a plain IRemoteCache (not IFactoryCacheStore) parked on GetWithExpirationAsync
+        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readGate = new TaskCompletionSource<CacheValueWithExpiration<int>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.GetWithExpirationAsync<int>("k", Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                readStarted.TrySetResult();
+                return new ValueTask<CacheValueWithExpiration<int>>(readGate.Task);
+            });
+        await using var cache = _CreateCache(l1, l2);
+
+        var read = cache.GetAsync<int>("k", AbortToken).AsTask();
+        await readStarted.Task.Bounded();
+
+        // when — peer invalidation arrives before the plain L2 read finishes
+        await cache.HandleInvalidationAsync(
+            new CacheInvalidationMessage { InstanceId = "peer", Key = "k" },
+            AbortToken
+        );
+        readGate.SetResult(
+            new CacheValueWithExpiration<int>(new CacheValue<int>(1, hasValue: true), TimeSpan.FromMinutes(5))
+        );
+        var result = await read.Bounded();
+
+        // then — L1 is not populated with the stale pre-invalidation value
+        result.Value.Should().Be(1);
+        (await l1.GetAsync<int>("k", AbortToken)).HasValue.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_overwrite_newer_upsert_entry_write_with_in_flight_stale_l2_read()
+    {
+        // given — cold L2 read parked after fetching V1
+        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        using var l2 = new GatedRemoteCache(_timeProvider);
+        await using var cache = _CreateCache(l1, l2);
+        const string key = "k";
+        await l2.UpsertAsync(key, 1, TimeSpan.FromMinutes(5), AbortToken);
+
+        l2.ReadResponseGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = cache.GetAsync<int>(key, AbortToken).AsTask();
+        await l2.ReadSnapshotCaptured.Task.Bounded();
+
+        // when — UpsertEntryAsync writes V2 while the stale read is parked, then the read finishes
+        try
+        {
+            await cache.UpsertEntryAsync(
+                key,
+                2,
+                new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) },
+                AbortToken
+            );
+        }
+        finally
+        {
+            l2.ReadResponseGate.SetResult();
+        }
+
+        (await read.Bounded()).Value.Should().Be(1);
+
+        // then — L1 keeps V2 instead of being overwritten by stale V1
+        (await l1.GetAsync<int>(key, AbortToken)).Value.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_not_resurrect_pre_clear_value_from_plain_remote_cache_when_l1_uses_seedable_markers()
+    {
+        // given — InMemoryCache L1 (implements ISeedableTagMarkerCache) + plain IRemoteCache L2
+        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readGate = new TaskCompletionSource<IDictionary<string, CacheValueWithExpiration<string>>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.GetAllWithExpirationAsync<string>(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                readStarted.TrySetResult();
+                return new ValueTask<IDictionary<string, CacheValueWithExpiration<string>>>(readGate.Task);
+            });
+        l2.ClearAsync(Arg.Any<CancellationToken>()).Returns(ValueTask.CompletedTask);
+        await using var cache = _CreateCache(l1, l2);
+
+        var read = cache.GetAllAsync<string>(["k"], AbortToken).AsTask();
+        await readStarted.Task.Bounded();
+
+        // when — ClearAsync runs while the plain L2 read is in flight, then the pre-clear value returns
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
+        await cache.ClearAsync(AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
+        readGate.SetResult(
+            new Dictionary<string, CacheValueWithExpiration<string>>(StringComparer.Ordinal)
+            {
+                ["k"] = new(new CacheValue<string>("stale", hasValue: true), TimeSpan.FromMinutes(5)),
+            }
+        );
+        await read.Bounded();
+
+        // then — L1 must not keep the pre-clear value with a post-clear CreatedAt
+        (await l1.GetAsync<string>("k", AbortToken)).HasValue.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_overcount_local_cache_hits_on_duplicate_keys_and_should_promote_cached_null_on_plain_l2()
+    {
+        // given — plain IRemoteCache returning a cached null for "null-key" and missing "missing-key"
+        using var l1 = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.GetAllWithExpirationAsync<string>(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var requested = call.ArgAt<IEnumerable<string>>(0);
+                var result = new Dictionary<string, CacheValueWithExpiration<string>>(StringComparer.Ordinal);
+                foreach (var key in requested)
+                {
+                    if (string.Equals(key, "null-key", StringComparison.Ordinal))
+                    {
+                        result[key] = new(CacheValue<string>.Null, TimeSpan.FromMinutes(5));
+                    }
+                }
+
+                return result;
+            });
+        await using var cache = _CreateCache(l1, l2);
+
+        // when — duplicate absent keys are requested
+        await cache.GetAllAsync<string>(["missing-key", "missing-key", "missing-key"], AbortToken);
+
+        // then — zero L1 hits recorded
+        cache.LocalCacheHits.Should().Be(0);
+
+        // when — cached null is fetched twice via GetAllAsync
+        var first = await cache.GetAllAsync<string>(["null-key"], AbortToken);
+        var second = await cache.GetAllAsync<string>(["null-key"], AbortToken);
+
+        // then — cached null was promoted to L1 on first read and hit L1 on second read
+        first["null-key"].IsNull.Should().BeTrue();
+        second["null-key"].IsNull.Should().BeTrue();
+        cache.LocalCacheHits.Should().Be(1);
+    }
+
+    private sealed class PostSetHookInMemoryCache(InMemoryCache inner) : IInMemoryCache, IFactoryCacheStore
+    {
+        public Func<string, ValueTask>? AfterSetEntry { get; set; }
+
+        public CacheEntryOptions? DefaultEntryOptions => inner.DefaultEntryOptions;
+        public ICacheEvents Events => inner.Events;
+
+        ValueTask<bool> IFactoryCacheStore.SetEntryAsync<T>(
+            string key,
+            in CacheStoreEntryWrite<T> entry,
+            CancellationToken cancellationToken
+        ) => _SetEntryCoreAsync(key, entry, cancellationToken);
+
+        private async ValueTask<bool> _SetEntryCoreAsync<T>(
+            string key,
+            CacheStoreEntryWrite<T> entry,
+            CancellationToken cancellationToken
+        )
+        {
+            var committed = await ((IFactoryCacheStore)inner)
+                .SetEntryAsync(key, in entry, cancellationToken)
+                .ConfigureAwait(false);
+            if (committed && AfterSetEntry is not null)
+            {
+                await AfterSetEntry(key).ConfigureAwait(false);
+            }
+
+            return committed;
+        }
+
+        ValueTask<CacheStoreEntry<T>> IFactoryCacheStore.TryGetEntryAsync<T>(
+            string key,
+            FactoryCacheReadOptions readOptions,
+            CancellationToken cancellationToken
+        ) => ((IFactoryCacheStore)inner).TryGetEntryAsync<T>(key, readOptions, cancellationToken);
+
+        ValueTask<CacheStoreEntry<T>[]> IFactoryCacheStore.TryGetAllEntriesAsync<T>(
+            IReadOnlyList<string> keys,
+            FactoryCacheReadOptions readOptions,
+            CancellationToken cancellationToken
+        ) => ((IFactoryCacheStore)inner).TryGetAllEntriesAsync<T>(keys, readOptions, cancellationToken);
+
+        ValueTask IFactoryCacheStore.TryRearmSlidingAsync(
+            string key,
+            TimeSpan slidingExpiration,
+            DateTime physicalExpiresAt,
+            DateTime now,
+            CancellationToken cancellationToken
+        ) =>
+            ((IFactoryCacheStore)inner).TryRearmSlidingAsync(
+                key,
+                slidingExpiration,
+                physicalExpiresAt,
+                now,
+                cancellationToken
+            );
+
+        public ValueTask<CacheValue<T>> GetOrAddAsync<T>(
+            string key,
+            Func<CancellationToken, ValueTask<T?>> factory,
+            CacheEntryOptions options,
+            CancellationToken cancellationToken = default
+        ) => inner.GetOrAddAsync(key, factory, options, cancellationToken);
+
+        public ValueTask<CacheValue<T>> GetOrAddAsync<T>(
+            string key,
+            Func<CacheFactoryContext<T>, CancellationToken, ValueTask<CacheFactoryResult<T>>> factory,
+            CacheEntryOptions options,
+            CancellationToken cancellationToken = default
+        ) => inner.GetOrAddAsync(key, factory, options, cancellationToken);
+
+        public ValueTask<bool> UpsertAsync<T>(
+            string key,
+            T? value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.UpsertAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<bool> UpsertEntryAsync<T>(
+            string key,
+            T? value,
+            CacheEntryOptions options,
+            CancellationToken cancellationToken = default
+        ) => inner.UpsertEntryAsync(key, value, options, cancellationToken);
+
+        public ValueTask<int> UpsertAllAsync<T>(
+            IDictionary<string, T> value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.UpsertAllAsync(value, expiration, cancellationToken);
+
+        public ValueTask<bool> TryInsertAsync<T>(
+            string key,
+            T? value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.TryInsertAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<int> TryInsertAllAsync<T>(
+            IDictionary<string, T> value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.TryInsertAllAsync(value, expiration, cancellationToken);
+
+        public ValueTask<bool> TryReplaceAsync<T>(
+            string key,
+            T? value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.TryReplaceAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<bool> TryReplaceIfEqualAsync<T>(
+            string key,
+            T? expected,
+            T? value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.TryReplaceIfEqualAsync(key, expected, value, expiration, cancellationToken);
+
+        public ValueTask<double> IncrementAsync(
+            string key,
+            double amount,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.IncrementAsync(key, amount, expiration, cancellationToken);
+
+        public ValueTask<long> IncrementAsync(
+            string key,
+            long amount,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.IncrementAsync(key, amount, expiration, cancellationToken);
+
+        public ValueTask<double> SetIfHigherAsync(
+            string key,
+            double value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.SetIfHigherAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<long> SetIfHigherAsync(
+            string key,
+            long value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.SetIfHigherAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<double> SetIfLowerAsync(
+            string key,
+            double value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.SetIfLowerAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<long> SetIfLowerAsync(
+            string key,
+            long value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.SetIfLowerAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<long> SetAddAsync<T>(
+            string key,
+            IEnumerable<T> value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.SetAddAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask<IDictionary<string, CacheValue<T>>> GetAllAsync<T>(
+            IEnumerable<string> cacheKeys,
+            CancellationToken cancellationToken = default
+        ) => inner.GetAllAsync<T>(cacheKeys, cancellationToken);
+
+        public ValueTask<IDictionary<string, CacheValue<T>>> GetByPrefixAsync<T>(
+            string prefix,
+            CancellationToken cancellationToken = default
+        ) => inner.GetByPrefixAsync<T>(prefix, cancellationToken);
+
+        public ValueTask<IReadOnlyList<string>> GetAllKeysByPrefixAsync(
+            string prefix,
+            CancellationToken cancellationToken = default
+        ) => inner.GetAllKeysByPrefixAsync(prefix, cancellationToken);
+
+        public ValueTask<CacheValue<T>> GetAsync<T>(string key, CancellationToken cancellationToken = default) =>
+            inner.GetAsync<T>(key, cancellationToken);
+
+        public ValueTask<long> GetCountAsync(string prefix = "", CancellationToken cancellationToken = default) =>
+            inner.GetCountAsync(prefix, cancellationToken);
+
+        public ValueTask<bool> ExistsAsync(string key, CancellationToken cancellationToken = default) =>
+            inner.ExistsAsync(key, cancellationToken);
+
+        public ValueTask<TimeSpan?> GetExpirationAsync(string key, CancellationToken cancellationToken = default) =>
+            inner.GetExpirationAsync(key, cancellationToken);
+
+        public ValueTask<CacheValue<ICollection<T>>> GetSetAsync<T>(
+            string key,
+            int pageIndex = 1,
+            int pageSize = 100,
+            CancellationToken cancellationToken = default
+        ) => inner.GetSetAsync<T>(key, pageIndex, pageSize, cancellationToken);
+
+        public ValueTask<CacheValue<ICollection<T>>> GetAllSetMembersAsync<T>(
+            string key,
+            CancellationToken cancellationToken = default
+        ) => inner.GetAllSetMembersAsync<T>(key, cancellationToken);
+
+        public ValueTask RefreshAsync(string key, CancellationToken cancellationToken = default) =>
+            inner.RefreshAsync(key, cancellationToken);
+
+        public ValueTask<bool> RemoveAsync(string key, CancellationToken cancellationToken = default) =>
+            inner.RemoveAsync(key, cancellationToken);
+
+        public ValueTask<bool> ExpireAsync(string key, CancellationToken cancellationToken = default) =>
+            inner.ExpireAsync(key, cancellationToken);
+
+        public ValueTask<bool> RemoveIfEqualAsync<T>(
+            string key,
+            T? expected,
+            CancellationToken cancellationToken = default
+        ) => inner.RemoveIfEqualAsync(key, expected, cancellationToken);
+
+        public ValueTask<int> RemoveAllAsync(
+            IEnumerable<string> cacheKeys,
+            CancellationToken cancellationToken = default
+        ) => inner.RemoveAllAsync(cacheKeys, cancellationToken);
+
+        public ValueTask<int> RemoveByPrefixAsync(string prefix, CancellationToken cancellationToken = default) =>
+            inner.RemoveByPrefixAsync(prefix, cancellationToken);
+
+        public ValueTask RemoveByTagAsync(string tag, CancellationToken cancellationToken = default) =>
+            inner.RemoveByTagAsync(tag, cancellationToken);
+
+        public ValueTask ClearAsync(CancellationToken cancellationToken = default) =>
+            inner.ClearAsync(cancellationToken);
+
+        public ValueTask<long> SetRemoveAsync<T>(
+            string key,
+            IEnumerable<T> value,
+            TimeSpan? expiration,
+            CancellationToken cancellationToken = default
+        ) => inner.SetRemoveAsync(key, value, expiration, cancellationToken);
+
+        public ValueTask FlushAsync(CancellationToken cancellationToken = default) =>
+            inner.FlushAsync(cancellationToken);
+    }
+
     private HybridCache _CreateCache(IInMemoryCache l1, IRemoteCache l2)
     {
         var publisher = Substitute.For<IHybridCacheBackplane>();

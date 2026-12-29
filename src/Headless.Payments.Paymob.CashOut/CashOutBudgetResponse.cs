@@ -9,9 +9,9 @@ namespace Headless.Payments.Paymob.CashOut;
 /// Paymob reports the available budget as a human-readable sentence in <see cref="CurrentBudget"/>
 /// (for example, <c>"Your current budget is 888.25 LE"</c>) rather than as a numeric field. The
 /// endpoint is rate-limited to 5 requests per minute; when throttled it responds with HTTP 429,
-/// which the broker surfaces as <c>PaymobCashOutException</c> instead of this model.
+/// which the broker returns as a <see cref="PaymobCashOutOutcome.Rejected"/> result whose
+/// <see cref="PaymobCashOutResultError.StatusCode"/> is <see cref="System.Net.HttpStatusCode.TooManyRequests"/>.
 /// </remarks>
-[PublicAPI]
 public sealed class CashOutBudgetResponse
 {
     /// <summary>

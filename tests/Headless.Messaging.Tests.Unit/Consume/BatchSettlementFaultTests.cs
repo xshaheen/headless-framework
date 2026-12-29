@@ -5,6 +5,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
+using Headless.Messaging.Retry;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -59,9 +60,10 @@ public sealed class BatchSettlementFaultTests : TestBase
         refused.LockedUntil.Should().BeNull();
         _states.Of(rows[1]).Should().BeEmpty();
 
-        // then: its probe was given back, and every row's probe was settled once
+        // then: its probe was given back, every row's probe was released once, and at most one outcome was reported
         _circuit.Received(1).ReleaseHalfOpenProbe(Arg.Any<string>(), rows[1].ProbeEpoch);
-        _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReleasedProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReportedOutcomes().Should().BeLessThanOrEqualTo(1);
     }
 
     [Fact]
@@ -93,7 +95,8 @@ public sealed class BatchSettlementFaultTests : TestBase
         await _circuit
             .DidNotReceive()
             .ReportFailureAsync(Arg.Any<string>(), Arg.Any<long>(), Arg.Any<Exception>(), Arg.Any<CancellationToken>());
-        _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReleasedProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReportedOutcomes().Should().BeLessThanOrEqualTo(1);
     }
 
     [Fact]
@@ -137,11 +140,23 @@ public sealed class BatchSettlementFaultTests : TestBase
         // when
         await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
 
-        // then: m-2 is charged its attempt exactly once and waits for its delayed retry, not leased until it expires
+        // then: m-2 is charged its attempt exactly once with the handler's exception, waits for its delayed retry,
+        // and the circuit hears success because two of three rows completed
         var failed = _Row(await _RowsAsync(host), "m-2");
         failed.Retries.Should().Be(1);
         failed.NextRetryAt.Should().NotBeNull();
         failed.LockedUntil.Should().BeNull();
+        failed.Content.Should().Contain(nameof(TimeoutException));
+        failed.Content.Should().NotContain(nameof(InvalidOperationException));
+        rows[1].ExceptionInfo.Should().Contain("dependency timed out");
+        await _circuit
+            .Received(1)
+            .ReportSuccessAsync(Arg.Any<string>(), rows[0].ProbeEpoch, Arg.Any<CancellationToken>());
+        await _circuit
+            .DidNotReceive()
+            .ReportFailureAsync(Arg.Any<string>(), Arg.Any<long>(), Arg.Any<Exception>(), Arg.Any<CancellationToken>());
+        _ReleasedProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReportedOutcomes().Should().Be(1);
     }
 
     [Fact]
@@ -169,6 +184,8 @@ public sealed class BatchSettlementFaultTests : TestBase
         var stored = await _RowsAsync(host);
         var failed = _Row(stored, "m-2");
         failed.Retries.Should().Be(1);
+        failed.Content.Should().Contain(nameof(TimeoutException));
+        rows[1].ExceptionInfo.Should().Contain("dependency timed out");
         // The landed write's delayed retry, jittered; a hand-back would have made it due within about a second.
         failed
             .NextRetryAt.Should()
@@ -187,7 +204,129 @@ public sealed class BatchSettlementFaultTests : TestBase
 
         _states.Of(rows[0]).Should().Equal(StatusName.Succeeded);
         _states.Of(rows[2]).Should().Equal(StatusName.Succeeded);
-        _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
+        await _circuit
+            .Received(1)
+            .ReportSuccessAsync(Arg.Any<string>(), rows[0].ProbeEpoch, Arg.Any<CancellationToken>());
+        await _circuit
+            .DidNotReceive()
+            .ReportFailureAsync(Arg.Any<string>(), Arg.Any<long>(), Arg.Any<Exception>(), Arg.Any<CancellationToken>());
+        _ReleasedProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReportedOutcomes().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_end_a_permanently_failed_member_when_the_first_durable_failure_write_throws()
+    {
+        // given: the handler fails m-2 with a built-in permanent exception and the first failure write throws
+        _probe.Behavior = static (batch, _, _) =>
+        {
+            batch.Fail(batch.Messages[1], new ArgumentException("bad payload", nameof(batch)));
+            return ValueTask.CompletedTask;
+        };
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 3);
+        host.Faults.FailStore(
+            StorageOperation.ChangeReceiveRetryStates,
+            onCall: 2,
+            new SimulatedStoreException("transient write failure")
+        );
+        await using var executor = _Executor(host);
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: the retried failure write ends m-2 as Failed with its original permanent exception
+        var stored = await _RowsAsync(host);
+        var failed = _Row(stored, "m-2");
+        failed.StatusName.Should().Be(StatusName.Failed);
+        failed.NextRetryAt.Should().BeNull();
+        failed.LockedUntil.Should().BeNull();
+        failed.Content.Should().Contain(nameof(ArgumentException));
+        rows[1].ExceptionInfo.Should().Contain("bad payload");
+        _probe.Terminal.Should().ContainSingle().Which.StorageId.Should().Be(rows[1].StorageId);
+
+        _Row(stored, "m-1").StatusName.Should().Be(StatusName.Succeeded);
+        _Row(stored, "m-3").StatusName.Should().Be(StatusName.Succeeded);
+        await _circuit
+            .Received(1)
+            .ReportSuccessAsync(Arg.Any<string>(), rows[0].ProbeEpoch, Arg.Any<CancellationToken>());
+        _ReleasedProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReportedOutcomes().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_abandon_only_the_failed_member_and_report_handler_outcome_when_both_durable_failure_writes_throw()
+    {
+        // given: the handler fails m-2 and both attempts to write its failure throw
+        _probe.Behavior = static (batch, _, _) =>
+        {
+            batch.Fail(batch.Messages[1], new TimeoutException("dependency timed out"));
+            return ValueTask.CompletedTask;
+        };
+        await using var host = await _StartAsync();
+        var rows = await _AdmitAsync(host, 3);
+        host.Faults.FailStore(
+            StorageOperation.ChangeReceiveRetryStates,
+            onCall: 2,
+            new SimulatedStoreException("first failure write failed")
+        );
+        host.Faults.FailStore(
+            StorageOperation.ChangeReceiveRetryStates,
+            onCall: 3,
+            new SimulatedStoreException("second failure write failed")
+        );
+        await using var executor = _Executor(host);
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: m-2 is released unleased while keeping its reserved attempt; m-1 and m-3 stay Succeeded untouched
+        host.Storage.CallsFinished(StorageOperation.ChangeReceiveRetryStates).Should().Be(3);
+        host.Storage.CallsFinished(StorageOperation.ReleaseReceiveLeases).Should().Be(1);
+        var stored = await _RowsAsync(host);
+        var failed = _Row(stored, "m-2");
+        failed.StatusName.Should().Be(StatusName.Scheduled);
+        failed.LockedUntil.Should().BeNull();
+
+        foreach (var consumedRow in new[] { rows[0], rows[2] })
+        {
+            consumedRow.Retries.Should().Be(0);
+            consumedRow.PreEntryFailures.Should().Be(0);
+        }
+
+        _Row(stored, "m-1").StatusName.Should().Be(StatusName.Succeeded);
+        _Row(stored, "m-3").StatusName.Should().Be(StatusName.Succeeded);
+        await _circuit
+            .Received(1)
+            .ReportSuccessAsync(Arg.Any<string>(), rows[0].ProbeEpoch, Arg.Any<CancellationToken>());
+        await _circuit
+            .DidNotReceive()
+            .ReportFailureAsync(Arg.Any<string>(), Arg.Any<long>(), Arg.Any<Exception>(), Arg.Any<CancellationToken>());
+        _ReleasedProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReportedOutcomes().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_not_retry_a_failed_member_inline_when_its_durable_failure_write_was_refused()
+    {
+        // given: the handler fails m-2 under a policy with an immediate retry, and the failure write refuses m-2
+        _probe.Behavior = static (batch, _, _) =>
+        {
+            batch.Fail(batch.Messages[1], new TimeoutException("dependency timed out"));
+            return ValueTask.CompletedTask;
+        };
+        await using var host = await _StartAsync(static consumer =>
+            consumer.FailurePolicy(static policy => policy.Immediate(1).Delayed(1, _RetryDelay, _RetryDelay))
+        );
+        var rows = await _AdmitAsync(host, 3);
+        host.Faults.RefuseStoreRows(StorageOperation.ChangeReceiveRetryStates, [rows[1].StorageId], onCall: 2);
+        await using var executor = _Executor(host);
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: m-2 was refused by storage, so it does not run a second inline attempt
+        _probe.Calls.Should().ContainSingle();
     }
 
     [Guarantee("MSG-CONSUME-12")]
@@ -354,11 +493,12 @@ public sealed class BatchSettlementFaultTests : TestBase
             .HaveCount(3)
             .And.OnlyContain(static row => row.Retries == 1 && row.NextRetryAt != null && row.LockedUntil == null);
 
-        // then: each pass counted one circuit failure and settled every row's probe exactly once
+        // then: each pass counted one circuit failure and released every row's probe exactly once
         await _circuit
             .Received(3)
             .ReportFailureAsync(Arg.Any<string>(), Arg.Any<long>(), Arg.Any<Exception>(), Arg.Any<CancellationToken>());
-        _SettledProbes(rows).Should().OnlyContain(static count => count == 3);
+        _ReleasedProbes(rows).Should().OnlyContain(static count => count == 3);
+        _ReportedOutcomes().Should().Be(3);
     }
 
     [Fact]
@@ -386,7 +526,8 @@ public sealed class BatchSettlementFaultTests : TestBase
             _circuit.Received(1).ReleaseHalfOpenProbe(Arg.Any<string>(), row.ProbeEpoch);
         }
 
-        _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReleasedProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReportedOutcomes().Should().Be(0);
     }
 
     [Fact]
@@ -423,7 +564,8 @@ public sealed class BatchSettlementFaultTests : TestBase
                 Arg.Is<Exception>(ex => ReferenceEquals(ex, commitFault)),
                 Arg.Any<CancellationToken>()
             );
-        _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReleasedProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReportedOutcomes().Should().Be(1);
     }
 
     [Fact]
@@ -460,7 +602,61 @@ public sealed class BatchSettlementFaultTests : TestBase
                 Arg.Is<Exception>(ex => ReferenceEquals(ex, commitFault)),
                 Arg.Any<CancellationToken>()
             );
-        _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReleasedProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReportedOutcomes().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_refuse_request_client_calls_from_inside_a_transactional_batch_consumer_and_restore_scope()
+    {
+        // given: a transactional batch consumer that calls IRequestClient while holding the inbox transaction
+        await using var host = await _StartAsync(configureSetup: setup => setup.AddRequestReply());
+        var client = host.Services.GetRequiredService<IRequestClient>();
+        Exception? insideTransactionalBatch = null;
+        _probe.Behavior = async (batch, attemptNumber, cancellationToken) =>
+        {
+            _ = attemptNumber;
+            batch.UnitOfWork.Should().NotBeNull();
+            try
+            {
+                _ = await client.RequestAsync<BatchExecutionOrder, BatchExecutionOrder>(
+                    BatchExecutionOrder.Topic,
+                    new BatchExecutionOrder("probe"),
+                    new RequestOptions { Timeout = TimeSpan.FromSeconds(1) },
+                    cancellationToken
+                );
+            }
+            catch (Exception ex)
+            {
+                insideTransactionalBatch = ex;
+            }
+        };
+
+        var rows = await _AdmitAsync(host, 2);
+        await using var executor = _Executor(host, _TransactionalOptions());
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: the call inside the transactional batch was refused immediately, and the ambient scope was cleared
+        insideTransactionalBatch
+            .Should()
+            .BeOfType<InvalidOperationException>()
+            .Which.Message.Should()
+            .Contain("transactional inbox unit");
+
+        var afterAct = () =>
+            client.RequestAsync<BatchExecutionOrder, BatchExecutionOrder>(
+                BatchExecutionOrder.Topic,
+                new BatchExecutionOrder("after"),
+                new RequestOptions { Timeout = TimeSpan.FromSeconds(1) },
+                AbortToken
+            );
+        await afterAct
+            .Should()
+            .ThrowAsync<RequestFaultedException>(
+                "after the transactional batch completes, the transactional guard is cleared and the request leaves the host"
+            );
     }
 
     [Fact]
@@ -489,7 +685,8 @@ public sealed class BatchSettlementFaultTests : TestBase
             .HaveCount(3)
             .And.OnlyContain(static row => row.Retries == 0 && row.LockedUntil == null);
         _probe.Terminal.Should().BeEmpty();
-        _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReleasedProbes(rows).Should().OnlyContain(static count => count == 1);
+        _ReportedOutcomes().Should().Be(0);
     }
 
     [Fact]
@@ -512,13 +709,300 @@ public sealed class BatchSettlementFaultTests : TestBase
         limiters.TryAcquire(_Descriptor(host)).Should().BeFalse();
     }
 
-    private Task<SimulationHost> _StartAsync(Action<ConsumerTuningBuilder>? tune = null)
+    [Fact]
+    public async Task should_report_every_row_of_a_waiting_batch_as_waiting_in_rate_limiters()
+    {
+        // given: a rate-limited batch consumer with one permit already spent, and a batch with two live rows and one
+        // expired row
+        await using var host = await _StartAsync(static consumer =>
+            consumer.RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)))
+        );
+        var descriptor = _Descriptor(host);
+        var limiters = host.GetRequiredService<ConsumerRateLimiters>();
+        limiters.TryAcquire(descriptor).Should().BeTrue();
+
+        var rows = await _AdmitAsync(host, 3);
+        rows[2].Origin.Headers[Headers.DeliverBy] = host
+            .Clock.GetUtcNow()
+            .AddSeconds(-1)
+            .ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        await using var executor = _Executor(host);
+
+        // when: the batch waits for permits
+        var running = executor.ExecuteAsync(_Batch(host, rows), cts.Token).AsTask();
+        running.IsCompleted.Should().BeFalse();
+
+        try
+        {
+            // then: every row in the batch, expired included, is tracked as waiting while permits are missing
+            foreach (var row in rows)
+            {
+                limiters.IsWaiting(row.StorageId).Should().BeTrue();
+            }
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            await running.Invoking(static t => t).Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        // and: every row leaves the waiting set once the wait ends
+        foreach (var row in rows)
+        {
+            limiters.IsWaiting(row.StorageId).Should().BeFalse();
+        }
+    }
+
+    [Fact]
+    public async Task should_defer_a_persisted_batch_retry_without_waiting_when_rate_limited_and_run_when_permit_is_available()
+    {
+        // given: a rate-limited batch consumer with one permit per 10 s (shorter than InitialDispatchGrace)
+        var period = TimeSpan.FromSeconds(10);
+        await using var host = await _StartAsync(consumer =>
+            consumer.RateLimit(ConsumerRateLimit.FixedWindow(1, period))
+        );
+        var descriptor = _Descriptor(host);
+        var limiters = host.GetRequiredService<ConsumerRateLimiters>();
+        limiters.TryAcquire(descriptor).Should().BeTrue();
+
+        var rows = await _AdmitAsync(host, 1);
+        host.Advance(TimeSpan.FromMinutes(1));
+        var claimed = await host.Storage.GetReceivedMessagesOfNeedRetryAsync(
+            descriptor.Lane,
+            filter: null,
+            cancellationToken: AbortToken
+        );
+        var retryRow = claimed.Single(m => m.StorageId == rows[0].StorageId);
+        var deferredAt = host.Clock.GetUtcNow();
+
+        var executionState = new RetryExecutionState { DefersWhenThrottled = true };
+        await using var executor = _Executor(host);
+        await using var scope = host.Services.CreateAsyncScope();
+        using var guard = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+
+        // when: a persisted retry runs with no permit available
+        var running = executor
+            .ExecuteRetryAsync(retryRow, descriptor, scope.ServiceProvider, executionState, guard.Token)
+            .AsTask();
+        if (!running.IsCompleted)
+        {
+            await Task.Yield();
+        }
+
+        var completed = running.IsCompleted;
+        if (!completed)
+        {
+            await guard.CancelAsync();
+            await running.ConfigureAwait(
+                ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing
+            );
+        }
+
+        // then: it returned at once, put the row back unleased due after the period, spent no retry, and did not run
+        completed.Should().BeTrue("a throttled persisted batch retry must defer immediately without waiting");
+        await running;
+        _probe.Calls.Should().BeEmpty();
+        executionState.LeaseClearedByTransition.Should().BeTrue();
+        host.Storage.CallsFinished(StorageOperation.DeferReceivedRetry).Should().Be(1);
+        host.Storage.CallsFinished(StorageOperation.ReleaseReceiveLeases).Should().Be(0);
+        var stored = _Row(await _RowsAsync(host), "m-1");
+        stored.LockedUntil.Should().BeNull();
+        stored.Retries.Should().Be(0);
+        stored.NextRetryAt.Should().Be(deferredAt + period);
+    }
+
+    [Fact]
+    public async Task should_run_a_persisted_batch_retry_when_a_rate_limit_permit_is_available()
+    {
+        // given: a rate-limited batch consumer with a permit available
+        await using var host = await _StartAsync(static consumer =>
+            consumer.RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1)))
+        );
+        var descriptor = _Descriptor(host);
+        var rows = await _AdmitAsync(host, 1);
+        host.Advance(TimeSpan.FromMinutes(1));
+        var claimed = await host.Storage.GetReceivedMessagesOfNeedRetryAsync(
+            descriptor.Lane,
+            filter: null,
+            cancellationToken: AbortToken
+        );
+        var retryRow = claimed.Single(m => m.StorageId == rows[0].StorageId);
+
+        var executionState = new RetryExecutionState { DefersWhenThrottled = true };
+        await using var executor = _Executor(host);
+        await using var scope = host.Services.CreateAsyncScope();
+
+        // when
+        await executor.ExecuteRetryAsync(retryRow, descriptor, scope.ServiceProvider, executionState, AbortToken);
+
+        // then: the handler ran and the row succeeded
+        _probe.Calls.Should().ContainSingle().Which.Ids.Should().Equal("m-1");
+        host.Storage.CallsFinished(StorageOperation.DeferReceivedRetry).Should().Be(0);
+        _Row(await _RowsAsync(host), "m-1").StatusName.Should().Be(StatusName.Succeeded);
+        executionState.LeaseClearedByTransition.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false, StorageOperation.LeaseReceivesAndReserveAttempts)]
+    [InlineData(true, StorageOperation.ReserveReceiveAttempts)]
+    [InlineData(false, StorageOperation.ChangeReceiveRetryStates)]
+    [InlineData(true, StorageOperation.ChangeReceiveRetryStates)]
+    public async Task should_release_half_open_probe_and_active_leases_when_batch_store_call_throws(
+        bool persistedRetry,
+        StorageOperation failingOperation
+    )
+    {
+        // given: a real circuit breaker in HalfOpen with its probe acquired
+        await using var host = await _StartAsync(configureSetup: static setup =>
+            setup.Options.CircuitBreaker.OpenDuration = TimeSpan.FromMilliseconds(1)
+        );
+        var descriptor = _Descriptor(host);
+        var circuit = host.GetRequiredService<ICircuitBreakerStateManager>();
+        var circuitKey = CircuitBreakerKeys.For(descriptor.Lane, descriptor.ResolvedConsumerIdentity);
+        (await circuit.ForceOpenAsync(circuitKey, AbortToken)).Should().BeTrue();
+        host.Advance(TimeSpan.FromMilliseconds(2));
+        circuit.GetState(circuitKey).Should().Be(CircuitBreakerState.HalfOpen);
+
+        var rows = await _AdmitAsync(host, 1);
+        if (persistedRetry)
+        {
+            host.Advance(TimeSpan.FromMinutes(1));
+            var claimed = await host.Storage.GetReceivedMessagesOfNeedRetryAsync(
+                descriptor.Lane,
+                filter: null,
+                cancellationToken: AbortToken
+            );
+            rows[0] = claimed.Single(m => m.StorageId == rows[0].StorageId);
+        }
+
+        if (failingOperation == StorageOperation.ChangeReceiveRetryStates)
+        {
+            // Expire the row so _EndExpiredAsync issues a failure write directly from _RunAsync.
+            rows[0].Origin.Headers[Headers.DeliverBy] = host
+                .Clock.GetUtcNow()
+                .AddSeconds(-1)
+                .ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        rows[0].ProbeEpoch = circuit.TryAcquireHalfOpenProbe(circuitKey)!.Value;
+        circuit.TryAcquireHalfOpenProbe(circuitKey).Should().BeNull();
+        host.Faults.FailStore(failingOperation);
+
+        await using var executor = _RealCircuitExecutor(host);
+        var executionState = new RetryExecutionState();
+        await using var scope = host.Services.CreateAsyncScope();
+
+        // when
+        if (persistedRetry)
+        {
+            await executor.ExecuteRetryAsync(rows[0], descriptor, scope.ServiceProvider, executionState, AbortToken);
+        }
+        else
+        {
+            await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+        }
+
+        // then: the half-open probe is available again and no active lease stays held in storage
+        circuit.GetState(circuitKey).Should().Be(CircuitBreakerState.HalfOpen);
+        circuit.TryAcquireHalfOpenProbe(circuitKey).Should().NotBeNull();
+        _Row(await _RowsAsync(host), "m-1").LockedUntil.Should().BeNull();
+        if (persistedRetry)
+        {
+            executionState.LeaseClearedByTransition.Should().BeTrue();
+        }
+    }
+
+    [Fact]
+    public async Task should_release_already_reserved_leases_and_probe_when_second_reserve_step_throws()
+    {
+        // given: one unleased row and one leased row; leasing the unleased row succeeds, then reserving the leased row
+        // throws
+        await using var host = await _StartAsync(configureSetup: static setup =>
+            setup.Options.CircuitBreaker.OpenDuration = TimeSpan.FromMilliseconds(1)
+        );
+        var descriptor = _Descriptor(host);
+        var circuit = host.GetRequiredService<ICircuitBreakerStateManager>();
+        var circuitKey = CircuitBreakerKeys.For(descriptor.Lane, descriptor.ResolvedConsumerIdentity);
+        (await circuit.ForceOpenAsync(circuitKey, AbortToken)).Should().BeTrue();
+        host.Advance(TimeSpan.FromMilliseconds(2));
+
+        var rows = await _AdmitAsync(host, 2);
+        host.Advance(TimeSpan.FromMinutes(1));
+        var claimed = await host.Storage.GetReceivedMessagesOfNeedRetryAsync(
+            descriptor.Lane,
+            filter: null,
+            cancellationToken: AbortToken
+        );
+        rows[1] = claimed.Single(m => m.StorageId == rows[1].StorageId);
+        // Release rows[0] from the pickup claim so rows[0] enters _ReserveAsync unleased while rows[1] enters leased.
+        await host.Storage.ReleaseReceiveLeasesAsync(
+            [claimed.Single(m => m.StorageId == rows[0].StorageId)],
+            AbortToken
+        );
+        rows[0].ProbeEpoch = circuit.TryAcquireHalfOpenProbe(circuitKey)!.Value;
+        rows[1].ProbeEpoch = 0;
+        host.Faults.FailStore(StorageOperation.ReserveReceiveAttempts);
+
+        await using var executor = _RealCircuitExecutor(host);
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: both the newly leased row and the pre-leased row are released, and the probe is free
+        circuit.GetState(circuitKey).Should().Be(CircuitBreakerState.HalfOpen);
+        circuit.TryAcquireHalfOpenProbe(circuitKey).Should().NotBeNull();
+        (await _RowsAsync(host)).Should().HaveCount(2).And.OnlyContain(static row => row.LockedUntil == null);
+    }
+
+    [Fact]
+    public async Task should_release_half_open_probe_when_batch_is_canceled_while_waiting_for_rate_limit_permits()
+    {
+        // given: a rate-limited batch consumer whose single permit is already spent, and a HalfOpen probe waiting for
+        // permits
+        await using var host = await _StartAsync(
+            tune: static consumer => consumer.RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromHours(1))),
+            configureSetup: static setup => setup.Options.CircuitBreaker.OpenDuration = TimeSpan.FromMilliseconds(1)
+        );
+        var descriptor = _Descriptor(host);
+        var limiters = host.GetRequiredService<ConsumerRateLimiters>();
+        limiters.TryAcquire(descriptor).Should().BeTrue();
+
+        var circuit = host.GetRequiredService<ICircuitBreakerStateManager>();
+        var circuitKey = CircuitBreakerKeys.For(descriptor.Lane, descriptor.ResolvedConsumerIdentity);
+        (await circuit.ForceOpenAsync(circuitKey, AbortToken)).Should().BeTrue();
+        host.Advance(TimeSpan.FromMilliseconds(2));
+
+        var rows = await _AdmitAsync(host, 2);
+        rows[0].ProbeEpoch = circuit.TryAcquireHalfOpenProbe(circuitKey)!.Value;
+        rows[1].ProbeEpoch = 0;
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        await using var executor = _RealCircuitExecutor(host);
+
+        // when: the batch blocks waiting for permits and is canceled
+        var running = executor.ExecuteAsync(_Batch(host, rows), cts.Token).AsTask();
+        running.IsCompleted.Should().BeFalse();
+        await cts.CancelAsync();
+        await running.Invoking(static t => t).Should().ThrowAsync<OperationCanceledException>();
+
+        // then: the half-open probe is free again
+        circuit.GetState(circuitKey).Should().Be(CircuitBreakerState.HalfOpen);
+        circuit.TryAcquireHalfOpenProbe(circuitKey).Should().NotBeNull();
+    }
+
+    private Task<SimulationHost> _StartAsync(
+        Action<ConsumerTuningBuilder>? tune = null,
+        Action<MessagingSetupBuilder>? configureSetup = null
+    )
     {
         return SimulationHost.StartAsync(
             setup =>
             {
                 _Configure(setup, _probe, tune);
                 PipelineHosts.QuietRetryPickup(setup);
+                configureSetup?.Invoke(setup);
             },
             services => _ConfigureServices(services, _probe),
             broker: null,
@@ -565,9 +1049,7 @@ public sealed class BatchSettlementFaultTests : TestBase
         services.AddSingleton(probe);
         services.AddSingleton<IMessageStateObserver>(_states);
         services.AddSingleton<IInboxTransactionRunner>(_runner);
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name, MessageLanes.Queue)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(BatchExecutionOrder.Topic, MessageLanes.Queue));
     }
 
     /// <summary>
@@ -612,6 +1094,11 @@ public sealed class BatchSettlementFaultTests : TestBase
         return ActivatorUtilities.CreateInstance<BatchSubscribeExecutor>(host.Services, resolved, _circuit);
     }
 
+    private static BatchSubscribeExecutor _RealCircuitExecutor(SimulationHost host)
+    {
+        return ActivatorUtilities.CreateInstance<BatchSubscribeExecutor>(host.Services);
+    }
+
     private MessagingOptions _TransactionalOptions(int maxPreEntryFailures = 10)
     {
         var options = new MessagingOptions { MinimumInboxGuarantee = InboxGuarantee.Transactional };
@@ -623,22 +1110,33 @@ public sealed class BatchSettlementFaultTests : TestBase
     private static ClosedConsumeBatch _Batch(SimulationHost host, List<MediumMessage> rows) =>
         new(_Descriptor(host), rows, TenantId: null, ConsumeBatchCompletion.Size);
 
-    // How many times each row's half-open probe was settled: released, or reported as a success or a failure.
-    private List<int> _SettledProbes(List<MediumMessage> rows)
+    // How many times each row's half-open probe was released by the executor.
+    private List<int> _ReleasedProbes(List<MediumMessage> rows)
     {
-        var settled = _circuit
+        var released = _circuit
             .ReceivedCalls()
             .Where(static call =>
-                call.GetMethodInfo().Name
-                    is nameof(ICircuitBreakerStateManager.ReleaseHalfOpenProbe)
-                        or nameof(ICircuitBreakerStateManager.ReportFailureAsync)
-                        or nameof(ICircuitBreakerStateManager.ReportSuccessAsync)
+                string.Equals(
+                    call.GetMethodInfo().Name,
+                    nameof(ICircuitBreakerStateManager.ReleaseHalfOpenProbe),
+                    StringComparison.Ordinal
+                )
             )
             .Select(static call => (long)call.GetArguments()[1]!)
             .ToList();
 
-        return rows.ConvertAll(row => settled.Count(epoch => epoch == row.ProbeEpoch));
+        return rows.ConvertAll(row => released.Count(epoch => epoch == row.ProbeEpoch));
     }
+
+    // How many success or failure outcomes the executor reported to the circuit.
+    private int _ReportedOutcomes() =>
+        _circuit
+            .ReceivedCalls()
+            .Count(static call =>
+                call.GetMethodInfo().Name
+                    is nameof(ICircuitBreakerStateManager.ReportFailureAsync)
+                        or nameof(ICircuitBreakerStateManager.ReportSuccessAsync)
+            );
 
     private static ConsumerExecutorDescriptor _Descriptor(SimulationHost host) =>
         host.GetRequiredService<MethodMatcherCache>()
@@ -771,6 +1269,12 @@ public sealed class BatchSettlementFaultTests : TestBase
         {
             throw new NotSupportedException("Batch settlement tests run batches only.");
         }
+
+        public Task RehearseAsync(
+            Guid storageId,
+            Func<IUnitOfWork, CancellationToken, Task> handler,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("These tests run without a host environment, so nothing is rehearsed.");
 
         public async Task ExecuteBatchAsync(
             IReadOnlyList<MediumMessage> messages,

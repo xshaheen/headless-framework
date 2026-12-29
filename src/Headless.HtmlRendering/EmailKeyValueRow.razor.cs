@@ -10,7 +10,6 @@ namespace Headless.HtmlRendering;
 /// A single label/value row inside an <see cref="EmailKeyValueList"/>, with automatic RTL/LTR start-and-end
 /// physical alignment, optional emphasis styling for totals, and optional LTR isolation for codes or amounts.
 /// </summary>
-[PublicAPI]
 public sealed partial class EmailKeyValueRow : HtmlComponentBase
 {
     [CascadingParameter]
@@ -66,11 +65,19 @@ public sealed partial class EmailKeyValueRow : HtmlComponentBase
     private string ResolvedDirection =>
         HtmlRenderingGuards.ValidateDirection(Dir, DirectionScope?.Direction ?? Direction, nameof(Dir));
 
+    private bool ResolvedIsAuto => string.Equals(ResolvedDirection, "auto", StringComparison.OrdinalIgnoreCase);
+
     private bool ResolvedIsRtl => string.Equals(ResolvedDirection, "rtl", StringComparison.OrdinalIgnoreCase);
 
-    private string LabelAlign => ResolvedIsRtl ? "right" : "left";
+    private string? LabelAlign =>
+        ResolvedIsAuto ? null
+        : ResolvedIsRtl ? "right"
+        : "left";
 
-    private string ValueAlign => ResolvedIsRtl ? "left" : "right";
+    private string? ValueAlign =>
+        ResolvedIsAuto ? null
+        : ResolvedIsRtl ? "left"
+        : "right";
 
     private string? ResolvedLabelWidth =>
         string.IsNullOrWhiteSpace(LabelWidth)

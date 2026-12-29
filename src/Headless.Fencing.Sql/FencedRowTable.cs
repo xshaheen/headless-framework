@@ -30,7 +30,6 @@ namespace Headless.Fencing;
 /// </para>
 /// </remarks>
 /// <typeparam name="TKey">The row's key type.</typeparam>
-[PublicAPI]
 public sealed class FencedRowTable<TKey>
     where TKey : notnull
 {

@@ -201,4 +201,37 @@ create_package "$OPEN_RANGE_DIR/Headless.Two.$EXPECTED_VERSION.nupkg" \
 expect_failure open-range run_verifier "$OPEN_RANGE_DIR"
 grep -q 'must depend on Headless.One at exactly' "$TEMP_DIR/open-range.stderr"
 
+# Writes the guide package: its property file, an index, and one guide whose body is the argument.
+create_docs_package() {
+    local -r destination="$1"
+    local -r guide="$2"
+
+    create_package "$destination" 'Headless.Docs' "$EXPECTED_VERSION" "$EXPECTED_COMMIT" 'Headless.Docs' "$EXPECTED_VERSION"
+    python3 - "$destination" "$guide" <<'PY'
+import sys
+import zipfile
+
+destination, guide = sys.argv[1:]
+with zipfile.ZipFile(destination, "a") as archive:
+    archive.writestr("buildTransitive/Headless.Docs.props", "<Project />")
+    archive.writestr("docs/llms/index.md", "[guide](area/guide.md#top) [web](https://example.com/x) [self](#top)")
+    archive.writestr("docs/llms/area/guide.md", guide)
+PY
+}
+
+DOCS_MANIFEST="$TEMP_DIR/docs-manifest.txt"
+printf '%s\n' 'Headless.Docs' > "$DOCS_MANIFEST"
+
+DOCS_DIR="$TEMP_DIR/docs"
+mkdir -p "$DOCS_DIR"
+create_docs_package "$DOCS_DIR/Headless.Docs.$EXPECTED_VERSION.nupkg" \
+    $'[index](../index.md) `[code](gone.md)`\n\n```csharp\nvar x = a[0](gone.md);\n```\n'
+MANIFEST="$DOCS_MANIFEST" run_verifier "$DOCS_DIR"
+
+BROKEN_LINK_DIR="$TEMP_DIR/broken-link"
+mkdir -p "$BROKEN_LINK_DIR"
+create_docs_package "$BROKEN_LINK_DIR/Headless.Docs.$EXPECTED_VERSION.nupkg" '[readme](../../README.md)'
+MANIFEST="$DOCS_MANIFEST" expect_failure broken-link run_verifier "$BROKEN_LINK_DIR"
+grep -q 'links to ../../README.md, which the package does not hold' "$TEMP_DIR/broken-link.stderr"
+
 printf 'All package verifier fixtures passed.\n'

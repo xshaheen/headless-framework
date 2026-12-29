@@ -235,55 +235,32 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return;
         }
 
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        _ = kind switch
-        {
-            JobChangeKind.TimeJob => await dbContext
-                .RunStatementAsync(
-                    ct =>
-                        dbContext
+        _ = await ExecuteWriteWithDeadlockRetryAsync(
+                (dbContext, ct) =>
+                    kind switch
+                    {
+                        JobChangeKind.TimeJob => dbContext
                             .Set<TTimeJob>()
                             .Where(x => ids.Contains(x.Id))
                             .ExecuteUpdateAsync(setters => setters.SetChangedAt(), ct),
-                    cancellationToken
-                )
-                .ConfigureAwait(false),
-            JobChangeKind.CronJob => await dbContext
-                .RunStatementAsync(
-                    ct =>
-                        dbContext
+                        JobChangeKind.CronJob => dbContext
                             .Set<TCronJob>()
                             .Where(x => ids.Contains(x.Id))
                             .ExecuteUpdateAsync(setters => setters.SetChangedAt(), ct),
-                    cancellationToken
-                )
-                .ConfigureAwait(false),
-            JobChangeKind.CronJobOccurrence => await dbContext
-                .RunStatementAsync(
-                    ct =>
-                        dbContext
+                        JobChangeKind.CronJobOccurrence => dbContext
                             .Set<CronJobOccurrenceEntity<TCronJob>>()
                             .Where(x => ids.Contains(x.Id))
                             .ExecuteUpdateAsync(setters => setters.SetChangedAt(), ct),
-                    cancellationToken
-                )
-                .ConfigureAwait(false),
-            JobChangeKind.Workflow => _IsWorkflowInstanceMapped(dbContext)
-                ? await dbContext
-                    .RunStatementAsync(
-                        ct =>
-                            dbContext
+                        JobChangeKind.Workflow => _IsWorkflowInstanceMapped(dbContext)
+                            ? dbContext
                                 .Set<JobWorkflowInstanceEntity>()
                                 .Where(x => ids.Contains(x.Id))
-                                .ExecuteUpdateAsync(setters => setters.SetChangedAt(), ct),
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false)
-                : 0,
-            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown change kind."),
-        };
+                                .ExecuteUpdateAsync(setters => setters.SetChangedAt(), ct)
+                            : Task.FromResult(0),
+                        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown change kind."),
+                    },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 }

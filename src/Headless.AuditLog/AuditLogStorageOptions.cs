@@ -15,7 +15,6 @@ namespace Headless.AuditLog;
 /// and table name at startup; for the raw-SQL providers (PostgreSql, SqlServer) the deployment creates the table with
 /// <c>resources provision</c>, and a host start verifies it.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class AuditLogStorageOptions
 {
@@ -141,7 +140,6 @@ public sealed class AuditLogStorageOptions
 }
 
 /// <summary>SQL column type used for JSON columns in the audit log table.</summary>
-[PublicAPI]
 public enum AuditLogJsonColumnType
 {
     /// <summary>
@@ -164,7 +162,6 @@ public enum AuditLogJsonColumnType
 }
 
 /// <summary>Who may delete rows from an append-only audit log table.</summary>
-[PublicAPI]
 public enum AuditLogPurgeAuthority
 {
     /// <summary>
@@ -181,7 +178,6 @@ public enum AuditLogPurgeAuthority
 }
 
 /// <summary>How the audit log table is partitioned.</summary>
-[PublicAPI]
 public enum AuditLogPartitioning
 {
     /// <summary>One plain table.</summary>

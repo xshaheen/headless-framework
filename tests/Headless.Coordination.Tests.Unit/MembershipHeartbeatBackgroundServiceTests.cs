@@ -64,10 +64,12 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
         await sut.StartAsync(AbortToken);
         var retryDelay = await timeProvider.WaitForTimerAsync(AbortToken);
         var identity = await membership.RegisterAsync(AbortToken);
-        // The registration also releases the beat loop, and its first beat renews the lease. A fail-stop spares a lease
-        // renewed after it looked, so one that overlaps that beat would leave the node a member.
+        // The registration also releases the beat loop, and its first beat renews the lease. Reject the next beat to
+        // lose membership before the retry fires.
         await sut.WaitForCycleAsync(1, AbortToken).Bounded();
-        await membership.FailStopAsync(identity);
+        store.HeartbeatAccepted = false;
+        (await membership.HeartbeatAsync(AbortToken)).Should().BeFalse();
+        identity.Should().NotBe(default(NodeIdentity));
         var allocationsBeforeRetry = store.AllocateIncarnationCalls;
 
         // when
@@ -219,6 +221,42 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
 
         membership.Identity.Should().BeNull();
         membership.LocalMembershipLostToken.IsCancellationRequested.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_not_fail_stop_a_freshly_renewed_lease_when_the_beat_timeout_fires_late()
+    {
+        // given: a beat succeeds and renews the lease right before the fence deadline, and the per-beat timeout fires
+        // as the renewal completes so WaitAsync surfaces OperationCanceledException after _lease was already renewed
+        var options = new CoordinationOptions
+        {
+            HeartbeatInterval = TimeSpan.FromSeconds(1),
+            SuspicionThreshold = TimeSpan.FromSeconds(2),
+            DeadThreshold = TimeSpan.FromSeconds(3),
+            SelfFenceMargin = TimeSpan.Zero,
+            MembershipLostBehavior = MembershipLostBehavior.StopApplication,
+        };
+        var store = new FakeMembershipStore { BlockOnHeartbeat = true };
+        var timeProvider = new AdvanceOnRenewalTimerTimeProvider();
+        var (sut, _, membership) = _CreateSut(store, options, timeProvider);
+        var identity = await membership.RegisterAsync(AbortToken);
+
+        // Advance to 2s (1s left on the 3s budget), start the beat, then let it land at 2.5s (within budget).
+        // When HeartbeatAsync re-arms the fence timer for the renewed lease (new deadline 5s), the hook advances the
+        // clock by 0.5s to 3.0s so the old beat's timeoutCts fires before HeartbeatAsync's task returns to WaitAsync.
+        timeProvider.Advance(TimeSpan.FromSeconds(2));
+        var beat = sut.RunOnceAsync(AbortToken);
+        await store.WaitForHeartbeatsAsync(1).Bounded();
+        timeProvider.Advance(TimeSpan.FromSeconds(0.5));
+        timeProvider.AdvanceOnNextChange(TimeSpan.FromSeconds(0.5));
+        store.HeartbeatRelease.TrySetResult();
+
+        // when
+        await beat.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // then: the renewed lease is untouched and the healthy host stays a member
+        membership.Identity.Should().Be(identity);
+        membership.LocalMembershipLostToken.IsCancellationRequested.Should().BeFalse();
     }
 
     [Fact]
@@ -581,6 +619,36 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
         membership.Identity.Should().BeNull();
     }
 
+    [Fact]
+    public async Task should_await_an_in_flight_heartbeat_loop_before_leaving_on_shutdown()
+    {
+        // given: the beat loop is actively inside a liveness read when lifecycle shutdown runs
+        var store = new FakeMembershipStore { BlockOnRead = true };
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        var (sut, _, membership) = _CreateSut(store, timeProvider: timeProvider);
+        using var serviceLifetime = sut;
+        await sut.StartingAsync(AbortToken);
+        await sut.StartAsync(AbortToken);
+        await membership.RegisterAsync(AbortToken);
+        await store.ReadEntered.Bounded();
+
+        // when: lifecycle stop reaches StoppedAsync while the loop's read is still in flight
+        await sut.StoppingAsync(AbortToken);
+        await sut.StopAsync(AbortToken).WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        var stopped = sut.StoppedAsync(AbortToken);
+        await timeProvider.WaitForTimerAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // then: neither LeaveAsync nor StoppedAsync completes while the in-flight loop is still running
+        stopped.IsCompleted.Should().BeFalse();
+        store.Leaves.Should().BeEmpty();
+
+        store.ReadRelease.TrySetResult();
+        await stopped.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        store.Leaves.Should().ContainSingle();
+        store.LeaveObservedReadInFlight.Should().BeFalse();
+        membership.Identity.Should().BeNull();
+    }
+
     private static async Task _WaitForCancellationAsync(CancellationToken token)
     {
         var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -685,6 +753,43 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
             _called.TrySetResult();
 
             return IgnoreCancellation ? _drained.Task : _drained.Task.WaitAsync(cancellationToken);
+        }
+    }
+
+    // create-timer: intercepts ITimer.Change on fence re-arm to fire the beat timeout synchronously before HeartbeatAsync returns
+    private sealed class AdvanceOnRenewalTimerTimeProvider : FakeTimeProvider
+    {
+        private TimeSpan? _pendingAdvance;
+
+        public void AdvanceOnNextChange(TimeSpan delta) => _pendingAdvance = delta;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            return new InterceptingTimer(this, base.CreateTimer(callback, state, dueTime, period));
+        }
+
+        private void _OnTimerChanged()
+        {
+            if (_pendingAdvance is { } delta)
+            {
+                _pendingAdvance = null;
+                Advance(delta);
+            }
+        }
+
+        private sealed class InterceptingTimer(AdvanceOnRenewalTimerTimeProvider owner, ITimer inner) : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                var result = inner.Change(dueTime, period);
+                owner._OnTimerChanged();
+
+                return result;
+            }
+
+            public void Dispose() => inner.Dispose();
+
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
         }
     }
 

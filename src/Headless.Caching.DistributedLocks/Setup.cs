@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Caching;
 
 /// <summary>DI registration for the distributed factory-lock adapter.</summary>
-[PublicAPI]
 public static class SetupCachingDistributedLocks
 {
     extension(HeadlessCachingSetupBuilder setup)

@@ -16,7 +16,6 @@ namespace Headless.Captcha;
 /// <see cref="HeadlessCaptchaSetupBuilder"/>. Named instances are configured through <see cref="SetupTurnstileNamed"/>
 /// (<c>setup.AddNamed("name", i =&gt; i.UseTurnstile(...))</c>).
 /// </summary>
-[PublicAPI]
 public static class SetupTurnstile
 {
     extension(HeadlessCaptchaSetupBuilder setup)
@@ -149,7 +148,6 @@ public static class SetupTurnstile
 /// a keyed <see cref="ICaptchaVerifier"/> / <see cref="ITurnstileVerifier"/> or through <see cref="ICaptchaProvider"/>,
 /// and never touches the default verifier.
 /// </summary>
-[PublicAPI]
 public static class SetupTurnstileNamed
 {
     extension(HeadlessCaptchaInstanceBuilder instance)

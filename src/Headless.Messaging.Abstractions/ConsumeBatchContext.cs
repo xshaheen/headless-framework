@@ -12,7 +12,6 @@ namespace Headless.Messaging;
 /// Lane-wide batch middleware reads this base so it applies to every message type. A consumer and per-message-type batch
 /// middleware use <see cref="ConsumeBatchContext{TMessage}"/>, the only type that derives from it.
 /// </remarks>
-[PublicAPI]
 public abstract class ConsumeBatchContext
 {
     private readonly Lock _lock = new();
@@ -177,7 +176,6 @@ public abstract class ConsumeBatchContext
 /// in one member's trace, set its correlation from that member's <see cref="ConsumeContext.CorrelationId"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class ConsumeBatchContext<TMessage> : ConsumeBatchContext
     where TMessage : class
 {

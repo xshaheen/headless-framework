@@ -25,7 +25,6 @@ namespace Headless.Sql;
 /// a command you run on a caller's connection or transaction yourself with <see cref="ObserveAsync{T}(Task{T}, CancellationToken)" />.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class SqlCancellation
 {
     /// <summary>Returns whether <paramref name="exception" /> is a database fault the caller's cancel caused.</summary>

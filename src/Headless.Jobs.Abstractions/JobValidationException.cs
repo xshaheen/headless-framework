@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// Batch operations aggregate all per-entity failures into <see cref="Errors"/> so the caller sees
 /// every problem at once. Single-entity operations produce exactly one entry.
 /// </remarks>
-[PublicAPI]
 public sealed class JobValidationException : Exception
 {
     /// <summary>

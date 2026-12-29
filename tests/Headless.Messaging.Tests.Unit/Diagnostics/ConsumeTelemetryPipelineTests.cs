@@ -5,6 +5,7 @@ using System.Diagnostics;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
+using Headless.Messaging.Transport;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -53,9 +54,7 @@ public sealed class ConsumeTelemetryPipelineTests : TestBase
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<PipelineTestMessage>("test.pipeline.messageName", MessageLanes.Bus)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(PipelineTestMessage.Topic, MessageLanes.Bus));
         services.AddHeadlessMessaging(setup =>
         {
             setup.AddConsumer<PipelineTestConsumer>();
@@ -114,6 +113,138 @@ public sealed class ConsumeTelemetryPipelineTests : TestBase
         meters.Measurements.Select(m => m.Instrument).Should().Contain(MessagingMetrics.ProcessDurationName);
     }
 
+    [Fact]
+    public async Task should_report_named_transport_messaging_system_on_subscriber_invoke_span_and_metric()
+    {
+        // given: default transport has one broker name, named transport "partner" has another
+        const string partner = "partner";
+        var partnerSystem = $"partner-kafka-{Guid.NewGuid():N}";
+        var defaultSystem = $"default-rabbit-{Guid.NewGuid():N}";
+
+        var storage = Substitute.For<IDataStorage>();
+        storage
+            .LeaseReceiveAndReserveAttemptAsync(
+                Arg.Any<MediumMessage>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<int>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(ValueTask.FromResult(true));
+        storage
+            .ChangeReceiveRetryStateAsync(
+                Arg.Any<MediumMessage>(),
+                Arg.Any<StatusName>(),
+                Arg.Any<MessageContentWrite>(),
+                Arg.Any<RetryDelay?>(),
+                Arg.Any<bool>(),
+                Arg.Any<int>(),
+                Arg.Any<int>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(ValueTask.FromResult(true));
+
+        var defaultBus = Substitute.For<IBusTransport>();
+        defaultBus.BrokerAddress.Returns(new BrokerAddress(defaultSystem, "rabbit.local:5672"));
+        var partnerBus = Substitute.For<IBusTransport>();
+        partnerBus.BrokerAddress.Returns(new BrokerAddress(partnerSystem, "kafka.local:9092"));
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureMessaging(messaging => messaging.Message(PipelineTestMessage.Topic, MessageLanes.Bus));
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.AddConsumer<PipelineTestConsumer>();
+            setup.UseInMemory();
+            setup.AddTransport(partner).UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+        });
+        services.AddSingleton(defaultBus);
+        services.AddKeyedSingleton(partner, partnerBus);
+
+        await using var provider = services.BuildServiceProvider();
+        var logger = provider.GetRequiredService<ILogger<SubscribeExecutor>>();
+        var options = Options.Create(
+            new MessagingOptions
+            {
+                RetryPolicy =
+                {
+                    RetryStrategy = TestRetryStrategies.FixedDelay(0, TimeSpan.Zero),
+                    MaxPersistedRetries = 0,
+                },
+            }
+        );
+        var invoker = Substitute.For<ISubscribeInvoker>();
+        invoker
+            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new ConsumerExecutedResult(
+                    result: null,
+                    resultMessageType: null,
+                    msgId: "m-1",
+                    callbackName: null,
+                    callbackHeader: null
+                )
+            );
+
+        await using var executor = new SubscribeExecutor(
+            provider,
+            storage,
+            invoker,
+            TimeProvider.System,
+            logger,
+            options,
+            Substitute.For<ICircuitBreakerStateManager>()
+        );
+        var consumerGroup = $"partner-group-{Guid.NewGuid():N}";
+        var message = _CreateMediumMessage();
+        message.Origin.Headers[Headers.ConsumerIdentity] = consumerGroup;
+        var descriptor = new ConsumerExecutorDescriptor
+        {
+            Lane = MessageLane.Bus,
+            ConsumerType = typeof(PipelineTestConsumer),
+            MessageType = typeof(PipelineTestMessage),
+            MessageBinding = ConsumeMessageBinding.For<PipelineTestMessage>(),
+            MessageName = "test.pipeline.messageName",
+            SubscriptionName = consumerGroup,
+            TransportName = partner,
+        };
+
+        var spans = new ConcurrentBag<Activity>();
+        using var activityListener = _StartActivityListener(spans);
+        using var meters = new TelemetryRecorder(MessagingDiagnostics.SourceName, spans: false);
+
+        // when
+        var result = await executor.ExecuteAsync(message, _EmptyScope, descriptor, AbortToken);
+
+        // then
+        result.Succeeded.Should().BeTrue();
+        var span = spans
+            .Should()
+            .ContainSingle(a =>
+                string.Equals(a.OperationName, "subscriber.invoke", StringComparison.Ordinal)
+                && string.Equals(
+                    a.GetTagItem("messaging.consumer.group.name") as string,
+                    consumerGroup,
+                    StringComparison.Ordinal
+                )
+            )
+            .Subject;
+        span.GetTagItem("messaging.system").Should().Be(partnerSystem);
+
+        var processMetric = meters
+            .Measurements.Where(m =>
+                string.Equals(m.Instrument, MessagingMetrics.ProcessDurationName, StringComparison.Ordinal)
+                && m.Tags.Any(t =>
+                    string.Equals(t.Key, "messaging.consumer.group.name", StringComparison.Ordinal)
+                    && string.Equals(t.Value as string, consumerGroup, StringComparison.Ordinal)
+                )
+            )
+            .Should()
+            .ContainSingle()
+            .Subject;
+        processMetric.Tags.Should().Contain(new KeyValuePair<string, object?>("messaging.system", partnerSystem));
+    }
+
     private static MediumMessage _CreateMediumMessage()
     {
         var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
@@ -162,7 +293,10 @@ public sealed class ConsumeTelemetryPipelineTests : TestBase
     }
 }
 
-public sealed record PipelineTestMessage(string Id);
+public sealed record PipelineTestMessage(string Id)
+{
+    public static readonly SignalTopic<PipelineTestMessage> Topic = new("test.pipeline.messageName");
+}
 
 [BusConsumer("tests.telemetry-pipeline")]
 public sealed class PipelineTestConsumer : IConsume<PipelineTestMessage>

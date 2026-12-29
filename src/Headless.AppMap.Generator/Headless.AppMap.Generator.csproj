@@ -1,0 +1,25 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <Description>Build tool that writes what an application and the projects it references declare, one line for each declaration.</Description>
+    <!-- Headless.Checks packs this tool and its target runs it, so it is not a package of its own. -->
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GenerateSBOM>false</GenerateSBOM>
+    <!-- Headless.Checks references this project, so it cannot use the guards of Headless.Checks. -->
+    <BannedGuardClauseSymbols>false</BannedGuardClauseSymbols>
+    <!-- The dotnet of the SDK runs the assembly on every operating system, so no file is specific to one of them. -->
+    <UseAppHost>false</UseAppHost>
+    <!-- A publish for one runtime must not build a second copy of the tool in another folder. -->
+    <IsRidAgnostic>true</IsRidAgnostic>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <!-- An SDK of a later major version runs it with its own runtime. -->
+    <RollForward>Major</RollForward>
+    <!-- The map is the same on every machine, and the tool starts faster and needs no ICU. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.AppMap.Generator.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Modules.SourceGenerator.Tests.Unit" />
+  </ItemGroup>
+</Project>

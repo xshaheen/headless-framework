@@ -10,7 +10,6 @@ namespace Headless.Captcha;
 /// Properties remain nullable because providers do not guarantee <see cref="HostName"/> or
 /// <see cref="ChallengeTimestamp"/> on success, nor <see cref="ErrorCodes"/> on failure.
 /// </remarks>
-[PublicAPI]
 public class CaptchaVerifyResult
 {
     /// <summary>

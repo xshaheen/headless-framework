@@ -8,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Hosting;
 
 /// <summary>Registers <see cref="IHostCommand" />s, the verbs of <c>RunHeadlessAsync</c>.</summary>
-[PublicAPI]
 public static class HeadlessHostCommandServiceCollectionExtensions
 {
     extension(IServiceCollection services)
@@ -22,8 +21,8 @@ public static class HeadlessHostCommandServiceCollectionExtensions
         /// <returns>The same service collection.</returns>
         /// <exception cref="ArgumentNullException">The service collection is <see langword="null" />.</exception>
         /// <exception cref="InvalidOperationException">
-        /// The verb is a built-in one (<c>describe</c>, <c>check</c>, <c>resources</c>, <c>seed</c>, or <c>deploy</c>), or
-        /// another command type is already registered under it.
+        /// The verb is a built-in one (<c>describe</c>, <c>check</c>, <c>resources</c>, <c>seed</c>, <c>deploy</c>, or
+        /// <c>retention</c>), or another command type is already registered under it.
         /// </exception>
         public IServiceCollection AddHostCommand<
             [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCommand

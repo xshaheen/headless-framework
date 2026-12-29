@@ -5,9 +5,14 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.Internal;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Tests.Guarantees;
 using Tests.Helpers;
 
@@ -19,8 +24,10 @@ namespace Tests;
 /// </summary>
 public abstract class RawTransactionalInboxConformanceTests : TestBase
 {
-    private const string _MessageName = "tests.raw-inbox";
     private const string _OutputName = "tests.raw-inbox.output";
+    private const string _Consumer = "tests.raw-inbox.consumer";
+    private const string _BatchConsumer = "tests.raw-inbox.batch-consumer";
+    private const int _FailedAfterRehearsalEventId = 4167;
 
     /// <summary>Registers the raw storage under test.</summary>
     protected abstract void ConfigureStorage(MessagingSetupBuilder setup);
@@ -104,7 +111,7 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
         var state = new ExecutionState
         {
             Outcome = HandlerOutcome.Throw,
-            ThrowOnlyOnFirstEntry = true,
+            FailingEntry = 1,
             InsertEffectSql = InsertEffectSql,
         };
         await using var provider = await _BuildProviderAsync(state, configure: null);
@@ -187,7 +194,7 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
         var state = new ExecutionState
         {
             Outcome = HandlerOutcome.Throw,
-            ThrowOnlyOnFirstEntry = true,
+            FailingEntry = 1,
             InsertEffectSql = InsertEffectSql,
         };
         await using var provider = await _BuildProviderAsync(state, configure: null, batch: true);
@@ -217,7 +224,7 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
         {
             InsertEffectSql = InsertEffectSql,
             FailedPositions = [2, 7],
-            ThrowOnlyOnFirstEntry = true,
+            FailingEntry = 1,
         };
         await using var provider = await _BuildProviderAsync(state, configure: null, batch: true);
         var rows = await _AdmitBatchAsync(provider, 10);
@@ -330,6 +337,284 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Guarantee("MSG-CONSUME-08")]
+    public async Task should_run_a_rehearsed_consumer_twice_and_leave_one_set_of_writes(bool batch)
+    {
+        // given
+        var state = new ExecutionState { InsertEffectSql = InsertEffectSql };
+        using var logs = new RecordingLoggerProvider();
+        await using var provider = await _BuildProviderAsync(state, _OneDelayedRetry, batch, _Rehearsing(logs));
+
+        // when
+        var rows = await _ConsumeAsync(provider, batch);
+
+        // then: the first pass ran in a unit of its own and rolled back, its outbox rows included
+        state.Entries.Should().HaveCount(2);
+        state.Entries[1].ContextUnit.Should().NotBeSameAs(state.Entries[0].ContextUnit);
+        state.Entries[0].ContextUnit.Failure!.Reason.Should().Be(UnitOfWorkFailureReason.Rehearsed);
+        state.Entries[1].ContextUnit.State.Should().Be(UnitOfWorkState.Completed);
+        foreach (var row in rows)
+        {
+            (await _ReadEffectEntriesAsync(_IdOf(row))).Should().Equal(2);
+            (await _ReceivedAsync(provider, row)).StatusName.Should().Be(StatusName.Succeeded);
+        }
+
+        await _AssertOutputRowsAsync(provider.GetRequiredService<IDataStorage>(), state.Id, 1);
+        logs.Entries.Should().NotContain(entry => entry.EventId.Id == _FailedAfterRehearsalEventId);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task should_run_a_consumer_once_when_it_opts_out_or_the_host_runs_in_production(
+        bool batch,
+        bool optsOut
+    )
+    {
+        // given
+        var state = new ExecutionState { InsertEffectSql = InsertEffectSql };
+        using var logs = new RecordingLoggerProvider();
+        await using var provider = await _BuildProviderAsync(
+            state,
+            setup =>
+            {
+                _OneDelayedRetry(setup);
+                if (optsOut)
+                {
+                    setup.Tune(batch ? _BatchConsumer : _Consumer, consumer => consumer.Rehearse(false));
+                }
+            },
+            batch,
+            _Rehearsing(logs, optsOut ? Headless.EnvironmentNames.Test : Environments.Production)
+        );
+
+        // when
+        var rows = await _ConsumeAsync(provider, batch);
+
+        // then
+        state.Entries.Should().ContainSingle();
+        foreach (var row in rows)
+        {
+            (await _ReadEffectEntriesAsync(_IdOf(row))).Should().Equal(1);
+        }
+
+        await _AssertOutputRowsAsync(provider.GetRequiredService<IDataStorage>(), state.Id, 1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_fail_the_attempt_and_name_the_rehearsal_when_only_the_repeat_throws(bool batch)
+    {
+        // given
+        var state = new ExecutionState
+        {
+            Outcome = HandlerOutcome.Throw,
+            FailingEntry = 2,
+            InsertEffectSql = InsertEffectSql,
+        };
+        using var logs = new RecordingLoggerProvider();
+        await using var provider = await _BuildProviderAsync(state, _OneDelayedRetry, batch, _Rehearsing(logs));
+
+        // when
+        var rows = await _ConsumeAsync(provider, batch);
+
+        // then: neither pass left a write, and the row waits for its retry like any failed attempt
+        state.Entries.Should().HaveCount(2);
+        foreach (var row in rows)
+        {
+            (await _ReadEffectEntriesAsync(_IdOf(row))).Should().BeEmpty();
+            var stored = await _ReceivedAsync(provider, row);
+            stored.StatusName.Should().NotBe(StatusName.Succeeded);
+            stored.Retries.Should().Be(1, "both passes belong to one attempt");
+        }
+
+        await _AssertOutputRowsAsync(provider.GetRequiredService<IDataStorage>(), state.Id, 0);
+        _AssertNamesTheRehearsal(logs, batch ? _BatchConsumer : _Consumer);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_treat_a_rehearsal_that_throws_as_the_attempt_and_rehearse_its_retry(bool batch)
+    {
+        // given: the default failure policy retries immediately, and the handler throws only on its first entry
+        var state = new ExecutionState
+        {
+            Outcome = HandlerOutcome.Throw,
+            FailingEntry = 1,
+            InsertEffectSql = InsertEffectSql,
+        };
+        using var logs = new RecordingLoggerProvider();
+        await using var provider = await _BuildProviderAsync(state, configure: null, batch, _Rehearsing(logs));
+
+        // when
+        var rows = await _ConsumeAsync(provider, batch);
+
+        // then: entry 1 failed the first attempt, entry 2 rehearsed the retry, and entry 3 committed
+        state.Entries.Should().HaveCount(3);
+        state.Entries[0].ContextUnit.Failure!.Reason.Should().NotBe(UnitOfWorkFailureReason.Rehearsed);
+        state.Entries[1].ContextUnit.Failure!.Reason.Should().Be(UnitOfWorkFailureReason.Rehearsed);
+        foreach (var row in rows)
+        {
+            (await _ReadEffectEntriesAsync(_IdOf(row))).Should().Equal(3);
+        }
+
+        await _AssertOutputRowsAsync(provider.GetRequiredService<IDataStorage>(), state.Id, 1);
+        logs.Entries.Should().NotContain(entry => entry.EventId.Id == _FailedAfterRehearsalEventId);
+    }
+
+    [Theory]
+    [InlineData(2, false, true)]
+    [InlineData(2, true, false)]
+    [InlineData(null, false, false)]
+    public async Task should_name_the_rehearsal_when_a_batch_fails_a_row_only_in_the_repeat(
+        int? failingEntry,
+        bool timesOut,
+        bool namesTheRehearsal
+    )
+    {
+        // given: a handler that fails one row in the repeat alone, or in both passes; a timeout can hit either pass
+        var state = new ExecutionState
+        {
+            FailedPositions = [2],
+            FailingEntry = failingEntry,
+            RowFailure = timesOut ? new TimeoutException() : new HandlerFailureException(),
+            InsertEffectSql = InsertEffectSql,
+        };
+        using var logs = new RecordingLoggerProvider();
+        await using var provider = await _BuildProviderAsync(state, _OneDelayedRetry, batch: true, _Rehearsing(logs));
+
+        // when
+        var rows = await _ConsumeAsync(provider, batch: true);
+
+        // then: the pass that commits decides every row
+        state.Entries.Should().HaveCount(2);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            (await _ReadEffectEntriesAsync(_IdOf(rows[i]))).Should().Equal(i == 2 ? [] : [2]);
+            var stored = await _ReceivedAsync(provider, rows[i]);
+            (stored.StatusName is StatusName.Succeeded).Should().Be(i != 2);
+        }
+
+        if (namesTheRehearsal)
+        {
+            _AssertNamesTheRehearsal(logs, _BatchConsumer);
+        }
+        else
+        {
+            logs.Entries.Should().NotContain(entry => entry.EventId.Id == _FailedAfterRehearsalEventId);
+        }
+    }
+
+    [Fact]
+    public async Task should_run_a_batch_once_when_a_body_cannot_be_read_for_the_rehearsal()
+    {
+        // given: the attempt reads each of the three bodies once, and the rehearsal's own read fails
+        var state = new ExecutionState { InsertEffectSql = InsertEffectSql };
+        using var logs = new RecordingLoggerProvider();
+        await using var provider = await _BuildProviderAsync(state, _OneDelayedRetry, batch: true, services =>
+        {
+            _Rehearsing(logs)(services);
+            services.AddSingleton<IMessageSerializer, ReadsEachBodyOnceSerializer>();
+        });
+
+        // when
+        var rows = await _ConsumeAsync(provider, batch: true);
+
+        // then: the batch commits, and the log says why it was not rehearsed
+        state.Entries.Should().ContainSingle();
+        foreach (var row in rows)
+        {
+            (await _ReceivedAsync(provider, row)).StatusName.Should().Be(StatusName.Succeeded);
+        }
+
+        logs.Entries.Should()
+            .ContainSingle(entry => entry.EventId.Id == 4168)
+            .Which.Message.Should()
+            .Contain(_BatchConsumer);
+    }
+
+    private sealed class ReadsEachBodyOnceSerializer(IOptions<MessagingOptions> options) : IMessageSerializer
+    {
+        private readonly JsonUtf8Serializer _inner = new(options);
+        private readonly HashSet<object> _read = [with(ReferenceEqualityComparer.Instance)];
+
+        public string Serialize(Message message) => _inner.Serialize(message);
+
+        public ValueTask<TransportMessage> SerializeToTransportMessageAsync(
+            Message message,
+            CancellationToken cancellationToken = default
+        ) => _inner.SerializeToTransportMessageAsync(message, cancellationToken);
+
+        public Message? Deserialize(string json) => _inner.Deserialize(json);
+
+        public ValueTask<Message> DeserializeAsync(
+            TransportMessage transportMessage,
+            Type? valueType,
+            CancellationToken cancellationToken = default
+        ) => _inner.DeserializeAsync(transportMessage, valueType, cancellationToken);
+
+        public object? Deserialize(object value, Type valueType) =>
+            value is not RawInboxMessage ? _inner.Deserialize(value, valueType)
+            : _read.Add(value) ? value
+            : throw new InvalidOperationException("The body cannot be read again.");
+
+        public bool IsJsonType(object jsonObject) => jsonObject is RawInboxMessage || _inner.IsJsonType(jsonObject);
+    }
+
+    private static void _AssertNamesTheRehearsal(RecordingLoggerProvider logs, string consumer)
+    {
+        var entry = logs
+            .Entries.Should()
+            .ContainSingle(entry => entry.EventId.Id == _FailedAfterRehearsalEventId)
+            .Subject;
+        entry.Level.Should().Be(LogLevel.Error);
+        entry.Message.Should().Contain(consumer).And.Contain("rehearsal").And.Contain("Production");
+        entry.Message.Should().Contain("UnitOfWorkRehearsalOptions.Enabled").And.Contain("Rehearse(false)");
+    }
+
+    // The test projects turn the rehearsal off for the whole process, so this host turns it on for itself.
+    private static Action<IServiceCollection> _Rehearsing(
+        RecordingLoggerProvider logs,
+        string environment = Headless.EnvironmentNames.Test
+    ) =>
+        services =>
+        {
+            services.AddLogging(logging => logging.AddProvider(logs));
+            services.AddSingleton<IHostEnvironment>(new HostingEnvironment { EnvironmentName = environment });
+            services.Configure<UnitOfWorkRehearsalOptions>(options => options.Enabled = true);
+        };
+
+    private async Task<List<MediumMessage>> _ConsumeAsync(ServiceProvider provider, bool batch)
+    {
+        if (batch)
+        {
+            var rows = await _AdmitBatchAsync(provider, 3);
+            await _ExecuteBatchAsync(provider, rows);
+
+            return rows;
+        }
+
+        var descriptor = _GetDescriptor(provider);
+        var admitted = await _AdmitAsync(
+            provider.GetRequiredService<IDataStorage>(),
+            descriptor,
+            provider.GetRequiredService<ExecutionState>().Id
+        );
+        await using var dispatchScope = provider.CreateAsyncScope();
+        await provider
+            .GetRequiredService<ISubscribeExecutor>()
+            .ExecuteAsync(admitted.Message, dispatchScope.ServiceProvider, descriptor, AbortToken);
+
+        return [admitted.Message];
+    }
+
     private static void _OneDelayedRetry(MessagingSetupBuilder setup) =>
         setup.DefaultFailurePolicy(policy => policy.Delayed(1, TimeSpan.FromHours(1), TimeSpan.FromHours(1)));
 
@@ -372,12 +657,14 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
     private async Task<ServiceProvider> _BuildProviderAsync(
         ExecutionState state,
         Action<MessagingSetupBuilder>? configure,
-        bool batch = false
+        bool batch = false,
+        Action<IServiceCollection>? configureServices = null
     )
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(state);
+        configureServices?.Invoke(services);
         services.AddHeadlessMessaging(setup =>
         {
             setup.UseInMemory();
@@ -386,8 +673,8 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
         });
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<RawInboxMessage>(_MessageName, MessageLanes.Both);
-            messaging.Message<RawInboxOutput>(_OutputName, MessageLanes.Both);
+            messaging.Message(RawInboxMessage.Topic, MessageLanes.Both);
+            messaging.Message(RawInboxOutput.Topic, MessageLanes.Both);
             if (batch)
             {
                 messaging.AddModule<RawInboxBatchModule>();
@@ -513,9 +800,15 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
         LoseFence,
     }
 
-    public sealed record RawInboxMessage(Guid Id);
+    public sealed record RawInboxMessage(Guid Id)
+    {
+        public static readonly SignalTopic<RawInboxMessage> Topic = new("tests.raw-inbox");
+    }
 
-    public sealed record RawInboxOutput(Guid Id);
+    public sealed record RawInboxOutput(Guid Id)
+    {
+        public static readonly CommittedTopic<RawInboxOutput> Topic = new("tests.raw-inbox.output");
+    }
 
     /// <summary>What the handler observed on one entry.</summary>
     /// <param name="ContextUnit">The unit the consume context handed the handler.</param>
@@ -527,15 +820,22 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
         public Guid Id { get; } = Guid.NewGuid();
         public required string InsertEffectSql { get; init; }
         public HandlerOutcome Outcome { get; init; }
-        public bool ThrowOnlyOnFirstEntry { get; init; }
+
+        /// <summary>The one handler entry, from one, that fails; <see langword="null"/> fails every entry.</summary>
+        public int? FailingEntry { get; init; }
         public List<HandlerEntry> Entries { get; } = [];
         public Func<CancellationToken, Task>? BeforeHandlerReturns { get; set; }
 
         /// <summary>The positions of the batch members the batch handler fails instead of handling.</summary>
         public IReadOnlyCollection<int> FailedPositions { get; init; } = [];
 
+        /// <summary>What the batch handler fails those members with.</summary>
+        public Exception RowFailure { get; init; } = new HandlerFailureException();
+
         /// <summary>The message ids of each batch handler entry, in order.</summary>
         public List<IReadOnlyList<Guid>> BatchEntries { get; } = [];
+
+        public bool FailsOn(int entry) => FailingEntry is null || FailingEntry == entry;
     }
 
     public sealed class HandlerFailureException : Exception
@@ -546,25 +846,33 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
 
     public sealed class RawInboxModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(RawInboxMessage.Topic);
+
             catalog.AddBusConsumer<RawInboxConsumer, RawInboxMessage>(
-                "tests.raw-inbox.consumer",
+                _Consumer,
                 everyInstance: false,
                 TestConsumerDispatch.FromServices<RawInboxConsumer, RawInboxMessage>()
             );
+        }
     }
 
     public sealed class RawInboxBatchModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(RawInboxMessage.Topic);
+
             catalog.AddBusBatchConsumer<RawInboxBatchConsumer, RawInboxMessage>(
-                "tests.raw-inbox.batch-consumer",
+                _BatchConsumer,
                 everyInstance: false,
                 static (services, context, cancellationToken) =>
                     ActivatorUtilities
                         .CreateInstance<RawInboxBatchConsumer>(services)
                         .ConsumeAsync((ConsumeBatchContext<RawInboxMessage>)context, cancellationToken)
             );
+        }
     }
 
     /// <summary>
@@ -590,14 +898,14 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
             state.Entries.Add(new HandlerEntry(unitOfWork, connection.UnitOfWork()));
             state.BatchEntries.Add([.. context.Messages.Select(static member => member.Message.Id)]);
             var entry = state.Entries.Count;
-            var failsNow = !state.ThrowOnlyOnFirstEntry || entry == 1;
+            var failsNow = state.FailsOn(entry);
 
             for (var position = 0; position < context.Messages.Count; position++)
             {
                 var member = context.Messages[position];
                 if (failsNow && state.FailedPositions.Contains(position))
                 {
-                    context.Fail(member, new HandlerFailureException());
+                    context.Fail(member, state.RowFailure);
                     continue;
                 }
 
@@ -612,8 +920,8 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
             // No consume context is ambient in a batch, so the handler carries a member's correlation itself.
             var output = new RawInboxOutput(state.Id);
             var options = new OutboxOptions { CorrelationId = context.Messages[0].CorrelationId };
-            await unitOfWork.Outbox.PublishAsync(output, options, cancellationToken);
-            await unitOfWork.Outbox.EnqueueAsync(output, options, cancellationToken);
+            await unitOfWork.Outbox.PublishAsync(RawInboxOutput.Topic, output, options, cancellationToken);
+            await unitOfWork.Outbox.EnqueueAsync(RawInboxOutput.Topic, output, options, cancellationToken);
             if (state.BeforeHandlerReturns is { } beforeHandlerReturns)
             {
                 await beforeHandlerReturns(cancellationToken);
@@ -656,14 +964,14 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
             }
 
             var output = new RawInboxOutput(context.Message.Id);
-            await unitOfWork.Outbox.PublishAsync(output, cancellationToken);
-            await unitOfWork.Outbox.EnqueueAsync(output, cancellationToken);
+            await unitOfWork.Outbox.PublishAsync(RawInboxOutput.Topic, output, cancellationToken);
+            await unitOfWork.Outbox.EnqueueAsync(RawInboxOutput.Topic, output, cancellationToken);
             if (state.BeforeHandlerReturns is { } beforeHandlerReturns)
             {
                 await beforeHandlerReturns(cancellationToken);
             }
 
-            if (state.Outcome is HandlerOutcome.Throw && (!state.ThrowOnlyOnFirstEntry || entry == 1))
+            if (state.Outcome is HandlerOutcome.Throw && state.FailsOn(entry))
             {
                 throw new HandlerFailureException();
             }

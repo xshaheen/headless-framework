@@ -409,9 +409,6 @@ public sealed class OutboxStoreBatchTests : TestBase
             workObserver: workObserver,
             claimCheck: claimCheck
         );
-        var registry = new ConsumerRegistry();
-        registry.RegisterMessageName(typeof(BatchMessage), "batch.message");
-        registry.RegisterMessageName(typeof(WrappedMessage), "wrapped.message");
         IMessageMetadataRegistry? metadataRegistry = null;
         if (claimCheckThresholdBytes is { } threshold)
         {
@@ -433,13 +430,18 @@ public sealed class OutboxStoreBatchTests : TestBase
                 });
         }
 
+        var registry = new ConsumerRegistry();
+        registry.RegisterTopic(_Declaration(BatchMessage.Topic));
+        registry.RegisterTopic(_Declaration(WrappedMessage.Topic));
+
         var publishRequestFactory = new MessagePublishRequestFactory(
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
             TimeProvider.System,
             optionsAccessor,
             registry,
             new NullCurrentTenant(),
-            metadataRegistry: metadataRegistry
+            metadataRegistry: metadataRegistry,
+            hostRegistry: registry
         );
         var capabilities = MessagingCapabilityModel.Compose([
             MessagingProviderCapabilities.Transport(
@@ -469,6 +471,9 @@ public sealed class OutboxStoreBatchTests : TestBase
 
         return new Harness(publisher, dispatcher, transaction, log, batchedRows, batchedTransactions, workObserver);
     }
+
+    private static MessageTopicDeclaration _Declaration<T>(Topic<T> topic)
+        where T : class => new(typeof(T), topic.Name, topic.Capture, $"{typeof(T).Name}.Topic");
 
     private static MediumMessage _Stored(MediumMessage envelope)
     {
@@ -508,7 +513,10 @@ public sealed class OutboxStoreBatchTests : TestBase
         }
     }
 
-    private sealed record BatchMessage(string Value);
+    private sealed record BatchMessage(string Value)
+    {
+        public static readonly CommittedTopic<BatchMessage> Topic = new("batch.message");
+    }
 
     private sealed class RecordingWorkObserver : IMessageWorkObserver
     {
@@ -521,7 +529,10 @@ public sealed class OutboxStoreBatchTests : TestBase
         }
     }
 
-    private sealed record WrappedMessage(string Value);
+    private sealed record WrappedMessage(string Value)
+    {
+        public static readonly CommittedTopic<WrappedMessage> Topic = new("wrapped.message");
+    }
 
     private sealed class RecordingMiddleware(List<string> log) : IPublishMiddleware<PublishContext<WrappedMessage>>
     {

@@ -7,7 +7,6 @@ using Headless.FluentValidation;
 namespace FluentValidation;
 
 /// <summary>FluentValidation extension rules for IP address string properties.</summary>
-[PublicAPI]
 public static class HeadlessNetworkValidators
 {
 #nullable disable // keep the builder nullability-agnostic: binds to nullable and non-nullable properties, preserving the caller's nullability
@@ -21,7 +20,7 @@ public static class HeadlessNetworkValidators
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> Ipv4()
         {
-            return rule.Must(_IsIpv4).WithErrorDescriptor(() => FluentValidatorErrors.InvalidIpv4());
+            return rule.Must(_IsIpv4).WithError(() => FluentValidatorErrors.InvalidIpv4());
         }
 
         /// <summary>
@@ -31,7 +30,7 @@ public static class HeadlessNetworkValidators
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> Ipv6()
         {
-            return rule.Must(_IsIpv6).WithErrorDescriptor(() => FluentValidatorErrors.InvalidIpv6());
+            return rule.Must(_IsIpv6).WithError(() => FluentValidatorErrors.InvalidIpv6());
         }
 
         /// <summary>
@@ -41,7 +40,7 @@ public static class HeadlessNetworkValidators
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> IpAddress()
         {
-            return rule.Must(_IsIp).WithErrorDescriptor(() => FluentValidatorErrors.InvalidIp());
+            return rule.Must(_IsIp).WithError(() => FluentValidatorErrors.InvalidIp());
         }
     }
 
@@ -49,35 +48,109 @@ public static class HeadlessNetworkValidators
 
     private static bool _IsIpv4(string? value)
     {
-        // A dotted-quad always has exactly three '.' separators; the count guard rejects the shorthand
-        // forms (for example "1" -> 0.0.0.1) that IPAddress.TryParse otherwise accepts.
-        return value is null
-            || (
-                IPAddress.TryParse(value, out var address)
-                && address.AddressFamily == AddressFamily.InterNetwork
-                && value.AsSpan().Count('.') == 3
-            );
+        return value is null || _IsIpv4Span(value.AsSpan());
+    }
+
+    private static bool _IsIpv4Span(ReadOnlySpan<char> remaining)
+    {
+        // Strict dotted-quad decimal octets (0..255, no leading zeros, no octal/hex, no whitespace):
+        // IPAddress.TryParse accepts shorthand ("1"), octal ("010.0.0.1"), and hex ("0x7f.0.0.1") forms.
+        var segments = 0;
+
+        while (true)
+        {
+            var dot = remaining.IndexOf('.');
+            var segment = dot >= 0 ? remaining[..dot] : remaining;
+
+            if (
+                segment.Length is 0 or > 3
+                || (segment.Length > 1 && segment[0] == '0')
+                || !_AreAllAsciiDigits(segment)
+                || !byte.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out _)
+            )
+            {
+                return false;
+            }
+
+            segments++;
+
+            if (dot < 0)
+            {
+                return segments == 4;
+            }
+
+            if (segments == 4)
+            {
+                return false;
+            }
+
+            remaining = remaining[(dot + 1)..];
+        }
+    }
+
+    private static bool _AreAllAsciiDigits(ReadOnlySpan<char> span)
+    {
+        foreach (var c in span)
+        {
+            if (!char.IsAsciiDigit(c))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool _IsIpv6(string? value)
-    {
-        return value is null
-            || (IPAddress.TryParse(value, out var address) && address.AddressFamily == AddressFamily.InterNetworkV6);
-    }
-
-    private static bool _IsIp(string? value)
     {
         if (value is null)
         {
             return true;
         }
 
-        if (!IPAddress.TryParse(value, out var address))
+        // Reject surrounding whitespace and bracketed endpoint forms ("[::1]", "[::1]:8080") that IPAddress.TryParse accepts.
+        if (
+            value.Length == 0
+            || value.AsSpan().Trim().Length != value.Length
+            || value.Contains('[', StringComparison.Ordinal)
+            || value.Contains(']', StringComparison.Ordinal)
+        )
         {
             return false;
         }
 
-        // IPv6 (incl. IPv4-mapped forms) is unambiguous; for IPv4 apply the same dotted-quad guard as Ipv4().
-        return address.AddressFamily != AddressFamily.InterNetwork || value.AsSpan().Count('.') == 3;
+        if (!IPAddress.TryParse(value, out var address) || address.AddressFamily != AddressFamily.InterNetworkV6)
+        {
+            return false;
+        }
+
+        // Strip any zone ID ("%eth0.100", "%eth0:1") before checking for an embedded IPv4 tail.
+        var addressPart = value.AsSpan();
+        var zoneIndex = addressPart.IndexOf('%');
+
+        if (zoneIndex >= 0)
+        {
+            addressPart = addressPart[..zoneIndex];
+        }
+
+        // For IPv4-mapped IPv6 literals (for example ::ffff:192.168.1.1), enforce canonical decimal octets on the tail.
+        if (addressPart.Contains('.'))
+        {
+            var lastColon = addressPart.LastIndexOf(':');
+
+            if (lastColon < 0)
+            {
+                return false;
+            }
+
+            return _IsIpv4Span(addressPart[(lastColon + 1)..]);
+        }
+
+        return true;
+    }
+
+    private static bool _IsIp(string? value)
+    {
+        return value is null || _IsIpv4(value) || _IsIpv6(value);
     }
 }

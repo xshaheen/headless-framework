@@ -525,6 +525,50 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
         }
     }
 
+    public ValueTask<int> PurgeTerminalAsync(
+        TimeSpan retentionWindow,
+        int batchSize,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsPositive(retentionWindow);
+        Argument.IsPositive(batchSize);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_gate)
+        {
+            var cutoff = timeProvider.GetUtcNow() - retentionWindow;
+            var toDelete = _byId
+                .Values.Where(e =>
+                    NotificationDeliveryStatusRules.IsTerminalSendStatus(e.SendStatus)
+                    && e.Lease.State != RowLeaseState.Active
+                    && e.UpdatedAt <= cutoff
+                )
+                .OrderBy(static e => e.UpdatedAt)
+                .ThenBy(static e => e.Id)
+                .Take(batchSize)
+                .ToList();
+
+            foreach (var entry in toDelete)
+            {
+                _byId.Remove(entry.Id);
+                _byNaturalKey.Remove(entry.Key);
+
+                if (!string.IsNullOrWhiteSpace(entry.CallbackToken))
+                {
+                    _byCallbackToken.Remove(entry.CallbackToken);
+                }
+
+                if (!string.IsNullOrWhiteSpace(entry.ProviderMessageId))
+                {
+                    _byProviderMessageId.Remove((entry.Key.TenantId, entry.Key.Channel, entry.ProviderMessageId));
+                }
+            }
+
+            return ValueTask.FromResult(toDelete.Count);
+        }
+    }
+
     public ValueTask<NotificationSendRecord?> GetByIdAsync(Guid id, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();

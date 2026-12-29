@@ -38,7 +38,6 @@ namespace Headless.Sql.Sqlite;
 /// all read the same clock.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class SqliteDialect : ISqlDialect
 {
     /// <summary>The engine clock, padded from SQLite's milliseconds to the stored microsecond shape.</summary>
@@ -228,6 +227,7 @@ public sealed class SqliteDialect : ISqlDialect
         IReadOnlyCollection<T> values
     )
     {
+        Argument.IsNotNull(values);
         _EnsureListable(elementType);
 
         return new SqliteParameter(parameter, SqliteType.Text)
@@ -659,6 +659,14 @@ public sealed class SqliteDialect : ISqlDialect
         IReadOnlyCollection<IReadOnlyList<object>> rows
     )
     {
+        Argument.IsNotNull(elementTypes);
+        Argument.IsNotNull(rows);
+
+        if (elementTypes.Count < 2)
+        {
+            throw new ArgumentException("A tuple list needs at least two element types.", nameof(elementTypes));
+        }
+
         foreach (var type in elementTypes)
         {
             _EnsureListable(type);
@@ -666,7 +674,7 @@ public sealed class SqliteDialect : ISqlDialect
 
         foreach (var row in rows)
         {
-            if (row.Count != elementTypes.Count || row.Any(static value => value is null))
+            if (row is null || row.Count != elementTypes.Count || row.Any(static value => value is null))
             {
                 throw new ArgumentException("Every tuple row needs one non-null value per element type.", nameof(rows));
             }

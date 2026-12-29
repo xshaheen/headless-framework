@@ -14,7 +14,6 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Storage.Internal;
 namespace Headless.Jobs;
 
 /// <summary>PostgreSQL-specific configuration for the Jobs Entity Framework persistence provider.</summary>
-[PublicAPI]
 public static class SetupPostgreSqlJobsEntityFramework
 {
     /// <summary>

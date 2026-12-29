@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Well-known purpose strings that bind a challenge to a single flow.</summary>
-[PublicAPI]
 public static class ChallengePurpose
 {
     public const string SignInOtp = "sign_in_otp";

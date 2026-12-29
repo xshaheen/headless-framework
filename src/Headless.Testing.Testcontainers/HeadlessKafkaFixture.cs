@@ -21,7 +21,6 @@ namespace Headless.Testing.Testcontainers;
 /// concurrent runs share one long-lived Kafka container per image under a process lease and leave it running on dispose.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public class HeadlessKafkaFixture : IAsyncLifetime
 {
     private KafkaContainer? _container;
@@ -88,10 +87,17 @@ public class HeadlessKafkaFixture : IAsyncLifetime
         var image = Image;
         var sharedName = _shared ? SharedTestContainers.ContainerName("kafka", image, string.Empty) : null;
         _container = await SharedTestContainers
-            .StartAsync(sharedName, () => _Build(image, sharedName), cancellationToken)
-            .ConfigureAwait(false);
-        await new PublishedPortCheck(KafkaBuilder.KafkaPort, PublishedPortProbes.KafkaClusterId)
-            .VerifyAsync(_container, allowRestart: false, cancellationToken)
+            .StartAsync(
+                sharedName,
+                () => _Build(image, sharedName),
+                (container, ct) =>
+                    new PublishedPortCheck(KafkaBuilder.KafkaPort, PublishedPortProbes.KafkaClusterId).VerifyAsync(
+                        container,
+                        allowRestart: false,
+                        ct
+                    ),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 

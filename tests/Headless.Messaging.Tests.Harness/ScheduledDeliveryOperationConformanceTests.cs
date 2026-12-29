@@ -336,6 +336,42 @@ public abstract class ScheduledDeliveryOperationConformanceTests : TestBase
         other.Outcome.Should().BeOneOf(InboxOperationOutcome.NotFound, InboxOperationOutcome.StateConflict);
     }
 
+    [Fact]
+    public async Task should_refuse_undefined_lane_on_scheduled_queries_even_when_empty()
+    {
+        await using var provider = _CreateProvider();
+        var (_, operations, _) = await _InitAsync(provider);
+        var invalidQuery = new ScheduledDeliveryQuery { Lane = (MessageLane)99 };
+
+        var queryAct = async () => await operations.QueryAsync(invalidQuery, _Authorization(), AbortToken);
+        var countAct = async () =>
+            await operations.CountAsync(invalidQuery, _Authorization(), cancellationToken: AbortToken);
+
+        await queryAct.Should().ThrowAsync<InvalidOperationException>();
+        await countAct.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Fact]
+    public async Task should_return_empty_page_with_total_count_when_scheduled_page_offset_exceeds_int_max()
+    {
+        await using var provider = _CreateProvider();
+        var (storage, operations, clock) = await _InitAsync(provider);
+        var due = clock.GetUtcNow().AddHours(2);
+        await _StoreScheduledAsync(storage, "orders.overflow.one", due, MessageLane.Bus);
+        await _StoreScheduledAsync(storage, "orders.overflow.two", due.AddMinutes(1), MessageLane.Bus);
+
+        var page = await operations.QueryAsync(
+            new ScheduledDeliveryQuery { CurrentPage = 20_000_000, PageSize = 200 },
+            _Authorization(),
+            AbortToken
+        );
+
+        page.Items.Should().BeEmpty();
+        page.TotalItems.Should().Be(2);
+        page.Index.Should().Be(20_000_000);
+        page.Size.Should().Be(200);
+    }
+
     private static async Task<(
         IDataStorage Storage,
         IScheduledDeliveryOperationsApi Operations,

@@ -10,7 +10,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Dashboard.Coordination;
 
 /// <summary>Registers Coordination-membership-based node discovery on the Headless dashboard.</summary>
-[PublicAPI]
 public static class SetupCoordinationDiscovery
 {
     extension(HeadlessDashboardSetupBuilder dashboard)
@@ -102,9 +101,12 @@ public static class SetupCoordinationDiscovery
                 }
             );
 
-        services.TryAddSingleton(provider => new CurrentNodeIdentity(
-            provider.GetService<INodeMembership>()?.Identity?.NodeId.Value
-        ));
+        services.TryAddSingleton(provider =>
+        {
+            var membership = provider.GetService<INodeMembership>();
+
+            return new CurrentNodeIdentity(() => membership?.Identity?.NodeId.Value);
+        });
         services.TryAddSingleton<INodeDiscoveryProvider, CoordinationNodeDiscoveryProvider>();
 
         return dashboard;

@@ -4,6 +4,8 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Infrastructure;
+using Microsoft.AspNetCore.Mvc.ModelBinding.Metadata;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
 
@@ -90,11 +92,40 @@ internal sealed class XmlCommentTransformer : IOpenApiSchemaTransformer, IOpenAp
                 continue;
             }
 
-            // Query names are camelCased in the document; the C# parameter keeps its own casing.
-            var name = method
-                .GetParameters()
-                .FirstOrDefault(x => string.Equals(x.Name, parameter.Name, StringComparison.OrdinalIgnoreCase))
-                ?.Name;
+            // Resolve the C# parameter name from API Explorer first so renamed parameters ([FromQuery(Name = ...)],
+            // [FromHeader(Name = ...)], [FromRoute(Name = ...)]) still match their XML <param> documentation.
+            var matched = context.Description.ParameterDescriptions.FirstOrDefault(x =>
+                ApiParameterMatcher.Matches(x, parameter)
+            );
+
+            string? name;
+
+            if (matched is not null)
+            {
+                // Complex-model properties expanded from [FromQuery] or [AsParameters] are not direct method
+                // parameters; never stamp a container's or an unrelated route parameter's <param> comment onto them.
+                if (matched.ModelMetadata?.MetadataKind == ModelMetadataKind.Property)
+                {
+                    continue;
+                }
+
+                name =
+                    matched.ParameterDescriptor
+                        is IParameterInfoParameterDescriptor
+                        {
+                            ParameterInfo: { Member: var member, Name: { } csharpName }
+                        }
+                    && member == method
+                        ? csharpName
+                        : null;
+            }
+            else
+            {
+                name = method
+                    .GetParameters()
+                    .FirstOrDefault(x => string.Equals(x.Name, parameter.Name, StringComparison.OrdinalIgnoreCase))
+                    ?.Name;
+            }
 
             if (name is not null)
             {

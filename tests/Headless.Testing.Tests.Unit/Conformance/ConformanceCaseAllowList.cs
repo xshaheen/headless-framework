@@ -37,6 +37,11 @@ internal static class ConformanceCaseAllowList
             "The in-memory store keeps envelopes as objects and never deserializes stored text in its retry claim, so no stored row can be unreadable to it."
         ),
         new(
+            "InMemoryDataStorageTests",
+            "should_mark_null_envelope_as_poison_and_return_healthy_row_on_delayed_claim",
+            "The in-memory store keeps envelopes as objects and never deserializes stored text in its delayed claim, so no stored row can be unreadable to it."
+        ),
+        new(
             "AmazonSqsConsumerClientHarnessTests",
             "should_delegate_commit_callback_value",
             "SQS settles by the in-flight receipt-handle state the consumer handed out, so the case's arbitrary object sender cannot be a settlement value; AmazonSqsConsumerClientConformanceTests covers broker-observed commit with a real receipt handle."

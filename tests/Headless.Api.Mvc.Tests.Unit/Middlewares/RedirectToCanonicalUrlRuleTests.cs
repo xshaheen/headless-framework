@@ -266,6 +266,81 @@ public sealed class RedirectToCanonicalUrlRuleTests : TestBase
         context.HttpContext.Response.Headers.Location.Should().BeEmpty();
     }
 
+    [Fact]
+    public void should_keep_location_percent_encoded_for_non_ascii_and_spaces()
+    {
+        // given: non-canonical uppercase path with non-ASCII character and percent-encoded space in query
+        var rule = _CreateRule(appendTrailingSlash: false, lowercaseUrls: true);
+        var context = _CreateRewriteContext("/Items/Café", queryString: "?q=hello%20world");
+
+        // when
+        rule.ApplyRule(context);
+
+        // then: Location must stay RFC 3986 ASCII percent-encoded (not Uri.ToString() SafeUnescaped)
+        context.HttpContext.Response.StatusCode.Should().Be(StatusCodes.Status301MovedPermanently);
+        context.Result.Should().Be(RuleResult.EndResponse);
+        context
+            .HttpContext.Response.Headers.Location.ToString()
+            .Should()
+            .Be("https://example.com/items/caf%C3%A9?q=hello%20world");
+    }
+
+    [Theory]
+    [InlineData("/search", "?q=%D8%A7")]
+    [InlineData("/search", "?next=https%3A%2F%2Fexample.com")]
+    public void should_not_redirect_already_lowercase_query_with_uppercase_percent_encoding(
+        string path,
+        string queryString
+    )
+    {
+        // given
+        var rule = _CreateRule(appendTrailingSlash: false, lowercaseUrls: true);
+        var context = _CreateRewriteContext(path, queryString: queryString);
+
+        // when
+        rule.ApplyRule(context);
+
+        // then
+        context.HttpContext.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+        context.Result.Should().NotBe(RuleResult.EndResponse);
+        context.HttpContext.Response.Headers.Location.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_lowercase_query_letters_while_preserving_percent_encoding_hex_case()
+    {
+        // given
+        var rule = _CreateRule(appendTrailingSlash: false, lowercaseUrls: true);
+        var context = _CreateRewriteContext("/search", queryString: "?Q=%D8%A7&Next=https%3A%2F%2FExample.com");
+
+        // when
+        rule.ApplyRule(context);
+
+        // then
+        context.HttpContext.Response.StatusCode.Should().Be(StatusCodes.Status301MovedPermanently);
+        context
+            .HttpContext.Response.Headers.Location.ToString()
+            .Should()
+            .Be("https://example.com/search?q=%D8%A7&next=https%3A%2F%2Fexample.com");
+    }
+
+    [Fact]
+    public void should_lowercase_uppercase_path_base_when_lowercase_urls_is_true()
+    {
+        // given
+        var rule = _CreateRule(appendTrailingSlash: false, lowercaseUrls: true);
+        var context = _CreateRewriteContext("/users");
+        context.HttpContext.Request.PathBase = "/API";
+
+        // when
+        rule.ApplyRule(context);
+
+        // then
+        context.HttpContext.Response.StatusCode.Should().Be(StatusCodes.Status301MovedPermanently);
+        context.Result.Should().Be(RuleResult.EndResponse);
+        context.HttpContext.Response.Headers.Location.ToString().Should().Be("https://example.com/api/users");
+    }
+
     #endregion
 
     #region Combined Tests

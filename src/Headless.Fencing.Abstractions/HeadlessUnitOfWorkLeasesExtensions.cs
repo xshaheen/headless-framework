@@ -9,7 +9,6 @@ namespace Headless.UnitOfWork;
 /// Adds the enlisted lease accessor to <see cref="IUnitOfWork" />, so a grant, fence, or settlement commits or rolls
 /// back with the business writes of the unit that makes it.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkLeasesExtensions
 {
     private const string _NotRegisteredMessage =

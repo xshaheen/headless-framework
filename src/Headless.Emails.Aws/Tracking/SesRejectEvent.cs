@@ -3,7 +3,6 @@
 namespace Headless.Emails.Aws.Tracking;
 
 /// <summary>Information about a <c>Reject</c> event.</summary>
-[PublicAPI]
 public sealed record SesRejectEvent
 {
     /// <summary>

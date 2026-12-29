@@ -20,7 +20,6 @@ namespace Headless.Api;
 /// MVC converts it to <see cref="Result"/> before result filters run, so filters and the response see the same
 /// <see cref="NoContentResult"/>, <see cref="NotFoundObjectResult"/>, or other typed result the controller helpers create.
 /// </remarks>
-[PublicAPI]
 public sealed class ApiActionResult : IConvertToActionResult, IEndpointMetadataProvider
 {
     internal ApiActionResult(ActionResult result)
@@ -54,7 +53,6 @@ public sealed class ApiActionResult : IConvertToActionResult, IEndpointMetadataP
 /// MVC converts it to <see cref="Result"/> before result filters run, so filters and the response see the same
 /// <see cref="OkObjectResult"/>, <see cref="NotFoundObjectResult"/>, or other typed result the controller helpers create.
 /// </remarks>
-[PublicAPI]
 public sealed class ApiActionResult<T> : IConvertToActionResult, IEndpointMetadataProvider
 {
     internal ApiActionResult(ActionResult result)
@@ -88,7 +86,6 @@ public sealed class ApiActionResult<T> : IConvertToActionResult, IEndpointMetada
 /// MVC converts it to <see cref="Result"/> before result filters run, so filters and the response see the same
 /// <see cref="CreatedResult"/>, <see cref="NotFoundObjectResult"/>, or other typed result the controller helpers create.
 /// </remarks>
-[PublicAPI]
 public sealed class ApiCreatedActionResult<T> : IConvertToActionResult, IEndpointMetadataProvider
 {
     internal ApiCreatedActionResult(ActionResult result)
@@ -121,7 +118,6 @@ public sealed class ApiCreatedActionResult<T> : IConvertToActionResult, IEndpoin
 /// MVC converts it to <see cref="Result"/> before result filters run, so filters and the response see the same
 /// <see cref="AcceptedResult"/>, <see cref="NotFoundObjectResult"/>, or other typed result the controller helpers create.
 /// </remarks>
-[PublicAPI]
 public sealed class ApiAcceptedActionResult : IConvertToActionResult, IEndpointMetadataProvider
 {
     internal ApiAcceptedActionResult(ActionResult result)
@@ -155,7 +151,6 @@ public sealed class ApiAcceptedActionResult : IConvertToActionResult, IEndpointM
 /// MVC converts it to <see cref="Result"/> before result filters run, so filters and the response see the same
 /// <see cref="AcceptedResult"/>, <see cref="NotFoundObjectResult"/>, or other typed result the controller helpers create.
 /// </remarks>
-[PublicAPI]
 public sealed class ApiAcceptedActionResult<T> : IConvertToActionResult, IEndpointMetadataProvider
 {
     internal ApiAcceptedActionResult(ActionResult result)

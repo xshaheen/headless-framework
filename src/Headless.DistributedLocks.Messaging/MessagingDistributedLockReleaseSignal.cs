@@ -33,6 +33,7 @@ internal sealed class MessagingDistributedLockReleaseSignal(
             // The caller's token is not passed: the publish outlives the call, so a token cancelled or disposed after
             // the release returned must not decide whether the wake-up goes out.
             publish = bus.PublishAsync(
+                DistributedLockTopics.Released,
                 new DistributedLockReleased(resource, leaseId),
                 PublishOptions,
                 CancellationToken.None

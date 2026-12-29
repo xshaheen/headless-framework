@@ -10,24 +10,34 @@
 
 using System;
 using System.Globalization;
-using Billing.Catalog;
 using Headless.Generator.Primitives;
 
 namespace Billing.Catalog.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "Price"/></summary>
-public sealed class PriceDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<Price>
+/// <summary>Dapper TypeHandler for <see cref = "global::Billing.Catalog.Price"/></summary>
+public sealed class PriceDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Billing.Catalog.Price>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, Price value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Billing.Catalog.Price value)
     {
         parameter.Value = (decimal)value;
     }
 
-    public override Price Parse(object value)
+    public override global::Billing.Catalog.Price Parse(object value)
     {
         return value switch
         {
-            decimal primitiveValue => new Price(primitiveValue),
+            decimal decimalValue => new global::Billing.Catalog.Price(decimalValue),
+            byte byteValue => new global::Billing.Catalog.Price(byteValue),
+            sbyte sbyteValue => new global::Billing.Catalog.Price(sbyteValue),
+            short shortValue => new global::Billing.Catalog.Price(shortValue),
+            ushort ushortValue => new global::Billing.Catalog.Price(ushortValue),
+            int intValue => new global::Billing.Catalog.Price(intValue),
+            uint uintValue => new global::Billing.Catalog.Price(uintValue),
+            long longValue => new global::Billing.Catalog.Price(longValue),
+            ulong ulongValue => new global::Billing.Catalog.Price(ulongValue),
+            float floatValue and > (float)decimal.MinValue and < (float)decimal.MaxValue => new global::Billing.Catalog.Price((decimal)floatValue),
+            double doubleValue and > (double)decimal.MinValue and < (double)decimal.MaxValue => new global::Billing.Catalog.Price((decimal)doubleValue),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && decimal.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Billing.Catalog.Price(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to Price"),
         };
     }

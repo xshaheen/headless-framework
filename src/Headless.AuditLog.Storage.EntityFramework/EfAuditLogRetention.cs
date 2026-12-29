@@ -1,8 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Internal;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Headless.AuditLog;
@@ -13,7 +16,9 @@ namespace Headless.AuditLog;
 internal class EfAuditLogRetention<TContext>(
     IDbContextFactory<TContext> dbFactory,
     IOptions<AuditLogStorageOptions> storageOptions,
-    TimeProvider timeProvider
+    TimeProvider timeProvider,
+    AuditLogMetrics metrics,
+    ILogger<EfAuditLogRetention<TContext>>? logger = null
 ) : IAuditLogRetention<TContext>
     where TContext : DbContext
 {
@@ -24,6 +29,27 @@ internal class EfAuditLogRetention<TContext>(
 
         var cutoff = (timeProvider.GetUtcNow() - olderThan).UtcDateTime;
 
+        // The purge commits on its own, so the caller's TransactionScope must not be able to undo it.
+        var deleted = await AmbientTransaction
+            .RunSuppressedAsync((self: this, cutoff, limit, cancellationToken), static state =>
+                state.self._PurgeCoreAsync(state.cutoff, state.limit, state.cancellationToken)
+            )
+            .ConfigureAwait(false);
+
+        if (deleted > 0)
+        {
+            metrics.RowsPurged(AuditLogMetrics.StorageEntityFramework, deleted);
+            (logger ?? NullLogger<EfAuditLogRetention<TContext>>.Instance).PurgedEntries(
+                deleted,
+                AuditLogMetrics.StorageEntityFramework
+            );
+        }
+
+        return deleted;
+    }
+
+    private async Task<int> _PurgeCoreAsync(DateTime cutoff, int limit, CancellationToken cancellationToken)
+    {
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         if (storageOptions.Value.PurgeAuthority is AuditLogPurgeAuthority.Owner)

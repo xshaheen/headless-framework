@@ -7,7 +7,6 @@ namespace Headless.Sql;
 /// validation, before any provider sees a value, so no provider rounds an instant differently from another. Key text
 /// has the same concern and is checked by <c>Argument.IsPortableKey</c>.
 /// </summary>
-[PublicAPI]
 public static class SqlPortable
 {
     /// <summary>

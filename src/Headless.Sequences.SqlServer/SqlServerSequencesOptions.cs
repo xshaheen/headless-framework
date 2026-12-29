@@ -5,7 +5,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Sequences.SqlServer;
 
 /// <summary>Connection, command, and table options for the SQL Server sequence provider.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SqlServerSequencesOptions() : RelationalSequencesOptions(DefaultTableName)
 {

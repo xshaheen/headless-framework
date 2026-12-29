@@ -26,9 +26,24 @@ internal static class ClusterObjects
         };
 
     /// <summary>
-    /// A change version from an instant: its UTC ticks, zero-padded to 19 digits. The shell keeps a change only when
-    /// its version is newer than the last it sent for the object, and compares versions as integers, so a later instant
-    /// always passes, including a flip back to an earlier state.
+    /// A strictly increasing change version anchored to <paramref name="at"/> in UTC ticks, zero-padded to 19 digits.
+    /// The shell keeps a change only when its version is newer than the last it sent for the object, so advancing
+    /// past <paramref name="lastTicks"/> preserves delivery when two changes land in the same clock tick or across a
+    /// backward wall-clock step.
     /// </summary>
-    public static string Version(DateTimeOffset at) => at.UtcTicks.ToString("D19", CultureInfo.InvariantCulture);
+    public static string NextVersion(DateTimeOffset at, ref long lastTicks)
+    {
+        var candidate = at.UtcTicks;
+
+        while (true)
+        {
+            var previous = Volatile.Read(ref lastTicks);
+            var next = candidate > previous ? candidate : previous + 1;
+
+            if (Interlocked.CompareExchange(ref lastTicks, next, previous) == previous)
+            {
+                return next.ToString("D19", CultureInfo.InvariantCulture);
+            }
+        }
+    }
 }

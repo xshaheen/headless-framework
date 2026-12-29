@@ -12,7 +12,6 @@ namespace Headless.Context;
 /// The override slot is process-wide, so a scope opened through one instance is seen through every other instance,
 /// whichever container resolved it.
 /// </remarks>
-[PublicAPI]
 public sealed class CurrentStampActor(ICurrentUser currentUser) : ICurrentStampActor
 {
     private static readonly AmbientValue<StampActor?> _Override = new();
@@ -24,7 +23,6 @@ public sealed class CurrentStampActor(ICurrentUser currentUser) : ICurrentStampA
     public StampActor? Override => _Override.Current;
 
     /// <inheritdoc/>
-    [MustDisposeResource]
     public IDisposable Change(StampActor actor)
     {
         return _Override.Push(actor);

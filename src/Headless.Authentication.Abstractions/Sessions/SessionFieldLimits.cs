@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Maximum widths of stored session fields across all providers.</summary>
-[PublicAPI]
 public static class SessionFieldLimits
 {
     public const int TenantIdMaxLength = 64;

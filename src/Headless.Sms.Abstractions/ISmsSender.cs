@@ -7,7 +7,6 @@ namespace Headless.Sms;
 /// To send the same message to many recipients in one provider call, resolve <see cref="IBulkSmsSender"/>,
 /// which providers with native bulk support implement.
 /// </remarks>
-[PublicAPI]
 public interface ISmsSender
 {
     /// <summary>Sends an SMS message described by <paramref name="request"/> to its single recipient.</summary>

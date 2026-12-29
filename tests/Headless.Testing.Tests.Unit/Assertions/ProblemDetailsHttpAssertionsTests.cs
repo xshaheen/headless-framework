@@ -13,15 +13,15 @@ public sealed class ProblemDetailsHttpAssertionsTests : TestBase
     private const string _ProblemJson = "application/problem+json";
 
     private const string _ValidationBody = """
-        {"type":"https://tools.ietf.org/html/rfc4918#section-11.2","title":"validation-problem","status":422,"errors":{"name":[{"code":"g:required","description":"'Name' must not be empty."}],"address.street":[{"code":"g:maximum_length","description":"Too long."}]}}
+        {"type":"https://tools.ietf.org/html/rfc4918#section-11.2","title":"validation-problem","status":422,"errors":{"name":[{"code":"g:required","message":"'Name' must not be empty."}],"address.street":[{"code":"g:maximum_length","message":"Too long."}]}}
         """;
 
     private const string _ConflictBody = """
-        {"status":409,"title":"conflict-request","errors":[{"code":"orders:already_shipped","description":"Shipped."},{"code":"orders:locked","description":"Locked."}]}
+        {"status":409,"title":"conflict-request","error":{"code":"orders:locked","message":"Locked."}}
         """;
 
     private const string _SingleErrorBody = """
-        {"status":403,"title":"forbidden","error":{"code":"g:tenant_required","description":"No tenant."}}
+        {"status":403,"title":"forbidden","error":{"code":"g:tenant_required","message":"No tenant."}}
         """;
 
     [Fact]
@@ -117,19 +117,6 @@ public sealed class ProblemDetailsHttpAssertionsTests : TestBase
     }
 
     [Fact]
-    public async Task should_pass_when_the_code_is_in_a_conflict_error_list()
-    {
-        using var response = _Response(HttpStatusCode.Conflict, _ConflictBody);
-
-        await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
-            response,
-            HttpStatusCode.Conflict,
-            "orders:locked",
-            cancellationToken: AbortToken
-        );
-    }
-
-    [Fact]
     public async Task should_pass_when_the_code_is_the_single_error()
     {
         using var response = _Response(HttpStatusCode.Forbidden, _SingleErrorBody);
@@ -162,7 +149,7 @@ public sealed class ProblemDetailsHttpAssertionsTests : TestBase
 
         var failure = await _Fails(response, HttpStatusCode.Conflict, "orders:cancelled");
 
-        failure.Should().Contain("orders:cancelled").And.Contain("(no field): [orders:already_shipped, orders:locked]");
+        failure.Should().Contain("orders:cancelled").And.Contain("(no field): [orders:locked]");
     }
 
     [Fact]

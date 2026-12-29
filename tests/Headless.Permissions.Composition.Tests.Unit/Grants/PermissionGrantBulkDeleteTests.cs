@@ -188,6 +188,7 @@ public sealed class PermissionGrantBulkDeleteTests : TestBase
         var bus = Substitute.For<IBus>();
         var published = new List<PermissionGrantChangedMessage>();
         bus.PublishAsync(
+                PermissionTopics.GrantChanged,
                 Arg.Do<PermissionGrantChangedMessage>(published.Add),
                 Arg.Any<PublishOptions?>(),
                 Arg.Any<CancellationToken>()
@@ -227,7 +228,7 @@ public sealed class PermissionGrantBulkDeleteTests : TestBase
         var manager = _CreateManager(store, bus);
 
         // when — autonomous multi-key delete
-        await manager.DeleteAsync(_Provider, ["ws_1:u1", "ws_1:u2"], AbortToken);
+        await manager.DeleteAndCommitAsync(_Provider, ["ws_1:u1", "ws_1:u2"], AbortToken);
 
         // then
         published.Should().HaveCount(2);
@@ -263,8 +264,8 @@ public sealed class PermissionGrantBulkDeleteTests : TestBase
         var manager = new AlwaysAllowPermissionManager(Substitute.For<IPermissionDefinitionManager>());
 
         // when & then
-        await manager.DeleteAsync(_Provider, ["ws_1:u1", "ws_1:u2"], AbortToken);
-        await manager.DeleteByProviderKeyPrefixAsync(_Provider, "ws_1:", AbortToken);
+        await manager.DeleteAndCommitAsync(_Provider, ["ws_1:u1", "ws_1:u2"], AbortToken);
+        await manager.DeleteByProviderKeyPrefixAndCommitAsync(_Provider, "ws_1:", AbortToken);
     }
 
     private readonly List<InMemoryCache> _caches = [];
@@ -295,7 +296,7 @@ public sealed class PermissionGrantBulkDeleteTests : TestBase
         var definitionManager = Substitute.For<IPermissionDefinitionManager>();
         var group = new PermissionGroupDefinition("Orders");
         IReadOnlyList<PermissionDefinition> definitions = definedPermissions
-            .Select(name => group.AddChild(name))
+            .Select(name => group.AddChild(Permission.FromRuntimeName(name)))
             .ToArray();
         definitionManager.GetPermissionsAsync(Arg.Any<CancellationToken>()).Returns(definitions);
 

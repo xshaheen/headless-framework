@@ -7,7 +7,6 @@ namespace Headless.Captcha;
 /// overload returns a <see cref="TurnstileVerifyResult"/> exposing Turnstile-only data (<c>cdata</c>, Enterprise
 /// <c>metadata</c>); resolving the base <see cref="ICaptchaVerifier"/> yields the pass/fail result only.
 /// </summary>
-[PublicAPI]
 public interface ITurnstileVerifier : ICaptchaVerifier
 {
     /// <summary>Verifies the Turnstile token, returning the Turnstile-specific result.</summary>

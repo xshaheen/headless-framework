@@ -12,7 +12,10 @@ namespace Tests;
 
 // ─── Message types ────────────────────────────────────────────────────────────
 
-public sealed record OrderCreatedEvent(string OrderId, decimal Amount);
+public sealed record OrderCreatedEvent(string OrderId, decimal Amount)
+{
+    public static readonly SignalTopic<OrderCreatedEvent> Topic = new("order-created");
+}
 
 public sealed class OrderCreatedConsumer : IConsume<OrderCreatedEvent>
 {
@@ -114,14 +117,18 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-001", 99.99m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-001", 99.99m),
+            cancellationToken: AbortToken
+        );
         var recorded = await harness.WaitForConsumedAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then
@@ -152,14 +159,18 @@ public sealed class EndToEndTests : TestBase
                 setup.DefaultFailurePolicy(static _ => { });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<FailingModule>();
                 });
             }
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-002", 50m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-002", 50m),
+            cancellationToken: AbortToken
+        );
         var faulted = await harness.WaitForFaultedAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then
@@ -187,7 +198,7 @@ public sealed class EndToEndTests : TestBase
                     options.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
                     services.ConfigureMessaging(messaging =>
                     {
-                        messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                        messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                         messaging.AddModule<TestConsumerModule>();
                     });
                 });
@@ -196,10 +207,18 @@ public sealed class EndToEndTests : TestBase
         );
 
         // Publish a non-target message first
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("other", 1m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("other", 1m),
+            cancellationToken: AbortToken
+        );
 
         // Publish the target message
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("target", 200m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("target", 200m),
+            cancellationToken: AbortToken
+        );
 
         // when — wait for specifically the "target" order
         var recorded = await harness.WaitForConsumedAsync<OrderCreatedEvent>(
@@ -244,7 +263,7 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
@@ -255,14 +274,18 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<OrderCreatedModule>();
                 });
             }
         );
 
         // when — publish only in harness1
-        await harness1.Publisher.PublishAsync(new OrderCreatedEvent("H1-ORD", 10m), cancellationToken: AbortToken);
+        await harness1.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("H1-ORD", 10m),
+            cancellationToken: AbortToken
+        );
         await harness1.WaitForConsumedAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then — harness2 should be untouched
@@ -290,7 +313,7 @@ public sealed class EndToEndTests : TestBase
                     options.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
                     services.ConfigureMessaging(messaging =>
                     {
-                        messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                        messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                         messaging.AddModule<NotifyingModule>();
                     });
                 });
@@ -299,7 +322,11 @@ public sealed class EndToEndTests : TestBase
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-INJ", 75m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-INJ", 75m),
+            cancellationToken: AbortToken
+        );
         await harness.WaitForConsumedAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then — the mock was invoked with the correct order ID
@@ -322,7 +349,7 @@ public sealed class EndToEndTests : TestBase
                 });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Both);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Both);
                     messaging.AddModule<LaneModule>();
                 });
             },
@@ -343,16 +370,8 @@ public sealed class EndToEndTests : TestBase
         _GetInnerTransportName(harness.GetRequiredService<IQueueTransport>()).Should().Be("InMemoryQueueTransport");
 
         // when
-        await bus.PublishAsync(
-            new OrderCreatedEvent("same-payload", 10m),
-            new PublishOptions { MessageName = "order-created" },
-            AbortToken
-        );
-        await queue.EnqueueAsync(
-            new OrderCreatedEvent("same-payload", 10m),
-            new QueueOptions { MessageName = "order-created" },
-            AbortToken
-        );
+        await bus.PublishAsync(OrderCreatedEvent.Topic, new OrderCreatedEvent("same-payload", 10m), AbortToken);
+        await queue.EnqueueAsync(OrderCreatedEvent.Topic, new OrderCreatedEvent("same-payload", 10m), AbortToken);
 
         var busPublished = await harness.WaitForPublishedAsync<OrderCreatedEvent>(
             MessageLane.Bus,
@@ -399,7 +418,7 @@ public sealed class EndToEndTests : TestBase
                 });
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("durable-order-created", MessageLanes.Both);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Both);
                     messaging.AddModule<DurableLaneModule>();
                 });
             },
@@ -412,13 +431,15 @@ public sealed class EndToEndTests : TestBase
 
         // when
         await bus.PublishAsync(
+            OrderCreatedEvent.Topic,
             new OrderCreatedEvent("durable-bus", 10m),
-            new PublishOptions { MessageName = "durable-order-created", DeliveryMode = DeliveryMode.Durable },
+            new PublishOptions { DeliveryMode = DeliveryMode.Durable },
             AbortToken
         );
         await queue.EnqueueAsync(
+            OrderCreatedEvent.Topic,
             new OrderCreatedEvent("durable-queue", 20m),
-            new QueueOptions { MessageName = "durable-order-created", DeliveryMode = DeliveryMode.Durable },
+            new QueueOptions { DeliveryMode = DeliveryMode.Durable },
             AbortToken
         );
 
@@ -479,7 +500,7 @@ public sealed class EndToEndTests : TestBase
             options.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
             services.ConfigureMessaging(messaging =>
             {
-                messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                 messaging.AddModule<OrderCreatedModule>();
             });
         });
@@ -497,7 +518,11 @@ public sealed class EndToEndTests : TestBase
 
         // when
         var publisher = sp.GetRequiredService<IBus>();
-        await publisher.PublishAsync(new OrderCreatedEvent("HOSTED-1", 42m), cancellationToken: AbortToken);
+        await publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("HOSTED-1", 42m),
+            cancellationToken: AbortToken
+        );
         var recorded = await harness.WaitForConsumedAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then — harness observes messages through the same container
@@ -520,7 +545,7 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<FailingModule>();
                 });
                 // A policy with no retries: the first failure is terminal.
@@ -535,7 +560,11 @@ public sealed class EndToEndTests : TestBase
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-EXH", 1m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-EXH", 1m),
+            cancellationToken: AbortToken
+        );
         var recorded = await harness.WaitForTerminalAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then — observation captures the terminal message and its exception
@@ -564,7 +593,7 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<FailingModule>();
                 });
                 options.DefaultFailurePolicy(static policy =>
@@ -577,7 +606,11 @@ public sealed class EndToEndTests : TestBase
         );
 
         // when
-        await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-RULE", 1m), cancellationToken: AbortToken);
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-RULE", 1m),
+            cancellationToken: AbortToken
+        );
         var recorded = await harness.WaitForTerminalAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
         // then — one attempt, recorded as the terminal-failure outcome.
@@ -600,7 +633,7 @@ public sealed class EndToEndTests : TestBase
             {
                 services.ConfigureMessaging(messaging =>
                 {
-                    messaging.Message<OrderCreatedEvent>("order-created", MessageLanes.Bus);
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
                     messaging.AddModule<FailingModule>();
                 });
                 // A policy with no retries: the first failure is terminal.
@@ -617,7 +650,11 @@ public sealed class EndToEndTests : TestBase
         try
         {
             // when
-            await harness.Publisher.PublishAsync(new OrderCreatedEvent("ORD-HANG", 1m), cancellationToken: AbortToken);
+            await harness.Publisher.PublishAsync(
+                OrderCreatedEvent.Topic,
+                new OrderCreatedEvent("ORD-HANG", 1m),
+                cancellationToken: AbortToken
+            );
             var recorded = await harness.WaitForTerminalAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
 
             // then — the observation arrived even though the user callback is still parked
@@ -626,6 +663,287 @@ public sealed class EndToEndTests : TestBase
         finally
         {
             hangGate.Set();
+        }
+    }
+
+    [Fact]
+    public async Task wait_for_published_observes_internal_message_type()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync(
+            (services, _) =>
+            {
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message(InternalOrderEvent.Topic, MessageLanes.Bus);
+                    messaging.AddModule<InternalOrderModule>();
+                });
+            }
+        );
+
+        // when
+        await harness.Publisher.PublishAsync(
+            InternalOrderEvent.Topic,
+            new InternalOrderEvent("INT-1"),
+            cancellationToken: AbortToken
+        );
+        var published = await harness.WaitForPublishedAsync<InternalOrderEvent>(TimeSpan.FromSeconds(5), AbortToken);
+        var outbox = await harness.WaitForOutboxStatusAsync<InternalOrderEvent>(
+            StatusName.Succeeded,
+            TimeSpan.FromSeconds(5),
+            AbortToken
+        );
+
+        // then
+        published.MessageType.Should().Be<InternalOrderEvent>();
+        published.Message.Should().BeOfType<InternalOrderEvent>().Which.OrderId.Should().Be("INT-1");
+        outbox.MessageType.Should().Be<InternalOrderEvent>();
+        outbox.Message.Should().BeOfType<InternalOrderEvent>().Which.OrderId.Should().Be("INT-1");
+    }
+
+    [Fact]
+    public async Task wait_for_terminal_deserializes_json_element_payload_and_ignores_cleared_round()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync(
+            (services, _) =>
+            {
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
+                });
+            }
+        );
+        var onTerminal = harness
+            .GetRequiredService<Microsoft.Extensions.Options.IOptions<MessagingOptions>>()
+            .Value.RetryPolicy.OnTerminal!;
+
+        // when: OnTerminal fires with a JsonElement payload (as loaded from relational storage)
+        var jsonElement = System.Text.Json.JsonSerializer.SerializeToElement(
+            new OrderCreatedEvent("ORD-REL", 77m),
+            harness
+                .GetRequiredService<Microsoft.Extensions.Options.IOptions<MessagingOptions>>()
+                .Value.JsonSerializerOptions
+        );
+        var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageId] = "rel-term-1",
+            [Headers.MessageName] = "order-created",
+            [Headers.Type] = nameof(OrderCreatedEvent),
+        };
+        var info = new TerminalMessageInfo
+        {
+            MessageType = MessageType.Subscribe,
+            Message = new Message(headers, jsonElement),
+            ServiceProvider = harness.ServiceProvider,
+            Reason = MessageTerminalReason.RetriesExhausted,
+            Exception = new InvalidOperationException("boom"),
+            Lane = MessageLane.Bus,
+            TenantId = null,
+            StorageId = Guid.NewGuid(),
+            RetryCount = 1,
+        };
+        await onTerminal(info, AbortToken);
+
+        // then: WaitForTerminalAsync<OrderCreatedEvent> matches the deserialized POCO
+        var recorded = await harness.WaitForTerminalAsync<OrderCreatedEvent>(TimeSpan.FromSeconds(5), AbortToken);
+        recorded.MessageType.Should().Be<OrderCreatedEvent>();
+        recorded.Message.Should().BeOfType<OrderCreatedEvent>().Which.OrderId.Should().Be("ORD-REL");
+
+        // when: harness resets and a cleared-round message (generation 0) fires OnTerminal
+        await harness.ResetAsync(cancellationToken: AbortToken);
+        var staleHeaders = new Dictionary<string, string?>(headers, StringComparer.Ordinal)
+        {
+            [Headless.Messaging.Testing.Internal.RecordingHeaders.ResetGeneration] = "0",
+        };
+        var staleInfo = new TerminalMessageInfo
+        {
+            MessageType = MessageType.Subscribe,
+            Message = new Message(staleHeaders, jsonElement),
+            ServiceProvider = harness.ServiceProvider,
+            Reason = MessageTerminalReason.RetriesExhausted,
+            Exception = new InvalidOperationException("stale"),
+            Lane = MessageLane.Bus,
+            TenantId = null,
+            StorageId = Guid.NewGuid(),
+            RetryCount = 1,
+        };
+        await onTerminal(staleInfo, AbortToken);
+
+        // then: cleared-round terminal observation is dropped
+        harness.Terminal.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task create_async_disposes_owned_service_provider_when_bootstrap_fails()
+    {
+        // given: a DI-owned disposable singleton resolved by a failing processing server during bootstrap
+        var probe = new DisposableProbe();
+
+        // when
+        var act = async () =>
+            await MessagingTestHarness.CreateAsync(
+                services =>
+                {
+                    services.AddSingleton(_ => probe);
+                    services.AddSingleton<IProcessingServer, FailingBootstrapProcessingServer>();
+                    services.AddHeadlessMessaging(setup =>
+                    {
+                        setup.UseInMemory();
+                        setup.UseInMemoryStorage();
+                    });
+                },
+                AbortToken
+            );
+
+        // then: CreateAsync rethrows the bootstrap failure and disposes the owned ServiceProvider (and resolved singletons)
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("Simulated bootstrap failure.");
+        probe.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task create_async_preserves_bootstrap_exception_when_disposal_also_throws()
+    {
+        // given: a failing processing server whose DI singleton also throws during cleanup disposal
+        var probe = new DisposableProbe(throwOnDispose: true);
+
+        // when
+        var act = async () =>
+            await MessagingTestHarness.CreateAsync(
+                services =>
+                {
+                    services.AddSingleton(_ => probe);
+                    services.AddSingleton<IProcessingServer, FailingBootstrapProcessingServer>();
+                    services.AddHeadlessMessaging(setup =>
+                    {
+                        setup.UseInMemory();
+                        setup.UseInMemoryStorage();
+                    });
+                },
+                AbortToken
+            );
+
+        // then: AggregateException preserves the original bootstrap failure first alongside the teardown exception
+        var thrown = (await act.Should().ThrowAsync<AggregateException>()).Which;
+        thrown.InnerExceptions.Should().HaveCount(2);
+        thrown
+            .InnerExceptions[0]
+            .Should()
+            .BeOfType<InvalidOperationException>()
+            .Which.Message.Should()
+            .Be("Simulated bootstrap failure.");
+        thrown
+            .InnerExceptions[1]
+            .Should()
+            .BeOfType<IOException>()
+            .Which.Message.Should()
+            .Be("Simulated disposal failure.");
+        probe.Disposed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task null_arguments_throw_argument_null_exception_with_caller_parameter_name()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync((_, _) => { });
+
+        // then: WaitFor* predicate overloads validate predicate eagerly
+        (
+            await FluentActions
+                .Awaiting(() => harness.WaitForPublishedAsync<OrderCreatedEvent>((Func<OrderCreatedEvent, bool>)null!))
+                .Should()
+                .ThrowAsync<ArgumentNullException>()
+        )
+            .Which.ParamName.Should()
+            .Be("predicate");
+        (
+            await FluentActions
+                .Awaiting(() => harness.WaitForConsumedAsync<OrderCreatedEvent>((Func<OrderCreatedEvent, bool>)null!))
+                .Should()
+                .ThrowAsync<ArgumentNullException>()
+        )
+            .Which.ParamName.Should()
+            .Be("predicate");
+        (
+            await FluentActions
+                .Awaiting(() => harness.WaitForFaultedAsync<OrderCreatedEvent>((Func<OrderCreatedEvent, bool>)null!))
+                .Should()
+                .ThrowAsync<ArgumentNullException>()
+        )
+            .Which.ParamName.Should()
+            .Be("predicate");
+        (
+            await FluentActions
+                .Awaiting(() => harness.WaitForTerminalAsync<OrderCreatedEvent>((Func<OrderCreatedEvent, bool>)null!))
+                .Should()
+                .ThrowAsync<ArgumentNullException>()
+        )
+            .Which.ParamName.Should()
+            .Be("predicate");
+
+        // and: extension methods validate their receiver eagerly
+        FluentActions
+            .Invoking(() => MessagingTestHarnessExtensions.GetTestConsumer<OrderCreatedEvent>(null!))
+            .Should()
+            .Throw<ArgumentNullException>()
+            .Which.ParamName.Should()
+            .Be("harness");
+        FluentActions
+            .Invoking(() => MessagingTestHarnessExtensions.AddMessagingTestHarness(null!))
+            .Should()
+            .Throw<ArgumentNullException>()
+            .Which.ParamName.Should()
+            .Be("services");
+    }
+
+    private sealed class DisposableProbe(bool throwOnDispose = false) : IAsyncDisposable
+    {
+        public bool Disposed { get; private set; }
+
+        public ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            return throwOnDispose
+                ? ValueTask.FromException(new IOException("Simulated disposal failure."))
+                : ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class FailingBootstrapProcessingServer(DisposableProbe probe) : IProcessingServer
+    {
+        public ValueTask StartAsync(CancellationToken stoppingToken)
+        {
+            _ = probe;
+            return ValueTask.FromException(new InvalidOperationException("Simulated bootstrap failure."));
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    internal sealed record InternalOrderEvent(string OrderId)
+    {
+        public static readonly SignalTopic<InternalOrderEvent> Topic = new("internal-order-created");
+    }
+
+    internal sealed class InternalOrderConsumer : IConsume<InternalOrderEvent>
+    {
+        public ValueTask ConsumeAsync(
+            ConsumeContext<InternalOrderEvent> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+    }
+
+    internal sealed class InternalOrderModule : IMessagingModule
+    {
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(InternalOrderEvent.Topic);
+
+            catalog.AddBusConsumer<InternalOrderConsumer, InternalOrderEvent>(
+                "tests.messaging-testing.internal-order",
+                everyInstance: false,
+                TestDispatch.FromServices<InternalOrderConsumer, InternalOrderEvent>()
+            );
         }
     }
 }

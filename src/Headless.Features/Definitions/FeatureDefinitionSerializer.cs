@@ -61,7 +61,7 @@ internal sealed class FeatureDefinitionSerializer(
     /// <inheritdoc/>
     public FeatureDefinitionRecord Serialize(FeatureDefinition feature, FeatureGroupDefinition group)
     {
-        var providers = _SerializeProviders(feature.Providers);
+        var providers = _SerializeProviders(feature.Providers, feature.Name);
         _EnsureFits(group.Name, _lengths.FeatureGroupDefinitionsNameMaxLength);
         _EnsureFits(feature.Name, _lengths.FeatureDefinitionsNameMaxLength);
         _EnsureFits(feature.Parent?.Name, _lengths.FeatureDefinitionsNameMaxLength);
@@ -109,9 +109,28 @@ internal sealed class FeatureDefinitionSerializer(
         }
     }
 
-    private static string? _SerializeProviders(List<string> providers)
+    private static string? _SerializeProviders(List<string> providers, string featureName)
     {
-        return providers.Count != 0 ? providers.JoinAsString(',') : null;
+        if (providers.Count == 0)
+        {
+            return null;
+        }
+
+        foreach (var provider in providers)
+        {
+            Argument.IsNotNullOrWhiteSpace(
+                provider,
+                message: $"Feature '{featureName}' declares a blank provider name.",
+                paramName: nameof(providers)
+            );
+            Argument.IsTrue(
+                !provider.Contains(',', StringComparison.Ordinal),
+                $"Provider name '{provider}' on feature '{featureName}' cannot contain ','.",
+                paramName: nameof(providers)
+            );
+        }
+
+        return providers.JoinAsString(',');
     }
 }
 

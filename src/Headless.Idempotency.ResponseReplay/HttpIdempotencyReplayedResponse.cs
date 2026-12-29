@@ -6,7 +6,6 @@ namespace Headless.Idempotency;
 /// The stored response a retry is about to replay, as <see cref="HttpIdempotencyOptions.TransformReplayedResponse" />
 /// receives and returns it. Return it unchanged to replay it verbatim, or a copy made with a <c>with</c> expression.
 /// </summary>
-[PublicAPI]
 public sealed record HttpIdempotencyReplayedResponse
 {
     /// <summary>Gets the HTTP status code to replay. Must be between 100 and 599.</summary>

@@ -15,16 +15,15 @@ namespace Headless.Testing;
 /// <remarks>
 /// <para>
 /// The assertion reads the framework's problem body. A code counts wherever the framework puts one: the single
-/// <c>error</c> descriptor (401, 403, 404, 428, and similar answers), the <c>errors</c> list of a 409 conflict, or the
-/// <c>errors</c> map of a 422 validation problem. That map is keyed by camelCase property path, such as <c>name</c> or
-/// <c>address.street</c>, for a FluentValidation failure and for an <c>Error.Validation(...)</c> alike, whatever casing
-/// the application wrote. Only that map carries fields, so naming a field asserts a validation error on it.
+/// <c>error</c> (401, 403, 404, 409, 428, and similar answers), or the <c>errors</c> map of a 422 validation problem.
+/// That map is keyed by camelCase property path, such as <c>name</c> or <c>address.street</c>, for a FluentValidation
+/// failure and for an <c>Error.Validation(...)</c> alike, whatever casing the application wrote. Only that map carries
+/// fields, so naming a field asserts a validation error on it.
 /// </para>
 /// <para>
 /// Every failure message quotes the response body, and a missing code or field lists the errors the body does carry.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class ProblemDetailsHttpAssertions
 {
     /// <summary>

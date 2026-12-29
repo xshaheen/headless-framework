@@ -105,4 +105,60 @@ describe('operation runner', () => {
     window.dispatchEvent(after)
     expect(after.defaultPrevented).toBe(false)
   })
+
+  it('disarms the beforeunload warning when Stop is called with disarmUnload, and keeps it until settlement on plain Stop', async () => {
+    let release: (chunk: OperationChunk) => void = () => undefined
+    const { commands } = commandsAnswering(() => new Promise<OperationChunk>((resolve) => (release = resolve)))
+    const run = startOperation({ commands, commandId: 'requeue', scope, unloadTarget: window })
+
+    run.stop()
+    const afterPlainStop = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(afterPlainStop)
+    expect(afterPlainStop.defaultPrevented).toBe(true)
+
+    run.stop({ disarmUnload: true })
+    const afterDisarm = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(afterDisarm)
+    expect(afterDisarm.defaultPrevented).toBe(false)
+
+    release({ operationId: 'op1', rows: [], done: true })
+    await run.finished
+  })
+
+  it('reports a lost reply or 504 timeout as unknown outcome and resumes with the same token and cursor', async () => {
+    let attempt = 0
+    const { commands, calls } = commandsAnswering(async () => {
+      attempt += 1
+
+      if (attempt === 1) {
+        return { operationId: 'op1', rows: [{ id: 'a', outcome: 'done' }], nextCursor: 'a', done: false }
+      }
+
+      if (attempt === 2) {
+        throw new DashboardApiError(504, 'The dashboard answered 504. Try again.')
+      }
+
+      return { operationId: 'op1', rows: [{ id: 'b', outcome: 'done' }], done: true }
+    })
+
+    const run = startOperation({ commands, commandId: 'requeue', scope, chunkDelayMs: 50, unloadTarget: window })
+    await vi.runAllTimersAsync()
+    const paused = await run.finished
+
+    expect(paused.status).toBe('unknown')
+    if (paused.status === 'unknown') {
+      expect(paused.error).toMatch(/may have changed/i)
+    }
+
+    run.resume?.()
+    await vi.runAllTimersAsync()
+    const done = await run.finished
+
+    expect(done).toMatchObject({ status: 'completed', done: 2 })
+    expect(calls.map((call) => [call.token, call.cursor])).toEqual([
+      ['signed', undefined],
+      ['signed', 'a'],
+      ['signed', 'a'],
+    ])
+  })
 })

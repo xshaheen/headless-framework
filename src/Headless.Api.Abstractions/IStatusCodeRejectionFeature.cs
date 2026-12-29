@@ -27,7 +27,6 @@ namespace Headless.Api;
 /// and the rewriter then applies its default handling.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IStatusCodeRejectionFeature
 {
     /// <summary>

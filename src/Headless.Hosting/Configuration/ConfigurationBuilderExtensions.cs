@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Microsoft.Extensions.Configuration;
 
 /// <summary><see cref="IConfigurationBuilder"/> extension methods.</summary>
-[PublicAPI]
 public static class ConfigurationBuilderExtensions
 {
     extension(IConfigurationBuilder configurationBuilder)

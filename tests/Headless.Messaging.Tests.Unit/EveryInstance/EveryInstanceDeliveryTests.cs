@@ -35,7 +35,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
                 services.ConfigureMessaging(m =>
                 {
                     m.AddModule<PriceCacheModule>();
-                    m.Message<StockChanged>("tests.stock-changed", MessageLanes.Bus);
+                    m.Message(StockChanged.Topic, MessageLanes.Bus);
                 }),
             configureMessaging: setup =>
             {
@@ -86,7 +86,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         // when
         await provider
             .GetRequiredService<IBus>()
-            .PublishAsync(new PriceChanged("sku-1"), cancellationToken: AbortToken);
+            .PublishAsync(PriceChanged.Topic, new PriceChanged("sku-1"), cancellationToken: AbortToken);
         await Eventually.UntilAsync(
             () => probe.Consumed.Count == 1,
             TimeSpan.FromSeconds(10),
@@ -122,8 +122,12 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         var bus = provider.GetRequiredService<IBus>();
 
         // when
-        await bus.PublishAsync(new PriceChanged(PriceCache.FailingSku), cancellationToken: AbortToken);
-        await bus.PublishAsync(new PriceChanged("sku-2"), cancellationToken: AbortToken);
+        await bus.PublishAsync(
+            PriceChanged.Topic,
+            new PriceChanged(PriceCache.FailingSku),
+            cancellationToken: AbortToken
+        );
+        await bus.PublishAsync(PriceChanged.Topic, new PriceChanged("sku-2"), cancellationToken: AbortToken);
         await Eventually.UntilAsync(
             () => probe.Consumed.Contains("sku-2", StringComparer.Ordinal) && factory.Commits(PriceCache.Identity) == 2,
             TimeSpan.FromSeconds(10),
@@ -406,6 +410,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         await using var handle = await provider
             .GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<StockChanged>(
+                StockChanged.Topic,
                 (_, _, _) => ValueTask.CompletedTask,
                 new RuntimeSubscriptionOptions
                 {
@@ -468,6 +473,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         await using var handle = await provider
             .GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PriceChanged>(
+                PriceChanged.Topic,
                 (_, _, _) => ValueTask.CompletedTask,
                 new RuntimeSubscriptionOptions { HandlerId = "tests.runtime-price", EveryInstance = true },
                 AbortToken
@@ -485,7 +491,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_unhealthy_and_keep_unrelated_groups_when_a_changed_group_fails_to_start()
+    public async Task should_undo_a_runtime_subscription_and_keep_unrelated_groups_when_its_group_fails_to_start()
     {
         // given
         var factory = new RecordingFactory();
@@ -502,6 +508,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
             await provider
                 .GetRequiredService<IRuntimeSubscriber>()
                 .SubscribeAsync<PriceChanged>(
+                    PriceChanged.Topic,
                     (_, _, _) => ValueTask.CompletedTask,
                     new RuntimeSubscriptionOptions
                     {
@@ -512,10 +519,11 @@ public sealed class EveryInstanceDeliveryTests : TestBase
                     AbortToken
                 );
 
-        // then: the caller sees the failure, the health check's full rebuild owns the recovery, and the group that
-        // was not part of the change keeps its clients
+        // then: the caller sees the failure and nothing of the subscription stays, so the host is as healthy as
+        // before, and the group that was not part of the change keeps its clients
         await subscribe.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*'{failing}'*");
-        provider.GetRequiredService<IConsumerRegister>().IsHealthy().Should().BeFalse();
+        provider.GetRequiredService<IRuntimeConsumerRegistry>().GetDescriptors().Should().BeEmpty();
+        provider.GetRequiredService<IConsumerRegister>().IsHealthy().Should().BeTrue();
         factory.ShutDownClients(PriceCache.Identity).Should().Be(0);
         probe.Established.Should().ContainSingle();
     }
@@ -533,6 +541,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         var handle = await provider
             .GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PriceChanged>(
+                PriceChanged.Topic,
                 (_, _, _) => ValueTask.CompletedTask,
                 new RuntimeSubscriptionOptions { HandlerId = "tests.runtime-price", EveryInstance = true },
                 AbortToken
@@ -580,6 +589,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         // when
         var act = async () =>
             await subscriber.SubscribeAsync<PriceChanged>(
+                PriceChanged.Topic,
                 (_, _, _) => ValueTask.CompletedTask,
                 new RuntimeSubscriptionOptions { HandlerId = "tests.runtime-price", EveryInstance = true },
                 AbortToken
@@ -603,6 +613,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         await using var handle = await provider
             .GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PriceChanged>(
+                PriceChanged.Topic,
                 (_, _, _) => ValueTask.CompletedTask,
                 new RuntimeSubscriptionOptions
                 {
@@ -639,6 +650,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         await using var handle = await provider
             .GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PriceChanged>(
+                PriceChanged.Topic,
                 (context, _, _) =>
                 {
                     received.Enqueue(context.Message.Sku);
@@ -649,7 +661,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
             );
         await provider
             .GetRequiredService<IBus>()
-            .PublishAsync(new PriceChanged("sku-9"), cancellationToken: AbortToken);
+            .PublishAsync(PriceChanged.Topic, new PriceChanged("sku-9"), cancellationToken: AbortToken);
         await Eventually.UntilAsync(() => received.Count == 1, TimeSpan.FromSeconds(10), cancellationToken: AbortToken);
 
         // then
@@ -1070,9 +1082,15 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     }
 }
 
-public sealed record PriceChanged(string Sku);
+public sealed record PriceChanged(string Sku)
+{
+    public static readonly SignalTopic<PriceChanged> Topic = new("PriceChanged");
+}
 
-public sealed record StockChanged(string Sku);
+public sealed record StockChanged(string Sku)
+{
+    public static readonly SignalTopic<StockChanged> Topic = new("tests.stock-changed");
+}
 
 /// <summary>Records what the every-instance test consumers saw, per host.</summary>
 public sealed class EveryInstanceProbe
@@ -1153,34 +1171,46 @@ public sealed class StockProjection : IConsume<StockChanged>
 
 public sealed class PriceCacheModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(PriceChanged.Topic);
+
         catalog.AddBusConsumer<PriceCache, PriceChanged>(
             PriceCache.Identity,
             everyInstance: true,
             Tests.Registration.TestConsumers.Dispatch<PriceCache, PriceChanged>(),
             Tests.Registration.TestConsumers.SubscriptionHook<PriceCache>()
         );
+    }
 }
 
 /// <summary>Declares <see cref="PriceCache"/> the way a hand-written module would, without its subscription hook.</summary>
 public sealed class HooklessPriceCacheModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(PriceChanged.Topic);
+
         catalog.AddBusConsumer<PriceCache, PriceChanged>(
             PriceCache.Identity,
             everyInstance: true,
             Tests.Registration.TestConsumers.Dispatch<PriceCache, PriceChanged>()
         );
+    }
 }
 
 public sealed class CompetingPriceCacheModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(PriceChanged.Topic);
+
         catalog.AddBusConsumer<PriceCache, PriceChanged>(
             PriceCache.Identity,
             everyInstance: false,
             Tests.Registration.TestConsumers.Dispatch<PriceCache, PriceChanged>()
         );
+    }
 }
 
 public sealed class StalledPriceCache(EveryInstanceProbe probe) : IConsume<PriceChanged>, IOnSubscriptionEstablished
@@ -1203,13 +1233,17 @@ public sealed class StalledPriceCache(EveryInstanceProbe probe) : IConsume<Price
 
 public sealed class StalledPriceCacheModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(PriceChanged.Topic);
+
         catalog.AddBusConsumer<StalledPriceCache, PriceChanged>(
             StalledPriceCache.Identity,
             everyInstance: true,
             Tests.Registration.TestConsumers.Dispatch<StalledPriceCache, PriceChanged>(),
             Tests.Registration.TestConsumers.SubscriptionHook<StalledPriceCache>()
         );
+    }
 }
 
 /// <summary>Attaches a runtime subscription from the hook of the rebuild that another runtime subscription caused.</summary>
@@ -1234,6 +1268,7 @@ public sealed class AttachingPriceCache(IRuntimeSubscriber subscriber, EveryInst
         }
 
         await subscriber.SubscribeAsync<PriceChanged>(
+            PriceChanged.Topic,
             (_, _, _) => ValueTask.CompletedTask,
             new RuntimeSubscriptionOptions { HandlerId = "tests.hook-attached", EveryInstance = true },
             cancellationToken
@@ -1243,11 +1278,15 @@ public sealed class AttachingPriceCache(IRuntimeSubscriber subscriber, EveryInst
 
 public sealed class AttachingPriceCacheModule : IMessagingModule
 {
-    public static void Register(MessagingCatalogBuilder catalog) =>
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(PriceChanged.Topic);
+
         catalog.AddBusConsumer<AttachingPriceCache, PriceChanged>(
             AttachingPriceCache.Identity,
             everyInstance: true,
             Tests.Registration.TestConsumers.Dispatch<AttachingPriceCache, PriceChanged>(),
             Tests.Registration.TestConsumers.SubscriptionHook<AttachingPriceCache>()
         );
+    }
 }

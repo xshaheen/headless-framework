@@ -251,6 +251,123 @@ public sealed class RedisBlobStorageBatchDeleteTests : TestBase
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
+    [Fact]
+    public async Task should_read_blob_content_and_metadata_in_one_atomic_lua_script()
+    {
+        // given - one atomic script returns both bytes and serialized BlobInfo
+        var serializer = new SystemJsonSerializer();
+        var storedInfo = new BlobInfo
+        {
+            BlobKey = "report.txt",
+            Created = DateTimeOffset.UnixEpoch,
+            Modified = DateTimeOffset.UnixEpoch,
+            Size = 5,
+            Metadata = new Dictionary<string, string>(StringComparer.Ordinal) { ["version"] = "2" },
+        };
+        var infoBytes = serializer.SerializeToBytes(storedInfo);
+
+        _database
+            .ScriptEvaluateAsync(
+                Arg.Any<string>(),
+                Arg.Any<RedisKey[]?>(),
+                Arg.Any<RedisValue[]?>(),
+                Arg.Any<CommandFlags>()
+            )
+            .Returns(
+                Task.FromResult(
+                    RedisResult.Create([
+                        RedisResult.Create((RedisValue)"hello"u8.ToArray()),
+                        RedisResult.Create((RedisValue)infoBytes),
+                    ])
+                )
+            );
+
+        await using var storage = _CreateStorage();
+
+        // when
+        await using var download = await storage.OpenReadStreamAsync(
+            new BlobLocation("docs", "report.txt"),
+            AbortToken
+        );
+
+        // then - uses single atomic Lua snapshot instead of two separate HashGetAsync calls
+        download.Should().NotBeNull();
+        download!.ContentLength.Should().Be(5);
+        download.Metadata.Should().ContainKey("version").WhoseValue.Should().Be("2");
+        using var reader = new StreamReader(download.Stream);
+        (await reader.ReadToEndAsync(AbortToken)).Should().Be("hello");
+
+        await _database
+            .Received(1)
+            .ScriptEvaluateAsync(
+                Arg.Any<string>(),
+                Arg.Is<RedisKey[]?>(keys => keys != null && keys.Length == 2),
+                Arg.Is<RedisValue[]?>(argv => argv != null && argv.Length == 1 && (string?)argv[0] == "report.txt"),
+                Arg.Any<CommandFlags>()
+            );
+        await _database.DidNotReceiveWithAnyArgs().HashGetAsync(default, default(RedisValue), default);
+    }
+
+    [Fact]
+    public async Task should_return_null_from_open_read_stream_when_atomic_read_script_returns_null()
+    {
+        // given
+        _database
+            .ScriptEvaluateAsync(
+                Arg.Any<string>(),
+                Arg.Any<RedisKey[]?>(),
+                Arg.Any<RedisValue[]?>(),
+                Arg.Any<CommandFlags>()
+            )
+            .Returns(Task.FromResult(RedisResult.Create((RedisValue)RedisValue.Null)));
+
+        await using var storage = _CreateStorage();
+
+        // when
+        await using var download = await storage.OpenReadStreamAsync(
+            new BlobLocation("docs", "missing.txt"),
+            AbortToken
+        );
+
+        // then
+        download.Should().BeNull();
+        await _database.DidNotReceiveWithAnyArgs().HashGetAsync(default, default(RedisValue), default);
+    }
+
+    [Fact]
+    public async Task should_return_blob_with_null_metadata_when_info_field_is_absent_in_atomic_read()
+    {
+        // given
+        _database
+            .ScriptEvaluateAsync(
+                Arg.Any<string>(),
+                Arg.Any<RedisKey[]?>(),
+                Arg.Any<RedisValue[]?>(),
+                Arg.Any<CommandFlags>()
+            )
+            .Returns(
+                Task.FromResult(
+                    RedisResult.Create([
+                        RedisResult.Create((RedisValue)"hello"u8.ToArray()),
+                        RedisResult.Create((RedisValue)RedisValue.Null),
+                    ])
+                )
+            );
+
+        await using var storage = _CreateStorage();
+
+        // when
+        await using var download = await storage.OpenReadStreamAsync(
+            new BlobLocation("docs", "legacy.txt"),
+            AbortToken
+        );
+
+        // then
+        download.Should().NotBeNull();
+        download!.ContentLength.Should().Be(5);
+        download.Metadata.Should().BeNull();
+    }
+
     private RedisBlobStorage _CreateStorage()
     {
         _multiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object?>()).Returns(_database);

@@ -15,7 +15,6 @@ namespace Headless.Messaging;
 /// <param name="detail">The responder's failure description, when the responder shared it.</param>
 /// <exception cref="ArgumentException"><paramref name="code"/> is empty or whitespace.</exception>
 /// <exception cref="ArgumentNullException"><paramref name="code"/> is <see langword="null"/>.</exception>
-[PublicAPI]
 public sealed class RequestFaultedException(
     string? requestId,
     string code,

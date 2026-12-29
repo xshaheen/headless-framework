@@ -11,5 +11,4 @@ namespace Headless.DistributedLocks;
 /// resource inside one unit compare equal.
 /// </remarks>
 /// <param name="Resource">The logical resource name the caller asked for, before provider encoding.</param>
-[PublicAPI]
 public sealed record TransactionLockHandle(string Resource);

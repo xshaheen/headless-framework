@@ -51,6 +51,13 @@ internal sealed class MessagingTransports
                 $"No transport named '{name}' is registered on this host. Register it with setup.AddTransport(\"{name}\")."
             );
 
+    /// <summary>
+    /// The system name telemetry reports for the broker that serves <paramref name="lane"/> on the transport
+    /// <paramref name="name"/> names, or <see langword="null"/> when this host has no such transport or lane.
+    /// </summary>
+    public string? FindSystemName(string? name, MessageLane lane) =>
+        TryGet(name, out var transport) ? transport.FindTransport(lane)?.BrokerAddress.Name : null;
+
     internal static MessagingTransports Create(IServiceProvider services) =>
         new(
             MessagingTransport.CreateDefault(services),

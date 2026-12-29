@@ -3,7 +3,6 @@
 namespace Headless.Domain;
 
 /// <summary>Shared column-length constants used when mapping domain entities to a relational schema.</summary>
-[PublicAPI]
 public static class DomainConstants
 {
     /// <summary>Maximum column length for entity identifier fields (covers UUID v7 string representation).</summary>

@@ -205,4 +205,72 @@ public sealed class HybridCacheExpireTests : HybridCacheTestBase
             );
         cache.RecoveryQueue.Count.Should().Be(0);
     }
+
+    [Fact]
+    public async Task should_replay_expire_for_fail_safe_entry_whose_reserve_stays_in_l1()
+    {
+        // given — fail-safe entry present in both tiers so ExpireAsync retains the L1 physical reserve
+        var recoveryDelay = TimeSpan.FromSeconds(5);
+        var (cache, l1, l2, _) = CreateTogglableCache(
+            new HybridCacheOptions { EnableAutoRecovery = true, AutoRecoveryDelay = recoveryDelay }
+        );
+        var key = Faker.Random.AlphaNumeric(10);
+        await cache.UpsertEntryAsync(key, 42, _FailSafeOptions(), AbortToken);
+
+        // when — L2 fails; ExpireAsync expires L1 (keeping its fail-safe reserve) and queues recovery
+        FakeTime.Advance(TimeSpan.FromSeconds(1));
+        l2.FailWrites = true;
+        await cache.ExpireAsync(key, AbortToken);
+        cache.RecoveryQueue!.GetKind(key).Should().Be(HybridCacheRecoveryKind.Expire);
+        (await ((IFactoryCacheStore)l1).TryGetEntryAsync<int>(key, cancellationToken: AbortToken))
+            .Found.Should()
+            .BeTrue("the fail-safe physical reserve remains in L1");
+
+        // and — L2 recovers and auto-recovery runs
+        l2.FailWrites = false;
+        FakeTime.Advance(recoveryDelay);
+        await cache.RecoveryQueue.ProcessAsync(AbortToken);
+
+        // then — replay expired L2 instead of dropping as obsolete because of L1's retained reserve
+        (await l2.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
+        cache.RecoveryQueue.Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_not_replay_remove_over_newer_no_expiration_write()
+    {
+        // given — DefaultLocalExpiration = null so a no-expiration bulk upsert leaves PhysicalExpiresAt == null in L1
+        var recoveryDelay = TimeSpan.FromSeconds(5);
+        var (cache, _, l2, _) = CreateTogglableCache(
+            new HybridCacheOptions
+            {
+                DefaultLocalExpiration = null,
+                EnableAutoRecovery = true,
+                AutoRecoveryDelay = recoveryDelay,
+            }
+        );
+        var key = Faker.Random.AlphaNumeric(10);
+        await cache.UpsertAsync(key, "old", TimeSpan.FromMinutes(5), AbortToken);
+
+        // when — RemoveAsync fails on L2 and queues recovery; then a newer no-expiration entry is written
+        FakeTime.Advance(TimeSpan.FromSeconds(1));
+        l2.FailWrites = true;
+        await cache.RemoveAsync(key, AbortToken);
+        cache.RecoveryQueue!.GetKind(key).Should().Be(HybridCacheRecoveryKind.Remove);
+
+        FakeTime.Advance(TimeSpan.FromSeconds(1));
+        l2.FailWrites = false;
+        await cache.UpsertAllAsync(
+            new Dictionary<string, string>(StringComparer.Ordinal) { [key] = "newer" },
+            expiration: null,
+            AbortToken
+        );
+
+        // and — recovery runs
+        FakeTime.Advance(recoveryDelay);
+        await cache.RecoveryQueue.ProcessAsync(AbortToken);
+
+        // then — queued remove was dropped as obsolete and did not delete the newer no-expiration value from L2
+        (await l2.GetAsync<string>(key, AbortToken)).Value.Should().Be("newer");
+    }
 }

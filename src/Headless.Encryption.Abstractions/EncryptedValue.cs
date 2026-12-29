@@ -23,7 +23,6 @@ namespace Headless.Encryption;
 /// never says whether two plaintexts are equal; search by a blind index instead.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public readonly struct EncryptedValue : IEquatable<EncryptedValue>
 {
     /// <summary>The format version this release writes and reads.</summary>

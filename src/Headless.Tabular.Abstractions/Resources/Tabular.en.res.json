@@ -12,6 +12,7 @@
       "tabular_column_limit_exceeded": "The file exceeds the maximum allowed count of {@maxColumns} columns.",
       "tabular_record_length_exceeded": "Row {@rowNumber} exceeds the maximum allowed length of {@maxRecordLength} characters.",
       "tabular_zip_entry_limit_exceeded": "The .xlsx archive contains more than the maximum allowed {@maxEntries} entries.",
+      "tabular_zip_central_directory_limit_exceeded": "The .xlsx archive directory exceeds the maximum allowed size of {@maxCentralDirectoryBytes} bytes.",
       "tabular_zip_uncompressed_limit_exceeded": "The .xlsx archive exceeds the maximum allowed uncompressed size of {@maxUncompressedBytes} bytes.",
       "tabular_zip_ratio_exceeded": "The .xlsx archive exceeds the maximum allowed compression ratio of {@maxCompressionRatio}.",
       "tabular_invalid_archive": "The file is not a valid .xlsx workbook archive.",

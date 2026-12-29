@@ -20,7 +20,6 @@ namespace Tests.TestSetup;
 /// absent (local runs, forks). The release-checks workflow refuses to start without them, so a skip there cannot pass
 /// for a green run.
 /// </remarks>
-[UsedImplicitly]
 [CollectionDefinition]
 public sealed class TusS3R2Fixture
     : ICollectionFixture<TusS3R2Fixture>,

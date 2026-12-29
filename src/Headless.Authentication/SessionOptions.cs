@@ -1,13 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.Hosting;
 
 namespace Headless.Authentication;
 
 #pragma warning disable MA0048 // Validator and nested policy type live alongside SessionOptions by repository convention.
 
 /// <summary>Idle and absolute lifetime pair for one session lifetime class.</summary>
-[PublicAPI]
 public sealed class SessionLifetimePolicy
 {
     /// <summary>Maximum idle duration before the session expires without a refresh.</summary>
@@ -18,7 +18,6 @@ public sealed class SessionLifetimePolicy
 }
 
 /// <summary>Configures single-row rotating session chains, lifetimes, grace-window policy, and refresh-token HMAC keys.</summary>
-[PublicAPI]
 public sealed class SessionOptions
 {
     /// <summary>Idle lifetime for <see cref="SessionLifetimeClass.Standard"/> sessions. Defaults to 7 days.</summary>
@@ -71,6 +70,12 @@ public sealed class SessionOptions
     /// keeping reuse detection active for stolen tokens. Defaults to 7 days.
     /// </summary>
     public TimeSpan RevokedRetention { get; set; } = TimeSpan.FromDays(7);
+
+    /// <summary>
+    /// Gets the bounded-batch draining limits applied by <see cref="IAuthenticationRetentionPurger.PurgeSessionsAsync"/>
+    /// and the <c>authentication.sessions</c> retention target.
+    /// </summary>
+    public RetentionBatchOptions Retention { get; } = new();
 
     /// <summary>Identifier of the active HMAC pepper key for refresh tokens. Defaults to <c>"v1"</c>.</summary>
     public string ActiveKeyId { get; set; } = "v1";
@@ -130,17 +135,25 @@ internal sealed class SessionOptionsValidator : AbstractValidator<SessionOptions
 {
     public SessionOptionsValidator()
     {
-        RuleFor(x => x.StandardIdleLifetime).GreaterThan(TimeSpan.Zero);
+        var minDuration = TimeSpan.FromMicroseconds(1);
+        RuleFor(x => x.StandardIdleLifetime).GreaterThanOrEqualTo(minDuration);
         RuleFor(x => x.StandardAbsoluteLifetime).GreaterThanOrEqualTo(x => x.StandardIdleLifetime);
-        RuleFor(x => x.PersistentIdleLifetime).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.PersistentIdleLifetime).GreaterThanOrEqualTo(minDuration);
         RuleFor(x => x.PersistentAbsoluteLifetime).GreaterThanOrEqualTo(x => x.PersistentIdleLifetime);
-        RuleFor(x => x.ShortLivedIdleLifetime).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.ShortLivedIdleLifetime).GreaterThanOrEqualTo(minDuration);
         RuleFor(x => x.ShortLivedAbsoluteLifetime).GreaterThanOrEqualTo(x => x.ShortLivedIdleLifetime);
-        RuleFor(x => x.DefaultImpersonationLifetime).GreaterThan(TimeSpan.Zero);
+        RuleFor(x => x.DefaultImpersonationLifetime).GreaterThanOrEqualTo(minDuration);
         RuleFor(x => x.MaxImpersonationLifetime).GreaterThanOrEqualTo(x => x.DefaultImpersonationLifetime);
-        RuleFor(x => x.GraceWindow).GreaterThanOrEqualTo(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromMinutes(5));
+        RuleFor(x => x.GraceWindow)
+            .Must(static window =>
+                window == TimeSpan.Zero || (window >= TimeSpan.FromMicroseconds(1) && window <= TimeSpan.FromMinutes(5))
+            )
+            .WithMessage("SessionOptions.GraceWindow must be zero or between 1 microsecond and 5 minutes.");
         RuleFor(x => x.GracePolicy).IsInEnum();
-        RuleFor(x => x.RevokedRetention).GreaterThanOrEqualTo(TimeSpan.Zero);
+        RuleFor(x => x.RevokedRetention)
+            .GreaterThanOrEqualTo(TimeSpan.Zero)
+            .LessThanOrEqualTo(RetentionBatchOptions.MaxRetentionWindow);
+        RuleFor(x => x.Retention).NotNull().SetValidator(new RetentionBatchOptionsValidator());
         RuleFor(x => x.ActiveKeyId)
             .NotEmpty()
             .MaximumLength(SessionFieldLimits.KeyIdMaxLength)
@@ -150,6 +163,7 @@ internal sealed class SessionOptionsValidator : AbstractValidator<SessionOptions
             .NotEmpty()
             .MinimumLength(32)
             .WithMessage("SessionOptions.Pepper must be at least 32 characters.");
+        RuleFor(x => x.PreviousPeppers).NotNull();
         RuleForEach(x => x.PreviousPeppers)
             .Must(
                 (options, kvp) =>
@@ -163,13 +177,19 @@ internal sealed class SessionOptionsValidator : AbstractValidator<SessionOptions
             .WithMessage(
                 "Each PreviousPeppers entry must have a distinct key id without '.' and a secret of at least 32 characters."
             );
+        RuleFor(x => x.AccountTypeLifetimes).NotNull();
         RuleForEach(x => x.AccountTypeLifetimes)
             .Must(static kvp =>
                 !string.IsNullOrWhiteSpace(kvp.Key)
+                && kvp.Value is not null
                 && kvp.Value.Values.All(static p =>
-                    p.IdleLifetime > TimeSpan.Zero && p.AbsoluteLifetime >= p.IdleLifetime
+                    p is not null
+                    && p.IdleLifetime >= TimeSpan.FromMicroseconds(1)
+                    && p.AbsoluteLifetime >= p.IdleLifetime
                 )
             )
-            .WithMessage("Each AccountTypeLifetimes entry must specify positive idle and absolute >= idle lifetimes.");
+            .WithMessage(
+                "Each AccountTypeLifetimes entry must specify idle lifetime of at least 1 microsecond and absolute >= idle."
+            );
     }
 }

@@ -12,7 +12,6 @@ namespace Headless.RateLimiting;
 /// It carries the subject's fingerprint, never the subject, so it is safe to show to an operator or write to a log.
 /// Construct one directly to stub <see cref="IAttemptLimiter.PeekAsync"/> in tests.
 /// </remarks>
-[PublicAPI]
 public sealed class AttemptSnapshot
 {
     /// <summary>Initializes a snapshot.</summary>

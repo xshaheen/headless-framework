@@ -32,15 +32,19 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
             ? [_TenantTimeJob("tenant-a"), _TenantTimeJob("tenant-b")]
             : [_TenantTimeJob("tenant-a")];
 
-        async Task enqueueAsync(ITimeJobManager<TimeJobEntity> manager, CancellationToken innerCt)
+        async Task enqueueAsync(
+            Func<TimeJobEntity, CancellationToken, Task<TimeJobEntity>> add,
+            Func<List<TimeJobEntity>, CancellationToken, Task<List<TimeJobEntity>>> addBatch,
+            CancellationToken innerCt
+        )
         {
             if (batch)
             {
-                (await manager.AddBatchAsync(jobs, innerCt)).Should().HaveCount(2);
+                (await addBatch(jobs, innerCt)).Should().HaveCount(2);
             }
             else
             {
-                (await manager.AddAsync(jobs[0], innerCt)).Should().NotBeNull();
+                (await add(jobs[0], innerCt)).Should().NotBeNull();
             }
         }
 
@@ -51,7 +55,8 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
                 async (_, unitOfWork, connection, transaction, innerCt) =>
                 {
                     await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(connection, transaction, innerCt);
-                    await enqueueAsync(unitOfWork.TimeJobs<TimeJobEntity>(), innerCt);
+                    var timeJobs = unitOfWork.TimeJobs<TimeJobEntity>();
+                    await enqueueAsync(timeJobs.AddAsync, timeJobs.AddBatchAsync, innerCt);
                 },
                 ct
             );
@@ -59,7 +64,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
         }
         else
         {
-            await enqueueAsync(host.TimeJobs, ct);
+            await enqueueAsync(host.TimeJobs.AddAsync, host.TimeJobs.AddBatchAsync, ct);
         }
 
         (await fixture.CountTimeJobsAsync(ct)).Should().Be(jobs.Count);

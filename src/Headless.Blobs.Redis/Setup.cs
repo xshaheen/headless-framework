@@ -12,7 +12,6 @@ using StackExchange.Redis;
 namespace Headless.Blobs;
 
 /// <summary>Extension methods to register the Redis blob storage provider.</summary>
-[PublicAPI]
 public static class SetupRedisBlob
 {
     extension(HeadlessBlobsSetupBuilder setup)
@@ -177,7 +176,6 @@ public static class SetupRedisBlob
 }
 
 /// <summary>Extension methods to register the Redis blob storage provider as a named store.</summary>
-[PublicAPI]
 public static class SetupRedisBlobNamed
 {
     extension(HeadlessBlobInstanceBuilder instance)

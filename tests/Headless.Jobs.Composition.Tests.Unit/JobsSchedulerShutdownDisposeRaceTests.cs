@@ -1,13 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
-using Headless.Jobs.BackgroundServices;
-using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tests;
 
@@ -32,7 +29,7 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
         // WaitForRunningTasksAsync, provider disposal disposes the scheduler's shutdown source, and the
         // post-drain cooperative cancel then threw ObjectDisposedException from the disposed source.
         await using var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        using var service = _Service(taskScheduler);
+        using var service = TestSchedulerService.Create(taskScheduler);
 
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -66,7 +63,7 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
         // The other interleaving: disposal wins completely before StopAsync runs, so the cooperative cancel and
         // the drain both run against an already-disposed scheduler. StopAsync must still complete gracefully.
         await using var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
-        using var service = _Service(taskScheduler);
+        using var service = TestSchedulerService.Create(taskScheduler);
 
         await service.StartAsync(AbortToken);
         await taskScheduler.DisposeAsync();
@@ -81,7 +78,7 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
         // The host-level shape of the same race: a stop that is still draining when the provider is disposed.
         // WebApplicationFactory's dispose and the entry point's RunAsync continuation produce exactly these two
         // concurrent sequences over one host; neither the hosted-service stop nor the dispose may throw.
-        var manager = _IdleManager();
+        var manager = TestSchedulerService.IdleManager();
 
         using var host = new HostBuilder()
             .UseEnvironment(Headless.EnvironmentNames.Test)
@@ -133,91 +130,5 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
             await dispose.WaitAsync(_waitBudget, AbortToken);
         };
         await act.Should().NotThrowAsync("a concurrent dispose must not fault the draining stop sequence");
-    }
-
-    private static IInternalJobManager _IdleManager()
-    {
-        var manager = Substitute.For<IInternalJobManager>();
-        manager
-            .GetNextJobs(Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult((JobsWakeSchedule.Idle, Array.Empty<JobExecutionState>())));
-        manager
-            .RunTimedOutTickers(Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(Array.Empty<JobExecutionState>()));
-        manager
-            .ReclaimStalledResources(Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(default(JobReclaimCounts)));
-        manager
-            .SetTickersInProgress(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>())
-            .Returns(call => Task.FromResult(call.Arg<JobExecutionState[]>()));
-        manager
-            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(JobLeaseRenewalResult.Active));
-        manager
-            .IsTimeJobCancellationRequestedAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<bool?>(false));
-        manager
-            .RebaseStaleFingerprintsAsync(
-                Arg.Any<int>(),
-                Arg.Any<Guid?>(),
-                Arg.Any<Guid?>(),
-                Arg.Any<bool>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(
-                new CronFingerprintSweepResult
-                {
-                    Scanned = 0,
-                    Rebased = 0,
-                    Deferred = 0,
-                    LostFence = 0,
-                    HasMore = false,
-                }
-            );
-        manager
-            .UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(1));
-
-        return manager;
-    }
-
-    private static JobsSchedulerBackgroundService _Service(
-        JobsTaskScheduler taskScheduler,
-        IInternalJobManager? manager = null
-    )
-    {
-        manager ??= _IdleManager();
-        var services = new ServiceCollection();
-        services.AddSingleton(manager);
-        var serviceProvider = services.BuildServiceProvider();
-
-        var handler = new JobsExecutionTaskHandler(
-            serviceProvider,
-            TimeProvider.System,
-            Substitute.For<IJobsInstrumentation>(),
-            manager,
-            JobFunctionRegistryBuilder.Build([], [], []),
-            new JobsExecutionCancellationRegistry(),
-            new SchedulerOptionsBuilder(),
-            NullLogger<JobsExecutionTaskHandler>.Instance,
-            new JobsFunctionTagBound(JobFunctionRegistryBuilder.Build([], [], []))
-        );
-
-        var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
-        ownerIdentity.MembershipLostToken.Returns(CancellationToken.None);
-
-        return new JobsSchedulerBackgroundService(
-            new JobsExecutionContext(),
-            JobFunctionRegistryBuilder.Build([], [], []),
-            handler,
-            taskScheduler,
-            manager,
-            new JobFunctionConcurrencyGate(),
-            TimeProvider.System,
-            ownerIdentity,
-            new SchedulerOptionsBuilder(),
-            TestActivationBarrier.Opened(),
-            NullLogger<JobsSchedulerBackgroundService>.Instance
-        );
     }
 }

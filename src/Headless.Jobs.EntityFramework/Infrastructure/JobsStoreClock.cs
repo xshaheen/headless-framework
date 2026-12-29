@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Sql;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
@@ -113,8 +114,11 @@ internal static class JobsStoreClock
 
     private static Task<DateTimeOffset> _ReadAsync(DbContext dbContext, string sql, CancellationToken cancellationToken)
     {
-        return dbContext.RunStatementAsync(
-            ct => dbContext.Database.SqlQueryRaw<DateTimeOffset>(sql).SingleAsync(ct),
+        return SqlCancellation.ObserveAsync(
+            dbContext.RunStatementAsync(
+                ct => dbContext.Database.SqlQueryRaw<DateTimeOffset>(sql).SingleAsync(ct),
+                cancellationToken
+            ),
             cancellationToken
         );
     }

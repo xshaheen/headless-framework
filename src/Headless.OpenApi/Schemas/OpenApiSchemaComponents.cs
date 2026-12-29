@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json.Nodes;
 using Microsoft.OpenApi;
 
 namespace Headless.OpenApi;
@@ -15,6 +16,11 @@ namespace Headless.OpenApi;
 /// </remarks>
 internal static class OpenApiSchemaComponents
 {
+    private const string _RefDescriptionKey = "x-ref-description";
+    private const string _RefExampleKey = "x-ref-example";
+    private const string _RefDefaultKey = "x-ref-default";
+    private const string _RefDeprecatedKey = "x-ref-deprecated";
+
     /// <summary>
     /// Registers <paramref name="schema"/> and every named type inside it as components, and returns the schema to
     /// place in the operation: a reference when the schema itself is a named type.
@@ -31,6 +37,8 @@ internal static class OpenApiSchemaComponents
             && value is string { Length: > 0 } id
         )
         {
+            var reference = _CreateReference(document, id, concrete);
+
             if (document.Components?.Schemas?.ContainsKey(id) != true)
             {
                 // Register before descending, so a type that refers to itself resolves to its own component.
@@ -38,12 +46,45 @@ internal static class OpenApiSchemaComponents
                 _ResolveChildren(document, concrete);
             }
 
-            return new OpenApiSchemaReference(id, document);
+            return reference;
         }
 
         _ResolveChildren(document, concrete);
 
         return concrete;
+    }
+
+    private static OpenApiSchemaReference _CreateReference(OpenApiDocument document, string id, OpenApiSchema concrete)
+    {
+        var reference = new OpenApiSchemaReference(id, document);
+
+        if (concrete.Metadata is { } metadata)
+        {
+            if (metadata.Remove(_RefDescriptionKey, out var refDescription) && refDescription is string description)
+            {
+                reference.Reference.Description = description;
+            }
+
+            if (metadata.Remove(_RefExampleKey, out var refExample) && refExample is JsonNode example)
+            {
+                reference.Reference.Examples = [example];
+            }
+
+            if (metadata.Remove(_RefDefaultKey, out var refDefault) && refDefault is JsonNode defaultValue)
+            {
+                reference.Reference.Default = defaultValue;
+            }
+
+            if (metadata.Remove(_RefDeprecatedKey, out var refDeprecated) && refDeprecated is true)
+            {
+                reference.Reference.Deprecated = true;
+            }
+
+            // Property-level nullability belongs on the referencing property's oneOf wrapper, not on the shared component.
+            metadata.Remove(OpenApiSchemaNullability.NullablePropertyKey);
+        }
+
+        return reference;
     }
 
     private static void _ResolveChildren(OpenApiDocument document, OpenApiSchema schema)
@@ -53,12 +94,13 @@ internal static class OpenApiSchemaComponents
             foreach (var key in properties.Keys.ToArray())
             {
                 var property = properties[key];
+                var isNullableProperty =
+                    property is OpenApiSchema concrete && OpenApiSchemaNullability.IsMarkedNullableProperty(concrete);
                 var resolved = Resolve(document, property);
 
-                properties[key] =
-                    property is OpenApiSchema concrete && OpenApiSchemaNullability.IsMarkedNullableProperty(concrete)
-                        ? new OpenApiSchema { OneOf = [new OpenApiSchema { Type = JsonSchemaType.Null }, resolved] }
-                        : resolved;
+                properties[key] = isNullableProperty
+                    ? new OpenApiSchema { OneOf = [new OpenApiSchema { Type = JsonSchemaType.Null }, resolved] }
+                    : resolved;
             }
         }
 

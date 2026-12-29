@@ -8,14 +8,13 @@ namespace Headless.UnitOfWork;
 /// <summary>
 /// Registers the EF Core unit-of-work provider services.
 /// </summary>
-[PublicAPI]
 public static class SetupEntityFrameworkUnitOfWork
 {
     extension(IServiceCollection services)
     {
         /// <summary>
         /// Adds the EF Core unit-of-work provider: the singleton <see cref="IUnitOfWorkFactory" /> plus the
-        /// <c>BeginAsync(db)</c> / <c>Enlist(db, transaction)</c> / <c>RunAsync(db, …)</c> extension members.
+        /// <c>Enlist(db, transaction)</c> / <c>RunAsync(db, …)</c> extension members.
         /// </summary>
         /// <remarks>
         /// Idempotent: it only calls <c>AddUnitOfWork()</c> (itself idempotent), so repeated calls and

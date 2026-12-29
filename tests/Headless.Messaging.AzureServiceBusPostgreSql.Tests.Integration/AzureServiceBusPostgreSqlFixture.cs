@@ -5,7 +5,6 @@ using Tests.Fixtures;
 
 namespace Tests;
 
-[UsedImplicitly]
 public sealed class AzureServiceBusPostgreSqlFixture : MessagingStackFixtureBase
 {
     public const string ConnectionStringEnvironmentVariable = "HEADLESS_TEST_AZURE_SERVICE_BUS_CONNECTION_STRING";

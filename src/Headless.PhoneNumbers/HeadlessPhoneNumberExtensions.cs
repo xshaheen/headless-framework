@@ -18,7 +18,6 @@ namespace Headless.PhoneNumbers;
 /// foundation packages that hold it do not depend on libphonenumber. Every member here parses the number on each
 /// call; cache the result when a hot path formats the same number repeatedly.
 /// </remarks>
-[PublicAPI]
 [SuppressMessage(
     "Naming",
     "CA1708:Identifiers should differ by more than case",

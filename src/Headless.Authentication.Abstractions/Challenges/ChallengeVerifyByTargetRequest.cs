@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Request to verify and consume the latest active challenge for a purpose and target.</summary>
-[PublicAPI]
 public sealed record ChallengeVerifyByTargetRequest
 {
     /// <summary>Expected purpose string.</summary>

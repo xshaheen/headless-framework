@@ -30,6 +30,16 @@ public sealed class TenantIdentifierSourceOptionsValidatorTests : TestBase
     }
 
     [Fact]
+    public void should_reject_a_null_host_template_list_without_throwing()
+    {
+        var options = new HostTenantIdentifierSourceOptions { Templates = null! };
+
+        var result = _sut.TestValidate(options);
+
+        result.ShouldHaveValidationErrorFor(x => x.Templates);
+    }
+
+    [Fact]
     public void should_reject_an_empty_host_template_list()
     {
         var options = new HostTenantIdentifierSourceOptions { Templates = [] };

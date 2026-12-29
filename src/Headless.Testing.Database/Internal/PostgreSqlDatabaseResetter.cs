@@ -34,11 +34,14 @@ internal sealed class PostgreSqlDatabaseResetter : IDatabaseResetter
             ns_child.nspname,
             cls_child.relname,
             ns_parent.nspname,
-            cls_parent.relname
+            cls_parent.relname,
+            con.confdeltype = 'c' AS is_cascade_delete
         FROM pg_catalog.pg_constraint con
-        JOIN pg_catalog.pg_class cls_child ON cls_child.oid = con.conrelid
+        JOIN pg_catalog.pg_class cls_child
+          ON cls_child.oid = COALESCE(pg_catalog.pg_partition_root(con.conrelid), con.conrelid)
         JOIN pg_catalog.pg_namespace ns_child ON ns_child.oid = cls_child.relnamespace
-        JOIN pg_catalog.pg_class cls_parent ON cls_parent.oid = con.confrelid
+        JOIN pg_catalog.pg_class cls_parent
+          ON cls_parent.oid = COALESCE(pg_catalog.pg_partition_root(con.confrelid), con.confrelid)
         JOIN pg_catalog.pg_namespace ns_parent ON ns_parent.oid = cls_parent.relnamespace
         WHERE con.contype = 'f';
         """;
@@ -281,13 +284,13 @@ internal sealed class PostgreSqlDatabaseResetter : IDatabaseResetter
         return tables;
     }
 
-    private static async Task<List<(DatabaseTable Child, DatabaseTable Parent)>> _DiscoverForeignKeysAsync(
+    private static async Task<List<TableForeignKey>> _DiscoverForeignKeysAsync(
         DbConnection connection,
         TimeSpan? commandTimeout,
         CancellationToken cancellationToken
     )
     {
-        var relationships = new List<(DatabaseTable Child, DatabaseTable Parent)>();
+        var relationships = new List<TableForeignKey>();
         await using var command = connection.CreateCommand();
         command.CommandText = _DiscoverForeignKeysSql;
         DatabaseResetSupport.ApplyCommandTimeout(command, commandTimeout);
@@ -298,7 +301,8 @@ internal sealed class PostgreSqlDatabaseResetter : IDatabaseResetter
         {
             var child = new DatabaseTable(reader.GetString(0), reader.GetString(1));
             var parent = new DatabaseTable(reader.GetString(2), reader.GetString(3));
-            relationships.Add((child, parent));
+            var isCascadeDelete = reader.GetBoolean(4);
+            relationships.Add(new TableForeignKey(child, parent, isCascadeDelete));
         }
 
         return relationships;

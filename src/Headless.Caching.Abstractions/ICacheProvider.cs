@@ -8,7 +8,6 @@ namespace Headless.Caching;
 /// documented on <c>CacheConstants</c> (<c>MemoryCacheProvider</c>, <c>RemoteCacheProvider</c>,
 /// <c>HybridCacheProvider</c>, that is <c>"Headless.Caching:{memory|remote|hybrid}"</c>).
 /// </summary>
-[PublicAPI]
 public interface ICacheProvider
 {
     /// <summary>Gets the cache registered under <paramref name="name"/>.</summary>

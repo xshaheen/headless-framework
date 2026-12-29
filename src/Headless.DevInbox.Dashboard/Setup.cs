@@ -11,7 +11,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Dashboard;
 
 /// <summary>Adds the Dev inbox module to the unified dashboard.</summary>
-[PublicAPI]
 public static class SetupDevInboxDashboard
 {
     extension(HeadlessDashboardSetupBuilder dashboard)
@@ -104,7 +103,6 @@ public static class SetupDevInboxDashboard
 }
 
 /// <summary>Registers developer-defined Razor template previews for the Dev inbox dashboard.</summary>
-[PublicAPI]
 public static class SetupDevInboxTemplates
 {
     extension(IServiceCollection services)

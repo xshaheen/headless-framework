@@ -58,6 +58,44 @@ public sealed class JobsLeaseSqlTests : TestBase
         resolve.Should().Throw<NotSupportedException>().WithMessage("*Other.Provider*");
     }
 
+    [Fact]
+    public void sql_server_database_now_sql_splits_large_offsets_into_int_safe_dateadd_units()
+    {
+        using var provider = new ServiceCollection()
+            .AddSingleton(new JobsStorageOptions())
+            .AddSingleton(new JobsSqlDialect(SqlServerDialect.Instance))
+            .BuildServiceProvider();
+        var options = new DbContextOptionsBuilder<JobsDbContext>()
+            .UseApplicationServiceProvider(provider)
+            .UseSqlServer("Server=localhost;Database=model_only");
+        using var context = new JobsDbContext(options.Options);
+        var rowSet = JobsRowSet.For<TimeJobEntity>(context);
+
+        var zero = rowSet.DatabaseNowSql(nameof(TimeJobEntity.ScheduledAt), TimeSpan.Zero);
+        var largePositive = rowSet.DatabaseNowSql(nameof(TimeJobEntity.ScheduledAt), TimeSpan.FromDays(30_000));
+        var mixedPositive = rowSet.DatabaseNowSql(
+            nameof(TimeJobEntity.ScheduledAt),
+            TimeSpan.FromDays(30_000) + TimeSpan.FromSeconds(45) + TimeSpan.FromMilliseconds(250)
+        );
+        var mixedNegative = rowSet.DatabaseNowSql(
+            nameof(TimeJobEntity.ScheduledAt),
+            -(TimeSpan.FromDays(30_000) + TimeSpan.FromSeconds(45) + TimeSpan.FromMilliseconds(250))
+        );
+
+        zero.Should().Be("TODATETIMEOFFSET(SYSUTCDATETIME(), 0)");
+        largePositive.Should().Be("TODATETIMEOFFSET(DATEADD(day, 30000, SYSUTCDATETIME()), 0)");
+        mixedPositive
+            .Should()
+            .Be(
+                "TODATETIMEOFFSET(DATEADD(millisecond, 250, DATEADD(second, 45, DATEADD(day, 30000, SYSUTCDATETIME()))), 0)"
+            );
+        mixedNegative
+            .Should()
+            .Be(
+                "TODATETIMEOFFSET(DATEADD(millisecond, -250, DATEADD(second, -45, DATEADD(day, -30000, SYSUTCDATETIME()))), 0)"
+            );
+    }
+
     private static void _AssertLeaseSql(
         ISqlDialect dialect,
         Action<DbContextOptionsBuilder> configure,

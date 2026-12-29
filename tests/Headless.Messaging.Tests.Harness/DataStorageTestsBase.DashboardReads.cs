@@ -98,6 +98,344 @@ public abstract partial class DataStorageTestsBase
     }
 
     [Fact]
+    public virtual async Task should_count_all_matching_rows_when_cap_is_int_max_value()
+    {
+        // given: one terminal published failure, one scheduled publish, and one terminal inbox generation
+        var storage = GetStorage();
+        var monitoring = storage.GetMonitoringApi();
+        var inboxOperations = storage.GetInboxOperationsApi();
+        var publishedOperations = storage.GetPublishedOperationsApi();
+        var scheduledOperations = storage.GetScheduledDeliveryOperationsApi();
+
+        var publishedName = $"max-cap-pub-{Guid.NewGuid():N}";
+        var published = await storage.StoreMessageAsync(publishedName, CreateMessage(), cancellationToken: AbortToken);
+        (
+            await storage.ChangePublishStateAsync(
+                published,
+                StatusName.Failed,
+                retryDelay: null,
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+
+        var scheduledName = $"max-cap-sched-{Guid.NewGuid():N}";
+        await storage.StoreScheduledMessageAsync(
+            scheduledName,
+            new MediumMessage
+            {
+                StorageId = Guid.Empty,
+                Origin = CreateMessage(),
+                Content = string.Empty,
+                Lane = MessageLane.Bus,
+            },
+            _Now().AddHours(2),
+            cancellationToken: AbortToken
+        );
+
+        var consumer = $"max-cap-consumer-{Guid.NewGuid():N}";
+        await _AdmitTerminalInboxAsync(storage, consumer);
+
+        var mark = (await storage.GetLatestMessageChangeMarkerAsync(AbortToken))!.Value;
+        var viewer = _Viewer();
+
+        // when
+        var messageCount = await monitoring.CountMessagesAsync(
+            new MessageListQuery { MessageType = MessageType.Publish, Name = publishedName },
+            cap: int.MaxValue,
+            AbortToken
+        );
+        var inboxCount = await inboxOperations.CountAsync(
+            new InboxGenerationQuery { ConsumerIdentity = consumer },
+            viewer,
+            cap: int.MaxValue,
+            AbortToken
+        );
+        var scheduledCount = await scheduledOperations.CountAsync(
+            new ScheduledDeliveryQuery { MessageName = scheduledName },
+            viewer,
+            cap: int.MaxValue,
+            AbortToken
+        );
+        var inboxScopeCount = await inboxOperations.CountOperationScopeAsync(
+            _InboxScope(MessageOperationKind.Delete, consumer, mark),
+            cap: int.MaxValue,
+            AbortToken
+        );
+        var publishedScopeCount = await publishedOperations.CountOperationScopeAsync(
+            new MessageOperationScope
+            {
+                Kind = MessageOperationKind.Delete,
+                Query = new MessageListQuery { MessageType = MessageType.Publish, Name = publishedName },
+                HighWaterMark = mark,
+            },
+            cap: int.MaxValue,
+            AbortToken
+        );
+
+        // then: every capped count returns the exact count without overflowing or reporting Capped
+        messageCount.Should().Be(new MessageCount(1, Capped: false));
+        inboxCount.Should().Be(new MessageCount(1, Capped: false));
+        scheduledCount.Should().Be(new MessageCount(1, Capped: false));
+        inboxScopeCount.Should().Be(new MessageCount(1, Capped: false));
+        publishedScopeCount.Should().Be(new MessageCount(1, Capped: false));
+    }
+
+    [Fact]
+    public virtual async Task should_refuse_non_positive_page_size_on_get_messages_even_when_empty()
+    {
+        var monitoring = GetStorage().GetMonitoringApi();
+        var missingName = $"missing-page-size-{Guid.NewGuid():N}";
+
+        foreach (var messageType in new[] { MessageType.Publish, MessageType.Subscribe })
+        {
+            foreach (var pageSize in new[] { 0, -1 })
+            {
+                var act = async () =>
+                    await monitoring.GetMessagesAsync(
+                        new MessageQuery
+                        {
+                            MessageType = messageType,
+                            Name = missingName,
+                            PageSize = pageSize,
+                        },
+                        AbortToken
+                    );
+
+                (await act.Should().ThrowAsync<ArgumentOutOfRangeException>()).Which.ParamName.Should().Be("query");
+            }
+        }
+
+        var nullAct = async () => await monitoring.GetMessagesAsync(null!, AbortToken);
+        (await nullAct.Should().ThrowAsync<ArgumentNullException>()).Which.ParamName.Should().Be("query");
+    }
+
+    [Fact]
+    public virtual async Task should_apply_default_page_size_exact_text_case_insensitive_content_and_newest_first_order_on_get_messages()
+    {
+        // given: three published rows and three received rows with distinct Added timestamps and distinct content
+        var storage = GetStorage();
+        var monitoring = storage.GetMonitoringApi();
+        var scheduledOperations = storage.GetScheduledDeliveryOperationsApi();
+        var suffix = Guid.NewGuid().ToString("N");
+        var publishedName = $"legacy-pub-{suffix}";
+        var receivedName = $"legacy-rec-{suffix}";
+        var consumer = $"legacy-consumer-{suffix}";
+        var scheduledName = $"legacy-sched-{suffix}";
+
+        var pubOldest = await storage.StoreMessageAsync(
+            publishedName,
+            CreateMessage(value: $"OrderToken-Alpha-{suffix}"),
+            cancellationToken: AbortToken
+        );
+        await BackdateStoredRowAsync(published: true, pubOldest.StorageId, TimeSpan.FromHours(3), null, AbortToken);
+
+        var pubMiddle = await storage.StoreMessageAsync(
+            publishedName,
+            CreateMessage(value: $"OrderToken-Beta-{suffix}"),
+            cancellationToken: AbortToken
+        );
+        await BackdateStoredRowAsync(published: true, pubMiddle.StorageId, TimeSpan.FromHours(1), null, AbortToken);
+
+        var pubNewest = await storage.StoreMessageAsync(
+            publishedName,
+            CreateMessage(value: $"OrderToken-Gamma-{suffix}"),
+            cancellationToken: AbortToken
+        );
+
+        var recOldest = await storage.StoreReceivedMessageAsync(
+            receivedName,
+            consumer,
+            CreateMessage(value: $"RecvToken-Alpha-{suffix}"),
+            AbortToken
+        );
+        await BackdateStoredRowAsync(published: false, recOldest.StorageId, TimeSpan.FromHours(3), null, AbortToken);
+
+        var recMiddle = await storage.StoreReceivedMessageAsync(
+            receivedName,
+            consumer,
+            CreateMessage(value: $"RecvToken-Beta-{suffix}"),
+            AbortToken
+        );
+        await BackdateStoredRowAsync(published: false, recMiddle.StorageId, TimeSpan.FromHours(1), null, AbortToken);
+
+        var recNewest = await storage.StoreReceivedMessageAsync(
+            receivedName,
+            consumer,
+            CreateMessage(value: $"RecvToken-Gamma-{suffix}"),
+            AbortToken
+        );
+
+        await storage.StoreScheduledMessageAsync(
+            scheduledName,
+            new MediumMessage
+            {
+                StorageId = Guid.Empty,
+                Origin = CreateMessage(),
+                Content = string.Empty,
+                Lane = MessageLane.Bus,
+            },
+            _Now().AddHours(2),
+            cancellationToken: AbortToken
+        );
+
+        // when: default PageSize is used
+        var publishedDefault = await monitoring.GetMessagesAsync(
+            new MessageQuery { MessageType = MessageType.Publish, Name = publishedName },
+            AbortToken
+        );
+        var receivedDefault = await monitoring.GetMessagesAsync(
+            new MessageQuery
+            {
+                MessageType = MessageType.Subscribe,
+                Name = receivedName,
+                ConsumerIdentity = consumer,
+            },
+            AbortToken
+        );
+
+        // then: default size is 20 and rows are ordered newest first
+        publishedDefault.Size.Should().Be(20);
+        publishedDefault.TotalItems.Should().Be(3);
+        publishedDefault
+            .Items.Select(static item => item.StorageId)
+            .Should()
+            .Equal(pubNewest.StorageId, pubMiddle.StorageId, pubOldest.StorageId);
+
+        receivedDefault.Size.Should().Be(20);
+        receivedDefault.TotalItems.Should().Be(3);
+        receivedDefault
+            .Items.Select(static item => item.StorageId)
+            .Should()
+            .Equal(recNewest.StorageId, recMiddle.StorageId, recOldest.StorageId);
+
+        // paging cuts after ordering newest first
+        var publishedPage0 = await monitoring.GetMessagesAsync(
+            new MessageQuery
+            {
+                MessageType = MessageType.Publish,
+                Name = publishedName,
+                CurrentPage = 0,
+                PageSize = 2,
+            },
+            AbortToken
+        );
+        var publishedPage1 = await monitoring.GetMessagesAsync(
+            new MessageQuery
+            {
+                MessageType = MessageType.Publish,
+                Name = publishedName,
+                CurrentPage = 1,
+                PageSize = 2,
+            },
+            AbortToken
+        );
+        publishedPage0
+            .Items.Select(static item => item.StorageId)
+            .Should()
+            .Equal(pubNewest.StorageId, pubMiddle.StorageId);
+        publishedPage1.Items.Select(static item => item.StorageId).Should().Equal(pubOldest.StorageId);
+
+        var receivedPage0 = await monitoring.GetMessagesAsync(
+            new MessageQuery
+            {
+                MessageType = MessageType.Subscribe,
+                Name = receivedName,
+                ConsumerIdentity = consumer,
+                CurrentPage = 0,
+                PageSize = 2,
+            },
+            AbortToken
+        );
+        var receivedPage1 = await monitoring.GetMessagesAsync(
+            new MessageQuery
+            {
+                MessageType = MessageType.Subscribe,
+                Name = receivedName,
+                ConsumerIdentity = consumer,
+                CurrentPage = 1,
+                PageSize = 2,
+            },
+            AbortToken
+        );
+        receivedPage0
+            .Items.Select(static item => item.StorageId)
+            .Should()
+            .Equal(recNewest.StorageId, recMiddle.StorageId);
+        receivedPage1.Items.Select(static item => item.StorageId).Should().Equal(recOldest.StorageId);
+
+        // trailing space on Name, ConsumerIdentity, or ScheduledDeliveryQuery.MessageName matches nothing
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery { MessageType = MessageType.Publish, Name = publishedName + " " },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .BeEmpty();
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Subscribe,
+                    Name = receivedName + " ",
+                    ConsumerIdentity = consumer,
+                },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .BeEmpty();
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Subscribe,
+                    Name = receivedName,
+                    ConsumerIdentity = consumer + " ",
+                },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .BeEmpty();
+        (
+            await scheduledOperations.QueryAsync(
+                new ScheduledDeliveryQuery { MessageName = scheduledName + " " },
+                _Viewer(),
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .BeEmpty();
+
+        // content substring matches case-insensitively on both tables
+        var publishedContentMatch = await monitoring.GetMessagesAsync(
+            new MessageQuery
+            {
+                MessageType = MessageType.Publish,
+                Name = publishedName,
+                Content = $"ordertoken-beta-{suffix}",
+            },
+            AbortToken
+        );
+        publishedContentMatch.Items.Should().ContainSingle().Which.StorageId.Should().Be(pubMiddle.StorageId);
+
+        var receivedContentMatch = await monitoring.GetMessagesAsync(
+            new MessageQuery
+            {
+                MessageType = MessageType.Subscribe,
+                Name = receivedName,
+                ConsumerIdentity = consumer,
+                Content = $"recvtoken-beta-{suffix}",
+            },
+            AbortToken
+        );
+        receivedContentMatch.Items.Should().ContainSingle().Which.StorageId.Should().Be(recMiddle.StorageId);
+    }
+
+    [Fact]
     public virtual async Task should_group_terminal_failures_by_fingerprint_and_consumer_bytes()
     {
         // given: two same-cause failures of one consumer, one of a second consumer, and one of a consumer whose
@@ -587,6 +925,69 @@ public abstract partial class DataStorageTestsBase
             InboxGeneration = new InboxGeneration(result.ChildGeneration.Value, result.ChildIncarnationId!.Value),
         };
         await _CompleteInboxForReplayAsync(storage, child);
+    }
+
+    [Fact]
+    public virtual async Task should_refuse_undefined_lane_on_monitoring_and_operation_queries()
+    {
+        var storage = GetStorage();
+        var monitoring = storage.GetMonitoringApi();
+        var publishedOps = storage.GetPublishedOperationsApi();
+        var invalidLane = (MessageLane)99;
+        var publishedScope = new MessageOperationScope
+        {
+            Kind = MessageOperationKind.Delete,
+            Query = new MessageListQuery { MessageType = MessageType.Publish, Lane = invalidLane },
+            HighWaterMark = DateTimeOffset.UnixEpoch,
+        };
+
+        var getPublishedAct = async () =>
+            await monitoring.GetMessagesAsync(
+                new MessageQuery { MessageType = MessageType.Publish, Lane = invalidLane },
+                AbortToken
+            );
+        var getReceivedAct = async () =>
+            await monitoring.GetMessagesAsync(
+                new MessageQuery { MessageType = MessageType.Subscribe, Lane = invalidLane },
+                AbortToken
+            );
+        var listPublishedAct = async () =>
+            await monitoring.ListMessagesAsync(
+                new MessageListQuery { MessageType = MessageType.Publish, Lane = invalidLane },
+                after: null,
+                pageSize: 10,
+                AbortToken
+            );
+        var listReceivedAct = async () =>
+            await monitoring.ListMessagesAsync(
+                new MessageListQuery { MessageType = MessageType.Subscribe, Lane = invalidLane },
+                after: null,
+                pageSize: 10,
+                AbortToken
+            );
+        var countPublishedAct = async () =>
+            await monitoring.CountMessagesAsync(
+                new MessageListQuery { MessageType = MessageType.Publish, Lane = invalidLane },
+                cancellationToken: AbortToken
+            );
+        var countReceivedAct = async () =>
+            await monitoring.CountMessagesAsync(
+                new MessageListQuery { MessageType = MessageType.Subscribe, Lane = invalidLane },
+                cancellationToken: AbortToken
+            );
+        var publishedScopeCountAct = async () =>
+            await publishedOps.CountOperationScopeAsync(publishedScope, cancellationToken: AbortToken);
+        var publishedScopeReadAct = async () =>
+            await publishedOps.ReadOperationScopeAsync(publishedScope, afterId: null, chunkSize: 10, AbortToken);
+
+        await getPublishedAct.Should().ThrowAsync<InvalidOperationException>();
+        await getReceivedAct.Should().ThrowAsync<InvalidOperationException>();
+        await listPublishedAct.Should().ThrowAsync<InvalidOperationException>();
+        await listReceivedAct.Should().ThrowAsync<InvalidOperationException>();
+        await countPublishedAct.Should().ThrowAsync<InvalidOperationException>();
+        await countReceivedAct.Should().ThrowAsync<InvalidOperationException>();
+        await publishedScopeCountAct.Should().ThrowAsync<InvalidOperationException>();
+        await publishedScopeReadAct.Should().ThrowAsync<InvalidOperationException>();
     }
 
     private static Task<List<MessageOperationTarget>> _ReadWholeScopeAsync(

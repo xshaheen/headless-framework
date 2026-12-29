@@ -54,7 +54,7 @@ internal sealed class UnacknowledgedDeliveryHost : IAsyncDisposable
         services.AddSingleton<UnacknowledgedDeliveryLog>();
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<UnacknowledgedDelivery>(destination, MessageLanes.Queue);
+            messaging.Message(SignalTopic.FromRuntimeName<UnacknowledgedDelivery>(destination), MessageLanes.Queue);
             messaging.AddModule<UnacknowledgedDeliveryModule>();
         });
         services.AddHeadlessMessaging(setup =>
@@ -89,6 +89,7 @@ internal sealed class UnacknowledgedDeliveryHost : IAsyncDisposable
         _services
             .GetRequiredService<IQueue>()
             .EnqueueAsync(
+                SignalTopic.FromRuntimeName<UnacknowledgedDelivery>(_destination),
                 new UnacknowledgedDelivery(marker),
                 new QueueOptions { DeliveryMode = DeliveryMode.Direct },
                 cancellationToken

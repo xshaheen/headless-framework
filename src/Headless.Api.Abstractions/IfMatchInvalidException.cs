@@ -12,7 +12,6 @@ namespace Headless.Api;
 /// <see cref="IfMatchContextExtensions.GetRequiredUInt32(IIfMatchContext)"/> throws it. The message stays in server
 /// logs and never reaches the response.
 /// </remarks>
-[PublicAPI]
 public sealed class IfMatchInvalidException : Exception
 {
     /// <summary>Initializes a new instance of <see cref="IfMatchInvalidException"/> with the default message.</summary>

@@ -165,7 +165,8 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
             // Validate all partial files exist and are complete. This is a separate pass from the copy below,
             // so a concurrent PATCH/Delete on a partial between validation and copy is a known TOCTOU window;
             // callers that mutate partials concurrently with concatenation must serialize via a lock provider.
-            await _ValidatePartialFilesAsync(partialFiles, cancellationToken).ConfigureAwait(false);
+            var validatedPartials = await _ValidatePartialFilesAsync(partialFiles, cancellationToken)
+                .ConfigureAwait(false);
 
             // Parse TUS metadata
             var blobMetadata = TusAzureMetadata.FromTus(metadata);
@@ -180,8 +181,10 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
             // Falls back to streaming if not supported (e.g., Azurite emulator)
             var useServerSideCopy = true;
 
-            foreach (var partialFileId in partialFiles)
+            foreach (var partial in validatedPartials)
             {
+                var partialFileId = partial.FileId;
+                var verifiedLength = partial.VerifiedLength;
                 var partialBlobClient = _GetBlobClient(partialFileId);
                 var partialBlockBlobClient = _GetBlockBlobClient(partialFileId);
 
@@ -189,11 +192,17 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
                 var partialBlocks = await _GetCommittedBlocksAsync(partialBlockBlobClient, cancellationToken)
                     .ConfigureAwait(false);
 
-                // Track offset within this partial file (not across all files)
+                // Track offset within this partial file (not across all files), bounded to VerifiedLength
+                // so any unverified trailing blocks are never copied into the final blob.
                 long partialOffset = 0;
 
                 foreach (var block in partialBlocks)
                 {
+                    if (partialOffset >= verifiedLength)
+                    {
+                        break;
+                    }
+
                     var newBlockId = _GenerateBlockId(blockToken, blockNumber++);
                     var blockRange = new HttpRange(partialOffset, block.SizeLong);
 
@@ -244,6 +253,16 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
                     blockIds.Add(newBlockId);
                     partialOffset += block.SizeLong;
                     totalSize += block.SizeLong;
+                }
+
+                if (partialOffset != verifiedLength)
+                {
+                    throw new TusStoreException(
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Partial file {partialFileId} committed blocks ({partialOffset} bytes) do not match its verified length ({verifiedLength} bytes)."
+                        )
+                    );
                 }
             }
 
@@ -424,7 +443,10 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
         failure?.Throw();
     }
 
-    private async Task _ValidatePartialFilesAsync(string[] partialFiles, CancellationToken cancellationToken)
+    private async Task<List<TusAzureFile>> _ValidatePartialFilesAsync(
+        string[] partialFiles,
+        CancellationToken cancellationToken
+    )
     {
         // The tus Concatenation extension explicitly allows a partial to "be used multiple times to
         // form a final resource", including repeated entries in one Upload-Concat list — each
@@ -433,6 +455,8 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
         // All failures throw TusStoreException (tusdotnet maps it to 400 + message): these are
         // client-caused states, and tusdotnet's own UploadConcatForConcatenateFiles requirement
         // pre-validates them per request — reaching one here means a TOCTOU race or store-direct use.
+        var validated = new List<TusAzureFile>(partialFiles.Length);
+
         foreach (var partialFileId in partialFiles)
         {
             await _EnsureValidFileIdAsync(partialFileId).ConfigureAwait(false);
@@ -465,6 +489,10 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
 
                 throw new TusStoreException(message.ToString(CultureInfo.InvariantCulture));
             }
+
+            validated.Add(blobInfo);
         }
+
+        return validated;
     }
 }

@@ -11,7 +11,6 @@ namespace Headless.AuditLog;
 /// <remarks>
 /// No measurement carries a user id, a tenant id, an action, or an entity key: the only tag is the storage kind.
 /// </remarks>
-[PublicAPI]
 public static class AuditLogDiagnostics
 {
     /// <summary>The full meter name used by the audit log's metrics (<c>Headless.AuditLog</c>).</summary>

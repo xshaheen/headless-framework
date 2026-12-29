@@ -15,7 +15,7 @@
     <InternalsVisibleTo Include="Headless.Messaging.Storage.SqlServer.EntityFramework" />
     <InternalsVisibleTo Include="Headless.Messaging.Storage.InMemory" />
     <InternalsVisibleTo Include="Headless.Messaging.Tests.Unit" />
-    <InternalsVisibleTo Include="Headless.Messaging.SourceGenerator.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Modules.SourceGenerator.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.EntityFramework.Messaging.Tests.Integration" />
     <InternalsVisibleTo Include="Headless.Messaging.Tests.Harness" />
     <InternalsVisibleTo Include="Headless.Messaging.Benchmarks" />
@@ -57,15 +57,5 @@
     <ProjectReference Include="..\Headless.Sql.Abstractions\Headless.Sql.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Sql\Headless.Sql.csproj" />
     <ProjectReference Include="..\Headless.UnitOfWork\Headless.UnitOfWork.csproj" />
-  </ItemGroup>
-  <Target Name="CopyAnalyzer" AfterTargets="Build">
-    <MakeDir Directories="$(OutputPath)analyzers/dotnet/cs" />
-  </Target>
-  <ItemGroup>
-    <None
-      Include="..\Headless.Messaging.SourceGenerator\bin\$(Configuration)\netstandard2.0\Headless.Messaging.SourceGenerator.dll"
-      Pack="true"
-      PackagePath="analyzers/dotnet/cs"
-    />
   </ItemGroup>
 </Project>

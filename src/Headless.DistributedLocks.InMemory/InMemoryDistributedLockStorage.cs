@@ -156,7 +156,19 @@ internal sealed class InMemoryDistributedLockStorage(TimeProvider timeProvider) 
                     return ValueTask.FromResult(false);
                 }
 
-                var deadline = newTtl.HasValue ? LeaseDeadline.StartNow(timeProvider, newTtl) : existing.Deadline;
+                var deadline = existing.Deadline;
+
+                if (newTtl.HasValue)
+                {
+                    var candidate = LeaseDeadline.StartNow(timeProvider, newTtl.Value);
+
+                    // Never shorten a live finite lease; a non-expiring entry may still be given a finite TTL.
+                    if (existing.Deadline is not { } current || candidate.IsLaterThan(current, timeProvider))
+                    {
+                        deadline = candidate;
+                    }
+                }
+
                 state.Entry = new LockEntry(newId, deadline);
 
                 return ValueTask.FromResult(true);

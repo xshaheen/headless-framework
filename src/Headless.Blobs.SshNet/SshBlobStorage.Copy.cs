@@ -12,6 +12,8 @@ internal sealed partial class SshBlobStorage
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var (sourcePath, sourceSidecar) = _ResolvePaths(source);
         var (destPath, destSidecar) = _ResolvePaths(destination);
 
@@ -33,6 +35,15 @@ internal sealed partial class SshBlobStorage
             // condition and must surface as themselves rather than be reported as a missing source.
             try
             {
+                var sourceFile = await client.GetAsync(sourcePath, cancellationToken).ConfigureAwait(false);
+
+                if (sourceFile.IsDirectory)
+                {
+                    logger.LogBlobInfoIsDirectory(sourcePath);
+
+                    return false;
+                }
+
                 sourceStream = await client
                     .OpenAsync(sourcePath, FileMode.Open, FileAccess.Read, cancellationToken)
                     .ConfigureAwait(false);
@@ -46,7 +57,7 @@ internal sealed partial class SshBlobStorage
 
             await using (sourceStream.ConfigureAwait(false))
             {
-                await _ReplaceBlobAsync(
+                await ReplaceBlobAsync(
                         client,
                         destPath,
                         destSidecar,

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics;
+using Headless.Checks;
 using Headless.Primitives;
 
 namespace Headless.Text;
@@ -23,7 +24,6 @@ namespace Headless.Text;
 /// a="x", b="y", c="z". This greedy-first-match behavior is intentional and not configurable.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class FormattedStringValueExtractor
 {
     /// <summary>Extracts dynamic values from a formatted string.</summary>
@@ -40,19 +40,30 @@ public static class FormattedStringValueExtractor
     /// text, any input remaining after that final constant causes <see cref="FormattedStringExtractionResult.IsMatch"/>
     /// to be <see langword="false"/>. See the type-level remarks for the greedy-first-match limitation.
     /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="str"/> or <paramref name="format"/> is <see langword="null"/>.</exception>
     /// <exception cref="FormatException">
-    /// Thrown when <paramref name="format"/> has invalid syntax, such as mismatched or nested curly braces.
+    /// Thrown when <paramref name="format"/> has invalid syntax, such as mismatched, nested, or adjacent placeholders without separating constant text.
     /// </exception>
     public static FormattedStringExtractionResult Extract(string str, string format, bool ignoreCase = false)
     {
+        Argument.IsNotNull(str);
+        Argument.IsNotNull(format);
+
         var stringComparison = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-        if (string.Equals(str, format, StringComparison.Ordinal))
-        {
-            return new FormattedStringExtractionResult(isMatch: true);
-        }
-
         var formatTokens = FormatStringTokenizer.Tokenize(format);
+
+        for (var i = 1; i < formatTokens.Count; i++)
+        {
+            if (
+                formatTokens[i].Type == FormatStringTokenType.DynamicValue
+                && formatTokens[i - 1].Type == FormatStringTokenType.DynamicValue
+            )
+            {
+                throw new FormatException(
+                    "Format string cannot contain adjacent placeholders without separating constant text."
+                );
+            }
+        }
 
         if (formatTokens.Count == 0)
         {
@@ -146,7 +157,6 @@ public static class FormattedStringValueExtractor
 
 #region Types
 
-[PublicAPI]
 public sealed class FormattedStringExtractionResult
 {
     private readonly List<NameValue> _matches = [];

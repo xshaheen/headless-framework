@@ -76,15 +76,21 @@ export function ScheduleStrip({ label, tracks, span, onSpanChange, timeZone, onS
   useViewKeys({ widen: () => setSpan(shown * 2), narrow: () => setSpan(shown / 2) })
 
   // Each track's marks: the ticks inside the window, merged where they would overlap.
+  const half = slots / 2
   const rows = tracks.map((track) => {
     const marks: { slot: number; share: number; ticks: ScheduleTick[] }[] = []
     const inWindow = track.ticks
-      .map((tick) => ({ tick, share: (Date.parse(tick.at) - start) / (2 * shown) }))
+      .map((tick) => {
+        const time = Date.parse(tick.at)
+        return { tick, time, share: (time - start) / (2 * shown) }
+      })
       .filter(({ share }) => share >= 0 && share <= 1)
       .sort((a, b) => a.share - b.share)
 
-    for (const { tick, share } of inWindow) {
-      const slot = Math.min(slots - 1, Math.floor(share * slots))
+    for (const { tick, time, share } of inWindow) {
+      const rawSlot = Math.floor(share * slots)
+      // Past runs (<= now) stay in the lower half so a run at exact `now` never merges with a future fire.
+      const slot = time <= now ? Math.min(half - 1, rawSlot) : Math.max(half, Math.min(slots - 1, rawSlot))
       const last = marks.at(-1)
 
       if (last?.slot === slot) {
@@ -111,10 +117,24 @@ export function ScheduleStrip({ label, tracks, span, onSpanChange, timeZone, onS
     }
 
     const step = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0] }[event.key]
-    const nextRow = row + (step?.[0] ?? 0)
+
+    if (!step) {
+      return
+    }
+
+    let nextRow = row
+
+    if (step[0] !== 0) {
+      nextRow += step[0]!
+
+      while (nextRow >= 0 && nextRow < rows.length && rows[nextRow]!.length === 0) {
+        nextRow += step[0]!
+      }
+    }
+
     const marks = rows[nextRow]
 
-    if (!step || !marks?.length) {
+    if (!marks?.length) {
       return
     }
 

@@ -13,4 +13,18 @@
     <ProjectReference Include="..\Headless.Sql\Headless.Sql.csproj" />
     <ProjectReference Include="..\Headless.UnitOfWork\Headless.UnitOfWork.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Idempotency.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.Fencing.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.Sql.Providers.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Fencing.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Idempotency.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Sequences.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Sql.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Authentication.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.DistributedLocks.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Features.Storage.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Permissions.Storage.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Settings.Storage.PostgreSql.Tests.Integration" />
+  </ItemGroup>
 </Project>

@@ -3,7 +3,7 @@
 using System.Text.Json;
 using Headless;
 using Headless.Api;
-using Mediator;
+using Headless.Mediator;
 using Microsoft.AspNetCore.Mvc;
 
 namespace ConformanceHost;
@@ -26,17 +26,24 @@ public sealed class CustomerEndpoints : IEndpointGroup
 
         customers.MapGetRequest<ListCustomers, CustomerPage>("");
         customers.MapGetLocaleValues<CustomerStatus>("/statuses");
-        customers.MapGetRequest<GetCustomer, CustomerView>("/{id:guid}").WithOperationId(_GetCustomerOperationId);
+        customers
+            .MapGetRequest<GetCustomer, CustomerView>("/{id:guid}")
+            .WithOperationId(_GetCustomerOperationId)
+            .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
 
         customers.MapPostRequest<CreateCustomer, CustomerView>("", customer => $"/customers/{customer.Id}");
 
         customers
             .MapPutRequestFromParameters<UpdateCustomer, CustomerView>("/{id:guid}")
             .RequireIfMatch()
-            .WithEntityTagSource(_GetCustomerOperationId);
+            .WithEntityTagSource(_GetCustomerOperationId)
+            .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
 
         // The archive must not stop halfway when the client goes away.
-        customers.MapPostRequestFromParameters<ArchiveCustomer>("/{id:guid}/archive").RunToCompletion();
+        customers
+            .MapPostRequestFromParameters<ArchiveCustomer>("/{id:guid}/archive")
+            .RunToCompletion()
+            .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
 
         // The client sends a bearer token, never a cookie, so the form needs no antiforgery token.
         customers
@@ -55,15 +62,18 @@ public sealed class CustomerEndpoints : IEndpointGroup
                 );
             })
             .TreatBlankFormValuesAsMissing()
-            .DisableAntiforgery();
+            .DisableAntiforgery()
+            .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
 
-        customers.MapGet("/{id:guid}/export", (Guid id, CustomerStore store) =>
-        {
-            var customer = store.Get(id);
-            var content = JsonSerializer.SerializeToUtf8Bytes(customer, JsonSerializerOptions.Web);
+        customers
+            .MapGet("/{id:guid}/export", (Guid id, CustomerStore store) =>
+            {
+                var customer = store.Get(id);
+                var content = JsonSerializer.SerializeToUtf8Bytes(customer, JsonSerializerOptions.Web);
 
-            return TypedResults.File(content, "application/json", $"customer-{customer.Id:N}.json");
-        });
+                return TypedResults.File(content, "application/json", $"customer-{customer.Id:N}.json");
+            })
+            .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
     }
 }
 
@@ -90,103 +100,47 @@ public sealed class CustomerDocument
 
 public sealed record DocumentView(Guid CustomerId, string Title, string? Note, string FileName, long Length);
 
-/// <summary>
-/// Answers the customer messages. An application registers its mediator instead, whose source generator writes this
-/// dispatch.
-/// </summary>
-public sealed class CustomerSender(CustomerStore store, IIfMatchContext ifMatch) : ISender
+public sealed class ListCustomersHandler(CustomerStore store) : IRequestHandler<ListCustomers, CustomerPage>
 {
-    public ValueTask<TResponse> Send<TResponse>(IQuery<TResponse> query, CancellationToken cancellationToken = default)
+    public ValueTask<CustomerPage> Handle(ListCustomers request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(store.List(request));
+}
+
+public sealed class GetCustomerHandler(CustomerStore store) : IRequestHandler<GetCustomer, CustomerView>
+{
+    public ValueTask<CustomerView> Handle(GetCustomer request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(store.Get(request.Id));
+}
+
+public sealed class CreateCustomerHandler(CustomerStore store) : IRequestHandler<CreateCustomer, CustomerView>
+{
+    public ValueTask<CustomerView> Handle(CreateCustomer request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(store.Create(new CustomerDetails(request.Name, request.Tags)));
+}
+
+public sealed class UpdateCustomerHandler(CustomerStore store, IIfMatchContext ifMatch)
+    : IRequestHandler<UpdateCustomer, CustomerView>
+{
+    public ValueTask<CustomerView> Handle(UpdateCustomer request, CancellationToken cancellationToken)
     {
-        return _Answer<TResponse>(query);
-    }
+        var customer = store.Update(request.Id, ifMatch.GetRequiredEntityTag(), current =>
+            current with
+            {
+                Name = request.Details.Name,
+                Tags = request.Details.Tags,
+            }
+        );
 
-    public ValueTask<TResponse> Send<TResponse>(
-        ICommand<TResponse> command,
-        CancellationToken cancellationToken = default
-    )
+        return ValueTask.FromResult(customer);
+    }
+}
+
+public sealed class ArchiveCustomerHandler(CustomerStore store) : IRequestHandler<ArchiveCustomer>
+{
+    public ValueTask Handle(ArchiveCustomer request, CancellationToken cancellationToken)
     {
-        return _Answer<TResponse>(command);
+        store.Update(request.Id, expected: null, static current => current with { Status = CustomerStatus.Archived });
+
+        return ValueTask.CompletedTask;
     }
-
-    public ValueTask<TResponse> Send<TResponse>(
-        IRequest<TResponse> request,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return _Answer<TResponse>(request);
-    }
-
-    public ValueTask<object?> Send(object message, CancellationToken cancellationToken = default)
-    {
-        return ValueTask.FromResult<object?>(_Handle(message));
-    }
-
-    public IAsyncEnumerable<TResponse> CreateStream<TResponse>(
-        IStreamQuery<TResponse> query,
-        CancellationToken cancellationToken = default
-    )
-    {
-        throw _NoStreams();
-    }
-
-    public IAsyncEnumerable<TResponse> CreateStream<TResponse>(
-        IStreamRequest<TResponse> request,
-        CancellationToken cancellationToken = default
-    )
-    {
-        throw _NoStreams();
-    }
-
-    public IAsyncEnumerable<TResponse> CreateStream<TResponse>(
-        IStreamCommand<TResponse> command,
-        CancellationToken cancellationToken = default
-    )
-    {
-        throw _NoStreams();
-    }
-
-    public IAsyncEnumerable<object?> CreateStream(object message, CancellationToken cancellationToken = default)
-    {
-        throw _NoStreams();
-    }
-
-    private ValueTask<TResponse> _Answer<TResponse>(object message)
-    {
-        return ValueTask.FromResult((TResponse)_Handle(message));
-    }
-
-    private object _Handle(object message)
-    {
-        switch (message)
-        {
-            case ListCustomers list:
-                return store.List(list);
-            case GetCustomer get:
-                return store.Get(get.Id);
-            case CreateCustomer create:
-                return store.Create(new CustomerDetails(create.Name, create.Tags));
-            case UpdateCustomer update:
-                return store.Update(update.Id, ifMatch.GetRequiredEntityTag(), current =>
-                    current with
-                    {
-                        Name = update.Details.Name,
-                        Tags = update.Details.Tags,
-                    }
-                );
-            case ArchiveCustomer archive:
-                store.Update(archive.Id, expected: null, static current =>
-                    current with
-                    {
-                        Status = CustomerStatus.Archived,
-                    }
-                );
-
-                return Unit.Value;
-            default:
-                throw new InvalidOperationException($"No handler answers {message.GetType().Name}.");
-        }
-    }
-
-    private static NotSupportedException _NoStreams() => new("The host streams no message.");
 }

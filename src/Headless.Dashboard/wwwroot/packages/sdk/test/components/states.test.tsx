@@ -237,6 +237,20 @@ describe('FilterSelect', () => {
     await user.click(chip)
     expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual(['node-a (this node)', 'node-b'])
   })
+
+  it('shows an active set chip for a non-empty filter value absent from options', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(<FilterSelect label="Kind" emptyLabel="Any kind" value="billing-lock" onChange={onChange} options={[]} />)
+
+    const chip = screen.getByRole('button', { name: /Kind/ })
+    expect(chip.textContent).toBe('Kindbilling-lock')
+    expect(chip.hasAttribute('data-set')).toBe(true)
+
+    await user.click(chip)
+    await user.click(await screen.findByRole('option', { name: 'Any kind' }))
+    expect(onChange).toHaveBeenCalledWith('')
+  })
 })
 
 describe('FilterToolbar', () => {
@@ -260,6 +274,25 @@ describe('FilterToolbar', () => {
 
     await user.click(within(group).getByRole('button', { name: 'More filters 2' }))
     expect(await screen.findByText('Due between')).toBeTruthy()
+  })
+
+  it('uses moreActive for desktop More filters while keeping active on phone Filters', () => {
+    const { rerender } = render(
+      <FilterToolbar more={<span>Due between</span>} active={3} moreActive={0}>
+        <span>Any kind</span>
+      </FilterToolbar>,
+    )
+
+    expect(screen.getByRole('button', { name: 'More filters' }).textContent).toBe('More filters')
+
+    window.matchMedia = ((query: string) => ({ matches: query === '(max-width: 767px)', addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
+    rerender(
+      <FilterToolbar more={<span>Due between</span>} active={3} moreActive={0}>
+        <span>Any kind</span>
+      </FilterToolbar>,
+    )
+
+    expect(screen.getByRole('button', { name: 'Filters 3' })).toBeTruthy()
   })
 
   it('puts every filter behind one Filters button on a phone', async () => {

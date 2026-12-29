@@ -2,11 +2,10 @@
 
 namespace Headless.Tabular;
 
-/// <summary>Lock-free read API over persisted tabular import runs and progress counts (for APIs and future dashboard views).</summary>
-[PublicAPI]
+/// <summary>Read-only inspection API over persisted tabular import runs and progress counts (for APIs and future dashboard views).</summary>
 public interface ITabularImportInspector
 {
-    /// <summary>Reads a single import run in the current tenant scope without taking a row lock.</summary>
+    /// <summary>Reads a single import run in the current tenant scope at read-committed visibility.</summary>
     ValueTask<TabularImportRun?> GetAsync(string importId, CancellationToken cancellationToken = default);
 
     /// <summary>Lists import runs in the current tenant scope, newest first.</summary>
@@ -32,7 +31,6 @@ public interface ITabularImportInspector
 }
 
 /// <summary>Filter and pagination parameters for <see cref="ITabularImportInspector.ListAsync" />.</summary>
-[PublicAPI]
 public sealed record TabularImportQuery
 {
     /// <summary>Optional import type filter.</summary>
@@ -52,7 +50,6 @@ public sealed record TabularImportQuery
 }
 
 /// <summary>One page of import runs returned by <see cref="ITabularImportInspector.ListAsync" />.</summary>
-[PublicAPI]
 public sealed record TabularImportPage
 {
     public required IReadOnlyList<TabularImportRun> Items { get; init; }
@@ -61,7 +58,6 @@ public sealed record TabularImportPage
 }
 
 /// <summary>Run counts grouped by <see cref="TabularImportStatus" /> for dashboard/operator views.</summary>
-[PublicAPI]
 public sealed record TabularImportStatusCounts
 {
     public int Staged { get; init; }
@@ -82,7 +78,6 @@ public sealed record TabularImportStatusCounts
 }
 
 /// <summary>Filter and pagination parameters for <see cref="ITabularImportInspector.ListRowResultsAsync" />.</summary>
-[PublicAPI]
 public sealed record TabularImportRowResultQuery
 {
     /// <summary>Optional outcome filter: <see cref="TabularRowOutcome.Skip" /> or <see cref="TabularRowOutcome.Invalid" />.</summary>
@@ -98,7 +93,6 @@ public sealed record TabularImportRowResultQuery
 }
 
 /// <summary>One page of <see cref="ITabularImportInspector.ListRowResultsAsync" />.</summary>
-[PublicAPI]
 public sealed record TabularImportRowResultPage
 {
     public required IReadOnlyList<TabularImportRowResult> Items { get; init; }

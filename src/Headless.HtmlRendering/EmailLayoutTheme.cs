@@ -5,7 +5,6 @@ namespace Headless.HtmlRendering;
 /// <summary>
 /// Visual theme tokens applied inline by <see cref="EmailDocumentLayout"/> for broad email-client compatibility.
 /// </summary>
-[PublicAPI]
 public sealed record EmailLayoutTheme
 {
     /// <summary>Gets the shared default neutral theme.</summary>

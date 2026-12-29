@@ -24,9 +24,26 @@ namespace Tests;
 /// </remarks>
 public abstract class DistributedSemaphoreProviderTestsBase : TestBase
 {
+    private static readonly LockKey<Guid> _Exports = new("typed:exports");
+
     protected abstract IDistributedSemaphoreProvider GetSemaphoreProvider(DistributedLockOptions? options = null);
     protected abstract TimeProvider TimeProvider { get; }
     protected abstract Task AdvanceTimeAsync(TimeSpan amount, CancellationToken cancellationToken);
+
+    [Fact]
+    public virtual async Task should_take_a_slot_of_the_same_semaphore_by_its_typed_key_and_its_string()
+    {
+        var provider = GetSemaphoreProvider();
+        var id = Guid.NewGuid();
+
+        await using var handle = await provider
+            .CreateSemaphore(_Exports, id, maxCount: 2)
+            .AcquireAsync(cancellationToken: AbortToken);
+
+        handle.Resource.Should().Be($"typed:exports:{id}");
+        (await provider.GetHolderCountAsync($"typed:exports:{id}", AbortToken)).Should().Be(1);
+        (await provider.GetHolderCountAsync(_Exports, id, AbortToken)).Should().Be(1);
+    }
 
     /// <summary>Covers SC2: one slot of each named semaphore, whatever their individual capacities.</summary>
     [Fact]

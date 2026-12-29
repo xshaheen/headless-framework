@@ -182,6 +182,79 @@ public sealed class RetryDispatchAttemptTests : TestBase
             .Be(new MessageLeaseIdentity(message.StorageId, message.Lease.Generation, message.Lane));
     }
 
+    [Fact]
+    public async Task should_release_healthy_storages_and_run_all_hooks_when_one_storage_throws_in_abandoned_batch()
+    {
+        var failingStorage = Substitute.For<IDataStorage, IGracefulLeaseReleaseStorage>();
+        var failingReleaser = (IGracefulLeaseReleaseStorage)failingStorage;
+        failingReleaser
+            .ReleasePublishedLeasesAsync(
+                Arg.Any<IReadOnlyCollection<MessageLeaseIdentity>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns<ValueTask<int>>(_ =>
+                ValueTask.FromException<int>(new InvalidOperationException("outbox db down"))
+            );
+        var failingStorageReceivedReleased = 0;
+        failingReleaser
+            .ReleaseReceivedLeasesAsync(
+                Arg.Any<IReadOnlyCollection<MessageLeaseIdentity>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                failingStorageReceivedReleased += call.Arg<IReadOnlyCollection<MessageLeaseIdentity>>().Count;
+                return ValueTask.FromResult(call.Arg<IReadOnlyCollection<MessageLeaseIdentity>>().Count);
+            });
+
+        var (healthyStorage, healthyCounter) = _CreateCountingReleaseStorage();
+        var hooksCalled = 0;
+
+        var failedPublish = RetryDispatchAttempt.TryCreate(
+            failingStorage,
+            MessageType.Publish,
+            _CreateLeasedMessage(),
+            () => hooksCalled++
+        )!;
+        var failedStorageReceived = RetryDispatchAttempt.TryCreate(
+            failingStorage,
+            MessageType.Subscribe,
+            _CreateLeasedMessage(),
+            () => hooksCalled++
+        )!;
+        var healthyPublish = RetryDispatchAttempt.TryCreate(
+            healthyStorage,
+            MessageType.Publish,
+            _CreateLeasedMessage(),
+            () => hooksCalled++
+        )!;
+        var healthyReceived = RetryDispatchAttempt.TryCreate(
+            healthyStorage,
+            MessageType.Subscribe,
+            _CreateLeasedMessage(),
+            () => hooksCalled++
+        )!;
+
+        failedPublish.TryQueue().Should().BeTrue();
+        failedStorageReceived.TryQueue().Should().BeTrue();
+        healthyPublish.TryQueue().Should().BeTrue();
+        healthyReceived.TryQueue().Should().BeTrue();
+
+        var act = async () =>
+            await RetryDispatchAttempt.ReleaseAbandonedBatchAsync([
+                failedPublish,
+                failedStorageReceived,
+                healthyPublish,
+                healthyReceived,
+            ]);
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*outbox db down*");
+
+        failingStorageReceivedReleased.Should().Be(1, "the other direction on the same storage must still release");
+        healthyCounter.Count.Should().Be(2, "healthy storages must still release both published and received leases");
+        hooksCalled.Should().Be(4, "every pre-execution abandonment hook must run even when a storage throws");
+    }
+
     private static RetryDispatchAttempt _CreateAttempt(IDataStorage storage)
     {
         var attempt = RetryDispatchAttempt.TryCreate(storage, MessageType.Publish, _CreateLeasedMessage());

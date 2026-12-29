@@ -31,7 +31,6 @@ namespace Headless.DistributedLocks;
 /// cancelled, or fails leaves the unit's transaction usable and holding nothing it did not hold before the call.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IUnitOfWorkTransactionLocks : IUnitOfWorkFeature
 {
     /// <summary>

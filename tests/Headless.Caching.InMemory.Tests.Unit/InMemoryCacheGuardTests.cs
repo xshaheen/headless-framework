@@ -143,5 +143,75 @@ public sealed class InMemoryCacheGuardTests : TestBase
         await upsert.Should().ThrowAsync<ArgumentException>();
     }
 
+    [Fact]
+    public async Task should_reject_empty_key_in_upsert_all_and_get_all_and_deduplicate_get_all_keys()
+    {
+        // given
+        using var cache = _CreateCache();
+        await cache.UpsertAsync("k1", 42, TimeSpan.FromMinutes(5), AbortToken);
+
+        // when / then — empty key is refused in both UpsertAllAsync and GetAllAsync
+        var upsertAllEmpty = () =>
+            cache
+                .UpsertAllAsync(
+                    new Dictionary<string, int>(StringComparer.Ordinal) { [""] = 1 },
+                    TimeSpan.FromMinutes(5),
+                    AbortToken
+                )
+                .AsTask();
+        var getAllEmpty = () => cache.GetAllAsync<int>([""], AbortToken).AsTask();
+
+        await upsertAllEmpty.Should().ThrowAsync<ArgumentException>();
+        await getAllEmpty.Should().ThrowAsync<ArgumentException>();
+
+        // and — duplicate keys in GetAllAsync are deduplicated
+        var hitCount = 0;
+        using var sub = cache.Events.Hit.AddHandler(_ => Interlocked.Increment(ref hitCount));
+        var map = await cache.GetAllAsync<int>(["k1", "k1"], AbortToken);
+        await ((CacheEventsHub)cache.Events).DrainAsync(AbortToken);
+        map.Should().ContainSingle().Which.Value.Value.Should().Be(42);
+        Volatile.Read(ref hitCount).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_reject_nul_character_in_key_prefix_and_cache_keys()
+    {
+        // given
+        var validator = new InMemoryCacheOptionsValidator();
+        var validationResult = validator.Validate(new InMemoryCacheOptions { KeyPrefix = "app\0:" });
+
+        // then — validator rejects NUL in KeyPrefix
+        validationResult.IsValid.Should().BeFalse();
+        validationResult.Errors.Should().Contain(e => e.PropertyName == nameof(InMemoryCacheOptions.KeyPrefix));
+
+        // and — direct construction also rejects NUL in KeyPrefix
+        var ctorAct = () => new InMemoryCache(_timeProvider, new InMemoryCacheOptions { KeyPrefix = "app\0:" });
+        ctorAct.Should().Throw<ArgumentException>();
+
+        // and — runtime operations reject NUL in cache keys
+        using var cache = _CreateCache();
+        var upsertAct = () => cache.UpsertAsync("user\0id", "v", TimeSpan.FromMinutes(5), AbortToken).AsTask();
+        var getAct = () => cache.GetAsync<string>("user\0id", AbortToken).AsTask();
+        await upsertAct.Should().ThrowAsync<ArgumentException>();
+        await getAct.Should().ThrowAsync<ArgumentException>();
+
+        // and — bulk operations validate all keys up front without partial mutation
+        var insertAllAct = () =>
+            cache
+                .TryInsertAllAsync(
+                    new Dictionary<string, int>(StringComparer.Ordinal) { ["good"] = 1, ["bad\0"] = 2 },
+                    TimeSpan.FromMinutes(5),
+                    AbortToken
+                )
+                .AsTask();
+        await insertAllAct.Should().ThrowAsync<ArgumentException>();
+        (await cache.ExistsAsync("good", AbortToken)).Should().BeFalse();
+
+        await cache.UpsertAsync("good", 1, TimeSpan.FromMinutes(5), AbortToken);
+        var removeAllAct = () => cache.RemoveAllAsync(["good", "bad\0"], AbortToken).AsTask();
+        await removeAllAct.Should().ThrowAsync<ArgumentException>();
+        (await cache.ExistsAsync("good", AbortToken)).Should().BeTrue();
+    }
+
     #endregion
 }

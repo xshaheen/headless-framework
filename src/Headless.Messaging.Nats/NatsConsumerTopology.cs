@@ -139,6 +139,7 @@ internal sealed class NatsConsumerTopology(
 
         if (
             !string.Equals(consumerConfig.Name, binding.Durable, StringComparison.Ordinal)
+            || !string.Equals(consumerConfig.DurableName, binding.Durable, StringComparison.Ordinal)
             || !FiltersMatch(consumerConfig, binding.Filters)
             || consumerConfig.DeliverPolicy != deliverPolicy
             || consumerConfig.AckPolicy != ConsumerConfigAckPolicy.Explicit

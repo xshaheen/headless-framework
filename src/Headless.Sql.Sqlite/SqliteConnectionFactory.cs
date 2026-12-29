@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using Headless.Checks;
 using Microsoft.Data.Sqlite;
 
 namespace Headless.Sql.Sqlite;
@@ -9,13 +10,14 @@ namespace Headless.Sql.Sqlite;
 /// <see cref="ISqlConnectionFactory"/> implementation that creates open <see cref="SqliteConnection"/> instances.
 /// </summary>
 /// <param name="connectionString">The SQLite connection string used for every created connection.</param>
-[PublicAPI]
 public sealed class SqliteConnectionFactory(string connectionString) : ISqlConnectionFactory
 {
+    private readonly string _connectionString = Argument.IsNotNullOrWhiteSpace(connectionString);
+
     /// <inheritdoc />
     public string GetConnectionString()
     {
-        return connectionString;
+        return _connectionString;
     }
 
     /// <summary>
@@ -34,7 +36,7 @@ public sealed class SqliteConnectionFactory(string connectionString) : ISqlConne
     /// </exception>
     public async ValueTask<SqliteConnection> CreateNewConnectionAsync(CancellationToken cancellationToken = default)
     {
-        var connection = new SqliteConnection(connectionString);
+        var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
         return connection;

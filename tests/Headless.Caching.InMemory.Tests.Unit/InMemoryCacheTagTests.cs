@@ -481,4 +481,107 @@ public sealed class InMemoryCacheTagTests : TestBase
             result.Value.Should().Be("refreshed");
         }
     }
+
+    [Fact]
+    public async Task should_reject_pre_flush_factory_write_and_not_serve_stale_data_after_flush()
+    {
+        // given — a factory started before FlushAsync reads stale source data while FlushAsync runs concurrently
+        using var cache = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        const string key = "stale-after-flush";
+        var factoryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var factoryGate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5) };
+
+        var getOrAddTask = cache
+            .GetOrAddAsync(
+                key,
+                async ct =>
+                {
+                    factoryStarted.SetResult();
+                    return await factoryGate.Task.WaitAsync(ct).ConfigureAwait(false);
+                },
+                options,
+                AbortToken
+            )
+            .AsTask();
+
+        await factoryStarted.Task.Bounded();
+
+        // when — time advances, FlushAsync runs, and then the pre-flush factory returns its stale value
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(50));
+        await cache.FlushAsync(AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(50));
+
+        factoryGate.SetResult("pre-flush-stale");
+        _ = await getOrAddTask.Bounded();
+
+        // then — the stale pre-flush value must not be served from the flushed cache
+        (await cache.GetAsync<string>(key, AbortToken))
+            .HasValue.Should()
+            .BeFalse("a factory started before FlushAsync must not populate the flushed cache with stale data");
+    }
+
+    [Fact]
+    public async Task should_floor_clear_generation_ticks_to_entry_tag_timestamp_resolution()
+    {
+        // given — ClearAsync runs at a sub-millisecond timestamp (...123.5ms)
+        using var cache = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        _timeProvider.Advance(TimeSpan.FromTicks(TimeSpan.TicksPerMillisecond / 2));
+        await cache.ClearAsync(AbortToken);
+
+        // when — a fresh post-clear L2 entry promoted with millisecond-floored CreatedAt (...123.0ms) and
+        // TagTimestampResolutionTicks = 1ms is stored in L1
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var flooredCreatedAt = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMillisecond), DateTimeKind.Utc);
+        var store = (IFactoryCacheStore)cache;
+        object boxed = new CacheStoreEntryWrite<string>
+        {
+            Value = "fresh-post-clear",
+            IsNull = false,
+            LogicalExpiresAt = now.AddMinutes(5),
+            PhysicalExpiresAt = now.AddMinutes(5),
+            CreatedAt = flooredCreatedAt,
+        };
+        typeof(CacheStoreEntryWrite<string>)
+            .GetProperty("TagTimestampResolutionTicks", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(boxed, TimeSpan.TicksPerMillisecond);
+        var write = (CacheStoreEntryWrite<string>)boxed;
+        (await store.SetEntryAsync("k", in write, AbortToken)).Should().BeTrue();
+
+        // then — the clear marker is floored to the entry's 1ms resolution, so the fresh entry is NOT invalidated
+        var hit = await cache.GetAsync<string>("k", AbortToken);
+        hit.HasValue.Should().BeTrue();
+        hit.Value.Should().Be("fresh-post-clear");
+    }
+
+    [Fact]
+    public async Task should_exclude_invalidated_and_logically_expired_entries_from_get_by_prefix()
+    {
+        // given — three entries under prefix "p:": one live, one tag-invalidated, one logically expired fail-safe reserve
+        using var cache = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        var failSafeOptions = new CacheEntryOptions
+        {
+            Duration = TimeSpan.FromMinutes(1),
+            IsFailSafeEnabled = true,
+            FailSafeMaxDuration = TimeSpan.FromMinutes(10),
+        };
+        var taggedOptions = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5), Tags = ["stale-tag"] };
+
+        await cache.UpsertEntryAsync("p:tagged", "old-tagged", taggedOptions, AbortToken);
+        await cache.UpsertEntryAsync("p:expired", "old-expired", failSafeOptions, AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
+        await cache.RemoveByTagAsync("stale-tag", AbortToken);
+        await cache.ExpireAsync("p:expired", AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(10));
+        await cache.UpsertAsync("p:live", "live-value", TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var results = await cache.GetByPrefixAsync<string>("p:", AbortToken);
+
+        // then — GetByPrefixAsync returns only live hits, never CacheValue.NoValue misses
+        results.Should().ContainSingle();
+        results.Should().ContainKey("p:live");
+        results["p:live"].HasValue.Should().BeTrue();
+        results["p:live"].Value.Should().Be("live-value");
+    }
 }

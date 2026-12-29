@@ -22,7 +22,6 @@ namespace Headless.Fencing;
 /// <see cref="LeaseFenceStatus.Revoked" /> to every verb.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class RowLeaseRules
 {
     /// <summary>Grants the row to a new attempt unless a live attempt holds it.</summary>

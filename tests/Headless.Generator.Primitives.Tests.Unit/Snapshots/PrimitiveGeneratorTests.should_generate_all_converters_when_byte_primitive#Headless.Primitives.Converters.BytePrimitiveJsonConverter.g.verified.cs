@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Headless.Primitives;
 using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -18,15 +17,15 @@ using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>JsonConverter for <see cref = "BytePrimitive"/></summary>
-public sealed class BytePrimitiveJsonConverter : JsonConverter<BytePrimitive>
+/// <summary>JsonConverter for <see cref = "global::Headless.Primitives.BytePrimitive"/></summary>
+public sealed class BytePrimitiveJsonConverter : JsonConverter<global::Headless.Primitives.BytePrimitive>
 {
     /// <inheritdoc/>
-    public override BytePrimitive Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Headless.Primitives.BytePrimitive Read(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (BytePrimitive)JsonInternalConverters.ByteConverter.Read(ref reader, typeToConvert, options);
+            return (global::Headless.Primitives.BytePrimitive)JsonInternalConverters.ByteConverter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -35,17 +34,17 @@ public sealed class BytePrimitiveJsonConverter : JsonConverter<BytePrimitive>
     }
 
     /// <inheritdoc/>
-    public override void Write(Utf8JsonWriter writer, BytePrimitive value, JsonSerializerOptions options)
+    public override void Write(Utf8JsonWriter writer, global::Headless.Primitives.BytePrimitive value, JsonSerializerOptions options)
     {
         JsonInternalConverters.ByteConverter.Write(writer, (byte)value, options);
     }
 
     /// <inheritdoc/>
-    public override BytePrimitive ReadAsPropertyName(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    public override global::Headless.Primitives.BytePrimitive ReadAsPropertyName(ref Utf8JsonReader reader, global::System.Type typeToConvert, JsonSerializerOptions options)
     {
         try
         {
-            return (BytePrimitive)JsonInternalConverters.ByteConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (global::Headless.Primitives.BytePrimitive)JsonInternalConverters.ByteConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -54,7 +53,7 @@ public sealed class BytePrimitiveJsonConverter : JsonConverter<BytePrimitive>
     }
 
     /// <inheritdoc/>
-    public override void WriteAsPropertyName(Utf8JsonWriter writer, BytePrimitive value, JsonSerializerOptions options)
+    public override void WriteAsPropertyName(Utf8JsonWriter writer, global::Headless.Primitives.BytePrimitive value, JsonSerializerOptions options)
     {
         JsonInternalConverters.ByteConverter.WriteAsPropertyName(writer, (byte)value, options);
     }

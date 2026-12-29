@@ -7,7 +7,6 @@ using Microsoft.AspNetCore.Http;
 namespace Headless.Tus;
 
 /// <summary>What an <see cref="ITusUploadAuthorizer"/> decided about a request: allow it, or refuse it.</summary>
-[PublicAPI]
 public sealed class TusUploadAuthorizationResult
 {
     private TusUploadAuthorizationResult(int? statusCode, string? message)

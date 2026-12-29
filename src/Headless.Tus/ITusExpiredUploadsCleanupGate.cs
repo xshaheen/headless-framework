@@ -13,9 +13,13 @@ namespace Headless.Tus;
 internal interface ITusExpiredUploadsCleanupGate
 {
     /// <summary>
-    /// Claims the next cleanup pass without waiting. The claim stays held for <paramref name="holdFor"/>, after the
-    /// pass ends, so other nodes skip their ticks inside that window.
+    /// Claims the next cleanup pass without waiting. On a TTL-backed lock backend, the claim stays held for
+    /// <paramref name="holdFor"/> after the pass ends so other nodes skip their ticks inside that window; on a
+    /// connection-scoped backend without TTL, the returned handle holds the lock for the pass and releases it on
+    /// disposal.
     /// </summary>
-    /// <returns><see langword="true"/> when this node should run the pass; <see langword="false"/> to skip it.</returns>
-    Task<bool> TryClaimPassAsync(TimeSpan holdFor, CancellationToken cancellationToken);
+    /// <returns>
+    /// A handle to dispose when the pass ends if this node should run the pass; <see langword="null"/> to skip it.
+    /// </returns>
+    Task<IAsyncDisposable?> TryClaimPassAsync(TimeSpan holdFor, CancellationToken cancellationToken);
 }

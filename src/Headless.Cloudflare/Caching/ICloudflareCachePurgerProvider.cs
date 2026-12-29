@@ -7,7 +7,6 @@ namespace Headless.Cloudflare;
 /// <see cref="HeadlessCloudflareSetupBuilder.AddNamedZone(string, Action{CloudflareCachePurgerOptions})"/>.
 /// </summary>
 /// <remarks>The default zone of <c>UseCachePurge</c> resolves as an unkeyed <see cref="ICloudflareCachePurger"/>, not here.</remarks>
-[PublicAPI]
 public interface ICloudflareCachePurgerProvider
 {
     /// <summary>Gets the names of the configured named zones.</summary>

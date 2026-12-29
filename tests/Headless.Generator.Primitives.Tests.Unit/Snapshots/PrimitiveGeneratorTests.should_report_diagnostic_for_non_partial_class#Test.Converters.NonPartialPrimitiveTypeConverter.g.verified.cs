@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Test;
 using System;
 using System.ComponentModel;
 using System.Globalization;
@@ -16,11 +15,11 @@ using Headless.Generator.Primitives;
 
 namespace Test.Converters;
 
-/// <summary>TypeConverter for <see cref = "NonPartialPrimitive"/></summary>
+/// <summary>TypeConverter for <see cref = "global::Test.NonPartialPrimitive"/></summary>
 public sealed class NonPartialPrimitiveTypeConverter : Int32Converter
 {
     /// <inheritdoc/>
-    public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value)
+    public override object? ConvertFrom(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object value)
     {
         var result = base.ConvertFrom(context, culture, value);
 
@@ -29,13 +28,29 @@ public sealed class NonPartialPrimitiveTypeConverter : Int32Converter
             return null;
         }
 
+        if (result is global::Test.NonPartialPrimitive)
+        {
+            return result;
+        }
+
         try
         {
-            return new NonPartialPrimitive((int)result);
+            return new global::Test.NonPartialPrimitive((int)result);
         }
         catch (InvalidPrimitiveValueException ex)
         {
-            throw new FormatException("Cannot parse NonPartialPrimitive", ex);
+            throw new global::System.FormatException("Cannot parse NonPartialPrimitive", ex);
         }
+    }
+
+    /// <inheritdoc/>
+    public override object? ConvertTo(ITypeDescriptorContext? context, global::System.Globalization.CultureInfo? culture, object? value, global::System.Type destinationType)
+    {
+        if (value is global::Test.NonPartialPrimitive primitive)
+        {
+            return base.ConvertTo(context, culture, (int)primitive, destinationType);
+        }
+
+        return base.ConvertTo(context, culture, value, destinationType);
     }
 }

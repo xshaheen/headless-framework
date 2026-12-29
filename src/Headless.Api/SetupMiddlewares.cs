@@ -14,7 +14,6 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Api;
 
-[PublicAPI]
 public static class SetupMiddlewares
 {
     // UseAuthorization() sets this builder property before adding its middleware

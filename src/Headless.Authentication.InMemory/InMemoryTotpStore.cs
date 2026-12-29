@@ -60,6 +60,7 @@ internal sealed class InMemoryTotpStore(
             existing is not null
             && request.SetupSessionId is { } sessionId
             && existing.SetupSessionId == sessionId
+            && string.Equals(existing.TenantId, request.TenantId, StringComparison.Ordinal)
             && existing.SetupAt + setupLifetime > now
         )
         {

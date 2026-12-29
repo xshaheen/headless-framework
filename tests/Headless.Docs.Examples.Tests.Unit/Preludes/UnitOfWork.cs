@@ -6,6 +6,10 @@
 
 global using Headless.UnitOfWork;
 using Headless.Caching;
+using Headless.Jobs;
+using Headless.Messaging;
+using Headless.Primitives;
+using Headless.Settings;
 using Microsoft.EntityFrameworkCore;
 
 namespace DocsPrelude
@@ -17,10 +21,12 @@ namespace DocsPrelude
         protected global::Npgsql.NpgsqlConnection connection = null!;
         protected global::Npgsql.NpgsqlDataSource dataSource = null!;
         protected ICache cache = null!;
+        protected IJobScheduler scheduler = null!;
+        protected StockService stock = null!;
         protected string key = "";
-        protected Order order = null!;
         protected OrderId orderId = null!;
         protected Guid accountId;
+        protected Guid previousReminderId;
         protected decimal amount;
         protected DateTimeOffset dueAt;
 
@@ -39,6 +45,13 @@ namespace DocsPrelude
         public DbSet<Reservation> Reservations => Set<Reservation>();
 
         public DbSet<Account> Accounts => Set<Account>();
+
+        public DbSet<Payment> Payments => Set<Payment>();
+    }
+
+    public static class BillingSettings
+    {
+        public static readonly Setting<int> GracePeriodDays = new("Billing.GracePeriodDays", SettingScope.Tenant);
     }
 
     public sealed record OrderId(Guid Value);
@@ -60,6 +73,32 @@ namespace DocsPrelude
         public void Withdraw(decimal amount) { }
     }
 
+    public sealed class Payment
+    {
+        public Guid Id { get; init; }
+
+        public PaymentStatus Status { get; private set; }
+
+        public void Record(PaymentStatus outcome) => Status = outcome;
+    }
+
+    public enum PaymentStatus
+    {
+        Approved,
+        Declined,
+    }
+
+    public static class PaymentErrors
+    {
+        public static ConflictError Declined() => new("payments:declined", "The payment was declined.");
+    }
+
+    public sealed class StockService
+    {
+        public Task<Result> ReserveAsync(OrderId id, CancellationToken cancellationToken) =>
+            Task.FromResult(Result.Success);
+    }
+
     public sealed record PlaceOrder(OrderId OrderId);
 
     public sealed record OrderPlaced(OrderId OrderId);
@@ -71,4 +110,16 @@ namespace DocsPrelude
     public sealed record MoneyWithdrawn(Guid AccountId, decimal Amount);
 
     public sealed record AccountDebited(Guid AccountId);
+
+    public static class OrderTopics
+    {
+        public static readonly CommittedTopic<OrderPlaced> Placed = new("orders.placed");
+    }
+
+    public static class AccountTopics
+    {
+        public static readonly CommittedTopic<MoneyWithdrawn> Withdrawn = new("accounts.withdrawn");
+
+        public static readonly CommittedTopic<AccountDebited> Debited = new("accounts.debited");
+    }
 }

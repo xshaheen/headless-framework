@@ -70,11 +70,9 @@ public sealed class NoTrailingSlashAttributeTests : TestBase
             return Task.FromResult<ResourceExecutedContext>(null!);
         });
 
-        // then - root path ends with slash but should be allowed
-        // Note: actual behavior - root "/" is blocked because it ends with slash
-        // The implementation blocks "/" - this test documents actual behavior
-        nextCalled.Should().BeFalse();
-        context.HttpContext.Response.StatusCode.Should().Be(StatusCodes.Status404NotFound);
+        // then
+        nextCalled.Should().BeTrue();
+        context.HttpContext.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
     }
 
     [Fact]

@@ -59,4 +59,34 @@ public sealed class QueryableExtensionsTests
         result.Should().HaveCount(3);
         result.Select(e => e.Name).Should().BeEquivalentTo("Headless", "Storm", "Charities");
     }
+
+    [Fact]
+    public void should_filter_concrete_queryable_subtype_without_invalid_cast_when_condition_is_true()
+    {
+        // given - mimics DbSet<T> where Queryable.Where returns a different IQueryable<T> implementation
+        var query = new ConcreteQueryable<QueryableTestEntity>(_queryableTestEntities.AsQueryable());
+        Expression<Func<QueryableTestEntity, bool>> predicate = entity => entity.Id > 1;
+        Expression<Func<QueryableTestEntity, int, bool>> indexedPredicate = (entity, index) => index > 0;
+
+        // when
+        var filtered = query.WhereIf(true, predicate).ToList();
+        var indexedFiltered = query.WhereIf(true, indexedPredicate).ToList();
+        var unfiltered = query.WhereIf(false, predicate).ToList();
+
+        // then
+        filtered.Select(e => e.Name).Should().Equal("Charities", "Storm");
+        indexedFiltered.Select(e => e.Name).Should().Equal("Charities", "Storm");
+        unfiltered.Should().HaveCount(3);
+    }
+
+    private sealed class ConcreteQueryable<T>(IQueryable<T> inner) : IQueryable<T>
+    {
+        public Type ElementType => inner.ElementType;
+        public Expression Expression => inner.Expression;
+        public IQueryProvider Provider => inner.Provider;
+
+        public IEnumerator<T> GetEnumerator() => inner.GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 }

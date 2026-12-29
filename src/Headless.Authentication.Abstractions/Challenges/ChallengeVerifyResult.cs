@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Outcome of an atomic challenge verification and consume operation.</summary>
-[PublicAPI]
 public sealed record ChallengeVerifyResult
 {
     /// <summary>Gets whether the challenge was verified and atomically marked consumed.</summary>

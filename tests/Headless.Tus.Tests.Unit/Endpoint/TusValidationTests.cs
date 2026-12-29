@@ -610,6 +610,27 @@ public sealed class TusValidationTests : TestBase
         act.Should().Throw<ArgumentException>();
     }
 
+    [Fact]
+    public async Task should_refuse_reserved_headless_metadata_key_before_running_validators()
+    {
+        // given - endpoint with a validator that records every invocation
+        var seen = new SeenRequests();
+        var setup = _Endpoint(
+            static _ => { },
+            endpoint => endpoint.ValidateWith<RecordingValidator>(),
+            services => services.AddSingleton(seen)
+        );
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+
+        // when - client sends a reserved headless-* metadata key
+        using var response = await host.CreateAsync(uploadLength: 10, "headless-owner Ym9i");
+
+        // then - refused with 400 in create validation before any ITusUploadValidator runs
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Contain("headless-");
+        seen.Requests.Should().BeEmpty();
+    }
+
     private sealed class ValidatorLog
     {
         private readonly Lock _lock = new();

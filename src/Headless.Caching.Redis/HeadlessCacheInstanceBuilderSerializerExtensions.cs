@@ -11,7 +11,6 @@ namespace Headless.Caching;
 /// segment is encoded by the configured <see cref="ISerializer"/> before it is framed and written to Redis.
 /// InMemory tiers store object references and never serialize, so this surface lives on the Redis provider only.
 /// </summary>
-[PublicAPI]
 public static class HeadlessCacheInstanceBuilderSerializerExtensions
 {
     extension(HeadlessCacheInstanceBuilder instance)

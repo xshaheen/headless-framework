@@ -64,13 +64,13 @@ var absoluteId = await scheduler.ScheduleAsync(
 | `ScheduleAsync(args, dueAt, ct)`, `ScheduleAsync<TJob>(dueAt, ct)` | The `DateTimeOffset` you pass, stored in UTC |
 | `ScheduleRecurringAsync(args, cron, ct)`, `ScheduleRecurringAsync<TJob>(cron, ct)` | Each cron occurrence; see [recurring.md](recurring.md) |
 
-- **Return value.** Immediate, delayed, and absolute calls return the persisted time job's `Guid`. `ScheduleRecurringAsync` returns the cron definition's id.
+- **Return value.** Immediate, delayed, and absolute calls return the persisted time job's `Guid`. `ScheduleRecurringAsync` returns the cron definition's id. Once the row is stored, the call returns it even when immediate start fails or the cancellation token is cancelled, and the scheduler starts the job.
 - **Unknown job.** An argument type or job class that no added module declares throws `JobFunctionNotFoundException` before anything is persisted.
 - **Job-class overloads** (`EnqueueAsync<TJob>`, `ScheduleAsync<TJob>`, `ScheduleAfterAsync<TJob>`, `ScheduleRecurringAsync<TJob>`, `ScheduleKeyedAsync<TJob>`, `ReplaceKeyedAsync<TJob>`) are constrained to `IJob`, so a job that takes arguments cannot be scheduled without them. There is no descriptor-based or function-name overload.
 - **Absolute instants are `DateTimeOffset`.** `ScheduleAsync`, `ScheduleKeyedAsync`, `ReplaceKeyedAsync`, and timed chain steps take a `DateTimeOffset`. Passing a `DateTime` is a compile error. Convert a wall-clock value with an explicit zone or offset first. A known UTC value can use `new DateTimeOffset(utcDateTime, TimeSpan.Zero)`.
 - **Delays.** `ScheduleAfterAsync` accepts zero. A negative delay throws `ArgumentOutOfRangeException` at once, and a delay that overflows from the store's instant throws `ArgumentOutOfRangeException` before any row is written.
 - **Priority is not a scheduling option.** It comes from `[Job(Priority = ...)]`, and a host changes it with `Tune`.
-- **Arguments** serialize through the host's request JSON options (`ConfigureRequestJsonOptions`) and optional GZip (`UseGZipCompression()`). An enum in them is stored as a number, or by name when the host sets an [enum naming](../serialization.md#enum-naming), which still reads the numbers stored before it. A job's stored argument is read just before its `ExecuteAsync` runs. A failure to read the row fails that attempt like any exception, and the budget retries it. A stored argument that cannot be deserialized ends the run `Failed` on that attempt ([failures.md](failures.md#how-a-retry-runs)). The handler never runs with a default argument.
+- **Arguments** serialize through the host's request JSON options (`ConfigureRequestJsonOptions`) and optional GZip (`UseGZipCompression()`). Decompression is capped at 64 MiB by default (`UseGZipCompression(maxDecompressedBytes)`) for both typed (`ReadJobRequest<T>`, job execution) and raw string (`ReadJobRequestAsString`) reads, throwing `InvalidDataException` when exceeded. An enum in them is stored as a number, or by name when the host sets an [enum naming](../serialization.md#enum-naming), which still reads the numbers stored before it. A job's stored argument is read just before its `ExecuteAsync` runs. A failure to read the row fails that attempt like any exception, and the budget retries it. A stored argument that cannot be deserialized ends the run `Failed` on that attempt ([failures.md](failures.md#how-a-retry-runs)). The handler never runs with a default argument.
 
 **Verify:** the returned id resolves to a row through `ITimeJobManager` or the dashboard's run list, and the job's `ExecuteAsync` runs once the row is due. In a test with background services disabled, assert the row exists instead.
 
@@ -118,7 +118,7 @@ public sealed class JobCaller(IJobScheduler scheduler)
 ```
 
 - Each callback runs once, synchronously, on a fresh builder, before the call submits. Async callbacks are unsupported. A throwing callback submits nothing. `configure: null!` throws before submission.
-- `WithRetries(0)` disables retries. `WithRetryDelays()` replaces inherited delays with an empty array, and `WithRetryDelays(null)` inherits them. Other nullable setters accept `null` to restore inheritance.
+- `WithRetries(0)` disables retries. `WithRetryDelays()` stores an empty array so retries defer to the job's failure policy delays at execution time (pass `TimeSpan.Zero` for immediate retries), and `WithRetryDelays(null)` inherits the flattened delays at schedule time. Other nullable setters accept `null` to restore inheritance.
 - `AsSystemJob()` stays set when you reuse a builder. Use a fresh builder to reset it.
 - `Build()` returns a plain `JobOptions` without validation or resolved defaults. Builders copy retry arrays, so mutating an input array or a reused builder never changes an earlier snapshot. Concurrent mutation of one builder is unsupported.
 - `WithIdempotencyKey` and `WithIdempotencyTtl` set the enqueue idempotency window for one call.
@@ -178,7 +178,7 @@ var jobId = await scheduler.EnqueueAsync(
 
 - **Identity.** The reservation is (tenant or system scope, function, contract version, key). The payload is not part of it. A repeat with different arguments inside the window returns the first call's job id.
 - **Window, not exactly-once.** This deduplicates enqueues. It does not make execution exactly-once.
-- **Lifetime.** The key survives the job's completion, failure, cancellation, and retention deletion. Only expiry releases it. A background sweep deletes expired reservations once per `FallbackIntervalChecker`, in batches of 1,000 judged by the store's clock.
+- **Lifetime.** The key survives the job's completion, failure, cancellation, and retention deletion. Only expiry releases it. A background sweep deletes expired reservations once per `FallbackIntervalChecker`, in up to 100 batches of 1,000 judged by the store's clock.
 - **Contention.** Same-key callers serialize on a transaction-owned key lock with a bounded wait. A creator that holds a long-open transaction makes same-key callers time out rather than see its result.
 - **Rejected on** keyed, recurring, and chain scheduling, and in startup policies. The window is never inherited from host or function policy.
 
@@ -247,7 +247,7 @@ var workflowId = await scheduler.EnqueueAsync(workflow.Build(), ct);
 - **Frozen membership and delete rules.** Every step of a workflow is immutable after enqueue: ordinary edits, attaching children, requeues, and force deletes refuse workflow members (including one-step roots). Single-member deletes are refused; deleting through the root removes the whole workflow and its instance only after the workflow is no longer `Running`.
 - **Single-tenant scope.** Every step of a `JobWorkflow` must resolve to the same `TenantId` (or all run in system scope); mixed tenants reject before writing.
 - **Per-step options.** Each step carries `JobOptions` (description, retries, retry delays, node-death policy) and an optional scheduled time. Priority comes from the job's declaration.
-- **Build.** `Build()` returns an immutable `JobWorkflow`. Each `EnqueueAsync` writes a fresh instance and tree, so enqueueing one built workflow twice gives two independent instances.
+- **Build.** `Build()` returns an immutable `JobWorkflow`. Each `EnqueueAsync` writes a fresh instance and tree, so enqueueing one built workflow twice gives two independent instances. A builder builds once, and a second `Build()` throws, so create the builder inside a `RunAsync` block that calls `Build()`: a retry runs the block again.
 - **Atomic write.** `EnqueueAsync(JobWorkflow, ct)` writes the instance, the root, every descendant, and the hidden completion row in one transaction and returns the workflow/root id. Through `unit.Jobs` all of them commit with the unit. Through the injected scheduler they commit in the store's own transaction, so a failure leaves no partial workflow.
 - **Depth and node count.** `SchedulerOptionsBuilder.MaxChainDepth` (default 10) bounds the longest root-to-leaf path, and `SchedulerOptionsBuilder.MaxWorkflowNodes` (default 512) bounds total nodes per workflow. `EnqueueAsync` rejects a deeper or larger workflow before writing, naming the limit. `JobWorkflow.MaxStructuralDepth` (64) is the hard depth bound, and `MaxChainDepth` cannot exceed it.
 - **No keyed control.** A workflow has no keyed identity.
@@ -677,7 +677,7 @@ Operational limits:
 
 ### Use the managers
 
-`ITimeJobManager<TTimeJob>` and `ICronJobManager<TCronJob>` remain supported for CRUD, batching, custom entity types, and advanced persistence work. They do not resolve job metadata: you set `Function`, `Request`, `Retries`, and the other entity fields yourself, and the job's failure policy is not applied.
+`ITimeJobManager<TTimeJob>` and `ICronJobManager<TCronJob>` remain supported for CRUD, batching, custom entity types, and advanced persistence work. They do not resolve job metadata: you set `Function`, `Request`, `Retries`, and the other entity fields yourself, and the job's failure policy is not applied. Their add and keyed members are also on `unit.TimeJobs<T>()` and `unit.CronJobs<T>()`; update and delete commit at once and are not.
 
 - **Members.** `AddAsync`, `AddBatchAsync`, `UpdateAsync`, `UpdateBatchAsync`, `DeleteAsync`, and `DeleteBatchAsync`. `ITimeJobManager` adds `AddIdempotentAsync`, the keyed `ScheduleKeyedAsync` and `CancelKeyedAsync`, and the delayed `AddAsync(entity, delay)` and `AddIdempotentAsync(entity, key, ttl, delay)`. A decorator or fake of the interface implements them all.
 - **Errors.** `AddAsync` and `AddBatchAsync` throw on failure. `UpdateAsync`, `UpdateBatchAsync`, `DeleteAsync`, and `DeleteBatchAsync` return a failed `JobResult` instead, also for caller cancellation.

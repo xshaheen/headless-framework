@@ -19,7 +19,6 @@ namespace Headless.Dashboard;
 /// members; existing members never gain a parameter, and the request record grows instead.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardPayloadSource
 {
     /// <summary>Returns the raw payload of <see cref="DashboardPayloadRequest.Target"/>.</summary>
@@ -31,7 +30,6 @@ public interface IDashboardPayloadSource
 
 /// <summary>A request for one object's raw payload.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
-[PublicAPI]
 public sealed record DashboardPayloadRequest
 {
     /// <summary>Gets the object whose payload is read.</summary>

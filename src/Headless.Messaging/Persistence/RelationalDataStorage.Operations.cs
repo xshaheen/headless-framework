@@ -30,6 +30,11 @@ internal sealed partial class RelationalDataStorage
         var pageSize = Math.Clamp(query.PageSize, 1, 200);
         var (where, bind) = _InboxGenerationFilter(query);
 
+        if (!_holdsReceived)
+        {
+            return new IndexPage<InboxGenerationView>([], page, pageSize, 0);
+        }
+
         var total = await _storage
             .CountAsync(
                 "messaging.count_inbox_generations",
@@ -118,7 +123,9 @@ internal sealed partial class RelationalDataStorage
             where += RelationalMessageFilter.ExactText(_t.ConsumerIdentity, "ConsumerIdentity");
         }
 
-        if (query.Lane is not null)
+        short? persistedLane = query.Lane is { } lane ? MessageLaneCompatibility.ToPersistedValue(lane) : null;
+
+        if (persistedLane is not null)
         {
             where += $" AND {_t.IntentType}=@IntentType";
         }
@@ -155,12 +162,7 @@ internal sealed partial class RelationalDataStorage
                 query.ConsumerIdentity,
                 SqlColumnType.KeyText(_NameMaxLength)
             );
-            _dialect.AddParameter(
-                command,
-                "IntentType",
-                SqlColumnType.Int16,
-                query.Lane is null ? null : MessageLaneCompatibility.ToPersistedValue(query.Lane.Value)
-            );
+            _dialect.AddParameter(command, "IntentType", SqlColumnType.Int16, persistedLane);
             _dialect.AddParameter(command, "IsOrphaned", SqlColumnType.Boolean, query.IsOrphaned);
             _dialect.AddParameter(command, "IsHeld", SqlColumnType.Boolean, query.IsHeld);
         }
@@ -200,6 +202,16 @@ internal sealed partial class RelationalDataStorage
         CancellationToken cancellationToken = default
     ) => _ExecuteInboxOperationAsync("messaging.inbox_purge", MessagingOperationType.Purge, request, cancellationToken);
 
+    private void _EnsureOperatorLedger(string operationKind)
+    {
+        if (!_holdsReceived)
+        {
+            throw new NotSupportedException(
+                $"An additional outbox's database holds no operator ledger, so it cannot record {operationKind} operation."
+            );
+        }
+    }
+
     /// <summary>
     /// Runs one audited inbox operation. The operation id's lock serializes concurrent requests that share it, so a
     /// retried request replays its stored receipt instead of applying twice, and a different request under a used id
@@ -213,6 +225,7 @@ internal sealed partial class RelationalDataStorage
     )
     {
         request.Validate();
+        _EnsureOperatorLedger("an inbox");
 
         var (result, row) = await SqlAutonomousTransaction
             .RunAsync(
@@ -347,7 +360,7 @@ internal sealed partial class RelationalDataStorage
 
                     return (applied, row);
                 },
-                _timeProvider,
+                TimeProvider.System,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -692,10 +705,7 @@ internal sealed partial class RelationalDataStorage
         );
         var insertChild = $"""
             INSERT INTO {_receivedTable}({_t.Id},{_t.Version},{_t.Name},{_t.Content},{_t.IntentType},{_t.Retries},{_t.InlineAttempts},{_t.Added},{_t.ExpiresAt},{_t.NextRetryAt},{_t.StatusName},{_t.MessageId},{_t.ExceptionInfo},{_t.IsInboxRecord},{_t.TenantPresent},{_t.TenantId},{_t.ContractIdentity},{_t.ContractVersion},{_t.ConsumerIdentity},{_t.Generation},{_t.GenerationIncarnationId},{_t.LifecycleId},{_t.AttemptId},{_t.IsInboxOrphaned},{_t.IsCurrentGeneration},{_t.ReplayParentIncarnationId},{_t.ReplayOperationId},{_t.TerminalAt},{_t.EffectiveExpiresAt},{_t.IsHeld},{_t.HeldAt},{_t.HeldBy},{_t.HoldReason},{_t.HoldOperationId},{_t.InboxKeyHash},{_t.InboxRetentionSeconds},{_t.ConsumerKeyHash},{_t.CorrelationId},{_t.CausationId},{_t.ChangedAt})
-            SELECT @ChildStorageId,{_t.Version},{_t.Name},{_t.Content},{_t.IntentType},0,0,@Instant,NULL,{_dialect.ShiftByDuration(
-                "@Instant",
-                "Grace"
-            )},'{nameof(
+            SELECT @ChildStorageId,{_t.Version},{_t.Name},{_t.Content},{_t.IntentType},0,0,@Instant,NULL,@Instant,'{nameof(
                 StatusName.Scheduled
             )}',{_t.MessageId},NULL,{_t.True},{_t.TenantPresent},{_t.TenantId},{_t.ContractIdentity},{_t.ContractVersion},{_t.ConsumerIdentity},@ChildGeneration,@ChildIncarnationId,{_t.LifecycleId},NULL,{_t.False},{_t.True},{_t.GenerationIncarnationId},@OperationId,NULL,NULL,{_t.False},NULL,NULL,NULL,NULL,@InboxKeyHash,{_t.InboxRetentionSeconds},{_t.ConsumerKeyHash},{_t.CorrelationId},{_t.CausationId},{SqlDialectTokens.Now}
             FROM {_receivedTable} WHERE {_t.GenerationIncarnationId}=@ParentIncarnationId;
@@ -737,7 +747,6 @@ internal sealed partial class RelationalDataStorage
                     _dialect.AddParameter(command, "ChildGeneration", SqlColumnType.Int64, childGeneration);
                     _dialect.AddParameter(command, "OperationId", SqlColumnType.Guid, request.OperationId);
                     _dialect.AddParameter(command, "Instant", SqlColumnType.Timestamp, now);
-                    _dialect.AddDuration(command, "Grace", Options.RetryPolicy.InitialDispatchGrace);
                     _dialect.AddParameter(command, "InboxKeyHash", SqlColumnType.FixedBinary(_Sha256HashLength), hash);
                 },
                 cancellationToken

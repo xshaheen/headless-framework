@@ -112,7 +112,7 @@ public sealed class ProviderConformanceEvidenceTests(KafkaFixture fixture) : Tes
         services.AddHeadlessMessaging(options => options.UseKafka("localhost:9092"));
         services.ConfigureMessaging(messaging =>
         {
-            messaging.Message<KafkaBusContract>("orders.changed", MessageLanes.Both);
+            messaging.Message(KafkaBusContract.Topic, MessageLanes.Both);
             messaging.AddModule<KafkaBusConsumerModule>();
         });
         services.AddMessagingProviderCapabilities(
@@ -138,7 +138,10 @@ public sealed class ProviderConformanceEvidenceTests(KafkaFixture fixture) : Tes
         storageResolveCalls.Should().Be(0);
     }
 
-    private sealed record KafkaBusContract;
+    private sealed record KafkaBusContract
+    {
+        public static readonly SignalTopic<KafkaBusContract> Topic = new("orders.changed");
+    }
 
     // A Bus consumer is what puts a message on the Bus lane, which Kafka does not have.
     private sealed class KafkaBusConsumer : IConsume<KafkaBusContract>
@@ -149,11 +152,15 @@ public sealed class ProviderConformanceEvidenceTests(KafkaFixture fixture) : Tes
 
     private sealed class KafkaBusConsumerModule : IMessagingModule
     {
-        public static void Register(MessagingCatalogBuilder catalog) =>
+        public static void Register(MessagingCatalogBuilder catalog)
+        {
+            catalog.AddTopic(KafkaBusContract.Topic);
+
             catalog.AddBusConsumer<KafkaBusConsumer, KafkaBusContract>(
                 "tests.kafka.bus-consumer",
                 everyInstance: false,
                 static (_, _, _) => ValueTask.CompletedTask
             );
+        }
     }
 }

@@ -6,18 +6,21 @@ using Tests.Helpers;
 namespace Tests;
 
 /// <summary>A message of a backlog that a host restart cuts in two.</summary>
-[PublicAPI]
-public sealed record BacklogMessage(string Id);
+public sealed record BacklogMessage(string Id)
+{
+    public static readonly SignalTopic<BacklogMessage> Topic = new("backlog-message");
+}
 
 /// <summary>A message whose handler always fails, so its delivery runs out of retries and ends terminal.</summary>
-[PublicAPI]
-public sealed record TerminalFailureMessage(string Id);
+public sealed record TerminalFailureMessage(string Id)
+{
+    public static readonly SignalTopic<TerminalFailureMessage> Topic = new("terminal-failure");
+}
 
 /// <summary>
 /// Counts handler runs by message ID. The test owns one instance and registers it in every host it builds, so the
 /// counts survive a host restart and show a message that ran on both sides of it.
 /// </summary>
-[PublicAPI]
 public sealed class HandlerRunLedger
 {
     private readonly Lock _lock = new();
@@ -114,7 +117,6 @@ public sealed class HandlerRunLedger
 /// Completes a backlog message once the ledger's gate is open. While the gate is closed the handler stays in flight
 /// until host shutdown cancels it, which is how a test leaves a delivery cut off by a restart.
 /// </summary>
-[PublicAPI]
 public sealed class BacklogConsumer(HandlerRunLedger ledger) : IConsume<BacklogMessage>
 {
     public async ValueTask ConsumeAsync(ConsumeContext<BacklogMessage> context, CancellationToken cancellationToken)
@@ -126,7 +128,6 @@ public sealed class BacklogConsumer(HandlerRunLedger ledger) : IConsume<BacklogM
 }
 
 /// <summary>Records each attempt, then fails with an exception the retry classification treats as transient.</summary>
-[PublicAPI]
 public sealed class TerminalFailureConsumer(HandlerRunLedger ledger) : IConsume<TerminalFailureMessage>
 {
     public ValueTask ConsumeAsync(ConsumeContext<TerminalFailureMessage> context, CancellationToken cancellationToken)

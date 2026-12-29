@@ -41,6 +41,18 @@ public sealed class AddEgyptZoneOffsetToUnspecifiedDateTimeJsonConverterTests
         json.Should().Be(expected);
     }
 
+    [Theory]
+    [InlineData("\"0001-01-01T00:00:00\"")]
+    [InlineData("\"\"")]
+    [InlineData("1700000000")]
+    public void should_throw_json_exception_when_timestamp_is_invalid_or_out_of_range(string token)
+    {
+        var json = $$"""{ "Timestamp": {{token}} }""";
+        var act = () => JsonSerializer.Deserialize<Target>(json);
+
+        act.Should().Throw<JsonException>();
+    }
+
     private sealed class Target
     {
         [JsonConverter(typeof(AddEgyptZoneOffsetToUnspecifiedDateTimeJsonConverter))]

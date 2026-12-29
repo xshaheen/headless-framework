@@ -17,7 +17,6 @@ namespace Headless.Messaging;
 /// <c>setup.ConfigureStorage(configuration.GetSection("Headless:Messaging:Storage"))</c>. They register
 /// in call order, so the last one applied wins.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class MessagingStorageOptions
 {

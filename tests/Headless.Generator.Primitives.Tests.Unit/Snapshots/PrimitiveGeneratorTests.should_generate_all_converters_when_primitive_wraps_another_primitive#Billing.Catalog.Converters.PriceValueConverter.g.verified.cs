@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Billing.Catalog;
 using System;
 using Headless.Generator.Primitives;
 using Microsoft.EntityFrameworkCore;
@@ -16,10 +15,10 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Billing.Catalog.Converters;
 
-/// <summary>ValueConverter for <see cref = "Price"/></summary>
-public sealed class PriceValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<Price, decimal>
+/// <summary>ValueConverter for <see cref = "global::Billing.Catalog.Price"/></summary>
+public sealed class PriceValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<global::Billing.Catalog.Price, decimal>
 {
-    public PriceValueConverter() : base(v => (decimal)v, v => (Price)v) { }
+    public PriceValueConverter() : base(v => (decimal)v, v => (global::Billing.Catalog.Price)v) { }
 
-    public PriceValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (decimal)v, v => (Price)v, mappingHints) { }
+    public PriceValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (decimal)v, v => (global::Billing.Catalog.Price)v, mappingHints) { }
 }

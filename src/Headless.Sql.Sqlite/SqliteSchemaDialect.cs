@@ -4,6 +4,7 @@ using System.Data.Common;
 using System.Globalization;
 using Headless.Checks;
 using Headless.Hosting.Schema;
+using Headless.UnitOfWork.Internal;
 using Microsoft.Data.Sqlite;
 
 namespace Headless.Sql.Sqlite;
@@ -27,7 +28,6 @@ namespace Headless.Sql.Sqlite;
 /// ever seen half-way, and <see cref="IsAlreadyCreatedRace" /> never matches.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class SqliteSchemaDialect : ISchemaDialect
 {
     /// <summary>The lock table, one per database file whatever the schema.</summary>
@@ -110,7 +110,7 @@ public sealed class SqliteSchemaDialect : ISchemaDialect
             return dataSource;
         }
 
-        return Path.GetFullPath(dataSource);
+        return SqliteFileIdentity.NormalizeDataSource(dataSource);
     }
 
     /// <inheritdoc />

@@ -11,7 +11,6 @@ namespace Headless.Payments.Paymob.CashOut;
 /// directly. For Aman kiosk disbursements, <c>AmanCashingDetails</c> carries the billing reference
 /// the recipient uses to collect cash.
 /// </remarks>
-[PublicAPI]
 public sealed record CashOutTransaction
 {
     [JsonPropertyName("transaction_id")]

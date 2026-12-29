@@ -40,7 +40,7 @@ public sealed class PermissionDefinitionsWarmupTests : TestBase
         await sut.WarmUpAsync(AbortToken);
 
         sut.GatesReadiness.Should().BeTrue();
-        await _store.Received(1).GetGroupsAsync(AbortToken);
+        await _store.Received(1).GetPermissionsAsync(AbortToken);
     }
 
     [Fact]
@@ -58,10 +58,10 @@ public sealed class PermissionDefinitionsWarmupTests : TestBase
     public async Task should_hold_readiness_until_the_dynamic_store_has_loaded_when_enabled()
     {
         // given
-        var load = new TaskCompletionSource<IReadOnlyList<PermissionGroupDefinition>>(
+        var load = new TaskCompletionSource<IReadOnlyList<PermissionDefinition>>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        _store.GetGroupsAsync(Arg.Any<CancellationToken>()).Returns(load.Task);
+        _store.GetPermissionsAsync(Arg.Any<CancellationToken>()).Returns(load.Task);
         await using var host = _BuildHost(dynamicStore: true);
 
         // when
@@ -73,7 +73,7 @@ public sealed class PermissionDefinitionsWarmupTests : TestBase
 
         load.SetResult([]);
         await warm.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        await _store.Received(1).GetGroupsAsync(Arg.Any<CancellationToken>());
+        await _store.Received(1).GetPermissionsAsync(Arg.Any<CancellationToken>());
 
         await host.StopAsync(AbortToken);
     }
@@ -90,14 +90,22 @@ public sealed class PermissionDefinitionsWarmupTests : TestBase
         // then
         await host.Services.WaitForWarmupAsync(AbortToken).WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
         await host.StopAsync(AbortToken);
-        await _store.DidNotReceive().GetGroupsAsync(Arg.Any<CancellationToken>());
+        await _store.DidNotReceive().GetPermissionsAsync(Arg.Any<CancellationToken>());
     }
 
-    private PermissionDefinitionsWarmup _CreateSut(bool dynamicStore) =>
-        new(
+    private PermissionDefinitionsWarmup _CreateSut(bool dynamicStore)
+    {
+        using var others = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(Substitute.For<IStaticPermissionDefinitionStore>())
+            .BuildServiceProvider();
+
+        return ActivatorUtilities.CreateInstance<PermissionDefinitionsWarmup>(
+            others,
             _services,
             Options.Create(new PermissionManagementOptions { IsDynamicPermissionStoreEnabled = dynamicStore })
         );
+    }
 
     private LifecycleHost _BuildHost(bool dynamicStore)
     {

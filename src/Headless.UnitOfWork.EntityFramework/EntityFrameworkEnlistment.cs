@@ -19,7 +19,6 @@ namespace Headless.UnitOfWork;
 /// an application API. The unit may be an EF or a raw-ADO unit on the same database. The context's own connection is
 /// restored before it is disposed, because a pooled context keeps a connection it does not own for its next lease.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class EntityFrameworkEnlistment
 {

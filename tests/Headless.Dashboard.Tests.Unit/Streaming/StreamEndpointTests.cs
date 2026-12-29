@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
+using Tests.Aggregation;
 using Tests.Authentication;
 using Tests.Modules.Fixtures;
 
@@ -389,6 +390,145 @@ public sealed class StreamEndpointTests : TestBase
 
         (await FakeClock.WithinAsync(ended, AbortToken)).Should().BeEmpty();
     }
+
+    [Fact]
+    public async Task should_resync_subscribed_reset_and_current_health_on_mid_stream_ring_overrun()
+    {
+        var gate = new FormatGate();
+        await using var app = await StreamTestHost.StartAsync(
+            _time,
+            _store,
+            dashboard => dashboard.AddModule<PausingDiagModule, PausingDiagModuleOptions>("diag"),
+            services => services.AddSingleton(gate),
+            AbortToken
+        );
+        using var client = app.GetTestClient();
+        var publisher = app.Services.GetRequiredService<DashboardEventPublisher>();
+        var buffer = app.Services.GetRequiredService<EventRingBuffer>();
+
+        // Start with the module already stale so the browser would stay stuck without a subscribed clear on overrun.
+        publisher.ReportStale("diag", stale: true);
+
+        await using var stream = await SseStream.OpenAsync(
+            client,
+            StreamTestHost.StreamPath("diag.run,diag.received@node-a"),
+            AbortToken
+        );
+        (await stream.NextAsync(AbortToken))!.Type.Should().Be("subscribed");
+        var initialStale = await stream.NextAsync(AbortToken);
+        initialStale!.Type.Should().Be("module.stale");
+        initialStale.Json.GetProperty("stale").GetBoolean().Should().BeTrue();
+
+        // Pause the stream inside FormatAsync so we can deterministically overflow the ring before its next ReadAfter.
+        publisher.Publish(FakeChangeStore.Change("diag", "run", "r-1", "1", """{"ok":true}"""));
+        _time.Advance(_Coalesce);
+        await FakeClock.WithinAsync(gate.Entered, AbortToken);
+
+        // During the missed window: module recovers, unavailable source appears, and node-a becomes stale.
+        publisher.ReportStale("diag", stale: false);
+        publisher.ReportUnavailable("diag", ["store-2"]);
+        publisher.PublishNodeStale("diag", "node-a", stale: true);
+
+        for (var i = 0; i < EventRingBuffer.DefaultCapacity + 10; i++)
+        {
+            buffer.Append(StreamEventType.Change, "diag", FakeChangeStore.Change("diag", "other", $"o-{i}", "1"));
+        }
+
+        gate.Release();
+
+        var firstChange = await FakeClock.WithinAsync(stream.NextExceptHeartbeatAsync(AbortToken), AbortToken);
+        firstChange.Type.Should().Be("change");
+        firstChange.Json.GetProperty("id").GetString().Should().Be("r-1");
+
+        // On mid-stream overrun the stream must send subscribed (to clear stale state), reset, and current health.
+        var resyncedSubscribed = await FakeClock.WithinAsync(stream.NextExceptHeartbeatAsync(AbortToken), AbortToken);
+        resyncedSubscribed.Type.Should().Be("subscribed");
+
+        var resyncedReset = await FakeClock.WithinAsync(stream.NextExceptHeartbeatAsync(AbortToken), AbortToken);
+        resyncedReset.Type.Should().Be("reset");
+
+        var moduleHealth = await FakeClock.WithinAsync(stream.NextExceptHeartbeatAsync(AbortToken), AbortToken);
+        moduleHealth.Type.Should().Be("module.stale");
+        moduleHealth.Json.GetProperty("module").GetString().Should().Be("diag");
+        moduleHealth.Json.GetProperty("stale").GetBoolean().Should().BeFalse();
+        _Strings(moduleHealth.Json.GetProperty("unavailable")).Should().Equal("store-2");
+
+        var nodeHealth = await FakeClock.WithinAsync(stream.NextExceptHeartbeatAsync(AbortToken), AbortToken);
+        nodeHealth.Type.Should().Be("node.stale");
+        nodeHealth.Json.GetProperty("module").GetString().Should().Be("diag");
+        nodeHealth.Json.GetProperty("node").GetString().Should().Be("node-a");
+        nodeHealth.Json.GetProperty("stale").GetBoolean().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_open_a_stream_when_host_session_idle_timeout_exceeds_the_timer_limit()
+    {
+        await using var app = await _StartShellAsync(dashboard =>
+            dashboard.WithHostAuthentication(host =>
+            {
+                host.SessionIdleTimeout = TimeSpan.FromDays(60);
+                host.SessionLifetime = TimeSpan.FromDays(90);
+            })
+        );
+        using var client = ShellTestHost.Client(app);
+        var cookie = await ShellTestHost.SignInAsync(client, "Bearer ops", AbortToken);
+
+        await using var stream = await SseStream.OpenAsync(client, _ShellStream, AbortToken, _Cookie(cookie));
+        var subscribed = await FakeClock.WithinAsync(stream.NextAsync(AbortToken), AbortToken);
+        subscribed!.Type.Should().Be("subscribed");
+
+        // Advancing past the clamped ~49.71-day timer limit closes the stream cleanly so the browser reconnects.
+        _time.Advance(TimeSpan.FromMilliseconds(uint.MaxValue - 1));
+        var rest = await FakeClock.WithinAsync(stream.ReadToEndAsync(AbortToken), AbortToken);
+        rest.Should().OnlyContain(type => string.Equals(type, "heartbeat", StringComparison.Ordinal));
+    }
+
+    private sealed class FormatGate
+    {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Entered => _entered.Task;
+
+        public void Release() => _release.TrySetResult();
+
+        public async ValueTask WaitAsync(CancellationToken cancellationToken)
+        {
+            _entered.TrySetResult();
+            await _release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private sealed class PausingDiagModule(FormatGate gate) : IDashboardModule, IDashboardPayloadFormatter
+    {
+        public string Id => "diag";
+
+        public string DisplayName => "Module diag";
+
+        public DashboardModuleAssets Assets =>
+            new()
+            {
+                Files = new SingleFileProvider(
+                    "manifest.json",
+                    """{"id":"diag","sdkVersion":"1.0.0","entry":"entry.js","product":"platform"}"""
+                ),
+            };
+
+        public IReadOnlyList<string> ObjectKinds { get; } = ["run"];
+
+        public void MapEndpoints(DashboardModuleEndpoints endpoints) { }
+
+        public async ValueTask<DashboardPayload> FormatAsync(
+            DashboardPayloadFormatRequest request,
+            CancellationToken cancellationToken
+        )
+        {
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return request.Payload;
+        }
+    }
+
+    private sealed class PausingDiagModuleOptions : DashboardModuleOptions;
 
     // Opens a stream, receives one change, and closes the stream, returning the change's event id.
     private async Task<string> _ReceiveOneAsync(HttpClient client, IDashboardEventPublisher publisher, string id)

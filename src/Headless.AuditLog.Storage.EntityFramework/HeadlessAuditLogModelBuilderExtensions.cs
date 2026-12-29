@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>ModelBuilder extensions for configuring the audit log schema.</summary>
-[PublicAPI]
 public static class HeadlessAuditLogModelBuilderExtensions
 {
     extension(ModelBuilder modelBuilder)

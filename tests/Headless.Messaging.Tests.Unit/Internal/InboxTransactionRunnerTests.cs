@@ -5,6 +5,7 @@ using System.Runtime.ExceptionServices;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -348,6 +349,56 @@ public sealed class InboxTransactionRunnerTests : TestBase
         _handlerEntries.Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_write_no_completion_and_not_commit_when_the_unit_is_marked_rollback_only()
+    {
+        // given: a command the handler called returned an error
+        Error refused = new ConflictError("test:refused", "The command refused.");
+        _unitOfWork.RollbackOnlyError.Returns(refused);
+        var runner = _CreateRunner(retries: 1);
+
+        // when
+        var act = () => runner.ExecuteAsync(_message, _Handler(), AbortToken);
+
+        // then: the retry wrapper never sees the refusal, so the handler ran once
+        (await act.Should().ThrowAsync<UnitOfWorkRollbackOnlyException>()).Which.Error.Should().BeSameAs(refused);
+        _calls.Should().Equal("begin", "handler", "dispose");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_answer_with_the_joined_error_when_the_flush_marks_the_unit(bool flushFaults)
+    {
+        // given: a domain-event handler that the flush raised ran a command that returned an error
+        Error refused = new ConflictError("test:refused", "The command refused.");
+        var attempt = new FakeAttempt(this)
+        {
+            OnFlush = () => _unitOfWork.RollbackOnlyError.Returns(refused),
+            FlushFault = flushFaults ? new InvalidOperationException("constraint") : null,
+        };
+        var runner = _CreateRunner(attempt);
+
+        // when
+        var act = () => runner.ExecuteAsync(_message, _Handler(), AbortToken);
+
+        // then: a fault of the same flush does not hide the refusal
+        (await act.Should().ThrowAsync<UnitOfWorkRollbackOnlyException>()).Which.Error.Should().BeSameAs(refused);
+        _calls.Should().Equal("begin", "handler", "flush", "dispose");
+    }
+
+    [Fact]
+    public async Task should_surface_the_flush_fault_when_the_unit_is_not_marked()
+    {
+        var fault = new InvalidOperationException("constraint");
+        var runner = _CreateRunner(new FakeAttempt(this) { FlushFault = fault });
+
+        var act = () => runner.ExecuteAsync(_message, _Handler(), AbortToken);
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(fault);
+        _calls.Should().Equal("begin", "handler", "flush", "dispose");
+    }
+
     #region Helpers
 
     private TestRunner _CreateRunner(
@@ -419,6 +470,10 @@ public sealed class InboxTransactionRunnerTests : TestBase
 
         public Exception? RollbackFault { get; init; }
 
+        public Action? OnFlush { get; init; }
+
+        public Exception? FlushFault { get; init; }
+
         public override IUnitOfWork UnitOfWork => test._unitOfWork;
 
         public override DbTransaction Transaction => test._transaction;
@@ -426,7 +481,10 @@ public sealed class InboxTransactionRunnerTests : TestBase
         public override ValueTask FlushAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return test._RecordVoid("flush");
+            test._calls.Add("flush");
+            OnFlush?.Invoke();
+
+            return FlushFault is null ? ValueTask.CompletedTask : ValueTask.FromException(FlushFault);
         }
 
         public override Task CommitAsync(CancellationToken cancellationToken)

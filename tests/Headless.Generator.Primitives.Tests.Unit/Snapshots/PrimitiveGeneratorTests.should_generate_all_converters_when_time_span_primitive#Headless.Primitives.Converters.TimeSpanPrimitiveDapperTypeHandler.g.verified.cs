@@ -10,25 +10,24 @@
 
 using System;
 using System.Globalization;
-using Headless.Primitives;
 using Headless.Generator.Primitives;
 
 namespace Headless.Primitives.Converters;
 
-/// <summary>Dapper TypeHandler for <see cref = "TimeSpanPrimitive"/></summary>
-public sealed class TimeSpanPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<TimeSpanPrimitive>
+/// <summary>Dapper TypeHandler for <see cref = "global::Headless.Primitives.TimeSpanPrimitive"/></summary>
+public sealed class TimeSpanPrimitiveDapperTypeHandler : global::Dapper.SqlMapper.TypeHandler<global::Headless.Primitives.TimeSpanPrimitive>
 {
-    public override void SetValue(global::System.Data.IDbDataParameter parameter, TimeSpanPrimitive value)
+    public override void SetValue(global::System.Data.IDbDataParameter parameter, global::Headless.Primitives.TimeSpanPrimitive value)
     {
         parameter.Value = (TimeSpan)value;
     }
 
-    public override TimeSpanPrimitive Parse(object value)
+    public override global::Headless.Primitives.TimeSpanPrimitive Parse(object value)
     {
         return value switch
         {
-            global::System.TimeSpan timeSpan => new TimeSpanPrimitive(timeSpan),
-            string stringValue when !string.IsNullOrEmpty(stringValue) && global::System.TimeSpan.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new TimeSpanPrimitive(result),
+            global::System.TimeSpan timeSpan => new global::Headless.Primitives.TimeSpanPrimitive(timeSpan),
+            string stringValue when !string.IsNullOrEmpty(stringValue) && global::System.TimeSpan.TryParse(stringValue, global::System.Globalization.CultureInfo.InvariantCulture, out var result) => new global::Headless.Primitives.TimeSpanPrimitive(result),
             _ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to TimeSpanPrimitive"),
         };
     }

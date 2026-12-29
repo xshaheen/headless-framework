@@ -66,4 +66,23 @@ public sealed class SetupBclCacheTests
         // then
         action.Should().Throw<InvalidOperationException>().WithMessage("*serializer*");
     }
+
+    [Fact]
+    public void should_fail_options_validation_when_cache_name_is_null()
+    {
+        // given
+        var validator = new HeadlessDistributedCacheAdapterOptionsValidator();
+        var options = new HeadlessDistributedCacheAdapterOptions { CacheName = null! };
+
+        // when
+        var result = validator.Validate(options);
+
+        // then
+        result.IsValid.Should().BeFalse();
+        result
+            .Errors.Should()
+            .ContainSingle(error =>
+                string.Equals(error.PropertyName, nameof(options.CacheName), StringComparison.Ordinal)
+            );
+    }
 }

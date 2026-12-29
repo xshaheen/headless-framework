@@ -398,11 +398,7 @@ internal sealed class MessagingSources(
         return items;
     }
 
-    private static DashboardAttentionItem _FailureItem(
-        MessagingStore store,
-        MessageType type,
-        MessageFailureGroup group
-    )
+    private DashboardAttentionItem _FailureItem(MessagingStore store, MessageType type, MessageFailureGroup group)
     {
         var kind = MessagingViews.KindOf(type);
         var fingerprint = group.FailureFingerprint ?? string.Empty;
@@ -419,7 +415,12 @@ internal sealed class MessagingSources(
             Title = group.Count == 1 ? $"1 message {what} failed for good" : $"{count} messages {what} failed for good",
             Severity = DashboardAttentionSeverity.Critical,
             Count = group.Count,
-            Target = consumer is null ? null : MessagingViews.Ref(MessagingViews.ConsumerKind, consumer),
+            Target = consumer is null
+                ? null
+                : MessagingViews.Ref(
+                    MessagingViews.ConsumerKind,
+                    MessagingViews.ConsumerId(_stores.NodeName, consumer)
+                ),
             LastSeenAt = group.LastFailedAt,
             // A list filter cannot select rows without a fingerprint, so such a group carries no filter that could
             // reach past it.

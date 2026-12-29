@@ -214,7 +214,9 @@ public static class JobsHelper
     }
 
     /// <summary>
-    /// Deserializes a job request payload from its stored byte array form.
+    /// Deserializes a job request payload from its stored byte array form. Compressed payloads
+    /// whose expanded size exceeds <see cref="JobsRequestSerializationOptions.MaxDecompressedRequestBytes"/>
+    /// are rejected.
     /// </summary>
     /// <typeparam name="T">The expected request type.</typeparam>
     /// <param name="gzipBytes">The raw bytes from the persistence layer.</param>
@@ -224,7 +226,10 @@ public static class JobsHelper
     /// <see cref="JobsRequestSerializationOptions.UseGZipCompression"/> is <see langword="true"/> but the
     /// bytes lack the expected GZip sentinel.
     /// </exception>
-    /// <exception cref="InvalidDataException">The compressed payload is truncated or otherwise invalid.</exception>
+    /// <exception cref="InvalidDataException">
+    /// The compressed payload is truncated or otherwise invalid, or its expanded size exceeds
+    /// <see cref="JobsRequestSerializationOptions.MaxDecompressedRequestBytes"/>.
+    /// </exception>
     /// <exception cref="JsonException">The JSON payload is empty, malformed, or incompatible with <typeparamref name="T"/>.</exception>
     public static T? ReadJobRequest<T>(byte[] gzipBytes, JobsRequestSerializationOptions options)
     {
@@ -235,10 +240,8 @@ public static class JobsHelper
             return JsonSerializer.Deserialize(gzipBytes, JobsRequestJson.TypeInfo<T>(options.SerializerOptions));
         }
 
-        using var memoryStream = _OpenCompressedPayload(gzipBytes);
-        using var gzipStream = new GZipStream(memoryStream, CompressionMode.Decompress);
-
-        return JsonSerializer.Deserialize(gzipStream, JobsRequestJson.TypeInfo<T>(options.SerializerOptions));
+        var expanded = DecompressBounded(gzipBytes, options.MaxDecompressedRequestBytes, "job request");
+        return JsonSerializer.Deserialize(expanded.Span, JobsRequestJson.TypeInfo<T>(options.SerializerOptions));
     }
 
     /// <summary>
@@ -267,11 +270,19 @@ public static class JobsHelper
             return Encoding.UTF8.GetString(gzipBytes);
         }
 
-        using var memoryStream = _OpenCompressedPayload(gzipBytes);
+        var expanded = DecompressBounded(gzipBytes, options.MaxDecompressedRequestBytes, "job request");
+        return Encoding.UTF8.GetString(expanded.Span);
+    }
+
+    internal static ReadOnlyMemory<byte> DecompressBounded(byte[] payload, int maxDecompressedBytes, string payloadKind)
+    {
+        Argument.IsNotNull(payload);
+        var limit = Argument.IsPositive(maxDecompressedBytes);
+
+        using var memoryStream = OpenCompressedPayload(payload);
         using var gzipStream = new GZipStream(memoryStream, CompressionMode.Decompress);
         using var expandedStream = new MemoryStream();
-        var buffer = new byte[81920];
-        var maxDecompressedBytes = Argument.IsPositive(options.MaxDecompressedRequestBytes);
+        var buffer = new byte[8192];
 
         while (true)
         {
@@ -281,12 +292,12 @@ public static class JobsHelper
                 break;
             }
 
-            if (expandedStream.Length > maxDecompressedBytes - read)
+            if (expandedStream.Length > limit - read)
             {
                 throw new InvalidDataException(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"The decompressed job request exceeds the configured {maxDecompressedBytes} byte limit."
+                        $"The decompressed {payloadKind} exceeds the configured {limit} byte limit."
                     )
                 );
             }
@@ -294,7 +305,7 @@ public static class JobsHelper
             expandedStream.Write(buffer, 0, read);
         }
 
-        return Encoding.UTF8.GetString(expandedStream.GetBuffer(), 0, checked((int)expandedStream.Length));
+        return expandedStream.GetBuffer().AsMemory(0, checked((int)expandedStream.Length));
     }
 
     /// <summary>

@@ -7,7 +7,6 @@ namespace Headless.PushNotifications;
 /// APNs maps <see cref="High"/> to <c>apns-priority: 10</c> and <see cref="Normal"/> to <c>apns-priority: 5</c>.
 /// Android maps them to high and normal message priorities.
 /// </remarks>
-[PublicAPI]
 public enum PushNotificationPriority
 {
     /// <summary>Delivers when power considerations allow. The device can batch or delay the message.</summary>

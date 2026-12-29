@@ -5,7 +5,6 @@ using System.IO.Compression;
 namespace System;
 
 /// <summary>Extension methods for compressing, decompressing, and comparing byte arrays.</summary>
-[PublicAPI]
 public static class HeadlessByteExtensions
 {
     /// <summary>Compresses the given bytes using the Brotli algorithm.</summary>
@@ -13,7 +12,6 @@ public static class HeadlessByteExtensions
     /// <returns>The Brotli-compressed bytes.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="bytes"/> is <see langword="null"/>.</exception>
     [SystemPure]
-    [JetBrainsPure]
     public static byte[] Compress(this byte[] bytes)
     {
         using var output = new MemoryStream();
@@ -35,7 +33,6 @@ public static class HeadlessByteExtensions
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="bytes"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidDataException">Thrown when <paramref name="bytes"/> is not valid Brotli-compressed data.</exception>
     [SystemPure]
-    [JetBrainsPure]
     public static byte[] Decompress(this byte[] bytes)
     {
         using var output = new MemoryStream();
@@ -56,7 +53,6 @@ public static class HeadlessByteExtensions
     /// array (so identical arrays return their length).
     /// </returns>
     [SystemPure]
-    [JetBrainsPure]
     public static int BytesDifference(this byte[] bytes1, byte[] bytes2)
     {
         var len1 = bytes1.Length;

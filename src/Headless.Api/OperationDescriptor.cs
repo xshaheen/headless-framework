@@ -18,5 +18,4 @@ namespace Headless.Primitives;
 /// A per-operation idempotency key the client should forward in the <c>Idempotency-Key</c>
 /// request header to make the call safely retryable.
 /// </param>
-[PublicAPI]
 public sealed record OperationDescriptor(string Code, string Href, string Method, string IdempotentKey);

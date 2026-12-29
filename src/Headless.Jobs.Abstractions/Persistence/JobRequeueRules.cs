@@ -28,7 +28,6 @@ namespace Headless.Jobs;
 /// operator. A failed time job stays actionable until it is requeued or deleted.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class JobRequeueRules
 {
     /// <summary>The refusal for a time job in the given state, or <see langword="null"/> when it may be requeued.</summary>

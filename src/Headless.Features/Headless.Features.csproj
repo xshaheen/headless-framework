@@ -3,8 +3,10 @@
     <Description>Core services, options, and setup primitives for Headless feature management packages.</Description>
     <PackageTags>headless;features;dotnet</PackageTags>
     <RootNamespace>Headless.Features</RootNamespace>
+    <GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Management.Benchmarks" />
     <InternalsVisibleTo Include="Headless.Features.Storage.EntityFramework" />
     <InternalsVisibleTo Include="Headless.Features.Storage.PostgreSql" />
     <InternalsVisibleTo Include="Headless.Features.Storage.SqlServer" />

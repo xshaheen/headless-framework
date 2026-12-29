@@ -11,7 +11,6 @@ namespace Headless.Idempotency;
 /// schedule, the storage schema, and exactly one provider chosen through a <c>Use…</c> call such as
 /// <c>UseCache</c>, <c>UseInMemory</c>, <c>UsePostgreSql</c>, or <c>UseSqlServer</c>.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessIdempotencySetupBuilder
 {
     internal HeadlessIdempotencySetupBuilder(IServiceCollection services)

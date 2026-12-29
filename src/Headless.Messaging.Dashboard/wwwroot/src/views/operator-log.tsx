@@ -73,6 +73,8 @@ export default function OperatorLogView() {
   const targetKind = params.get('targetKind') ?? ''
   const receipts = useInfiniteQuery({
     queryKey: ['messaging', 'receipts', node, targetKind],
+    staleTime: 0,
+    refetchOnMount: 'always',
     initialPageParam: '',
     queryFn: ({ pageParam }) =>
       api.request<ReceiptPage>({

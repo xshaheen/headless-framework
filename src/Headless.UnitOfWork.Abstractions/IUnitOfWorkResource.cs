@@ -14,7 +14,6 @@ namespace Headless.UnitOfWork;
 /// transaction. An observed resource wraps a caller-committed transaction: both are expected no-ops, and the
 /// unit's <see cref="IUnitOfWork.CompleteAsync" /> drains without committing.
 /// </remarks>
-[PublicAPI]
 public interface IUnitOfWorkResource
 {
     /// <summary>
@@ -54,7 +53,6 @@ public interface IUnitOfWorkResource
 /// Both properties are non-null while the unit is active. Participants snapshot the handle and validate
 /// transaction identity before writing, exactly as they validated the relational commit context before.
 /// </remarks>
-[PublicAPI]
 public interface IRelationalUnitOfWorkResource : IUnitOfWorkResource
 {
     /// <summary>Gets the active database connection. Non-null while the unit is active.</summary>

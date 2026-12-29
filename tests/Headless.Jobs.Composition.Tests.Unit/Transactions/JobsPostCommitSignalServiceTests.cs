@@ -585,6 +585,76 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         logger.Entries.Should().HaveCount(3).And.OnlyContain(e => e.Level == LogLevel.Warning && e.Exception == null);
     }
 
+    [Fact]
+    public async Task should_reject_signals_as_stopping_after_dispose_without_stop()
+    {
+        var (service, logger) = _CreateService(new FakeTimeProvider());
+        using var drops = new DroppedSignalCounter();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.TrySignal(new TestPostCommitSignal("first", (_, _) =>
+            {
+                started.TrySetResult();
+                return Task.CompletedTask;
+            }));
+
+        await service.StartAsync(AbortToken);
+        await started.Task.WaitAsync(_WaitTimeout, AbortToken);
+
+        // Dispose without StopAsync: later TrySignal must fail with reason "stopping", never buffer into a dead channel.
+        service.Dispose();
+        await service.ExecuteTask!.WaitAsync(_WaitTimeout, AbortToken);
+
+        var accepted = service.TrySignal(new TestPostCommitSignal("after-dispose", (_, _) => Task.CompletedTask));
+
+        accepted.Should().BeFalse();
+        drops.Measurements.Should().Contain((1L, "stopping"));
+        logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning && e.Exception == null);
+    }
+
+    [Fact]
+    public async Task should_observe_late_fault_when_signal_faults_between_timeout_and_catch()
+    {
+        var (service, logger) = _CreateService(new FakeTimeProvider(), signalDeadline: _ShortDeadline);
+        var boom = new InvalidOperationException("late signal boom");
+        var work = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var workerThread = 0;
+
+        service.TrySignal(new TestPostCommitSignal("timed-out-then-faulted", (_, _) =>
+            {
+                Volatile.Write(ref workerThread, Environment.CurrentManagedThreadId);
+                return work.Task;
+            }));
+
+        AppDomain.CurrentDomain.FirstChanceException += faultWork;
+
+        try
+        {
+            await service.StartAsync(AbortToken);
+            await service.StopAsync(AbortToken).WaitAsync(_WaitTimeout, AbortToken);
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.FirstChanceException -= faultWork;
+        }
+
+        work.Task.IsFaulted.Should().BeTrue("the signal must have faulted inside the gap");
+        logger.Entries.Should().Contain(entry => entry.Level == LogLevel.Warning && entry.Exception == null);
+        logger
+            .Entries.Should()
+            .ContainSingle(entry => entry.Exception is AggregateException)
+            .Which.Exception.As<AggregateException>()
+            .InnerExceptions.Should()
+            .Equal(boom);
+
+        void faultWork(object? sender, FirstChanceExceptionEventArgs args)
+        {
+            if (args.Exception is TimeoutException && Volatile.Read(ref workerThread) != 0)
+            {
+                work.TrySetException(boom);
+            }
+        }
+    }
+
     private (JobsPostCommitSignalService Service, CapturingLogger<JobsPostCommitSignalService> Logger) _CreateService(
         TimeProvider timeProvider,
         TimeSpan? signalDeadline = null,

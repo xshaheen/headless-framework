@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -109,6 +110,48 @@ public sealed class DashboardHostSessionTests : TestBase
         signIn.StatusCode.Should().Be(HttpStatusCode.Redirect);
         signIn.Headers.Location!.OriginalString.Should().Be("/dash/jobs?page=2");
         _SetCookie(signIn, _CookieName).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task escapes_non_ascii_base_path_in_sign_in_redirects_and_challenge_return_address()
+    {
+        await using var app = await _StartAsync(host => host.ChallengeScheme = _ChallengeScheme, basePath: "/café");
+        using var client = _Client(app);
+
+        using var withReturnUrl = await _SendAsync(
+            client,
+            HttpMethod.Get,
+            "/caf%C3%A9/auth/sign-in?returnUrl=%2Fcaf%25C3%25A9%2Fjobs%3Fpage%3D2",
+            bearer: "viewer",
+            requestedWith: false
+        );
+
+        withReturnUrl.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        withReturnUrl.Headers.Location!.OriginalString.Should().Be("/caf%C3%A9/jobs?page=2");
+
+        using var withoutReturnUrl = await _SendAsync(
+            client,
+            HttpMethod.Get,
+            "/caf%C3%A9/auth/sign-in",
+            bearer: "viewer",
+            requestedWith: false
+        );
+
+        withoutReturnUrl.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        withoutReturnUrl.Headers.Location!.OriginalString.Should().Be("/caf%C3%A9/");
+
+        using var challenge = await _SendAsync(
+            client,
+            HttpMethod.Get,
+            "/caf%C3%A9/auth/sign-in?returnUrl=%2Fcaf%25C3%25A9%2Fjobs",
+            requestedWith: false
+        );
+
+        challenge.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        var location = challenge.Headers.Location!.OriginalString;
+        location.Should().StartWith("/idp/login?redirect=");
+        var redirectUri = Uri.UnescapeDataString(location["/idp/login?redirect=".Length..]);
+        redirectUri.Should().Be("/caf%C3%A9/auth/sign-in?returnUrl=%2Fcaf%25C3%25A9%2Fjobs&attempt=1");
     }
 
     [Theory]
@@ -622,6 +665,155 @@ public sealed class DashboardHostSessionTests : TestBase
             .Be(HttpStatusCode.Unauthorized);
     }
 
+    [Fact]
+    public async Task issues_a_session_that_passes_an_operate_policy_whose_scheme_is_not_on_view_policy()
+    {
+        await using var app = await _StartAsync(host =>
+        {
+            host.ViewPolicy = _ViewersPolicy;
+            host.OperatePolicy = "OperatorsFromHostCookie";
+        });
+        using var client = _Client(app);
+        using var hostLogin = await _SendAsync(client, HttpMethod.Post, "/host/login?role=operator");
+        var hostCookie = _Cookie(_SetCookie(hostLogin, ".AspNetCore." + _HostCookieScheme)!);
+
+        using var exchange = await _SendAsync(client, HttpMethod.Post, "/dash/api/auth/session", cookie: hostCookie);
+
+        exchange.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        var sessionCookie = _Cookie(_SetCookie(exchange, _CookieName)!);
+        (await _SendAsync(client, HttpMethod.Post, "/dash/api/requeue", cookie: sessionCookie))
+            .StatusCode.Should()
+            .Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task preserves_host_scheme_names_that_contain_a_comma_without_spoofing_other_schemes()
+    {
+        const string commaScheme = "LowTrust,HighTrust";
+        const string highTrustPolicy = "RequireHighTrust";
+        const string commaPolicy = "RequireCommaScheme";
+
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton<TimeProvider>(_time);
+        builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+        builder
+            .Services.AddAuthentication(commaScheme)
+            .AddScheme<AuthenticationSchemeOptions, BearerHandler>(commaScheme, _ => { })
+            .AddScheme<AuthenticationSchemeOptions, IdpHandler>("HighTrust", _ => { });
+        builder
+            .Services.AddAuthorizationBuilder()
+            .AddPolicy(commaPolicy, policy => policy.AddAuthenticationSchemes(commaScheme).RequireRole("operator"))
+            .AddPolicy(highTrustPolicy, policy => policy.AddAuthenticationSchemes("HighTrust").RequireRole("operator"));
+        builder.Services.AddDashboardAuthentication(_Name, auth =>
+        {
+            auth.Mode = DashboardAuthenticationMode.Host;
+            auth.Host.ViewPolicy = commaPolicy;
+            auth.Host.OperatePolicy = highTrustPolicy;
+        });
+
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        _MapDashboard(app, "/dash", _Name);
+        await app.StartAsync(AbortToken);
+        using var client = _Client(app);
+
+        var sessionCookie = await _SignInAsync(client, "operator");
+
+        // Must pass its own comma-containing scheme policy and fail the spoofed substring scheme policy.
+        (await _SendAsync(client, HttpMethod.Get, "/dash/api/stats", cookie: sessionCookie))
+            .StatusCode.Should()
+            .Be(HttpStatusCode.OK);
+        (await _SendAsync(client, HttpMethod.Post, "/dash/api/requeue", cookie: sessionCookie))
+            .StatusCode.Should()
+            .Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task applies_live_options_monitor_updates_to_revalidation_and_session_idle_timeout()
+    {
+        var configValues = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["Mode"] = "Host",
+            ["Host:SessionIdleTimeout"] = "00:30:00",
+            ["Host:SessionLifetime"] = "08:00:00",
+            ["Host:RevalidationInterval"] = "00:10:00",
+        };
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(configValues)
+            .Build();
+
+        var revalidationCalls = 0;
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton<TimeProvider>(_time);
+        builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+        builder
+            .Services.AddAuthentication(BearerHandler.SchemeName)
+            .AddScheme<AuthenticationSchemeOptions, BearerHandler>(BearerHandler.SchemeName, _ => { });
+        builder.Services.AddAuthorization();
+        builder.Services.AddDashboardAuthentication(_Name, config);
+        builder.Services.PostConfigure<DashboardAuthenticationOptions>(_Name, auth =>
+        {
+            auth.Host.Revalidate = (_, _) =>
+            {
+                revalidationCalls++;
+                return ValueTask.FromResult(true);
+            };
+        });
+
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        _MapDashboard(app, "/dash", _Name);
+        await app.StartAsync(AbortToken);
+        using var client = _Client(app);
+
+        var cookie = await _SignInAsync(client, "viewer");
+        revalidationCalls.Should().Be(1);
+
+        // Shorten RevalidationInterval from 10m to 1m and SessionIdleTimeout from 30m to 5m live.
+        config["Host:RevalidationInterval"] = "00:01:00";
+        config["Host:SessionIdleTimeout"] = "00:05:00";
+        config.Reload();
+
+        // After 2 minutes, the new 1-minute revalidation interval must fire (old 10-minute interval would not).
+        _time.Advance(TimeSpan.FromMinutes(2));
+        cookie = await _RenewedAsync(client, cookie);
+        revalidationCalls.Should().Be(2);
+
+        // A newly issued session must use the updated 5-minute idle timeout (old 30-minute timeout would stay valid at 6m).
+        var freshCookie = await _SignInAsync(client, "viewer");
+        _time.Advance(TimeSpan.FromMinutes(6));
+        (await _SendAsync(client, HttpMethod.Get, "/dash/api/stats", cookie: freshCookie))
+            .StatusCode.Should()
+            .Be(HttpStatusCode.Unauthorized);
+    }
+
+    [Theory]
+    [InlineData("MissingViewPolicy", null, null)]
+    [InlineData(null, "MissingOperatePolicy", null)]
+    [InlineData(null, null, "MissingChallengeScheme")]
+    public async Task fails_startup_when_host_policy_or_challenge_scheme_is_not_registered(
+        string? viewPolicy,
+        string? operatePolicy,
+        string? challengeScheme
+    )
+    {
+        var act = () =>
+            _StartAsync(host =>
+            {
+                host.ViewPolicy = viewPolicy;
+                host.OperatePolicy = operatePolicy;
+                host.ChallengeScheme = challengeScheme;
+            });
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
     private static HttpClient _Client(WebApplication app)
     {
         var client = app.GetTestClient();
@@ -715,7 +907,8 @@ public sealed class DashboardHostSessionTests : TestBase
 
     private async Task<WebApplication> _StartAsync(
         Action<DashboardHostAuthenticationOptions>? configureHost = null,
-        bool mapOther = false
+        bool mapOther = false,
+        string basePath = "/dash"
     )
     {
         var builder = WebApplication.CreateSlimBuilder();
@@ -737,6 +930,9 @@ public sealed class DashboardHostSessionTests : TestBase
             )
             .AddPolicy("OperatorsFromIdp", policy =>
                 policy.AddAuthenticationSchemes(_ChallengeScheme).RequireRole("operator")
+            )
+            .AddPolicy("OperatorsFromHostCookie", policy =>
+                policy.AddAuthenticationSchemes(_HostCookieScheme).RequireRole("operator")
             );
         builder.Services.AddDashboardAuthentication(_Name, auth =>
         {
@@ -749,7 +945,7 @@ public sealed class DashboardHostSessionTests : TestBase
         app.UseAuthentication();
         app.UseAuthorization();
 
-        _MapDashboard(app, "/dash", _Name);
+        _MapDashboard(app, basePath, _Name);
         if (mapOther)
         {
             _MapDashboard(app, "/other", _OtherName);

@@ -10,7 +10,6 @@ namespace Headless.Couchbase.Managers;
 /// pipeline (linear back-off with jitter plus an overall timeout) that guards every mutating
 /// manager operation.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class CouchbaseManagerOptions
 {

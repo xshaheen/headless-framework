@@ -9,7 +9,6 @@ namespace Headless.Jobs;
 /// advance fences on. Read from the indexed projection rather than derived, so selecting what is due costs an indexed
 /// range scan instead of evaluating every definition's expression on every node.
 /// </summary>
-[PublicAPI]
 public sealed record CronDispatchCandidate
 {
     /// <summary>Identifier of the cron definition.</summary>
@@ -83,7 +82,6 @@ public sealed record CronDispatchCandidate
 /// </remarks>
 /// <param name="NextDueAt">Projection (UTC) of the last examined candidate.</param>
 /// <param name="CronJobId">Identifier of the last examined candidate, breaking ties at the same projection.</param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct CronDispatchCandidateCursor(DateTimeOffset NextDueAt, Guid CronJobId);
 
@@ -97,7 +95,6 @@ public readonly record struct CronDispatchCandidateCursor(DateTimeOffset NextDue
 /// advance re-asserts due-ness inside its own atomic statement, so this comparison selects work rather than
 /// authorizing it.
 /// </remarks>
-[PublicAPI]
 public sealed record CronDispatchCandidates
 {
     /// <summary>Non-paused, non-deferred definitions ordered by projection, earliest first.</summary>

@@ -445,4 +445,50 @@ public sealed class DateTimeOffsetExtensionsTests
         result.Should().Be(withOffset);
         result.UtcDateTime.Should().Be(withOffset.UtcDateTime);
     }
+
+    [Fact]
+    public void should_clamp_non_zero_offset_utc_bounds_and_time_span_min_value_when_safe_add()
+    {
+        // given - local ticks stay in range, but UTC ticks cross MinValue / MaxValue
+        var nearMin = new DateTimeOffset(0001, 1, 1, 3, 0, 0, TimeSpan.FromHours(2));
+        var nearMax = new DateTimeOffset(9999, 12, 31, 18, 0, 0, TimeSpan.FromHours(-5));
+
+        // when / then
+        nearMin.SafeAdd(TimeSpan.FromHours(-2)).Should().Be(DateTimeOffset.MinValue);
+        nearMax.SafeAdd(TimeSpan.FromHours(2)).Should().Be(DateTimeOffset.MaxValue);
+        new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero)
+            .SafeAdd(TimeSpan.MinValue)
+            .Should()
+            .Be(DateTimeOffset.MinValue);
+
+        // exact UTC boundary that still fits succeeds without clamping
+        nearMin.SafeAdd(TimeSpan.FromHours(-1)).UtcDateTime.Should().Be(DateTime.MinValue);
+    }
+
+    [Fact]
+    public void should_compute_end_of_day_month_and_year_for_year_9999()
+    {
+        // given
+        var maxDate = new DateTimeOffset(9999, 12, 31, 12, 0, 0, TimeSpan.Zero);
+        var expected = new DateTimeOffset(9999, 12, 31, 23, 59, 59, 999, TimeSpan.Zero);
+
+        // when / then
+        maxDate.GetEndOfDay(TimeSpan.Zero).Should().Be(expected);
+        new DateTimeOffset(9999, 12, 15, 0, 0, 0, TimeSpan.Zero).GetEndOfMonth(TimeSpan.Zero).Should().Be(expected);
+        new DateTimeOffset(9999, 6, 1, 0, 0, 0, TimeSpan.Zero).GetEndOfYear(TimeSpan.Zero).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public void should_throw_argument_out_of_range_for_non_positive_interval_when_floor_and_ceiling(int minutes)
+    {
+        // given
+        var dateTimeOffset = new DateTimeOffset(2021, 1, 1, 12, 31, 0, _Offset);
+        var interval = TimeSpan.FromMinutes(minutes);
+
+        // when / then
+        FluentActions.Invoking(() => dateTimeOffset.Floor(interval)).Should().Throw<ArgumentOutOfRangeException>();
+        FluentActions.Invoking(() => dateTimeOffset.Ceiling(interval)).Should().Throw<ArgumentOutOfRangeException>();
+    }
 }

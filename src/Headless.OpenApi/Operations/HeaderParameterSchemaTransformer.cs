@@ -29,11 +29,17 @@ internal sealed class HeaderParameterSchemaTransformer : IOpenApiOperationTransf
 
         foreach (var parameter in operation.Parameters?.OfType<OpenApiParameter>() ?? [])
         {
+            if (parameter.In != ParameterLocation.Header)
+            {
+                continue;
+            }
+
             if (
-                parameter.In != ParameterLocation.Header
-                || parameter.Schema is OpenApiSchema { Type: JsonSchemaType.String }
+                parameter.Schema is OpenApiSchema { Type: { } type } existing
+                && (type & ~JsonSchemaType.Null) == JsonSchemaType.String
             )
             {
+                existing.Type = JsonSchemaType.String;
                 continue;
             }
 

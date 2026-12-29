@@ -12,7 +12,6 @@ namespace Headless.Jobs;
 /// <see cref="System.Globalization.CultureInfo.CurrentUICulture"/> are captured for non-system time jobs when
 /// <see cref="SchedulerOptionsBuilder.PropagateCulture"/> is enabled. Cron definitions never capture ambient culture.
 /// </summary>
-[PublicAPI]
 public sealed class CulturePropagationScheduleMiddleware(SchedulerOptionsBuilder schedulerOptions)
     : IJobScheduleMiddleware
 {

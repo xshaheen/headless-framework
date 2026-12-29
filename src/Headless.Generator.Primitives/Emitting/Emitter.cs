@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Immutable;
-using System.Globalization;
 using Headless.Generator.Primitives.Diagnostics;
 using Headless.Generator.Primitives.Helpers;
 using Headless.Generator.Primitives.Models;
@@ -39,17 +38,17 @@ internal static class Emitter
         // A partial primitive whose parts each carry a base list is discovered once per part; generate it once.
         var generated = new HashSet<string>(StringComparer.Ordinal);
 
-        try
+        foreach (var info in typesToGenerate)
         {
-            foreach (var info in typesToGenerate)
+            context.CancellationToken.ThrowIfCancellationRequested();
+
+            if (!generated.Add(info.FullyQualifiedName))
             {
-                context.CancellationToken.ThrowIfCancellationRequested();
+                continue;
+            }
 
-                if (!generated.Add(info.FullyQualifiedName))
-                {
-                    continue;
-                }
-
+            try
+            {
                 var generatorData = GeneratorData.FromTypeInfo(info, globalOptions);
 
                 if (!_ProcessType(generatorData, globalOptions, context))
@@ -69,14 +68,14 @@ internal static class Emitter
 
                 if (globalOptions.GenerateEntityFrameworkValueConverters)
                 {
-                    efValueConverterTypes.Add(generatorData);
                     context.AddEntityFrameworkValueConverter(generatorData);
+                    efValueConverterTypes.Add(generatorData);
                 }
 
                 if (globalOptions.GenerateDapperConverters)
                 {
-                    dapperConverterTypes.Add(generatorData);
                     context.AddDapperTypeHandlerConverter(generatorData);
+                    dapperConverterTypes.Add(generatorData);
                 }
 
                 if (globalOptions.GenerateMessagePackFormatters)
@@ -84,11 +83,20 @@ internal static class Emitter
                     context.AddMessagePackFormatter(generatorData);
                 }
             }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(DiagnosticDescriptors.GeneratorFailure, Location.None, ex.ToString())
+                );
+            }
+        }
 
-            // Add helpers
-            var addAssemblyAttribute = true;
+        // Add helpers independently so one failing primitive or helper does not suppress the rest.
+        var addAssemblyAttribute = true;
 
-            if (globalOptions.GenerateEntityFrameworkValueConverters && efValueConverterTypes.Count > 0)
+        if (globalOptions.GenerateEntityFrameworkValueConverters && efValueConverterTypes.Count > 0)
+        {
+            try
             {
                 context.AddEntityFrameworkValueConvertersHelper(
                     assemblyName,
@@ -97,17 +105,26 @@ internal static class Emitter
                 );
                 addAssemblyAttribute = false;
             }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(DiagnosticDescriptors.GeneratorFailure, Location.None, ex.ToString())
+                );
+            }
+        }
 
-            if (globalOptions.GenerateDapperConverters && dapperConverterTypes.Count > 0)
+        if (globalOptions.GenerateDapperConverters && dapperConverterTypes.Count > 0)
+        {
+            try
             {
                 context.AddDapperTypeHandlersHelper(assemblyName, dapperConverterTypes, addAssemblyAttribute);
             }
-        }
-        catch (Exception ex)
-        {
-            context.ReportDiagnostic(
-                Diagnostic.Create(DiagnosticDescriptors.GeneratorFailure, Location.None, ex.ToString())
-            );
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                context.ReportDiagnostic(
+                    Diagnostic.Create(DiagnosticDescriptors.GeneratorFailure, Location.None, ex.ToString())
+                );
+            }
         }
     }
 
@@ -174,12 +191,6 @@ internal static class Emitter
 
         builder.AppendLine($"private {data.ClassName}({underlyingTypeName} value, bool validate)").OpenBracket();
         builder.AppendLine("if (validate)").OpenBracket();
-
-        if (data.UnderlyingType == PrimitiveUnderlyingType.String)
-        {
-            _AddStringLengthAttributeValidation(data, builder);
-        }
-
         builder.AppendLine($"ValidateOrThrow({data.WrapInParent("value")});");
         builder.CloseBracket().AppendLine("_value = value;").AppendLine("_isInitialized = true;").CloseBracket();
 
@@ -204,35 +215,5 @@ internal static class Emitter
         }
 
         return true;
-    }
-
-    private static void _AddStringLengthAttributeValidation(GeneratorData data, SourceCodeBuilder sb)
-    {
-        if (data.StringLengthAttributeValidation is null)
-        {
-            return;
-        }
-
-        var (minValue, maxValue) = data.StringLengthAttributeValidation.Value;
-        var hasMinValue = minValue >= 0;
-        var hasMaxValue = maxValue != int.MaxValue;
-
-        if (!hasMinValue && !hasMaxValue)
-        {
-            return;
-        }
-
-        var minValueText = minValue.ToString(CultureInfo.InvariantCulture);
-        var maxValueText = maxValue.ToString(CultureInfo.InvariantCulture);
-
-        sb.Append("if (value.Length is ")
-            .AppendIf(hasMinValue, $"< {minValueText}")
-            .AppendIf(hasMinValue && hasMaxValue, " or ")
-            .AppendIf(hasMaxValue, $"> {maxValueText}")
-            .AppendLine(")")
-            .AppendLine(
-                $"\tthrow new InvalidPrimitiveValueException(\"String length is out of range {minValueText}..{maxValueText}\", this);"
-            )
-            .NewLine();
     }
 }

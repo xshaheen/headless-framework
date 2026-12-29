@@ -12,7 +12,6 @@ namespace Headless.DistributedLocks.PostgreSql;
 /// <see cref="DataSource"/> is used as-is and is never disposed by the provider. The prefix of the lock names is not set
 /// here but once for every provider, in <see cref="DistributedLockOptions"/>.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(DataSource)])]
 public sealed class PostgreSqlDistributedLockOptions
 {
@@ -85,6 +84,17 @@ public sealed class PostgreSqlDistributedLockOptions
     /// share, instead of building a second pool, and leaves the string (and its KeepAlive) as the application set it.
     /// </summary>
     internal bool UseSharedConnectionPool { get; set; }
+
+    /// <summary>
+    /// Converts a positive duration to whole seconds rounded up (minimum 1, capped at <see cref="int.MaxValue"/>),
+    /// so sub-second timeouts never truncate to Npgsql's 0 (infinite/disabled) sentinel.
+    /// </summary>
+    internal static int ToWholeSeconds(TimeSpan duration)
+    {
+        return duration.TotalSeconds >= int.MaxValue
+            ? int.MaxValue
+            : Math.Max(1, (int)Math.Ceiling(duration.TotalSeconds));
+    }
 }
 
 internal sealed class PostgreSqlDistributedLockOptionsValidator : AbstractValidator<PostgreSqlDistributedLockOptions>
@@ -93,7 +103,7 @@ internal sealed class PostgreSqlDistributedLockOptionsValidator : AbstractValida
     {
         RuleFor(x => x.PollingFallback).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromSeconds(30));
         RuleFor(x => x.CommandTimeout).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromMinutes(10));
-        RuleFor(x => x.KeepAlive).GreaterThanOrEqualTo(TimeSpan.Zero);
+        RuleFor(x => x.KeepAlive).GreaterThanOrEqualTo(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromDays(1));
         RuleFor(x => x)
             .Must(x => x.DataSource is not null || !string.IsNullOrWhiteSpace(x.ConnectionString))
             .WithMessage(

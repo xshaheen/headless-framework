@@ -1,10 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Globalization;
-using System.Text.Json;
 using Headless.Messaging.Internal;
+using Headless.Messaging.Transport;
 using Microsoft.Extensions.Logging;
-using MsgHeaders = Headless.Messaging.Headers;
 
 namespace Headless.Messaging.Testing.Internal;
 
@@ -32,7 +30,9 @@ internal sealed class RecordingMessageStateObserver(
     MessageObservationStore store,
     IMessageSerializer serializer,
     MethodMatcherCache? methodMatcherCache = null,
-    ILogger<RecordingMessageStateObserver>? logger = null
+    ILogger<RecordingMessageStateObserver>? logger = null,
+    IMessageMetadataRegistry? metadata = null,
+    IConsumerRegistry? consumers = null
 ) : IMessageStateObserver
 {
     public void OnStateWritten(
@@ -47,12 +47,28 @@ internal sealed class RecordingMessageStateObserver(
             return;
         }
 
-        if (_IsFromClearedRound(message.Origin.Headers, store.Generation))
+        var generation = store.Generation;
+        if (RecordingHeaders.IsFromClearedRound(message.Origin.Headers, generation))
         {
             return;
         }
 
-        var (payload, payloadType) = _ResolvePayload(messageType, message);
+        var resolvedType = ObservedPayloadResolver.ResolveType(
+            message.Origin.Headers,
+            message.Lane,
+            metadata,
+            consumers,
+            methodMatcherCache,
+            messageType,
+            message
+        );
+        var (payload, payloadType) = ObservedPayloadResolver.ResolvePayload(
+            message.Origin.Value,
+            resolvedType,
+            message,
+            serializer,
+            logger is null ? null : (ex, type) => logger.LogDeserializeStorageTransitionPayloadFailed(ex, type)
+        );
 
         var transition = RecordedStorageTransition.FromMediumMessage(
             messageType,
@@ -64,79 +80,6 @@ internal sealed class RecordingMessageStateObserver(
             store.GetUtcNow()
         );
 
-        store.RecordStorageTransition(transition);
-    }
-
-    private (object Payload, Type PayloadType) _ResolvePayload(MessageType direction, MediumMessage message)
-    {
-        var originValue = message.Origin.Value;
-
-        if (originValue is not null && !serializer.IsJsonType(originValue) && originValue is not string)
-        {
-            return (originValue, originValue.GetType());
-        }
-
-        var resolvedType = _ResolveMessageType(direction, message);
-        if (resolvedType is null)
-        {
-            return (message, typeof(MediumMessage));
-        }
-
-        if (originValue is not null)
-        {
-            try
-            {
-                object? deserialized = null;
-                if (serializer.IsJsonType(originValue))
-                {
-                    deserialized = serializer.Deserialize(originValue, resolvedType);
-                }
-                else if (originValue is string jsonString)
-                {
-                    deserialized = JsonSerializer.Deserialize(jsonString, resolvedType);
-                }
-
-                if (deserialized is not null)
-                {
-                    return (deserialized, resolvedType);
-                }
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
-            {
-                logger?.LogDeserializeStorageTransitionPayloadFailed(ex, resolvedType.FullName);
-            }
-        }
-
-        return (message, typeof(MediumMessage));
-    }
-
-    private Type? _ResolveMessageType(MessageType direction, MediumMessage message)
-    {
-        if (
-            direction == MessageType.Subscribe
-            && methodMatcherCache is not null
-            && methodMatcherCache.TryGetStoredMessageExecutor(message, out var descriptor)
-            && descriptor.MessageType is { } consumerMessageType
-        )
-        {
-            return consumerMessageType;
-        }
-
-        if (
-            message.Origin.Headers.TryGetValue(MsgHeaders.Type, out var typeName)
-            && !string.IsNullOrWhiteSpace(typeName)
-        )
-        {
-            return RecordingTransportRecorder.ResolveType(typeName);
-        }
-
-        return null;
-    }
-
-    private static bool _IsFromClearedRound(IDictionary<string, string?> headers, long currentGeneration)
-    {
-        return headers.TryGetValue(RecordingHeaders.ResetGeneration, out var stamped)
-            && long.TryParse(stamped, NumberStyles.None, CultureInfo.InvariantCulture, out var sentGeneration)
-            && sentGeneration != currentGeneration;
+        store.RecordStorageTransition(transition, expectedGeneration: generation);
     }
 }

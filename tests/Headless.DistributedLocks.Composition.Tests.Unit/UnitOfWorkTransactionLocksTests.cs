@@ -8,6 +8,9 @@ namespace Tests;
 
 public sealed class UnitOfWorkTransactionLocksTests : TestBase
 {
+    private static readonly LockKey<int> _Wallet = new("wallet");
+    private static readonly LockKey _Seed = new("seed");
+
     private readonly IUnitOfWorkTransactionLocks _feature = Substitute.For<IUnitOfWorkTransactionLocks>();
     private readonly IUnitOfWork _unit = Substitute.For<IUnitOfWork>();
 
@@ -80,6 +83,34 @@ public sealed class UnitOfWorkTransactionLocksTests : TestBase
                 timeout,
                 AbortToken
             );
+    }
+
+    [Fact]
+    public async Task should_forward_the_resource_a_typed_key_names_through_every_member()
+    {
+        // given
+        _Grant(true);
+        var locks = _unit.TransactionLocks;
+
+        // when
+        TransactionLockHandle?[] keyed =
+        [
+            await locks.AcquireAsync(_Wallet, 7, cancellationToken: AbortToken),
+            await locks.TryAcquireAsync(_Wallet, 7, cancellationToken: AbortToken),
+            await locks.AcquireSharedAsync(_Wallet, 7, cancellationToken: AbortToken),
+            await locks.TryAcquireSharedAsync(_Wallet, 7, cancellationToken: AbortToken),
+        ];
+        TransactionLockHandle?[] keyless =
+        [
+            await locks.AcquireAsync(_Seed, cancellationToken: AbortToken),
+            await locks.TryAcquireAsync(_Seed, cancellationToken: AbortToken),
+            await locks.AcquireSharedAsync(_Seed, cancellationToken: AbortToken),
+            await locks.TryAcquireSharedAsync(_Seed, cancellationToken: AbortToken),
+        ];
+
+        // then
+        keyed.Should().OnlyContain(handle => handle == new TransactionLockHandle("wallet:7"));
+        keyless.Should().OnlyContain(handle => handle == new TransactionLockHandle("seed"));
     }
 
     [Fact]
@@ -387,6 +418,40 @@ public sealed class UnitOfWorkTransactionLocksTests : TestBase
     {
         new TransactionLockHandle("orders:1").Should().Be(new TransactionLockHandle("orders:1"));
         new TransactionLockHandle("orders:1").Should().NotBe(new TransactionLockHandle("orders:2"));
+    }
+
+    [Theory]
+    [InlineData("orders:1 ")]
+    [InlineData(" orders:1")]
+    [InlineData("orders\01")]
+    public void should_reject_non_portable_resource_names_before_calling_the_provider(string resource)
+    {
+        _AssertNonPortableRejected(resource);
+    }
+
+    [Fact]
+    public void should_reject_unpaired_surrogate_resource_names_before_calling_the_provider()
+    {
+        // Built at runtime because IL string attributes normalize lone UTF-16 surrogates to U+FFFD.
+        _AssertNonPortableRejected("orders:" + '\uD800');
+    }
+
+    private void _AssertNonPortableRejected(string resource)
+    {
+        // given
+        var locks = _unit.TransactionLocks;
+
+        // when
+        var single = () => locks.TryAcquire(resource);
+        var uniform = () => locks.TryAcquireAll([resource]);
+        var mixed = () =>
+            locks.TryAcquireAll([new DistributedReadWriteLockRequest(resource, DistributedLockMode.Read)]);
+
+        // then
+        single.Should().Throw<ArgumentException>();
+        uniform.Should().Throw<ArgumentException>();
+        mixed.Should().Throw<ArgumentException>();
+        _feature.ReceivedCalls().Should().BeEmpty();
     }
 
     private void _Grant(bool acquired)

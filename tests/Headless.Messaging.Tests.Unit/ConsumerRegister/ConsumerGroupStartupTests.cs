@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using Headless.Checks;
+using Headless.DistributedLocks;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
@@ -170,8 +172,8 @@ public sealed class ConsumerGroupStartupTests : TestBase
         services.AddKeyedSingleton<IConsumerClientFactory>("beta", betaFactory);
         services.ConfigureMessaging(static m =>
         {
-            m.Message<AlphaMessage>("tests.named.alpha", MessageLanes.Queue);
-            m.Message<BetaMessage>("tests.named.beta", MessageLanes.Queue);
+            m.Message(AlphaMessage.Topic, MessageLanes.Queue);
+            m.Message(BetaMessage.Topic, MessageLanes.Queue);
         });
         services.AddSingleton<AlphaConsumer>();
         services.AddSingleton<BetaConsumer>();
@@ -256,13 +258,9 @@ public sealed class ConsumerGroupStartupTests : TestBase
         // when: a runtime subscription is attached
         await using var handle = await host.GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PipelineRefund>(
+                SignalTopic.FromRuntimeName<PipelineRefund>(_RuntimeMessage),
                 static (_, _, _) => ValueTask.CompletedTask,
-                new RuntimeSubscriptionOptions
-                {
-                    MessageName = _RuntimeMessage,
-                    Identity = _RuntimeMessage,
-                    HandlerId = _RuntimeMessage,
-                },
+                new RuntimeSubscriptionOptions { Identity = _RuntimeMessage, HandlerId = _RuntimeMessage },
                 AbortToken
             );
 
@@ -272,9 +270,342 @@ public sealed class ConsumerGroupStartupTests : TestBase
         events.ToArray().Should().Equal("fetch", "subscribe");
     }
 
-    private sealed record AlphaMessage(string Id);
+    [Fact]
+    public async Task should_start_degraded_and_recover_when_distributed_lock_sequential_consumer_broker_is_down()
+    {
+        // given: a sequential consumer using a distributed lock whose broker connection fails at startup,
+        // while a sibling subscription starts normally
+        var probe = new PipelineProbe();
+        var orderBrokerDown = 1;
 
-    private sealed record BetaMessage(string Id);
+        await using var host = await LedgerHosts.StartAsync(
+            probe,
+            AbortToken,
+            configure: static setup =>
+                setup.Tune(LedgerConsumer.Identity, static consumer => consumer.Concurrency(4).Sequential()),
+            configureServices: static services =>
+            {
+                services.AddHeadlessDistributedLocks(static setup => setup.UseInMemory());
+                services.AddKeyedSingleton<IDistributedLock>(MessagingKeys.LockProvider, static (sp, _) =>
+                    sp.GetRequiredService<IDistributedLock>()
+                );
+            },
+            arrangeClients: factory =>
+            {
+                factory.OnCreateAsync = (request, _) =>
+                    Volatile.Read(ref orderBrokerDown) == 1
+                    && string.Equals(request.SubscriptionName, PipelineOrder.Name, StringComparison.Ordinal)
+                        ? Task.FromException(
+                            new BrokerConnectionException(new InvalidOperationException("broker down"))
+                        )
+                        : Task.CompletedTask;
+            }
+        );
+
+        // then: host started degraded without aborting startup, and the healthy sibling consumes
+        host.Register().IsHealthy().Should().BeFalse();
+        await host.EnqueueRefundAsync("refund-1", AbortToken);
+        await host.WithinBoundAsync(probe.WhenCompletedAsync("refund-1", 1), AbortToken);
+
+        // when: the broker recovers and ReStartAsync runs
+        Volatile.Write(ref orderBrokerDown, 0);
+        await host.Register().ReStartAsync(cancellationToken: AbortToken);
+
+        // then: the sequential subscription is rebuilt and consumes
+        host.Register().IsHealthy().Should().BeTrue();
+        await host.EnqueueAsync("order-1", new QueueOptions { RoutingAffinityKey = "a" }, AbortToken);
+        await host.WithinBoundAsync(probe.WhenCompletedAsync("order-1", 1), AbortToken);
+    }
+
+    [Fact]
+    public async Task should_start_degraded_and_recover_when_subscribe_throws_broker_connection_exception()
+    {
+        // given: SubscribeAsync throws BrokerConnectionException for the order subscription at startup
+        var probe = new PipelineProbe();
+        var failOrderSubscribe = 1;
+
+        await using var host = await LedgerHosts.StartAsync(probe, AbortToken, arrangeClients: factory =>
+        {
+            factory.WrapClients((request, inner) => new RecordingConsumerClient(inner, onSubscribe: _ =>
+                    {
+                        if (
+                            string.Equals(request.SubscriptionName, PipelineOrder.Name, StringComparison.Ordinal)
+                            && Volatile.Read(ref failOrderSubscribe) == 1
+                        )
+                        {
+                            throw new BrokerConnectionException(new InvalidOperationException("broker down"));
+                        }
+                    }));
+        });
+
+        // then: startup completed degraded, healthy sibling consumes
+        host.Register().IsHealthy().Should().BeFalse();
+        await host.EnqueueRefundAsync("refund-1", AbortToken);
+        await host.WithinBoundAsync(probe.WhenCompletedAsync("refund-1", 1), AbortToken);
+
+        // when: broker recovers and ReStartAsync rebuilds the degraded subscription
+        Volatile.Write(ref failOrderSubscribe, 0);
+        await host.Register().ReStartAsync(cancellationToken: AbortToken);
+
+        // then: both subscriptions are healthy and consume
+        host.Register().IsHealthy().Should().BeTrue();
+        await host.EnqueueAsync("order-1", AbortToken);
+        await host.WithinBoundAsync(probe.WhenCompletedAsync("order-1", 1), AbortToken);
+    }
+
+    [Fact]
+    public async Task should_not_subscribe_a_client_disposed_by_concurrent_handle_disposal_during_startup()
+    {
+        // given: ConsumerThreadCount = 2; the second client finishes creation after best-effort teardown sets _disposing
+        var broker = new SimulatedBroker(new SimulationClock());
+        var firstSubscribed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstShuttingDown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondCreateEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondClientDisposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        DisposeGuardingConsumerClient? secondClient = null;
+        var createCount = 0;
+
+        var factory = new DelegateConsumerClientFactory(
+            async (request, _) =>
+            {
+                var ordinal = Interlocked.Increment(ref createCount);
+                var inner = broker.CreateConsumerClient(request);
+                if (ordinal == 1)
+                {
+                    return new RecordingConsumerClient(
+                        inner,
+                        onSubscribe: _ => firstSubscribed.TrySetResult(),
+                        onShutdown: () => firstShuttingDown.TrySetResult()
+                    );
+                }
+
+                secondCreateEntered.TrySetResult();
+                await firstShuttingDown.Task.WaitAsync(AbortToken);
+                secondClient = new DisposeGuardingConsumerClient(inner, onDispose: () =>
+                    secondClientDisposed.TrySetResult()
+                );
+                return secondClient;
+            }
+        );
+
+        await using var provider = _BuildSingleOrderProvider(broker, factory, setup =>
+            setup.Options.ConsumerThreadCount = 2
+        );
+        var register = provider.GetRequiredService<IConsumerRegister>();
+        var log = provider.GetRequiredService<RegisterEventLog>();
+        using var hostCts = new CancellationTokenSource();
+
+        var startTask = register.StartAsync(hostCts.Token).AsTask();
+        await Task.WhenAll(firstSubscribed.Task, secondCreateEntered.Task).WaitAsync(AbortToken);
+
+        // when: zero-budget teardown triggers best-effort handle disposal while the second client is still creating
+        await ((IProcessingServerShutdown)register).StopAsync(TimeSpan.Zero);
+        await secondClientDisposed.Task.WaitAsync(AbortToken);
+        try
+        {
+            await startTask.WaitAsync(AbortToken);
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected when startup is cancelled by disposal.
+        }
+
+        // then: the second client was disposed by AddClientAsync and never subscribed to
+        secondClient.Should().NotBeNull();
+        secondClient!.DisposeCount.Should().Be(1);
+        secondClient.SubscribeCalls.Should().Be(0);
+        log.Entries.Should()
+            .NotContain(e => string.Equals(e.Name, "ConsumerProcessingLoopFailed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task should_not_use_a_client_disposed_by_concurrent_handle_disposal_in_locked_sequential_consumer()
+    {
+        // given: a distributed-lock sequential consumer whose client finishes creation after handle disposal sets _disposing
+        var broker = new SimulatedBroker(new SimulationClock());
+        var createEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handleDisposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clientDisposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        DisposeGuardingConsumerClient? guardedClient = null;
+
+        var circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
+        circuitBreaker
+            .RemoveConsumerAsync(Arg.Any<string>())
+            .Returns(_ =>
+            {
+                handleDisposed.TrySetResult();
+                return ValueTask.CompletedTask;
+            });
+
+        var factory = new DelegateConsumerClientFactory(
+            async (request, _) =>
+            {
+                createEntered.TrySetResult();
+                await handleDisposed.Task.WaitAsync(AbortToken);
+                guardedClient = new DisposeGuardingConsumerClient(broker.CreateConsumerClient(request), onDispose: () =>
+                    clientDisposed.TrySetResult()
+                );
+                return guardedClient;
+            }
+        );
+
+        await using var provider = _BuildSingleOrderProvider(
+            broker,
+            factory,
+            setup => setup.Tune(AlphaConsumer.Identity, static c => c.Concurrency(4).Sequential()),
+            services =>
+            {
+                services.AddSingleton(circuitBreaker);
+                services.AddHeadlessDistributedLocks(static setup => setup.UseInMemory());
+                services.AddKeyedSingleton<IDistributedLock>(MessagingKeys.LockProvider, static (sp, _) =>
+                    sp.GetRequiredService<IDistributedLock>()
+                );
+            }
+        );
+        var register = provider.GetRequiredService<IConsumerRegister>();
+        var log = provider.GetRequiredService<RegisterEventLog>();
+        using var hostCts = new CancellationTokenSource();
+
+        var startTask = register.StartAsync(hostCts.Token).AsTask();
+        await createEntered.Task.WaitAsync(AbortToken);
+
+        // when: zero-budget teardown triggers best-effort handle disposal while client creation is blocked
+        await ((IProcessingServerShutdown)register).StopAsync(TimeSpan.Zero);
+        await clientDisposed.Task.WaitAsync(AbortToken);
+        try
+        {
+            await startTask.WaitAsync(AbortToken);
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected when startup is cancelled by disposal.
+        }
+
+        // then: the client was disposed without FetchMessageNamesAsync or SubscribeAsync, and no error was logged
+        guardedClient.Should().NotBeNull();
+        guardedClient!.DisposeCount.Should().Be(1);
+        guardedClient.FetchCalls.Should().Be(0);
+        guardedClient.SubscribeCalls.Should().Be(0);
+        log.Entries.Should()
+            .NotContain(e => string.Equals(e.Name, "ConsumerProcessingLoopFailed", StringComparison.Ordinal));
+        log.Entries.Should()
+            .NotContain(e => string.Equals(e.Name, "ConsumerClientStoppedListening", StringComparison.Ordinal));
+    }
+
+    private static ServiceProvider _BuildSingleOrderProvider(
+        SimulatedBroker broker,
+        IConsumerClientFactory clientFactory,
+        Action<MessagingSetupBuilder>? configure = null,
+        Action<IServiceCollection>? configureServices = null
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(broker.Clock);
+        services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, broker.Clock);
+        RegisterEventLog.AddTo(services);
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.AddConsumer<AlphaConsumer>();
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+            configure?.Invoke(setup);
+        });
+        services.AddSingleton(clientFactory);
+        services.ConfigureMessaging(static m => m.Message(AlphaMessage.Topic, MessageLanes.Queue));
+        services.AddSingleton<AlphaConsumer>();
+        configureServices?.Invoke(services);
+        return services.BuildServiceProvider();
+    }
+
+    private sealed class DelegateConsumerClientFactory(
+        Func<ConsumerClientRequest, CancellationToken, Task<IConsumerClient>> create
+    ) : IConsumerClientFactory
+    {
+        public Task<IConsumerClient> CreateAsync(
+            ConsumerClientRequest request,
+            CancellationToken cancellationToken = default
+        ) => create(request, cancellationToken);
+    }
+
+    private sealed class DisposeGuardingConsumerClient(IConsumerClient inner, Action? onDispose = null)
+        : IConsumerClient
+    {
+        private int _disposeCount;
+        private int _fetchCalls;
+        private int _subscribeCalls;
+
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
+        public int FetchCalls => Volatile.Read(ref _fetchCalls);
+        public int SubscribeCalls => Volatile.Read(ref _subscribeCalls);
+
+        public BrokerAddress BrokerAddress => inner.BrokerAddress;
+        public Func<TransportMessage, object?, Task>? OnMessageCallback => inner.OnMessageCallback;
+        public Action<LogMessageEventArgs>? OnLogCallback => inner.OnLogCallback;
+
+        public void AttachCallbacks(
+            Func<TransportMessage, object?, Task>? onMessage,
+            Action<LogMessageEventArgs>? onLog
+        ) => inner.AttachCallbacks(onMessage, onLog);
+
+        public void AttachReestablishedCallback(Func<CancellationToken, Task>? onReestablished) =>
+            inner.AttachReestablishedCallback(onReestablished);
+
+        public ValueTask<ICollection<string>> FetchMessageNamesAsync(
+            IEnumerable<string> messageNames,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Interlocked.Increment(ref _fetchCalls);
+            Ensure.NotDisposed(Volatile.Read(ref _disposeCount) > 0, this);
+            return inner.FetchMessageNamesAsync(messageNames, cancellationToken);
+        }
+
+        public ValueTask SubscribeAsync(IEnumerable<string> messageNames, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _subscribeCalls);
+            Ensure.NotDisposed(Volatile.Read(ref _disposeCount) > 0, this);
+            return inner.SubscribeAsync(messageNames, cancellationToken);
+        }
+
+        public ValueTask ListeningAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
+            inner.ListeningAsync(timeout, cancellationToken);
+
+        public ValueTask WaitUntilReadyAsync(CancellationToken cancellationToken = default) =>
+            inner.WaitUntilReadyAsync(cancellationToken);
+
+        public ValueTask CommitAsync(object? sender, CancellationToken cancellationToken = default) =>
+            inner.CommitAsync(sender, cancellationToken);
+
+        public ValueTask RejectAsync(object? sender, CancellationToken cancellationToken = default) =>
+            inner.RejectAsync(sender, cancellationToken);
+
+        public ValueTask PauseAsync(CancellationToken cancellationToken = default) =>
+            inner.PauseAsync(cancellationToken);
+
+        public ValueTask ResumeAsync(CancellationToken cancellationToken = default) =>
+            inner.ResumeAsync(cancellationToken);
+
+        public ValueTask ShutdownAsync(TimeSpan timeout, CancellationToken cancellationToken = default) =>
+            inner.ShutdownAsync(timeout, cancellationToken);
+
+        public ValueTask DisposeAsync()
+        {
+            Interlocked.Increment(ref _disposeCount);
+            onDispose?.Invoke();
+            return inner.DisposeAsync();
+        }
+    }
+
+    private sealed record AlphaMessage(string Id)
+    {
+        public static readonly SignalTopic<AlphaMessage> Topic = new("tests.named.alpha");
+    }
+
+    private sealed record BetaMessage(string Id)
+    {
+        public static readonly SignalTopic<BetaMessage> Topic = new("tests.named.beta");
+    }
 
     [QueueConsumer(Identity)]
     private sealed class AlphaConsumer : IConsume<AlphaMessage>
@@ -322,7 +653,8 @@ public sealed class ConsumerGroupStartupTests : TestBase
     private sealed class RecordingConsumerClient(
         IConsumerClient inner,
         Func<IEnumerable<string>, ICollection<string>>? onFetch = null,
-        Action<IEnumerable<string>>? onSubscribe = null
+        Action<IEnumerable<string>>? onSubscribe = null,
+        Action? onShutdown = null
     ) : IConsumerClient
     {
         public BrokerAddress BrokerAddress => inner.BrokerAddress;
@@ -376,8 +708,11 @@ public sealed class ConsumerGroupStartupTests : TestBase
         public ValueTask ResumeAsync(CancellationToken cancellationToken = default) =>
             inner.ResumeAsync(cancellationToken);
 
-        public ValueTask ShutdownAsync(TimeSpan timeout, CancellationToken cancellationToken = default) =>
-            inner.ShutdownAsync(timeout, cancellationToken);
+        public ValueTask ShutdownAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+        {
+            onShutdown?.Invoke();
+            return inner.ShutdownAsync(timeout, cancellationToken);
+        }
 
         public ValueTask DisposeAsync() => inner.DisposeAsync();
     }

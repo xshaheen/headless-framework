@@ -29,7 +29,7 @@ builder.Services.AddHeadlessJobs(options =>
 });
 ```
 
-Register a real `ICurrentTenant` source (HTTP claim resolution, `AddHeadlessDbContextServices()`, or your own) before `AddHeadlessJobs`. Otherwise propagation reads the `NullCurrentTenant` fallback and captures nothing.
+Register a real `ICurrentTenant` source (HTTP claim resolution, `ResolveFromCatalog()`, or a custom `ICurrentTenant` implementation) before `AddHeadlessJobs`. Otherwise `AddHeadlessJobs` falls back to the accessor-backed `CurrentTenant` whose `Id` stays `null`, and startup validation rejects `PropagateTenant()` with `HEADLESS_TENANCY_JOBS_PROPAGATION_NULL_CURRENT_TENANT`.
 
 **Verify:** schedule a job while tenant `t1` is current and assert `ICurrentTenant.Id == "t1"` inside the handler. With `RequireTenantOnEnqueue()`, scheduling with no tenant throws `MissingTenantContextException`.
 
@@ -136,8 +136,8 @@ The Jobs seam adds these checks to the tenancy startup validation:
 
 | Code | Severity | Fires when |
 |---|---|---|
-| `HEADLESS_TENANCY_JOBS_REQUIRE_TENANT_ISOLATED` | Warning | `RequireTenantOnEnqueue()` is on, Jobs propagation is off, and no other seam or custom `ICurrentTenant` supplies an ambient tenant. Every non-system enqueue without an explicit tenant would fail. A warning, so a host that always passes `TenantId` still starts. |
-| `HEADLESS_TENANCY_JOBS_PROPAGATION_NULL_CURRENT_TENANT` | Error | `PropagateTenant()` is on but no tenant source is registered, so `ICurrentTenant.Id` is always null and propagation would capture nothing. |
+| `HEADLESS_TENANCY_JOBS_REQUIRE_TENANT_ISOLATED` | Warning | `RequireTenantOnEnqueue()` is on, Jobs propagation is off, and no tenant source (`Http` claim resolution, `Catalog` resolution, or a custom `ICurrentTenant`) supplies an ambient tenant. Every non-system enqueue without an explicit tenant would fail. A warning, so a host that always passes `TenantId` still starts. |
+| `HEADLESS_TENANCY_JOBS_PROPAGATION_NULL_CURRENT_TENANT` | Error | `PropagateTenant()` is on and no tenant source (`Http` claim resolution, `Catalog` resolution, or a custom `ICurrentTenant`) is registered, so `ICurrentTenant.Id` stays null and propagation would capture nothing. |
 | `HEADLESS_TENANCY_JOBS_REQUIRE_TENANT_DISABLED` | Error | The seam asked for `RequireTenantOnEnqueue()` but `JobsTenancyOptions.TenantContextRequired` resolved to `false`, usually because a later `Configure<JobsTenancyOptions>` overwrote it. |
 | `HEADLESS_TENANCY_JOBS_REJECT_CROSS_TENANT_DISABLED` | Error | The seam asked for `RejectCrossTenantEnqueue()` but `JobsTenancyOptions.RejectCrossTenantEnqueue` resolved to `false`, for the same reason. |
 
@@ -192,12 +192,12 @@ To fix a `MissingTenantContextException` in a background worker or `IHostedServi
 
 ```csharp
 // Option A: explicit per-publish tenant
-await publisher.PublishAsync(message, new PublishOptions { TenantId = tenantId }, cancellationToken);
+await publisher.PublishAsync(topic, message, new PublishOptions { TenantId = tenantId }, cancellationToken);
 
 // Option B: ambient scope around the publish
 using (currentTenant.Change(tenantId))
 {
-    await publisher.PublishAsync(message, cancellationToken);
+    await publisher.PublishAsync(topic, message, cancellationToken);
 }
 ```
 
@@ -207,8 +207,8 @@ The Messaging seam reports these startup diagnostics:
 
 | Code | Severity | Fires when |
 |---|---|---|
-| `HEADLESS_TENANCY_MESSAGING_REQUIRE_TENANT_ISOLATED` | Warning | `RequireTenantOnPublish()` is on and no other seam or custom `ICurrentTenant` supplies an ambient tenant. |
-| `HEADLESS_TENANCY_MESSAGING_PROPAGATION_NULL_CURRENT_TENANT` | Error | `PropagateTenant()` is on but no tenant source is registered. |
+| `HEADLESS_TENANCY_MESSAGING_REQUIRE_TENANT_ISOLATED` | Warning | `RequireTenantOnPublish()` is on and no tenant source (`Http` claim resolution, `Catalog` resolution, or a custom `ICurrentTenant`) supplies an ambient tenant. |
+| `HEADLESS_TENANCY_MESSAGING_PROPAGATION_NULL_CURRENT_TENANT` | Error | `PropagateTenant()` is on and no tenant source (`Http` claim resolution, `Catalog` resolution, or a custom `ICurrentTenant`) is registered. |
 | `HEADLESS_TENANCY_MESSAGING_REQUIRE_TENANT_DISABLED` | Error | The seam asked for `RequireTenantOnPublish()` but `MessagingOptions.TenantContextRequired` resolved to `false`. |
 
 **Verify:** with `RequireTenantOnPublish()`, a publish with no explicit and no ambient tenant throws `MissingTenantContextException`.

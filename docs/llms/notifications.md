@@ -23,10 +23,11 @@ Install `Headless.Notifications.Abstractions` in domain and application librarie
 | Test harness and assertions | `Headless.Notifications.Testing` | `services.AddNotificationTestHarness()` |
 
 ```csharp
+builder.Services.AddHeadlessJobs(); // the recurring sweep is a job under either delivery
 builder.Services.AddHeadlessNotifications(setup =>
 {
     setup.UsePostgreSql(); // uses AddPostgreSqlSql(), or pass a connection string / configuration section
-    setup.UseMessagingDelivery(); // or UseJobsDelivery() when the application has no message broker
+    setup.UseMessagingDelivery(); // needs AddHeadlessMessaging; or UseJobsDelivery() when the application has no message broker
     setup.UseRecipientResolver<AppNotificationRecipientResolver>();
     setup.UseRenderer<AppNotificationRenderer>();
     setup.UsePreferenceProvider<AppNotificationPreferenceProvider>();
@@ -40,6 +41,7 @@ Dispatch inside your business transaction with `unit.Notifications` so ledger ro
 ```csharp
 await unitOfWorkFactory.RunAsync(db, async (unit, ct) =>
 {
+    var order = Order.Place(command); // inside, because the block can run again
     db.Orders.Add(order);
     await db.SaveChangesAsync(ct);
 
@@ -138,12 +140,13 @@ A queued delivery holds the send id and the tenant, and nothing else. Everything
 | | `UseMessagingDelivery()` | `UseJobsDelivery()` |
 | --- | --- | --- |
 | Choose it when | the application already runs Headless Messaging | the application has no message broker |
-| Needs | `AddHeadlessMessaging` | `AddHeadlessJobs` |
+| Needs | `AddHeadlessMessaging`, before or after; without it the host fails to start | `AddHeadlessJobs` |
 | `unit.Notifications` writes | an outbox message in the unit's transaction | a job in the unit's transaction |
+| `INotificationDispatcher` writes | a stored message, whatever `DefaultDeliveryMode` the host sets | a stored job |
 | The unit must be on | the Messaging storage's database | the Jobs store's database |
-| In-memory unit (`BeginAsync()` without a connection) | joins with in-memory Messaging storage | throws `InvalidOperationException`: dispatch through `INotificationDispatcher` in such a test |
+| In-memory unit (`RunAsync(operation, ct)` without a connection) | joins with in-memory Messaging storage | throws `InvalidOperationException`: dispatch through `INotificationDispatcher` in such a test |
 
-The recurring sweep runs through Jobs under either delivery, so keep `AddHeadlessJobs` registered with `UseMessagingDelivery()` too. Both notification jobs declare their own failure policy, so they need no `DefaultFailurePolicy`.
+The recurring sweep runs through Jobs under either delivery, so keep `AddHeadlessJobs` registered with `UseMessagingDelivery()` too. Without it the host does not start. Both notification jobs declare their own failure policy, so they need no `DefaultFailurePolicy`.
 
 ### Send-time steps
 
@@ -232,6 +235,7 @@ dotnet add package Headless.Notifications
 ```
 
 ```csharp
+builder.Services.AddHeadlessJobs(); // the recurring sweep is a job under either delivery
 builder.Services.AddHeadlessNotifications(setup =>
 {
     setup.UseInMemory(); // Development and Test only; a deployed host registers a database provider
@@ -268,6 +272,19 @@ Set `NotificationsOptions` with `setup.ConfigureOptions()` (binding `Headless:No
 | `RecheckPolicyBeforeSend` | `false` | Runs the channel policy again before each send attempt; see [Send-time steps](#send-time-steps) |
 | `LeaseHolder` | `"{MachineName}/{ProcessId}"` | Optional, non-blank, max 200 chars |
 | `DefaultLocale` | `null` | Optional fallback BCP-47 culture code used when neither request, recipient, resolver, nor ambient culture specifies a locale |
+| `Retention.Window` | `null` | Opt-in retention window for terminal send-ledger rows (`Sent`, `Failed`, `Denied`, `Unknown`). `null` disables row deletion |
+| `Retention.BatchSize` | `500` | Maximum rows deleted per retention batch (`1..4_000`) |
+| `Retention.MaxBatchesPerRun` | `20` | Maximum batches executed per retention pass (`1..1_000`) |
+| `Retention.MaxRunDuration` | 30 seconds | Soft monotonic time budget per retention pass (`(0, 10m]`) |
+
+### Retention
+
+Send-ledger retention is opt-in: set `NotificationsOptions.Retention.Window` (for example `TimeSpan.FromDays(90)`). `AddHeadlessNotifications` registers `INotificationLedgerRetention` and the `IRetentionTarget` named `notifications.sends` (run automatically by `headless.retention` when `Headless.Jobs` is installed, or via `retention run --target notifications.sends`).
+
+- **Eligible rows:** only terminal rows (`Sent`, `Failed`, `Denied`, `Unknown`) whose lease is not `Active` and whose `UpdatedAt` is older than `Retention.Window` on the store clock are deleted in bounded, index-backed batches. `Pending` and `Retrying` rows are never deleted by retention; `NotificationAbandonmentSweepJob` handles stuck active/idle rows first.
+- **Natural-key dedup and late webhooks:** `NotificationRequest.Key` deduplication and delivery-status webhook correlation only match existing ledger rows. Once a terminal row is deleted past `Retention.Window`, reusing the same natural key creates a new send, and late provider callbacks for that send return `NotFound`.
+
+**Verify:** configure `options.Retention.Window`, run `dotnet MyApp.dll retention list` to confirm `notifications.sends` is `Enabled`, and invoke `INotificationLedgerRetention.PurgeAsync` or `retention run --target notifications.sends`.
 
 ---
 
@@ -391,12 +408,14 @@ dotnet add package Headless.Notifications.Dashboard
 
 ```csharp
 using Headless.Dashboard;
+using Headless.Jobs;
 using Headless.Notifications;
 
+builder.Services.AddHeadlessJobs(); // runs the deliveries and the recurring sweep
 builder.Services.AddHeadlessNotifications(setup =>
 {
     setup.UsePostgreSql(builder.Configuration.GetConnectionString("App")!);
-    setup.UseMessagingDelivery();
+    setup.UseJobsDelivery();
 });
 builder.Services.AddHeadlessDashboard(dashboard => dashboard
     .WithHostAuthentication(host => host.ViewPolicy = "ops.view")

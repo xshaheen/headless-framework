@@ -43,7 +43,6 @@ namespace Headless.UnitOfWork;
 /// <c>RunAsync</c> and the SQL store kit do.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class RelationalTransientFaults
 {
     /// <summary>Returns whether <paramref name="exception" /> is a transient relational failure.</summary>

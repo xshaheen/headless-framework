@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using Headless.Checks;
 using Headless.Fencing;
+using Headless.Internal;
 using Headless.Jobs.Internal;
 using Headless.Sql;
 using Headless.UnitOfWork;
@@ -1729,9 +1730,19 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     var eligibleNow = set.DatabaseNowSql(nameof(TimeJobEntity.EligibleAt));
 
                     set.Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
-                        .Value(nameof(TimeJobEntity.AttemptStartedAt), value: null)
-                        .DatabaseNowPlus(nameof(TimeJobEntity.IncompatibleBackoffUntil), backoff)
-                        .Expression(nameof(TimeJobEntity.ScheduledAt), $"COALESCE({execCol}, {execNow})")
+                        .Value(nameof(TimeJobEntity.AttemptStartedAt), value: null);
+                    if (JobsStoreClock.IsTranslated(dbContext))
+                    {
+                        set.DatabaseNowPlus(nameof(TimeJobEntity.IncompatibleBackoffUntil), backoff);
+                    }
+                    else
+                    {
+                        // Match the EF LINQ and inline grant gates on SQLite, which evaluate IncompatibleBackoffUntil
+                        // against TimeProvider because SQLite has no server-side translated statement clock.
+                        set.Value(nameof(TimeJobEntity.IncompatibleBackoffUntil), TimeProvider.GetUtcNow() + backoff);
+                    }
+
+                    set.Expression(nameof(TimeJobEntity.ScheduledAt), $"COALESCE({execCol}, {execNow})")
                         .Expression(nameof(TimeJobEntity.EligibleAt), $"COALESCE({eligibleCol}, {eligibleNow})")
                         .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
 
@@ -2218,10 +2229,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var cursorClause = hasCursor
             ? $"\n  AND {mapping.PurgeAfter} >= @afterPurgeAfter\n  AND ({mapping.PurgeAfter} > @afterPurgeAfter OR {mapping.Id} > @afterId)"
             : string.Empty;
+        // On SQL Server the read skips a workflow another transaction has locked. A retry of the workflow locks its row
+        // and then this index's entry, so a read that waited would deadlock with it and end the whole pass. The next pass
+        // finds the workflow if it is still expired.
+        var skipLocked = isPostgres ? string.Empty : JobsSqlDialects.SqlServerSkipLockedHint();
 
         return $"""
             SELECT {topClause}{mapping.Id}, {mapping.Revision}, {mapping.PurgeAfter}
-            FROM {mapping.Table}
+            FROM {mapping.Table} {skipLocked}
             WHERE {mapping.PurgeAfter} IS NOT NULL
               AND {mapping.PurgeAfter} <= {nowExpr}
               AND {mapping.Status} IN ('{nameof(JobWorkflowStatus.Succeeded)}', '{nameof(
@@ -2241,6 +2256,19 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         Argument.IsPositive(maxBatchSize);
 
+        // Each statement commits alone only while the connection is outside the caller's TransactionScope.
+        return await AmbientTransaction
+            .RunSuppressedAsync((self: this, maxBatchSize, cancellationToken), static state =>
+                state.self._PurgeExpiredWorkflowsCoreAsync(state.maxBatchSize, state.cancellationToken)
+            )
+            .ConfigureAwait(false);
+    }
+
+    private async Task<WorkflowPurgeResult> _PurgeExpiredWorkflowsCoreAsync(
+        int maxBatchSize,
+        CancellationToken cancellationToken
+    )
+    {
         var purgedIds = new List<Guid>(Math.Min(maxBatchSize, 64));
         (DateTimeOffset PurgeAfter, Guid Id)? cursor = null;
         var maxScanned = (int)Math.Clamp((long)maxBatchSize * 4, 200, int.MaxValue);
@@ -2378,10 +2406,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             || string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal)
         )
         {
-            await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            var openedHere = false;
 
             try
             {
+                await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+                openedHere = true;
+
                 var sql = BuildWorkflowPurgeCandidateSelectSql(dbContext, pageSize, hasCursor: after is not null);
                 await using var command = dbContext.Database.GetDbConnection().CreateCommand();
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
@@ -2407,10 +2438,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                 return results;
             }
+            catch (Exception ex) when (SqlCancellation.IsCancellation(ex, cancellationToken))
+            {
+                throw SqlCancellation.ToOperationCanceled(ex, cancellationToken);
+            }
             finally
             {
-                // The pool keeps the context's open count, so a missed close would hold a connection for every later lease.
-                await dbContext.Database.CloseConnectionAsync().ConfigureAwait(false);
+                if (openedHere)
+                {
+                    // The pool keeps the context's open count, so a missed close would hold a connection for every later lease.
+                    await dbContext.Database.CloseConnectionAsync().ConfigureAwait(false);
+                }
             }
         }
 

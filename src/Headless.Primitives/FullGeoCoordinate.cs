@@ -12,7 +12,6 @@ namespace Headless.Primitives;
 /// https://github.com/ghuntley/geocoordinate/blob/master/src/GeoCoordinatePortable/GeoCoordinate.cs
 /// </para>
 /// </summary>
-[PublicAPI]
 public sealed class FullGeoCoordinate : IEquatable<FullGeoCoordinate>
 {
     /// <summary>

@@ -123,7 +123,7 @@
                 "null"
               ],
               "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-              "description": "Gets the optional idle window for sliding expiration. When set, value-returning reads push the logical expiration to the earlier of now + SlidingExpiration and createdAt + Duration; values greater than or equal to Duration therefore behave like a fixed duration. Sliding expiration and fail-safe are not supported together in this version and are rejected by the factory coordinator."
+              "description": "Gets the optional idle window for sliding expiration. When set, single-key value reads (GetAsync and GetOrAddAsync) push the logical expiration to the earlier of now + SlidingExpiration and createdAt + Duration; values greater than or equal to Duration therefore behave like a fixed duration. Bulk reads (GetAllAsync, GetByPrefixAsync) and metadata reads do not re-arm. Sliding expiration and fail-safe are not supported together in this version and are rejected by the factory coordinator."
             },
             "Tags": {
               "type": [
@@ -330,7 +330,7 @@
                         "null"
                       ],
                       "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-                      "description": "Gets the optional idle window for sliding expiration. When set, value-returning reads push the logical expiration to the earlier of now + SlidingExpiration and createdAt + Duration; values greater than or equal to Duration therefore behave like a fixed duration. Sliding expiration and fail-safe are not supported together in this version and are rejected by the factory coordinator."
+                      "description": "Gets the optional idle window for sliding expiration. When set, single-key value reads (GetAsync and GetOrAddAsync) push the logical expiration to the earlier of now + SlidingExpiration and createdAt + Duration; values greater than or equal to Duration therefore behave like a fixed duration. Bulk reads (GetAllAsync, GetByPrefixAsync) and metadata reads do not re-arm. Sliding expiration and fail-safe are not supported together in this version and are rejected by the factory coordinator."
                     },
                     "Tags": {
                       "type": [

@@ -16,7 +16,6 @@ namespace Headless.Messaging;
 /// Register via <c>MessagingBuilder.AddBusConsumeMiddleware&lt;T&gt;</c> or
 /// <c>AddConsumeMiddlewareFor&lt;TMiddleware, TMessage&gt;</c>.
 /// </remarks>
-[PublicAPI]
 public interface IConsumeMiddleware<in TContext>
     where TContext : ConsumeContext
 {

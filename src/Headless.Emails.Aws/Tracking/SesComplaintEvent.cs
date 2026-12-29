@@ -3,7 +3,6 @@
 namespace Headless.Emails.Aws.Tracking;
 
 /// <summary>Information about a <c>Complaint</c> event.</summary>
-[PublicAPI]
 public sealed record SesComplaintEvent
 {
     /// <summary>The recipients that may have submitted the complaint.</summary>
@@ -55,7 +54,6 @@ public sealed record SesComplaintEvent
 }
 
 /// <summary>A recipient that may have submitted a complaint, as reported in <see cref="SesComplaintEvent.ComplainedRecipients"/>.</summary>
-[PublicAPI]
 public sealed record ComplainedRecipient
 {
     /// <summary>The email address of the recipient.</summary>
@@ -71,7 +69,6 @@ public sealed record ComplainedRecipient
 /// The known values of <see cref="SesComplaintEvent.ComplaintFeedbackType"/>, as assigned by the reporting
 /// ISP per the IANA MARF parameters registry.
 /// </summary>
-[PublicAPI]
 public static class ComplaintFeedbackTypes
 {
     /// <summary>Unsolicited email or some other kind of email abuse.</summary>
@@ -94,7 +91,6 @@ public static class ComplaintFeedbackTypes
 }
 
 /// <summary>The known values of <see cref="SesComplaintEvent.ComplaintSubType"/>.</summary>
-[PublicAPI]
 public static class ComplaintSubTypes
 {
     /// <summary>SES accepted the message but suppressed sending because the address is on the account-level suppression list.</summary>

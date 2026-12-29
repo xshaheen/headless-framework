@@ -779,7 +779,12 @@ public sealed class TusCloudflareR2SetupTests : TestBase
 
         deletedKeys
             .Should()
-            .BeEquivalentTo(["uploads/file1", "uploads/.tus-completed/file1", "uploads/.tus/file2/info"]);
+            .BeEquivalentTo([
+                "uploads/file1",
+                "uploads/.tus-completed/file1",
+                "uploads/file2",
+                "uploads/.tus/file2/info",
+            ]);
         await s3.DidNotReceiveWithAnyArgs()
             .DeleteBucketAsync(default(DeleteBucketRequest)!, Arg.Any<CancellationToken>());
     }
@@ -796,6 +801,43 @@ public sealed class TusCloudflareR2SetupTests : TestBase
         await s3.DidNotReceiveWithAnyArgs().DeleteObjectsAsync(default!, Arg.Any<CancellationToken>());
         await s3.DidNotReceiveWithAnyArgs()
             .DeleteBucketAsync(default(DeleteBucketRequest)!, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public void should_reject_r2_persist_timeout_and_multipart_upload_lifetime_above_maximum()
+    {
+        var validator = new TusCloudflareR2StoreOptionsValidator();
+        var options = new TusCloudflareR2StoreOptions
+        {
+            AccountId = "0123456789abcdef0123456789abcdef",
+            AccessKeyId = "key",
+            SecretAccessKey = "secret",
+            Bucket = "uploads-bucket",
+            PersistTimeout = TimeSpan.FromDays(60),
+            MultipartUploadLifetime = TimeSpan.MaxValue,
+        };
+
+        var result = validator.Validate(options);
+
+        result.IsValid.Should().BeFalse();
+        result
+            .Errors.Should()
+            .Contain(e =>
+                string.Equals(
+                    e.PropertyName,
+                    nameof(TusCloudflareR2StoreOptions.PersistTimeout),
+                    StringComparison.Ordinal
+                )
+            );
+        result
+            .Errors.Should()
+            .Contain(e =>
+                string.Equals(
+                    e.PropertyName,
+                    nameof(TusCloudflareR2StoreOptions.MultipartUploadLifetime),
+                    StringComparison.Ordinal
+                )
+            );
     }
 
     #endregion

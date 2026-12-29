@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Settings;
 
 /// <summary>Fluent builder passed to the <c>AddHeadlessSettings</c> configuration delegate; used to configure storage, management options, and storage provider extensions.</summary>
-[PublicAPI]
 public sealed class HeadlessSettingsSetupBuilder
 {
     internal HeadlessSettingsSetupBuilder(IServiceCollection services)

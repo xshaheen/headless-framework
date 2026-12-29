@@ -3,7 +3,6 @@
 namespace Headless.Tus;
 
 /// <summary>Why an upload endpoint or the expired-uploads cleanup is removing an upload.</summary>
-[PublicAPI]
 public enum TusUploadRemovalReason
 {
     /// <summary>The upload's client terminated it before it was finished (<c>DELETE</c>).</summary>

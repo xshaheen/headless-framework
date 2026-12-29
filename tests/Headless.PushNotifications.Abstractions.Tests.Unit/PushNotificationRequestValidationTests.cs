@@ -56,6 +56,8 @@ public sealed class PushNotificationRequestValidationTests
     [InlineData("negative_badge")]
     [InlineData("negative_time_to_live")]
     [InlineData("blank_sound")]
+    [InlineData("empty_collapse_key")]
+    [InlineData("blank_collapse_key")]
     [InlineData("undefined_priority")]
     public void should_reject_an_invalid_request(string scenario)
     {
@@ -149,6 +151,8 @@ public sealed class PushNotificationRequestValidationTests
             "negative_badge" => notification with { Badge = -1 },
             "negative_time_to_live" => notification with { TimeToLive = TimeSpan.FromSeconds(-1) },
             "blank_sound" => notification with { Sound = " " },
+            "empty_collapse_key" => notification with { CollapseKey = "" },
+            "blank_collapse_key" => notification with { CollapseKey = "   " },
             "undefined_priority" => notification with { Priority = (PushNotificationPriority)42 },
             _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, null),
         };

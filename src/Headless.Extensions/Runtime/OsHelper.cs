@@ -3,7 +3,6 @@
 namespace Headless;
 
 /// <summary>Helpers for querying the current operating system and platform conventions.</summary>
-[PublicAPI]
 public static class OsHelper
 {
     /// <summary>Gets the newline sequence for the current environment (<see cref="Environment.NewLine"/>).</summary>

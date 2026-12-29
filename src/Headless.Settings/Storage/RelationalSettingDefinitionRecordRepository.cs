@@ -29,6 +29,7 @@ internal sealed class RelationalSettingDefinitionRecordRepository(
         "IsVisibleToClients",
         "IsInherited",
         "IsEncrypted",
+        "Scope",
         "ExtraProperties",
     ];
 
@@ -53,25 +54,46 @@ internal sealed class RelationalSettingDefinitionRecordRepository(
     {
         var result = new List<SettingDefinitionRecord>();
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
         await using var command = _CreateCommand(connection, transaction: null, _select);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteReaderAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (
+            await RelationalSqlCancellation
+                .ObserveAsync(reader.ReadAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             var record = new SettingDefinitionRecord(
                 reader.GetGuid(0),
                 reader.GetString(1),
                 reader.GetString(2),
-                await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(3),
-                await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(4),
-                await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(5),
+                await RelationalSqlCancellation
+                    .ObserveAsync(reader.IsDBNullAsync(3, cancellationToken), cancellationToken)
+                    .ConfigureAwait(false)
+                    ? null
+                    : reader.GetString(3),
+                await RelationalSqlCancellation
+                    .ObserveAsync(reader.IsDBNullAsync(4, cancellationToken), cancellationToken)
+                    .ConfigureAwait(false)
+                    ? null
+                    : reader.GetString(4),
+                await RelationalSqlCancellation
+                    .ObserveAsync(reader.IsDBNullAsync(5, cancellationToken), cancellationToken)
+                    .ConfigureAwait(false)
+                    ? null
+                    : reader.GetString(5),
                 reader.GetBoolean(6),
                 reader.GetBoolean(7),
-                reader.GetBoolean(8)
+                reader.GetBoolean(8),
+                (SettingScope)reader.GetInt32(9)
             );
 
-            foreach (var (key, value) in _ReadExtraProperties(reader.GetString(9)))
+            foreach (var (key, value) in _ReadExtraProperties(reader.GetString(10)))
             {
                 record.ExtraProperties[key] = value;
             }
@@ -91,8 +113,12 @@ internal sealed class RelationalSettingDefinitionRecordRepository(
     )
     {
         await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(connection.OpenAutonomousAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
+        await using var transaction = await RelationalSqlCancellation
+            .ObserveAsync(connection.BeginTransactionAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
 
         foreach (var record in addedRecords)
         {
@@ -108,7 +134,9 @@ internal sealed class RelationalSettingDefinitionRecordRepository(
         {
             await using var command = _CreateCommand(connection, transaction, _delete);
             _dialect.AddParameter(command, "Id", SqlColumnType.Guid, record.Id);
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await RelationalSqlCancellation
+                .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -132,13 +160,16 @@ internal sealed class RelationalSettingDefinitionRecordRepository(
         _dialect.AddParameter(command, "IsVisibleToClients", SqlColumnType.Boolean, record.IsVisibleToClients);
         _dialect.AddParameter(command, "IsInherited", SqlColumnType.Boolean, record.IsInherited);
         _dialect.AddParameter(command, "IsEncrypted", SqlColumnType.Boolean, record.IsEncrypted);
+        _dialect.AddParameter(command, "Scope", SqlColumnType.Int32, (int)record.Scope);
         _dialect.AddParameter(
             command,
             "ExtraProperties",
             _Written,
             JsonSerializer.Serialize(record.ExtraProperties, JsonConstants.DefaultStorageJsonOptions)
         );
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await RelationalSqlCancellation
+            .ObserveAsync(command.ExecuteNonQueryAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     // The bag's JSON is a storage format shared with the EF provider and every other node, so it is read and written

@@ -18,7 +18,6 @@ namespace Headless.DistributedLocks;
 /// late and can make one composite contend with itself.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDistributedReadWriteLock : IDistributedLockEnvironment
 {
     /// <summary>

@@ -258,6 +258,169 @@ public sealed class ForwardingResolveTests : TestBase
         _ResolveCalls("node-c").Should().Be(2);
     }
 
+    [Fact]
+    public async Task should_evict_failed_resolve_slot_even_when_the_initiating_caller_cancels()
+    {
+        // given: node B holds a row, and the first resolve call hangs until we release it as a 500 failure
+        await using var nodeB = await _StartPeerAsync("node-b", operate: false);
+        await using var nodeA = await _StartAAsync();
+        var row = await _FailureOnAsync(nodeB);
+        var id = $"node-b~primary~{row.StorageId:D}";
+
+        var callStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstCall = new TaskCompletionSource<HttpResponseMessage>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var attempt = 0;
+
+        _network.AnswerAsync("node-b", async (request, _) =>
+        {
+            if (!request.RequestUri!.AbsolutePath.EndsWith("/peer/resolve", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            if (Interlocked.Increment(ref attempt) == 1)
+            {
+                callStarted.TrySetResult();
+
+                return await releaseFirstCall.Task.ConfigureAwait(false);
+            }
+
+            return null;
+        });
+
+        var module = nodeA.Services.GetRequiredService<MessagingModule>();
+        var user = new System.Security.Claims.ClaimsPrincipal(
+            new System.Security.Claims.ClaimsIdentity([new("name", "ops")], "test")
+        );
+
+        // when: caller 1 starts the lookup, cancels while it is in flight, then the in-flight call fails
+        using var caller1Cts = new CancellationTokenSource();
+        var caller1 = module.ResolveAsync(new DashboardResolveRequest { Query = id, User = user }, caller1Cts.Token);
+        await callStarted.Task.Bounded();
+        await caller1Cts.CancelAsync();
+        await FluentActions.Awaiting(() => caller1).Should().ThrowAsync<OperationCanceledException>();
+
+        releaseFirstCall.SetResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
+        await nodeA.Services.GetRequiredService<MessagingForwarding>().WaitPendingResolvesAsync().Bounded();
+
+        // Caller 2 looks up the same id within the 5-second cache lifetime.
+        var found = await module.ResolveAsync(new DashboardResolveRequest { Query = id, User = user }, AbortToken);
+
+        // then: the failed slot was removed by the shared call itself, so caller 2 asks node B again and gets the row
+        found.Should().ContainSingle(item => item.Target.Id == id);
+        _ResolveCalls("node-b").Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_bound_resolved_cache_entries_during_a_burst_within_lifetime()
+    {
+        // given: node B answers 200 OK [] for every resolve call, and the clock does not advance
+        _discoveryA.Set(ForwardingHost.Entry("node-b", "https://node-b"));
+        _network.Answer("node-b", request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/peer/resolve", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("[]", System.Text.Encoding.UTF8, "application/json"),
+                }
+                : null
+        );
+        await using var nodeA = await _StartAAsync();
+        var module = nodeA.Services.GetRequiredService<MessagingModule>();
+        var user = new System.Security.Claims.ClaimsPrincipal(
+            new System.Security.Claims.ClaimsIdentity([new("name", "ops")], "test")
+        );
+
+        // when: more than 1,024 distinct lookups arrive within ResolveLifetime, then the first is looked up again
+        const int burst = 1_030;
+
+        for (var i = 0; i < burst; i++)
+        {
+            await module.ResolveAsync(
+                new DashboardResolveRequest { Query = $"burst-query-{i}", User = user },
+                AbortToken
+            );
+        }
+
+        await module.ResolveAsync(new DashboardResolveRequest { Query = "burst-query-0", User = user }, AbortToken);
+
+        // then: the oldest entry was evicted under the hard cap, so burst-query-0 asks node B again
+        _ResolveCalls("node-b").Should().Be(burst + 1);
+    }
+
+    [Fact]
+    public async Task should_not_call_peer_when_resolve_caller_is_already_cancelled()
+    {
+        // given: discovery is warm so resolution reaches _ResolveOnPeerAsync directly
+        await using var nodeB = await _StartPeerAsync("node-b", operate: false);
+        await using var nodeA = await _StartAAsync();
+        _ = await nodeA.Services.GetRequiredService<PeerDirectory>().GetPeersAsync(AbortToken);
+        var forwarding = nodeA.Services.GetRequiredService<MessagingForwarding>();
+        var user = new System.Security.Claims.ClaimsPrincipal(
+            new System.Security.Claims.ClaimsIdentity(
+                [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, "ops")],
+                "test"
+            )
+        );
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        // when
+        var act = () => forwarding.ResolveAsync([], "order-already-cancelled", user, cancelled.Token);
+
+        // then
+        await FluentActions.Awaiting(act).Should().ThrowAsync<OperationCanceledException>();
+        _ResolveCalls("node-b").Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_complete_shared_resolve_for_second_caller_when_first_caller_cancels()
+    {
+        // given: node B holds a row, and the shared resolve call pauses until both callers are waiting
+        await using var nodeB = await _StartPeerAsync("node-b", operate: false);
+        await using var nodeA = await _StartAAsync();
+        var row = await _FailureOnAsync(nodeB);
+        var id = $"node-b~primary~{row.StorageId:D}";
+
+        var callStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCall = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        _network.AnswerAsync("node-b", async (request, _) =>
+        {
+            if (!request.RequestUri!.AbsolutePath.EndsWith("/peer/resolve", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            callStarted.TrySetResult();
+            await releaseCall.Task.ConfigureAwait(false);
+
+            return null;
+        });
+
+        var module = nodeA.Services.GetRequiredService<MessagingModule>();
+        var user = new System.Security.Claims.ClaimsPrincipal(
+            new System.Security.Claims.ClaimsIdentity([new("name", "ops")], "test")
+        );
+
+        // when: two callers wait on the same query, caller 1 cancels, then node B answers
+        using var caller1Cts = new CancellationTokenSource();
+        var caller1 = module.ResolveAsync(new DashboardResolveRequest { Query = id, User = user }, caller1Cts.Token);
+        await callStarted.Task.Bounded();
+        var caller2 = module.ResolveAsync(new DashboardResolveRequest { Query = id, User = user }, AbortToken);
+
+        await caller1Cts.CancelAsync();
+        await FluentActions.Awaiting(() => caller1).Should().ThrowAsync<OperationCanceledException>();
+
+        releaseCall.SetResult();
+        var found = await caller2.Bounded();
+
+        // then: caller 2 receives the answer and node B was called once
+        found.Should().ContainSingle(item => item.Target.Id == id);
+        _ResolveCalls("node-b").Should().Be(1);
+    }
+
     private int _ResolveCalls(string host) =>
         _network.Calls.Count(call =>
             string.Equals(call.Uri.Host, host, StringComparison.Ordinal)

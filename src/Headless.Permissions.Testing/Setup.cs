@@ -8,7 +8,6 @@ namespace Headless.Permissions.Testing;
 /// <summary>
 /// Extension methods for registering permission test doubles that bypass all authorization checks.
 /// </summary>
-[PublicAPI]
 public static class SetupPermissionsTesting
 {
     extension(IServiceCollection services)

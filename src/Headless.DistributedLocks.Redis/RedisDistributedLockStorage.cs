@@ -167,43 +167,46 @@ internal sealed class RedisDistributedLockStorage(
     /// Returns the remaining TTL for the lock key associated with <paramref name="key"/> via Redis PTTL.
     /// </summary>
     /// <param name="key">The logical resource key.</param>
-    /// <param name="cancellationToken">Token to cancel the operation before the Redis round-trip is issued.</param>
+    /// <param name="cancellationToken">Token to cancel the operation; preempts an in-flight await via <see cref="Task.WaitAsync(CancellationToken)"/>.</param>
     /// <returns>The remaining TTL, or <see langword="null"/> when the key does not exist or has no expiration.</returns>
-    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is already cancelled.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> fires.</exception>
     public async ValueTask<TimeSpan?> GetExpirationAsync(string key, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        return await Db.KeyTimeToLiveAsync(_GetLockKey(key)).ConfigureAwait(false);
+        return await _WaitWithCancellationAsync(Db.KeyTimeToLiveAsync(_GetLockKey(key)), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
     /// Checks whether the lock key for <paramref name="key"/> exists in Redis via EXISTS.
     /// </summary>
     /// <param name="key">The logical resource key.</param>
-    /// <param name="cancellationToken">Token to cancel the operation before the Redis round-trip is issued.</param>
+    /// <param name="cancellationToken">Token to cancel the operation; preempts an in-flight await via <see cref="Task.WaitAsync(CancellationToken)"/>.</param>
     /// <returns><see langword="true"/> when the key exists; <see langword="false"/> otherwise.</returns>
-    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is already cancelled.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> fires.</exception>
     public async ValueTask<bool> ExistsAsync(string key, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        return await Db.KeyExistsAsync(_GetLockKey(key)).ConfigureAwait(false);
+        return await _WaitWithCancellationAsync(Db.KeyExistsAsync(_GetLockKey(key)), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Returns the lease id stored for the lock key associated with <paramref name="key"/> via Redis GETEX,
+    /// Returns the lease id stored for the lock key associated with <paramref name="key"/> via Redis GET,
     /// or <see langword="null"/> when the key does not exist.
     /// </summary>
     /// <param name="key">The logical resource key.</param>
-    /// <param name="cancellationToken">Token to cancel the operation before the Redis round-trip is issued.</param>
+    /// <param name="cancellationToken">Token to cancel the operation; preempts an in-flight await via <see cref="Task.WaitAsync(CancellationToken)"/>.</param>
     /// <returns>The current lease id, or <see langword="null"/> when the lock is not held.</returns>
-    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is already cancelled.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> fires.</exception>
     public async ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var value = await Db.StringGetAsync(_GetLockKey(key)).ConfigureAwait(false);
+        var value = await _WaitWithCancellationAsync(Db.StringGetAsync(_GetLockKey(key)), cancellationToken)
+            .ConfigureAwait(false);
 
         return value.HasValue ? value.ToString() : null;
     }
@@ -253,14 +256,14 @@ internal sealed class RedisDistributedLockStorage(
                 batch.Add(key);
                 if (batch.Count >= 1000)
                 {
-                    await _ProcessBatchAsync(batch, prefix, result).ConfigureAwait(false);
+                    await _ProcessBatchAsync(batch, prefix, result, cancellationToken).ConfigureAwait(false);
                     batch.Clear();
                 }
             }
 
             if (batch.Count > 0)
             {
-                await _ProcessBatchAsync(batch, prefix, result).ConfigureAwait(false);
+                await _ProcessBatchAsync(batch, prefix, result, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -311,14 +314,15 @@ internal sealed class RedisDistributedLockStorage(
                 batch.Add(key);
                 if (batch.Count >= 1000)
                 {
-                    await _ProcessBatchWithExpirationAsync(batch, prefix, result).ConfigureAwait(false);
+                    await _ProcessBatchWithExpirationAsync(batch, prefix, result, cancellationToken)
+                        .ConfigureAwait(false);
                     batch.Clear();
                 }
             }
 
             if (batch.Count > 0)
             {
-                await _ProcessBatchWithExpirationAsync(batch, prefix, result).ConfigureAwait(false);
+                await _ProcessBatchWithExpirationAsync(batch, prefix, result, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -524,7 +528,12 @@ internal sealed class RedisDistributedLockStorage(
         }
     }
 
-    private async ValueTask _ProcessBatchAsync(List<RedisKey> batch, string prefix, Dictionary<string, string> result)
+    private async ValueTask _ProcessBatchAsync(
+        List<RedisKey> batch,
+        string prefix,
+        Dictionary<string, string> result,
+        CancellationToken cancellationToken
+    )
     {
         // NOTE: We use individual async tasks instead of Db.StringGetAsync(keyArray)
         // for absolute cluster safety across any sharding topology.
@@ -555,7 +564,7 @@ internal sealed class RedisDistributedLockStorage(
             allTasks[i] = tasks[i].ValueTask;
         }
 
-        await Task.WhenAll(allTasks).ConfigureAwait(false);
+        await _WaitWithCancellationAsync(Task.WhenAll(allTasks), cancellationToken).ConfigureAwait(false);
 
         foreach (var (logicalKey, valueTask) in tasks)
         {
@@ -570,7 +579,8 @@ internal sealed class RedisDistributedLockStorage(
     private async ValueTask _ProcessBatchWithExpirationAsync(
         List<RedisKey> batch,
         string prefix,
-        Dictionary<string, (string LeaseId, TimeSpan? Ttl)> result
+        Dictionary<string, (string LeaseId, TimeSpan? Ttl)> result,
+        CancellationToken cancellationToken
     )
     {
         // NOTE: We avoid IDatabase.CreateBatch() because IBatch is bound to a single node.
@@ -602,7 +612,7 @@ internal sealed class RedisDistributedLockStorage(
             allTasks[(i * 2) + 1] = tasks[i].TtlTask;
         }
 
-        await Task.WhenAll(allTasks).ConfigureAwait(false);
+        await _WaitWithCancellationAsync(Task.WhenAll(allTasks), cancellationToken).ConfigureAwait(false);
 
         foreach (var (logicalKey, valueTask, ttlTask) in tasks)
         {
@@ -613,5 +623,41 @@ internal sealed class RedisDistributedLockStorage(
                 result[logicalKey] = (value.ToString(), ttl);
             }
         }
+    }
+
+    private static async Task<T> _WaitWithCancellationAsync<T>(Task<T> task, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _ObserveAbandonedTask(task);
+            throw;
+        }
+    }
+
+    private static async Task _WaitWithCancellationAsync(Task task, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _ObserveAbandonedTask(task);
+            throw;
+        }
+    }
+
+    private static void _ObserveAbandonedTask(Task task)
+    {
+        _ = task.ContinueWith(
+            static t => _ = t.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
     }
 }

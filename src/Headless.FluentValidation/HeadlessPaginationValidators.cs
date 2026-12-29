@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace FluentValidation;
 
 /// <summary>FluentValidation extension rules for common pagination and search parameters.</summary>
-[PublicAPI]
 public static class HeadlessPaginationValidators
 {
     /// <summary>Validates that the nullable page index, when present, is zero or greater.</summary>

@@ -132,8 +132,10 @@ internal sealed class ConnectionScopedDistributedLockHandle(
     }
 
     /// <summary>
-    /// Disposes this handle. When <c>releaseOnDispose</c> was set at construction, calls <see cref="ReleaseAsync"/>.
-    /// Idempotent — only the first call acts; subsequent calls return immediately.
+    /// Disposes this handle. When <c>releaseOnDispose</c> was set at construction, calls <see cref="ReleaseAsync"/>
+    /// and swallows any already-logged release failure so <c>await using</c> disposal never replaces an exception in
+    /// flight from the guarded work. Call <see cref="ReleaseAsync"/> explicitly when the cleanup outcome must be
+    /// observed. Idempotent — only the first call acts; subsequent calls return immediately.
     /// </summary>
     public async ValueTask DisposeAsync()
     {
@@ -144,7 +146,16 @@ internal sealed class ConnectionScopedDistributedLockHandle(
 
         if (releaseOnDispose)
         {
-            await ReleaseAsync().ConfigureAwait(false);
+            try
+            {
+                await ReleaseAsync().ConfigureAwait(false);
+            }
+#pragma warning disable ERP022 // ReleaseAsync already logged the failure; disposal never throws so await using does not mask caller exceptions.
+            catch
+            {
+                // Intentionally empty.
+            }
+#pragma warning restore ERP022
         }
     }
 }

@@ -413,6 +413,31 @@ public sealed class RabbitMqMessagingOptionsValidatorTests : TestBase
         result.IsValid.Should().Be(valid);
     }
 
+    [Fact]
+    public void should_fail_validation_when_queue_arguments_is_null()
+    {
+        var options = _CreateValidOptions();
+        options.QueueArguments = null!;
+
+        var result = _validator.Validate(options);
+
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().Contain(e => e.PropertyName == nameof(RabbitMqMessagingOptions.QueueArguments));
+    }
+
+    [Theory]
+    [InlineData(245, true)]
+    [InlineData(246, false)]
+    public void should_validate_exchange_name_leaves_room_for_derived_suffixes(int length, bool valid)
+    {
+        var options = _CreateValidOptions();
+        options.ExchangeName = new string('a', length);
+
+        var result = _validator.Validate(options);
+
+        result.IsValid.Should().Be(valid);
+    }
+
     private static RabbitMqMessagingOptions _CreateValidOptions()
     {
         return new RabbitMqMessagingOptions

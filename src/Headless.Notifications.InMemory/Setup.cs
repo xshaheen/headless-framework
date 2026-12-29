@@ -10,7 +10,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Headless.Notifications;
 
 /// <summary>Chooses the in-process in-memory send-ledger provider for Headless notifications.</summary>
-[PublicAPI]
 public static class SetupNotificationsInMemory
 {
     extension(HeadlessNotificationsSetupBuilder setup)

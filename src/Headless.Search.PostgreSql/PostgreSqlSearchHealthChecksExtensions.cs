@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Search;
 
 /// <summary>Health-check registration extensions for PostgreSQL search.</summary>
-[PublicAPI]
 public static class PostgreSqlSearchHealthChecksExtensions
 {
     /// <summary>The default registration name of the PostgreSQL search health check.</summary>
@@ -59,7 +58,7 @@ public static class PostgreSqlSearchHealthChecksExtensions
             new HealthCheckRegistration(
                 name,
                 provider => new PostgreSqlSearchHealthCheck(
-                    provider.GetRequiredService<IOptions<PostgreSqlSearchOptions>>(),
+                    provider.GetRequiredService<IOptionsMonitor<PostgreSqlSearchOptions>>(),
                     plan
                 ),
                 failureStatus,

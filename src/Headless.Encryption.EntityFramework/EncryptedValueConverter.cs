@@ -19,7 +19,6 @@ namespace Headless.Encryption;
 /// it returns for storage is the value's own. Do not change either array afterwards.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public sealed class EncryptedValueConverter : ValueConverter<EncryptedValue, byte[]>
 {
     /// <summary>Initializes the converter.</summary>

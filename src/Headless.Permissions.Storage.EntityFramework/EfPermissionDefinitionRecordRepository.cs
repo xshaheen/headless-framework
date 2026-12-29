@@ -25,10 +25,9 @@ internal sealed class EfPermissionDefinitionRecordRepository<TContext>(IDbContex
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        return await db.RunStatementAsync(
-                ct => db.Set<PermissionGroupDefinitionRecord>().AsNoTracking().ToListAsync(ct),
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) => db.Set<PermissionGroupDefinitionRecord>().AsNoTracking().ToListAsync(ct),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -39,10 +38,9 @@ internal sealed class EfPermissionDefinitionRecordRepository<TContext>(IDbContex
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        return await db.RunStatementAsync(
-                ct => db.Set<PermissionDefinitionRecord>().AsNoTracking().ToListAsync(ct),
+        return await dbFactory
+            .RunAutonomousStatementAsync(
+                (db, ct) => db.Set<PermissionDefinitionRecord>().AsNoTracking().ToListAsync(ct),
                 cancellationToken
             )
             .ConfigureAwait(false);

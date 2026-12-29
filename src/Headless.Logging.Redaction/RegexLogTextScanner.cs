@@ -12,7 +12,6 @@ namespace Headless.Logging;
 /// </remarks>
 /// <param name="pattern">The shape to find.</param>
 /// <exception cref="ArgumentNullException"><paramref name="pattern"/> is <see langword="null"/>.</exception>
-[PublicAPI]
 public sealed class RegexLogTextScanner(Regex pattern) : ILogTextScanner
 {
     private readonly Regex _pattern = Argument.IsNotNull(pattern);

@@ -189,7 +189,11 @@ public sealed class NatsExternalSubjectTests : TestBase
     public void should_reject_a_negative_tenant_token_index()
     {
         // given
-        var builder = new MessageContractBuilder<RunResult>(_Name, MessageLanes.Queue, "1");
+        var builder = new MessageContractBuilder<RunResult>(
+            SignalTopic.FromRuntimeName<RunResult>(_Name),
+            MessageLanes.Queue,
+            "1"
+        );
 
         // when
         var act = () =>
@@ -661,6 +665,82 @@ public sealed class NatsExternalSubjectTests : TestBase
         unrelated.AddressIsAuthoritative.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task should_not_reserve_derived_subject_for_externally_bound_contract_over_sharded_derived_contract()
+    {
+        var streams = new NatsStreamCatalog().Own(_Stream, s => s.Subjects("acme.>"));
+        var shardedBuilder = new MessageContractBuilder<RunResult>(
+            SignalTopic.FromRuntimeName<RunResult>("orders"),
+            MessageLanes.Bus,
+            "1"
+        );
+        shardedBuilder.OnBus(b => b.RawPayload().UseNats(n => n.SubjectShard(_ => "placed")));
+        var shardedContract = shardedBuilder.Build();
+        var shardedRoute = new MessageMetadata(
+            new MessageRouteKey(typeof(RunResult), "orders", MessageLane.Bus),
+            typeof(RunResult),
+            "1",
+            correlationSelector: null,
+            shardedContract.Bus.ProviderConfigs,
+            rawPayload: true
+        );
+        var externalRoute = _Route(
+            "orders.placed",
+            MessageLane.Bus,
+            n => n.ExternalSubject("acme.orders.placed"),
+            raw: true
+        );
+        var externalSubjects = NatsExternalSubjects.Create([shardedRoute, externalRoute], streams);
+        var metadata = Substitute.For<IMessageMetadataRegistry>();
+        metadata.GetAll().Returns([shardedRoute, externalRoute]);
+
+        await using var services = new ServiceCollection()
+            .AddSingleton(metadata)
+            .AddSingleton(externalSubjects)
+            .AddSingleton(new TransportEnvelopeGate(metadata))
+            .BuildServiceProvider();
+
+        // Direct NatsArrivalNames check: external contract must not reserve headless.bus.orders.placed.
+        var arrivals = NatsArrivalNames.Create(
+            MessageLane.Bus,
+            ["orders", "orders.placed"],
+            new HashSet<string>(StringComparer.Ordinal) { "orders" },
+            ["orders", "orders.placed"],
+            externalSubjects.All
+        );
+        arrivals.Arrival("NATS", MessageLane.Bus, "headless.bus.orders.placed").ArrivalName.Should().Be("orders");
+        arrivals.Arrival("NATS", MessageLane.Bus, "acme.orders.placed").ArrivalName.Should().Be("orders.placed");
+
+        // End-to-end through NatsConsumerClient.SubscribeAsync when subscribed only to the sharded derived contract.
+        var options = MsOptions.Options.Create(new NatsMessagingOptions { Servers = "nats://localhost:4222" });
+        await using var client = new NatsConsumerClient("orders-group", 1, options, services, lane: MessageLane.Bus);
+        await client.SubscribeAsync(["orders"], AbortToken);
+
+        var delivered = new TaskCompletionSource<TransportMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.OnMessageCallback = (message, _) =>
+        {
+            delivered.TrySetResult(message);
+            return Task.CompletedTask;
+        };
+
+        var jsMsg = Substitute.For<INatsJSMsg<ReadOnlyMemory<byte>>>();
+        jsMsg.Subject.Returns("headless.bus.orders.placed");
+        jsMsg.Data.Returns("{}"u8.ToArray());
+
+        await client.DispatchEnvelopeAsync(
+            "headless.bus.orders.placed",
+            natsHeaders: new NatsHeaders { [NatsConsumerClient.NatsMsgIdHeader] = "raw-msg-1" },
+            "{}"u8.ToArray(),
+            jsMsg,
+            jsMsg,
+            AbortToken
+        );
+
+        var message = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        message.Headers[Headers.MessageName].Should().Be("orders");
+        await jsMsg.DidNotReceiveWithAnyArgs().AckTerminateAsync(default, AbortToken);
+    }
+
     #endregion
 
     private static ProviderHeaderContribution _Contribution(Action<NatsMessageConfigBuilder<RunResult>> configure) =>
@@ -668,7 +748,11 @@ public sealed class NatsExternalSubjectTests : TestBase
 
     private static object _Config(Action<NatsMessageConfigBuilder<RunResult>> configure)
     {
-        var builder = new MessageContractBuilder<RunResult>(_Name, MessageLanes.Queue, "1");
+        var builder = new MessageContractBuilder<RunResult>(
+            SignalTopic.FromRuntimeName<RunResult>(_Name),
+            MessageLanes.Queue,
+            "1"
+        );
         builder.OnQueue(q => q.UseNats(configure));
         return builder.Build().Queue.ProviderConfigs.Values.Single();
     }
@@ -681,7 +765,7 @@ public sealed class NatsExternalSubjectTests : TestBase
     )
     {
         var builder = new MessageContractBuilder<RunResult>(
-            name,
+            SignalTopic.FromRuntimeName<RunResult>(name),
             lane == MessageLane.Bus ? MessageLanes.Bus : MessageLanes.Queue,
             "1"
         );

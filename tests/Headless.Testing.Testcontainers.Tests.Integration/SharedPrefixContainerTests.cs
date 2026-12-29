@@ -2,6 +2,7 @@
 
 using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
+using Testcontainers.Redis;
 using Xunit;
 
 namespace Tests;
@@ -51,6 +52,23 @@ public sealed class SharedPrefixContainerTests : TestBase
 
         var get = await fixture.Container.ExecAsync(["redis-cli", "GET", "k"], AbortToken);
         get.Stdout.Trim().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_throw_when_redis_flush_all_returns_an_error_reply_with_exit_code_zero()
+    {
+        await using var fixture = new HeadlessRedisFixture();
+        await ((IAsyncLifetime)fixture).InitializeAsync();
+
+        var setAuth = await fixture.Container.ExecAsync(
+            ["redis-cli", "CONFIG", "SET", "requirepass", "secret"],
+            AbortToken
+        );
+        setAuth.ExitCode.Should().Be(0, setAuth.Stderr);
+
+        var act = () => fixture.FlushAllAsync(AbortToken);
+
+        await act.Should().ThrowExactlyAsync<InvalidOperationException>().WithMessage("*NOAUTH*");
     }
 
     [Fact]

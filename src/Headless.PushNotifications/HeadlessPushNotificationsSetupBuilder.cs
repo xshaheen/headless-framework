@@ -18,7 +18,6 @@ namespace Headless.PushNotifications;
 /// provider-selection-only and carries no <c>ConfigureOptions</c> overloads. Each provider binds its own options
 /// inside its <c>Use*</c> member.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessPushNotificationsSetupBuilder
 {
     private readonly HashSet<string> _instanceNames = [with(StringComparer.Ordinal)];

@@ -111,7 +111,7 @@ Scheduling flattens the resolved policy into the row's durable `Retries` and `Re
 - **The budget survives crashes.** `RetryCount` is persisted before each wait, so a run resumed after a crash continues from the spent budget. `JobContext.RetryCount` reports it.
 - **Each attempt has its own DI scope.** An attempt ends only when its scope disposes. A scoped service whose `DisposeAsync` throws, such as a unit of work that flushes on dispose, fails the attempt, and the policy retries it, so the handler can run again after it returned.
 - **Fail rules end the run.** A failure a fail rule matches ends the run `Failed` without its remaining retries. A `FailWhen` predicate that throws counts as a match and is logged.
-- **An unreadable stored argument ends the run.** When the stored argument cannot be deserialized (malformed or incompatible JSON, a missing or corrupt GZip payload), the run ends `Failed` without its remaining retries, because every attempt would read the same bytes. Fix the contract or the stored argument, then requeue the run. An exception that carries the deserialization failure as a cause counts too. A `JsonException` your handler throws on its own data, and a failure to read the row, are ordinary failures and keep their retries.
+- **An unreadable stored argument ends the run.** When the stored argument cannot be deserialized (malformed or incompatible JSON, a missing or corrupt GZip payload, or a compressed payload that exceeds the configured decompression limit), the run ends `Failed` without its remaining retries, because every attempt would read the same bytes. Fix the contract or the stored argument, then requeue the run. An exception that carries the deserialization failure as a cause counts too. A `JsonException` your handler throws on its own data, and a failure to read the row, are ordinary failures and keep their retries.
 - **A failed retry write is lease loss.** If the write that charges a failed attempt matches no row, the run stops as lease loss and the row is left for reclaim.
 
 ## Cancellation and exceptions
@@ -267,6 +267,7 @@ builder.Services.AddHeadlessJobs(options =>
 
 - `SetExceptionHandler<THandler>()` registers the handler as a singleton.
 - `HandleExceptionAsync` runs after each attempt's retry state is persisted, and once more at final failure.
+- `HandleCanceledExceptionAsync` runs after a running attempt's `Cancelled` status is persisted: when the handler exits with `OperationCanceledException` on durable cancellation or an in-attempt workflow deadline, or when a fatal failure, timeout, or deferred retry write settles as `Cancelled` because cancellation was already requested. It runs after lease renewal stops and the execution registration is removed, and does not run for lease loss, a workflow deadline settled before the step starts, or an attempt that finishes or fails without throwing `OperationCanceledException` after a workflow deadline already settled it.
 - Each call is bounded by `OnExhaustedTimeout` on the system clock. A hanging handler is logged and abandoned, so it cannot stall retries.
 - An exception the handler throws is caught and logged. It cannot replace the job's failure or change its stored status.
 - Handlers run only after the attempt's write applied. A run whose terminal write lost to a reclaim calls none.

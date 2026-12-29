@@ -5,7 +5,6 @@ namespace Headless.Jobs;
 /// <summary>
 /// Configures a single fan-out branch inside <see cref="JobWorkflowBranchesBuilder"/>. Branches carry no continuations.
 /// </summary>
-[PublicAPI]
 public sealed class JobWorkflowBranchBuilder
 {
     private readonly JobWorkflowNodeBuilder _node;

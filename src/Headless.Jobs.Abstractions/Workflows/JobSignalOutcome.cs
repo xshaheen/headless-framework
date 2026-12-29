@@ -6,7 +6,6 @@ namespace Headless.Jobs;
 /// Outcome of sending a typed signal to a durable workflow wait through
 /// <see cref="IJobScheduler.SignalAsync{T}(JobSignalKey{T},string,T,CancellationToken)"/>.
 /// </summary>
-[PublicAPI]
 public enum JobSignalOutcome
 {
     /// <summary>

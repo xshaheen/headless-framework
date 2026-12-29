@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Transactions;
 using Headless.Coordination;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -45,6 +46,21 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         node.Membership.Identity.Should().Be(identity);
         live.Should().Equal([identity]);
         snapshot.Should().ContainSingle(x => x.Identity == identity && x.State == NodeLivenessState.Alive);
+    }
+
+    [Fact]
+    public virtual async Task should_keep_the_registration_when_a_callers_transaction_scope_rolls_back()
+    {
+        var cluster = _Cluster();
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
+        NodeIdentity identity;
+
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            identity = await node.Membership.RegisterAsync(AbortToken);
+        }
+
+        (await node.Membership.GetLiveNodesAsync(AbortToken)).Should().Equal([identity]);
     }
 
     [Fact]

@@ -26,7 +26,6 @@ namespace Headless.Dashboard;
 /// interface members; existing members never gain a parameter.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDashboardEventPublisher
 {
     /// <summary>Publishes <paramref name="change"/> to the live streams on this node.</summary>

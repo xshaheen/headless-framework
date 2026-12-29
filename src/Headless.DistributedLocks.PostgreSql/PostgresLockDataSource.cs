@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Microsoft.Extensions.Options;
 using Npgsql;
 
@@ -54,19 +55,14 @@ internal sealed class PostgresLockDataSource : IAsyncDisposable, IDisposable
         return _dataSource?.CreateConnection() ?? new NpgsqlConnection(ConnectionString);
     }
 
-    /// <summary>Creates and opens a connection the caller owns.</summary>
+    /// <summary>Creates and opens a connection the caller owns, outside any <c>TransactionScope</c> of the caller.</summary>
     public async ValueTask<NpgsqlConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
-        if (_dataSource is not null)
-        {
-            return await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        var connection = new NpgsqlConnection(ConnectionString);
+        var connection = CreateConnection();
 
         try
         {
-            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await connection.OpenAutonomousAsync(cancellationToken).ConfigureAwait(false);
         }
         catch
         {

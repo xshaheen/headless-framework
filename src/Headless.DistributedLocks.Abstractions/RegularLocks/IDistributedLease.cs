@@ -7,7 +7,6 @@ namespace Headless.DistributedLocks;
 /// handle shape because the acquired thing is a lease with an ownership token, optional fencing token,
 /// renewal lifecycle, and optional loss signal.
 /// </summary>
-[PublicAPI]
 public interface IDistributedLease : IAsyncDisposable
 {
     /// <summary>A unique identifier for this lease acquisition.</summary>

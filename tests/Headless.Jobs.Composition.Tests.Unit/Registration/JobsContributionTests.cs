@@ -3,7 +3,6 @@
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using GeneratedFixture = Headless.Jobs.GeneratedDiscoveryFixture;
 using MiddlewareFixture = Headless.Jobs.DiscoveryFixture;
 
@@ -19,7 +18,7 @@ public sealed class JobsContributionTests : TestBase
 
         // when
         services.ConfigureJobs(jobs =>
-            jobs.AddModule<GeneratedFixture.JobsModule>().AddModule<MiddlewareFixture.JobsModule>()
+            jobs.AddModule<GeneratedFixture.AppModule>().AddModule<MiddlewareFixture.AppModule>()
         );
 
         // then
@@ -27,7 +26,7 @@ public sealed class JobsContributionTests : TestBase
             .Where(descriptor => descriptor.ServiceType == typeof(JobsModuleContribution))
             .Select(descriptor => ((JobsModuleContribution)descriptor.ImplementationInstance!).ModuleType)
             .Should()
-            .Equal(typeof(GeneratedFixture.JobsModule), typeof(MiddlewareFixture.JobsModule));
+            .Equal(typeof(GeneratedFixture.AppModule), typeof(MiddlewareFixture.AppModule));
     }
 
     [Fact]
@@ -35,7 +34,7 @@ public sealed class JobsContributionTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.JobsModule>());
+        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.AppModule>());
         services.AddHeadlessJobs();
         await using var provider = services.BuildServiceProvider();
 
@@ -52,7 +51,7 @@ public sealed class JobsContributionTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddHeadlessJobs();
-        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.JobsModule>());
+        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.AppModule>());
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -72,9 +71,9 @@ public sealed class JobsContributionTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.JobsModule>());
-        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.JobsModule>());
-        services.AddHeadlessJobs(options => options.AddModule<GeneratedFixture.JobsModule>());
+        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.AppModule>());
+        services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.AppModule>());
+        services.AddHeadlessJobs(options => options.AddModule<GeneratedFixture.AppModule>());
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -89,25 +88,6 @@ public sealed class JobsContributionTests : TestBase
                 GeneratedFixture.DiscoveryJobs.FunctionName,
                 GeneratedFixture.DiscoveryCloseDay.FunctionName
             );
-    }
-
-    [Fact]
-    public async Task should_keep_contributions_inert_when_the_host_never_adds_jobs()
-    {
-        // given
-        var builder = Host.CreateApplicationBuilder(
-            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
-        );
-        builder.Services.ConfigureJobs(jobs => jobs.AddModule<GeneratedFixture.JobsModule>());
-
-        // when
-        using var host = builder.Build();
-        await host.StartAsync(AbortToken);
-        await host.StopAsync(AbortToken);
-
-        // then
-        host.Services.GetService<IJobScheduler>().Should().BeNull();
-        host.Services.GetService<JobFunctionRegistry>().Should().BeNull();
     }
 
     [Fact]

@@ -38,6 +38,65 @@ public sealed class ForwardingRelayTests : TestBase
     }
 
     [Theory]
+    [InlineData("ops", "/ops")]
+    [InlineData("/ops:1", "/ops:1")]
+    public async Task should_admit_forwarded_call_and_relay_read_when_base_path_has_no_leading_slash_or_contains_a_colon(
+        string configuredBasePath,
+        string normalizedBasePath
+    )
+    {
+        // given: both nodes configure BasePath without a leading slash or with a colon in its first segment
+        await using var nodeB = await ForwardingHost.StartAsync(
+            "node-b",
+            _network,
+            _discovery,
+            _time,
+            _log,
+            AbortToken,
+            configureDashboard: dashboard => dashboard.SetBasePath(configuredBasePath)
+        );
+        _network.Add("node-b", nodeB);
+
+        await using var nodeA = await ForwardingHost.StartAsync(
+            "node-a",
+            _network,
+            _discovery,
+            _time,
+            _log,
+            AbortToken,
+            configureDashboard: dashboard => dashboard.SetBasePath(configuredBasePath)
+        );
+
+        // when: direct signed forwarded call to node-b
+        using var peerClient = MessagingCommandHost.Client(nodeB);
+        using var direct = new HttpRequestMessage(HttpMethod.Get, $"{normalizedBasePath}/api/messaging/received");
+        direct.Headers.TryAddWithoutValidation(ForwardingProtocol.HopHeader, "node-a");
+        direct.Headers.TryAddWithoutValidation(ForwardingProtocol.ActorHeader, "ops");
+        direct.Headers.TryAddWithoutValidation(ForwardingProtocol.AccessHeader, ForwardingProtocol.AccessView);
+        await ForwardingHost.SignAsync(direct, _time, AbortToken, to: "node-b");
+
+        using var directResponse = await peerClient.SendAsync(direct, AbortToken);
+
+        // then
+        directResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // when: relayed read through node-a to node-b
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken, basePath: normalizedBasePath);
+        using var relayed = await MessagingCommandHost.GetAsync(
+            client,
+            $"{normalizedBasePath}/api/messaging/received?node=node-b",
+            cookie,
+            AbortToken
+        );
+
+        // then
+        relayed.StatusCode.Should().Be(HttpStatusCode.OK);
+        var call = _network.Calls.Should().ContainSingle().Subject;
+        call.Uri.AbsolutePath.Should().Be($"{normalizedBasePath}/api/messaging/received");
+    }
+
+    [Theory]
     [InlineData("a%5C..%5C..%5C..%5C..%5C..%5C..%5Cinternal%5Cmetrics")]
     [InlineData("a%5C..%5C..%5Cpeer%5Cattention")]
     [InlineData("id%3Fnode=node-c")]

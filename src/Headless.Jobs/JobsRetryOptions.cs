@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// long a retry waits when the row stores no delay, and the row's <c>Retries</c> budget decides how many retries
 /// remain. No host-wide setting caps or overrides either.
 /// </remarks>
-[PublicAPI]
 public sealed class JobsRetryOptions
 {
     /// <summary>
@@ -41,7 +40,6 @@ public sealed class JobsRetryOptions
 /// <param name="Exception">The exception that ended the run.</param>
 /// <param name="RetryCount">The durable retry count consumed.</param>
 /// <param name="ServiceProvider">The fresh callback scope.</param>
-[PublicAPI]
 public sealed record JobExhaustedContext(
     Guid JobId,
     string FunctionName,

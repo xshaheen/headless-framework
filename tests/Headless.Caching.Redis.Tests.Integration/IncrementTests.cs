@@ -190,5 +190,27 @@ public sealed class IncrementTests(RedisCacheFixture fixture) : RedisCacheTestBa
         result.Should().Be(14.5);
     }
 
+    [Fact]
+    public async Task should_increment_fractional_counter_by_whole_number_and_large_double()
+    {
+        // given
+        await FlushAsync();
+        using var cache = CreateCache();
+        var key = Faker.Random.AlphaNumeric(10);
+        var largeKey = Faker.Random.AlphaNumeric(11);
+        await cache.IncrementAsync(key, 0.5, TimeSpan.FromMinutes(5), AbortToken);
+
+        // when - whole-number double and long increments on an existing fractional counter, plus a double > Int64.MaxValue
+        var afterWholeDouble = await cache.IncrementAsync(key, 1.0, TimeSpan.FromMinutes(5), AbortToken);
+        var afterLong = await cache.IncrementAsync(key, 1L, TimeSpan.FromMinutes(5), AbortToken);
+        var largeResult = await cache.IncrementAsync(largeKey, 1e20, TimeSpan.FromMinutes(5), AbortToken);
+
+        // then
+        afterWholeDouble.Should().Be(1.5);
+        afterLong.Should().Be(2L);
+        (await cache.GetAsync<double>(key, AbortToken)).Value.Should().Be(2.5);
+        largeResult.Should().Be(1e20);
+    }
+
     #endregion
 }

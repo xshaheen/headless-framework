@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.Messaging;
 
 /// <summary>Adds consumer tuning to a <c>ConfigureMessaging</c> contribution.</summary>
-[PublicAPI]
 public static class MessagingContributionTuningExtensions
 {
     /// <summary>
@@ -26,7 +25,7 @@ public static class MessagingContributionTuningExtensions
     public static MessagingContributionBuilder Tune(
         this MessagingContributionBuilder builder,
         string identity,
-        [InstantHandle] Action<ConsumerTuningBuilder> configure
+        Action<ConsumerTuningBuilder> configure
     )
     {
         Argument.IsNotNull(builder);

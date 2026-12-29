@@ -25,8 +25,9 @@ public sealed class DeliverWithinPublishTests : TestBase
 
         // when
         var prepared = factory.Create(
+            OrderPlaced.Topic,
             new OrderPlaced("o-1"),
-            new PublishOptions { MessageName = "orders.placed", DeliverWithin = TimeSpan.FromMinutes(5) }
+            new PublishOptions { DeliverWithin = TimeSpan.FromMinutes(5) }
         );
 
         // then
@@ -42,7 +43,7 @@ public sealed class DeliverWithinPublishTests : TestBase
         var factory = _CreateFactory(new FakeTimeProvider(_Now));
 
         // when
-        var prepared = factory.Create(new OrderPlaced("o-1"), new PublishOptions { MessageName = "orders.placed" });
+        var prepared = factory.Create(OrderPlaced.Topic, new OrderPlaced("o-1"), new PublishOptions());
 
         // then
         prepared.Message.Headers.Should().NotContainKey(Headers.DeliverBy);
@@ -55,14 +56,10 @@ public sealed class DeliverWithinPublishTests : TestBase
     {
         // given
         var factory = _CreateFactory(new FakeTimeProvider(_Now));
-        var options = new PublishOptions
-        {
-            MessageName = "orders.placed",
-            DeliverWithin = TimeSpan.FromSeconds(seconds),
-        };
+        var options = new PublishOptions { DeliverWithin = TimeSpan.FromSeconds(seconds) };
 
         // when
-        var act = () => factory.Create(new OrderPlaced("o-1"), options);
+        var act = () => factory.Create(OrderPlaced.Topic, new OrderPlaced("o-1"), options);
 
         // then
         act.Should().Throw<ArgumentOutOfRangeException>().WithMessage("*DeliverWithin*positive*");
@@ -78,15 +75,12 @@ public sealed class DeliverWithinPublishTests : TestBase
     {
         // given — a message due at or after its deadline could never be delivered
         var factory = _CreateFactory(new FakeTimeProvider(_Now));
-        var options = new QueueOptions
-        {
-            MessageName = "orders.placed",
-            DeliverWithin = TimeSpan.FromMinutes(deliverWithinMinutes),
-        };
+        var options = new QueueOptions { DeliverWithin = TimeSpan.FromMinutes(deliverWithinMinutes) };
 
         // when
         var act = () =>
             factory.Create(
+                OrderPlaced.Topic,
                 new OrderPlaced("o-1"),
                 options,
                 delayTime: TimeSpan.FromMinutes(delayMinutes),
@@ -102,10 +96,15 @@ public sealed class DeliverWithinPublishTests : TestBase
     {
         // given
         var factory = _CreateFactory(new FakeTimeProvider(_Now));
-        var options = new OutboxOptions { MessageName = "orders.placed", DeliverWithin = TimeSpan.FromMinutes(10) };
+        var options = new OutboxOptions { DeliverWithin = TimeSpan.FromMinutes(10) };
 
         // when
-        var prepared = factory.Create(new OrderPlaced("o-1"), options, delayTime: TimeSpan.FromMinutes(3));
+        var prepared = factory.Create(
+            OrderPlaced.Topic,
+            new OrderPlaced("o-1"),
+            options,
+            delayTime: TimeSpan.FromMinutes(3)
+        );
 
         // then — the deadline counts from the publish call, not from when the delay ends
         DeliverByEnvelope.GetDeadline(prepared.Message.Headers).Should().Be(_Now.AddMinutes(10));
@@ -116,13 +115,14 @@ public sealed class DeliverWithinPublishTests : TestBase
     {
         // given
         var factory = _CreateFactory(new FakeTimeProvider(_Now));
-        var options = new PublishOptions { MessageName = "orders.placed", DeliverWithin = TimeSpan.FromMinutes(1) };
+        var options = new PublishOptions { DeliverWithin = TimeSpan.FromMinutes(1) };
 
         // when
         var act = () =>
             factory.Create(
                 new OrderPlaced("o-1"),
                 typeof(OrderPlaced),
+                OrderPlaced.Topic.Name,
                 options,
                 delayTime: null,
                 publishAt: _Now.AddMinutes(2),
@@ -140,7 +140,6 @@ public sealed class DeliverWithinPublishTests : TestBase
         var factory = _CreateFactory(new FakeTimeProvider(_Now));
         var options = new PublishOptions
         {
-            MessageName = "orders.placed",
             Headers = new Dictionary<string, string?>(StringComparer.Ordinal)
             {
                 ["headless-deliver-by"] = _Now.AddYears(1).ToString("O", CultureInfo.InvariantCulture),
@@ -148,7 +147,7 @@ public sealed class DeliverWithinPublishTests : TestBase
         };
 
         // when
-        var act = () => factory.Create(new OrderPlaced("o-1"), options);
+        var act = () => factory.Create(OrderPlaced.Topic, new OrderPlaced("o-1"), options);
 
         // then
         Headers.DeliverBy.Should().Be("headless-deliver-by");
@@ -160,11 +159,17 @@ public sealed class DeliverWithinPublishTests : TestBase
     {
         // given — a request is never dropped before it is sent, or its caller would wait out the timeout for nothing
         var factory = _CreateFactory(new FakeTimeProvider(_Now));
-        var options = new QueueOptions { MessageName = "orders.place", DeliverWithin = TimeSpan.FromMilliseconds(1) };
+        var options = new QueueOptions { DeliverWithin = TimeSpan.FromMilliseconds(1) };
         var stamp = new RequestStamp("request-1", "reply-address", _Now.AddSeconds(30), _ => { });
 
         // when
-        var prepared = factory.CreateRequest(new OrderPlaced("o-1"), typeof(OrderPlaced), options, stamp);
+        var prepared = factory.CreateRequest(
+            new OrderPlaced("o-1"),
+            typeof(OrderPlaced),
+            OrderPlaced.Topic.Name,
+            options,
+            stamp
+        );
 
         // then
         prepared.Message.Headers.Should().NotContainKey(Headers.DeliverBy);
@@ -272,16 +277,22 @@ public sealed class DeliverWithinPublishTests : TestBase
         var factory = provider.GetRequiredService<IMessagePublishRequestFactory>();
 
         // when
-        var bus = factory.Create(new OrderPlaced("o-1"), new PublishOptions());
-        var queue = factory.Create(new OrderPlaced("o-1"), new QueueOptions(), lane: MessageLane.Queue);
-        var outbox = factory.Create(new OrderPlaced("o-1"), new OutboxOptions());
+        var bus = factory.Create(OrderPlaced.Topic, new OrderPlaced("o-1"), new PublishOptions());
+        var queue = factory.Create(
+            OrderPlaced.Topic,
+            new OrderPlaced("o-1"),
+            new QueueOptions(),
+            lane: MessageLane.Queue
+        );
+        var outbox = factory.Create(OrderPlaced.Topic, new OrderPlaced("o-1"), new OutboxOptions());
         var delayed = factory.Create(
+            OrderPlaced.Topic,
             new OrderPlaced("o-1"),
             new QueueOptions(),
             TimeSpan.FromMinutes(1),
             MessageLane.Queue
         );
-        var named = factory.Create(new OrderPlaced("o-1"), new PublishOptions { MessageName = "orders.placed" });
+        var named = factory.Create(OrderPlaced.Topic, new OrderPlaced("o-1"), new PublishOptions());
 
         // then — the contract default counts from the publish call, as a per-call value does
         DeliverByEnvelope.GetDeadline(bus.Message.Headers).Should().Be(_Now.AddMinutes(2));
@@ -302,6 +313,7 @@ public sealed class DeliverWithinPublishTests : TestBase
 
         // when
         var prepared = factory.Create(
+            OrderPlaced.Topic,
             new OrderPlaced("o-1"),
             new PublishOptions { DeliverWithin = TimeSpan.FromMinutes(perCallMinutes) }
         );
@@ -325,13 +337,20 @@ public sealed class DeliverWithinPublishTests : TestBase
                 factory.Create(
                     new OrderPlaced("o-1"),
                     typeof(OrderPlaced),
+                    OrderPlaced.Topic.Name,
                     new PublishOptions(),
                     delayTime: null,
                     publishAt: _Now.AddMinutes(5),
                     MessageLane.Bus
                 )
             : () =>
-                factory.Create(new OrderPlaced("o-1"), new QueueOptions(), TimeSpan.FromMinutes(5), MessageLane.Queue);
+                factory.Create(
+                    OrderPlaced.Topic,
+                    new OrderPlaced("o-1"),
+                    new QueueOptions(),
+                    TimeSpan.FromMinutes(5),
+                    MessageLane.Queue
+                );
 
         // then — the message names the contract default, so the caller knows a longer per-call value fixes it
         act.Should().Throw<ArgumentException>().WithMessage("*contract*DeliverWithin*could never be delivered*");
@@ -346,7 +365,13 @@ public sealed class DeliverWithinPublishTests : TestBase
         var stamp = new RequestStamp("request-1", "reply-address", _Now.AddSeconds(30), _ => { });
 
         // when
-        var prepared = factory.CreateRequest(new OrderPlaced("o-1"), typeof(OrderPlaced), new QueueOptions(), stamp);
+        var prepared = factory.CreateRequest(
+            new OrderPlaced("o-1"),
+            typeof(OrderPlaced),
+            OrderPlaced.Topic.Name,
+            new QueueOptions(),
+            stamp
+        );
 
         // then
         prepared.Message.Headers.Should().NotContainKey(Headers.DeliverBy);
@@ -388,7 +413,7 @@ public sealed class DeliverWithinPublishTests : TestBase
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.ConfigureMessaging(messaging =>
-            messaging.Message<OrderPlaced>("orders.placed", MessageLanes.Both).DeliverWithin(deliverWithin)
+            messaging.Message(OrderPlaced.Topic, MessageLanes.Both).DeliverWithin(deliverWithin)
         );
         services.AddHeadlessMessaging(setup =>
         {
@@ -410,5 +435,8 @@ public sealed class DeliverWithinPublishTests : TestBase
         );
     }
 
-    public sealed record OrderPlaced(string OrderId);
+    public sealed record OrderPlaced(string OrderId)
+    {
+        public static readonly SignalTopic<OrderPlaced> Topic = new("orders.placed");
+    }
 }

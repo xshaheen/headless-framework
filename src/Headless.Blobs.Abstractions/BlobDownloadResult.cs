@@ -22,7 +22,6 @@ namespace Headless.Blobs;
 /// The content type stored with the blob, or <see langword="null"/> when the provider stores none (FileSystem, Redis,
 /// and SFTP keep no content type).
 /// </param>
-[PublicAPI]
 public sealed record BlobDownloadResult(
     Stream Stream,
     string FileName,

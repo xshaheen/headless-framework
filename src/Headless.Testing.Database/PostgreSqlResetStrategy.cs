@@ -5,7 +5,6 @@ namespace Headless.Testing.Database;
 /// <summary>
 /// The reset strategy used on PostgreSQL databases.
 /// </summary>
-[PublicAPI]
 public enum PostgreSqlResetStrategy
 {
     /// <summary>

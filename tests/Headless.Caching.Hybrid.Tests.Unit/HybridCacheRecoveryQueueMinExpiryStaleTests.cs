@@ -104,4 +104,53 @@ public sealed class HybridCacheRecoveryQueueMinExpiryStaleTests : TestBase
                 "the queue must not overshoot AutoRecoveryMaxItems after the expiry sweep removes the tracked minimum"
             );
     }
+
+    [Fact]
+    public async Task should_evict_actual_earliest_item_after_same_key_overwrite_extends_minimum_expiry()
+    {
+        // given — capacity 2: K1 (5m) is tracked minimum, K2 (10m) fills the queue
+        var (cache, l2) = _CreateCache(maxItems: 2);
+        await using var _ = cache;
+        l2.FailWrites = true;
+
+        await cache.UpsertAsync("k1", 1, TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync("k2", 2, TimeSpan.FromMinutes(10), AbortToken);
+
+        // when — overwrite K1 with a much longer TTL (60m), then enqueue K3 (15m) at capacity
+        await cache.UpsertAsync("k1", 10, TimeSpan.FromMinutes(60), AbortToken);
+        await cache.UpsertAsync("k3", 3, TimeSpan.FromMinutes(15), AbortToken);
+
+        // then — K2 (10m) is the earliest expiring item and must be evicted; K1 (60m) and K3 (15m) must remain
+        cache.RecoveryQueue!.Count.Should().Be(2);
+        cache.RecoveryQueue.Contains("k1").Should().BeTrue("k1 now has the longest TTL (60m)");
+        cache.RecoveryQueue.Contains("k3").Should().BeTrue("k3 (15m) outlives k2 (10m)");
+        cache.RecoveryQueue.Contains("k2").Should().BeFalse("k2 (10m) is the earliest expiring item");
+    }
+
+    [Fact]
+    public async Task should_evict_earliest_existing_item_after_non_full_enqueue_follows_superseding_removal()
+    {
+        // given — capacity 2: K1 (5m), K2 (10m), then K1 succeeds on L2 and is superseded
+        var (cache, l2) = _CreateCache(maxItems: 2);
+        await using var _ = cache;
+        l2.FailWrites = true;
+
+        await cache.UpsertAsync("k1", 1, TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync("k2", 2, TimeSpan.FromMinutes(10), AbortToken);
+
+        l2.FailWrites = false;
+        await cache.UpsertAsync("k1", 11, TimeSpan.FromMinutes(5), AbortToken);
+        cache.RecoveryQueue!.Contains("k1").Should().BeFalse();
+
+        // when — L2 fails again; enqueue K3 (60m) while below capacity, then K4 (30m) at capacity
+        l2.FailWrites = true;
+        await cache.UpsertAsync("k3", 3, TimeSpan.FromMinutes(60), AbortToken);
+        await cache.UpsertAsync("k4", 4, TimeSpan.FromMinutes(30), AbortToken);
+
+        // then — K2 (10m) must be evicted in favor of K4 (30m), keeping K3 (60m) and K4 (30m)
+        cache.RecoveryQueue.Count.Should().Be(2);
+        cache.RecoveryQueue.Contains("k3").Should().BeTrue("k3 has the longest TTL (60m)");
+        cache.RecoveryQueue.Contains("k4").Should().BeTrue("k4 (30m) outlives k2 (10m) and must not be rejected");
+        cache.RecoveryQueue.Contains("k2").Should().BeFalse("k2 (10m) is the earliest expiring item");
+    }
 }

@@ -12,7 +12,6 @@ namespace Headless.Jobs;
 /// <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}"/> implementations can hydrate and write rows without
 /// internal access.
 /// </remarks>
-[PublicAPI]
 public class JobValueEntity
 {
     /// <summary>The owner table kind (<see cref="JobValueOwnerKind.TimeJob"/> or <see cref="JobValueOwnerKind.CronJobOccurrence"/>).</summary>

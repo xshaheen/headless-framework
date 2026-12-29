@@ -138,4 +138,21 @@ public sealed class R2BlobStorageOptionsTests : TestBase
 
         new R2BlobStorageOptionsValidator().Validate(options).IsValid.Should().BeFalse();
     }
+
+    [Fact]
+    public void validator_rejects_undefined_jurisdiction()
+    {
+        var options = new R2BlobStorageOptions
+        {
+            AccountId = "acc123",
+            AccessKeyId = "key",
+            SecretAccessKey = "secret",
+            Jurisdiction = (R2Jurisdiction)99,
+        };
+
+        var result = new R2BlobStorageOptionsValidator().Validate(options);
+
+        result.IsValid.Should().BeFalse();
+        result.Errors.Should().ContainSingle(error => error.PropertyName == nameof(R2BlobStorageOptions.Jurisdiction));
+    }
 }

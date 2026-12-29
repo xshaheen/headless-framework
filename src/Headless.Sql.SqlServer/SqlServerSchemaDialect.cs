@@ -12,7 +12,6 @@ namespace Headless.Sql.SqlServer;
 /// The SQL Server dialect of the Headless schema runner: a session <c>sp_getapplock</c> per database, polled with a
 /// zero timeout, and the <c>SqlException</c> numbers that mean another creator committed first.
 /// </summary>
-[PublicAPI]
 public sealed class SqlServerSchemaDialect : ISchemaDialect
 {
     /// <summary>The shared instance. The dialect holds no state.</summary>

@@ -7,7 +7,6 @@ using Headless.Messaging.Transport;
 namespace Headless.Messaging;
 
 /// <summary>Extension methods that attach Azure Service Bus provider-specific options to a message contract.</summary>
-[PublicAPI]
 public static class AzureServiceBusMessageBuilderExtensions
 {
     /// <summary>
@@ -53,7 +52,6 @@ public static class AzureServiceBusMessageBuilderExtensions
 
 /// <summary>Fluent builder for Azure Service Bus publish options applied to a single message type.</summary>
 /// <typeparam name="TMessage">The message type being configured.</typeparam>
-[PublicAPI]
 public sealed class AzureServiceBusMessageConfigBuilder<TMessage>
     where TMessage : class
 {

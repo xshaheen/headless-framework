@@ -24,7 +24,6 @@ namespace Headless.Tus;
 /// </para>
 /// Custom implementations can implement additional capabilities as needed. New members have defaults.
 /// </remarks>
-[PublicAPI]
 public interface ITusUploads
 {
     /// <summary>Consumes the caller's finished upload on the default endpoint without buffering it.</summary>

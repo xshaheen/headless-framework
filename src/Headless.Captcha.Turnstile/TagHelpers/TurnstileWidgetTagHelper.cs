@@ -17,7 +17,6 @@ namespace Headless.Captcha;
 /// <see langword="true"/> or <see langword="false"/>, and numbers render with the invariant culture whatever the
 /// request culture is.
 /// </remarks>
-[PublicAPI]
 [HtmlTargetElement("turnstile-widget", TagStructure = TagStructure.WithoutEndTag)]
 public sealed class TurnstileWidgetTagHelper(
     IOptionsSnapshot<TurnstileOptions> optionsAccessor,

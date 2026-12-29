@@ -8,7 +8,6 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.EntityFramework;
 
-[PublicAPI]
 public static class SetupEntityFrameworkTenancy
 {
     /// <summary>Configures Entity Framework tenant posture through the root Headless tenancy builder.</summary>
@@ -30,7 +29,6 @@ public static class SetupEntityFrameworkTenancy
 }
 
 /// <summary>Records tenant posture for Headless Entity Framework services.</summary>
-[PublicAPI]
 public sealed class HeadlessEntityFrameworkTenancyBuilder
 {
     /// <summary>

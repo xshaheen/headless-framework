@@ -148,9 +148,7 @@ public sealed class SubscribeInvokerTests : TestBase
         var (mediumMessage, claimCheck) = await _CreateClaimedMediumMessageAsync("claim-unrelated-oce");
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<InvokerTestMessage>(_MessageName, MessageLanes.Both)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(InvokerTestMessage.Topic, MessageLanes.Both));
         services.AddHeadlessMessaging(setup => setup.AddConsumer<InvokerTestConsumer>());
         services.AddSingleton<IMessageClaimCheck>(claimCheck);
         services.AddSingleton<IMessageSerializer>(sp => new FaultingDeserializeSerializer(
@@ -178,9 +176,7 @@ public sealed class SubscribeInvokerTests : TestBase
         using var cts = new CancellationTokenSource();
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<InvokerTestMessage>(_MessageName, MessageLanes.Both)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(InvokerTestMessage.Topic, MessageLanes.Both));
         services.AddHeadlessMessaging(setup => setup.AddConsumer<InvokerTestConsumer>());
         services.AddSingleton<IMessageClaimCheck>(claimCheck);
         services.AddSingleton<IMessageSerializer>(sp => new FaultingDeserializeSerializer(
@@ -232,6 +228,24 @@ public sealed class SubscribeInvokerTests : TestBase
         var consumed = InvokerTestConsumer.LastConsumed;
         consumed.Should().NotBeNull();
         consumed.CorrelationId.Should().BeNull();
+        InvokerTestConsumer.LastCausalScope.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_open_a_scope_without_correlation_when_the_consumed_id_holds_a_control_character()
+    {
+        // given a foreign correlation id that no message the handler causes could carry
+        const string correlationId = "order\r\n42";
+        var mediumMessage = _CreateMediumMessage("test");
+        mediumMessage.Origin.Headers[Headers.CorrelationId] = correlationId;
+
+        // when
+        await _InvokeAsync<InvokerTestConsumer>(mediumMessage);
+
+        // then the handler reads the id as it arrived, and the jobs and events it starts take a correlation of their own
+        var consumed = InvokerTestConsumer.LastConsumed;
+        consumed.Should().NotBeNull();
+        consumed.CorrelationId.Should().Be(correlationId);
         InvokerTestConsumer.LastCausalScope.Should().BeNull();
     }
 
@@ -388,9 +402,7 @@ public sealed class SubscribeInvokerTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.ConfigureMessaging(messaging =>
-            messaging.Message<InvokerTestMessage>(_MessageName, MessageLanes.Both)
-        );
+        services.ConfigureMessaging(messaging => messaging.Message(InvokerTestMessage.Topic, MessageLanes.Both));
         services.AddHeadlessMessaging(setup =>
         {
             setup.AddConsumer<TConsumer>();
@@ -534,7 +546,10 @@ public sealed class SubscribeInvokerTests : TestBase
 }
 
 // Test message and consumers
-public sealed record InvokerTestMessage(string Id);
+public sealed record InvokerTestMessage(string Id)
+{
+    public static readonly SignalTopic<InvokerTestMessage> Topic = new("test.messageName");
+}
 
 public sealed record InvokerResponse(string Status);
 

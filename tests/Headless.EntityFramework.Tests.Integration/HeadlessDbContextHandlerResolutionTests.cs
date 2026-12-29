@@ -126,7 +126,7 @@ public sealed class HeadlessDbContextHandlerResolutionTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(evidence);
-        services.AddScoped<IDomainEventHandler<RowSaved>, RowSavedHandler>();
+        services.AddDomainEventHandler<RowSaved, RowSavedHandler>();
         services
             .AddHeadlessDbContextPool<HandlerDbContext>(
                 options => options.UseSqlite(keeper.ConnectionString),

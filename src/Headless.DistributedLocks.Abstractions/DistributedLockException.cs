@@ -3,7 +3,6 @@
 namespace Headless.DistributedLocks;
 
 /// <summary>Base exception for distributed lock failures.</summary>
-[PublicAPI]
 public abstract class DistributedLockException : Exception
 {
     /// <summary>Initializes a new instance with no message.</summary>

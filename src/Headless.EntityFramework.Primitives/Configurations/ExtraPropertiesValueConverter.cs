@@ -12,7 +12,6 @@ namespace Headless.EntityFramework;
 /// deserializes it back on read. An empty or <c>{}</c> JSON value round-trips to an empty
 /// <c>ExtraProperties</c> instance.
 /// </summary>
-[PublicAPI]
 public sealed class ExtraPropertiesValueConverter : ValueConverter<ExtraProperties, string>, IStorageJsonValueConverter
 {
     /// <summary>Creates a converter that serializes with the storage preset.</summary>
@@ -43,7 +42,6 @@ public sealed class ExtraPropertiesValueConverter : ValueConverter<ExtraProperti
 /// that store the same JSON, regardless of insertion order or boxing, so EF Core saves only bags that actually
 /// changed. The snapshot copies the bag, and copies any value that is not a simple immutable value.
 /// </summary>
-[PublicAPI]
 public sealed class ExtraPropertiesValueComparer : ValueComparer<ExtraProperties>, IStorageJsonValueComparer
 {
     /// <summary>Creates a comparer that serializes with the storage preset.</summary>

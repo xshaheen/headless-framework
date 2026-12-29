@@ -11,7 +11,6 @@ namespace Headless.Hosting;
 /// (<c>AddMeter</c>) or the typed <c>AddHostingInstrumentation()</c> extension on the OpenTelemetry meter provider
 /// builder; nothing is recorded until something subscribes.
 /// </summary>
-[PublicAPI]
 public static class HostingDiagnostics
 {
     /// <summary>The full meter name used by the host's startup metrics (<c>Headless.Hosting</c>).</summary>

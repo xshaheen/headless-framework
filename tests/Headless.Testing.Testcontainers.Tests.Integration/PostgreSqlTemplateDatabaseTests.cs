@@ -183,6 +183,127 @@ public sealed class PostgreSqlTemplateDatabaseTests(PostgreSqlTemplatedFixture f
     }
 
     [Fact]
+    public async Task should_preserve_original_provision_failure_when_lock_connection_breaks_before_cleanup()
+    {
+        // given
+        var key = "broken-lock-" + Guid.NewGuid().ToString("N");
+        var templateName = PostgreSqlTemplateDatabase.NameFor(key);
+
+        // when: terminate the lockConnection backend holding the template advisory lock, then fail provisioning
+        var act = () =>
+            PostgreSqlTemplateDatabase.EnsureAsync(
+                fixture.AdminConnectionString,
+                key,
+                async (_, ct) =>
+                {
+                    await using var terminator = new NpgsqlConnection(fixture.AdminConnectionString);
+                    await terminator.OpenAsync(ct);
+                    await using var cmd = new NpgsqlCommand(
+                        """
+                        SELECT count(*)
+                        FROM (
+                            SELECT pg_terminate_backend(l.pid)
+                            FROM pg_locks l
+                            WHERE l.locktype = 'advisory'
+                              AND l.objsubid = 1
+                              AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended(@lockName, 0)
+                              AND l.pid <> pg_backend_pid()
+                        ) terminated;
+                        """,
+                        terminator
+                    );
+                    cmd.Parameters.AddWithValue("lockName", "headless_testing_template:" + templateName);
+                    var terminated = (long)(await cmd.ExecuteScalarAsync(ct))!;
+                    terminated.Should().BeGreaterThanOrEqualTo(1);
+
+                    throw new InvalidOperationException("migration failed after lock dropped");
+                },
+                AbortToken
+            );
+
+        // then
+        try
+        {
+            await act.Should()
+                .ThrowExactlyAsync<InvalidOperationException>()
+                .WithMessage("migration failed after lock dropped");
+        }
+        finally
+        {
+            await _ExecuteAsync(
+                fixture.AdminConnectionString,
+                $"DROP DATABASE IF EXISTS \"{templateName}\" WITH (FORCE);"
+            );
+        }
+    }
+
+    [Fact]
+    public async Task should_continue_evicting_and_return_template_when_an_unrelated_stale_template_cannot_be_dropped()
+    {
+        // given: create an older droppable stale template and a stale template we connect through so DROP fails with 55006.
+        // Pad directly with CREATE DATABASE so earlier EnsureAsync calls do not evict them before the test runs.
+        var droppableKey = "evict-drop-" + Guid.NewGuid().ToString("N");
+        var stuckKey = "evict-stuck-" + Guid.NewGuid().ToString("N");
+        var droppableName = PostgreSqlTemplateDatabase.NameFor(droppableKey);
+        var stuckName = PostgreSqlTemplateDatabase.NameFor(stuckKey);
+        var padNames = Enumerable
+            .Range(0, PostgreSqlTemplateDatabase.MaxTemplates - 1)
+            .Select(i => PostgreSqlTemplateDatabase.NameFor($"evict-pad-{i}-{Guid.NewGuid():N}"))
+            .ToList();
+
+        await _ExecuteAsync(fixture.AdminConnectionString, $"CREATE DATABASE \"{droppableName}\";");
+        await _ExecuteAsync(fixture.AdminConnectionString, $"CREATE DATABASE \"{stuckName}\";");
+
+        foreach (var padName in padNames)
+        {
+            await _ExecuteAsync(fixture.AdminConnectionString, $"CREATE DATABASE \"{padName}\";");
+        }
+
+        // Connect EnsureAsync using stuckName as the admin database so PostgreSQL refuses DROP DATABASE on stuckName (55006).
+        var stuckAdminConnectionString = new NpgsqlConnectionStringBuilder(fixture.AdminConnectionString)
+        {
+            Database = stuckName,
+        }.ToString();
+        var newKey = "evict-new-" + Guid.NewGuid().ToString("N");
+
+        try
+        {
+            // when
+            var built = await PostgreSqlTemplateDatabase.EnsureAsync(
+                stuckAdminConnectionString,
+                newKey,
+                (_, _) => Task.CompletedTask,
+                AbortToken
+            );
+
+            // then
+            built.Should().Be(PostgreSqlTemplateDatabase.NameFor(newKey));
+            var databases = await _DatabasesAsync();
+            databases.Should().Contain(built);
+            databases.Should().NotContain(droppableName);
+            databases.Should().Contain(stuckName);
+        }
+        finally
+        {
+            await _ExecuteAsync(
+                fixture.AdminConnectionString,
+                $"DROP DATABASE IF EXISTS \"{stuckName}\" WITH (FORCE);"
+            );
+            await _ExecuteAsync(
+                fixture.AdminConnectionString,
+                $"DROP DATABASE IF EXISTS \"{droppableName}\" WITH (FORCE);"
+            );
+            foreach (var padName in padNames)
+            {
+                await _ExecuteAsync(
+                    fixture.AdminConnectionString,
+                    $"DROP DATABASE IF EXISTS \"{padName}\" WITH (FORCE);"
+                );
+            }
+        }
+    }
+
+    [Fact]
     public async Task should_keep_at_most_the_newest_templates_when_a_new_one_is_built()
     {
         // given

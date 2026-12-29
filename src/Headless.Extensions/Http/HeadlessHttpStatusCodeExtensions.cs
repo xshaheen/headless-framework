@@ -5,7 +5,6 @@ using System.Net;
 namespace System;
 
 /// <summary>Extensions for inspecting <see cref="HttpStatusCode"/> success ranges.</summary>
-[PublicAPI]
 public static class HeadlessHttpStatusCodeExtensions
 {
     /// <summary>Determines whether <paramref name="code"/> is in the success range (2xx).</summary>
@@ -25,8 +24,12 @@ public static class HeadlessHttpStatusCodeExtensions
 
         if (codeNum is < 200 or > 299)
         {
+            var codeText = codeNum.ToString(CultureInfo.InvariantCulture);
+
             throw new HttpRequestException(
-                $"The HTTP status code of the response was not success ({codeNum.ToString(CultureInfo.InvariantCulture)})."
+                $"The HTTP status code of the response was not success ({codeText}).",
+                inner: null,
+                statusCode: code
             );
         }
     }

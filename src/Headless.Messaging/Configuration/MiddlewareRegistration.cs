@@ -3,7 +3,6 @@
 namespace Headless.Messaging;
 
 /// <summary>Fluent handle returned from middleware registration methods.</summary>
-[PublicAPI]
 public sealed class MiddlewareRegistration
 {
     private readonly MessagingBuilder _builder;

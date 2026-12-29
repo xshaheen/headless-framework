@@ -16,7 +16,6 @@ namespace Headless.Messaging;
 /// delivery, or <c>AddReceiveMiddlewareFor&lt;TMiddleware, TMessage&gt;</c> to target a specific payload
 /// type and lane.
 /// </remarks>
-[PublicAPI]
 public interface IReceiveMiddleware
 {
     /// <summary>

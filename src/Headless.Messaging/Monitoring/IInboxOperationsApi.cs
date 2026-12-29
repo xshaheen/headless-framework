@@ -5,7 +5,6 @@ using Headless.Primitives;
 namespace Headless.Messaging;
 
 /// <summary>Provider-neutral, payload-free inbox administration surface.</summary>
-[PublicAPI]
 public interface IInboxOperationsApi
 {
     /// <summary>Queries retained inbox generations without loading message payloads or arbitrary headers.</summary>

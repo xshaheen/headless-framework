@@ -5,7 +5,6 @@ namespace Headless.Authentication;
 /// <summary>
 /// NIST SP 800-63B / OIDC authenticator assurance levels carried on sessions, proofs, and step-up gates.
 /// </summary>
-[PublicAPI]
 public enum AssuranceLevel
 {
     /// <summary>No authenticator assurance established.</summary>

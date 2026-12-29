@@ -37,8 +37,11 @@ namespace Headless.Hosting.Schema;
 /// <param name="lockTimeout">How long to wait for another runner's lock. Defaults to <see cref="DefaultLockTimeout"/>.</param>
 /// <param name="commandTimeout">Timeout of every statement the runner sends. Defaults to <see cref="DefaultCommandTimeout"/>.</param>
 /// <exception cref="ArgumentNullException"><paramref name="contributions"/> is null.</exception>
+/// <exception cref="ArgumentOutOfRangeException">
+/// <paramref name="lockTimeout"/> is negative, or <paramref name="commandTimeout"/> is not positive or exceeds
+/// <see cref="int.MaxValue"/> seconds.
+/// </exception>
 #pragma warning disable CA2100 // SQL text comes from dialect code and contributions, never from request input.
-[PublicAPI]
 public sealed partial class SchemaRunner(
     IEnumerable<SchemaContribution> contributions,
     ILogger<SchemaRunner>? logger = null,
@@ -67,10 +70,11 @@ public sealed partial class SchemaRunner(
 
     private static readonly TimeSpan _LockPollInterval = TimeSpan.FromMilliseconds(100);
 
-    private readonly TimeSpan _lockTimeout = lockTimeout ?? DefaultLockTimeout;
+    private readonly TimeSpan _lockTimeout = _ValidateLockTimeout(lockTimeout ?? DefaultLockTimeout);
 
-    private readonly int _commandTimeoutSeconds = (int)
-        Math.Ceiling((commandTimeout ?? DefaultCommandTimeout).TotalSeconds);
+    private readonly int _commandTimeoutSeconds = _ValidateCommandTimeoutSeconds(
+        commandTimeout ?? DefaultCommandTimeout
+    );
 
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly ILogger _logger = logger ?? (ILogger)NullLogger.Instance;
@@ -171,6 +175,7 @@ public sealed partial class SchemaRunner(
             )
             {
                 Mismatches = failures,
+                AllMismatches = mismatches,
             };
         }
 
@@ -327,6 +332,13 @@ public sealed partial class SchemaRunner(
                 pass?.MismatchesFound(dialect.Name, found);
                 mismatches.AddRange(found);
 
+                // When an already-recorded step's checksum disagrees with code, skip applying missing steps in this
+                // schema rather than mutating a drifted schema before RunAsync fails.
+                if (found.Exists(static m => m.Kind == SchemaMismatchKind.Checksum))
+                {
+                    continue;
+                }
+
                 var recorded = history.Select(h => (h.Feature, h.Version)).ToHashSet();
 
                 foreach (var contribution in inSchema)
@@ -429,7 +441,27 @@ public sealed partial class SchemaRunner(
             command.CommandText = dialect.TryAcquireLockSql;
             command.Parameters.Add(dialect.CreateStringParameter("LockResource", lockResource));
 
-            var acquired = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            object? acquired;
+
+            try
+            {
+                acquired = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(
+                    $"Headless schema runner: acquiring the schema lock '{lockResource}' on {dialect.Name} was canceled.",
+                    ex,
+                    cancellationToken
+                );
+            }
+            catch (DbException ex)
+            {
+                throw new SchemaRunnerException(
+                    $"Headless schema runner: failed to acquire the schema lock '{lockResource}' on {dialect.Name}.",
+                    ex
+                );
+            }
 
             if (Convert.ToBoolean(acquired, CultureInfo.InvariantCulture))
             {
@@ -482,33 +514,65 @@ public sealed partial class SchemaRunner(
     {
         for (var attempt = 1; ; attempt++)
         {
-            await using var transaction = await connection
-                .BeginTransactionAsync(cancellationToken)
-                .ConfigureAwait(false);
+            DbTransaction transaction;
 
             try
             {
-                await using var command = _CreateCommand(connection);
-                command.Transaction = transaction;
-                command.CommandText = sql;
-                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-
-                return attempt - 1;
+                transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (attempt == 1 && dialect.IsAlreadyCreatedRace(ex))
+            catch (DbException ex) when (cancellationToken.IsCancellationRequested)
             {
-                // The conflicting creator has committed by the time the error surfaces, so the re-run's guards see
-                // its objects and create only what this transaction's rollback discarded.
-                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-                LogRaceAbsorbed(_logger, dialect.Name, stepName, ex.Message);
+                throw new OperationCanceledException(
+                    $"Headless schema runner: step {stepName} on {dialect.Name} was canceled.",
+                    ex,
+                    cancellationToken
+                );
             }
-            catch (Exception ex) when (ex is DbException)
+            catch (DbException ex)
             {
                 throw new SchemaRunnerException(
                     $"Headless schema runner: step {stepName} failed on {dialect.Name}.",
                     ex
                 );
+            }
+
+            await using (transaction.ConfigureAwait(false))
+            {
+                var committing = false;
+
+                try
+                {
+                    await using var command = _CreateCommand(connection);
+                    command.Transaction = transaction;
+                    command.CommandText = sql;
+                    await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    committing = true;
+                    await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+
+                    return attempt - 1;
+                }
+                catch (Exception ex) when (attempt == 1 && !committing && dialect.IsAlreadyCreatedRace(ex))
+                {
+                    // The conflicting creator has committed by the time the error surfaces, so the re-run's guards see
+                    // its objects and create only what this transaction's rollback discarded.
+                    await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                    LogRaceAbsorbed(_logger, dialect.Name, stepName, ex.Message);
+                }
+                catch (DbException ex) when (!committing && cancellationToken.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(
+                        $"Headless schema runner: step {stepName} on {dialect.Name} was canceled.",
+                        ex,
+                        cancellationToken
+                    );
+                }
+                catch (DbException ex)
+                {
+                    throw new SchemaRunnerException(
+                        $"Headless schema runner: step {stepName} failed on {dialect.Name}.",
+                        ex
+                    );
+                }
             }
         }
     }
@@ -531,6 +595,14 @@ public sealed partial class SchemaRunner(
             command.Parameters.Add(dialect.CreateStringParameter("Description", step.Description));
             command.Parameters.Add(dialect.CreateStringParameter("Checksum", SchemaRunnerChecksum.ForStep(step)));
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(
+                $"Headless schema runner: recording history for {schema}/{feature}/{step.Version} on {dialect.Name} was canceled.",
+                ex,
+                cancellationToken
+            );
         }
         catch (DbException ex)
         {
@@ -568,6 +640,14 @@ public sealed partial class SchemaRunner(
                     .ConfigureAwait(false);
             }
         }
+        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(
+                $"Headless schema runner: reading the history of schema {schema} on {dialect.Name} was canceled.",
+                ex,
+                cancellationToken
+            );
+        }
         catch (DbException ex)
         {
             throw new SchemaRunnerException(
@@ -594,7 +674,7 @@ public sealed partial class SchemaRunner(
         {
             return await _ReadHistoryRowsAsync(connection, dialect, schema, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (dialect.IsObjectNotFound(ex))
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && dialect.IsObjectNotFound(ex))
         {
             return null;
         }
@@ -717,6 +797,16 @@ public sealed partial class SchemaRunner(
 
             return connection;
         }
+        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+
+            throw new OperationCanceledException(
+                $"Headless schema runner: opening the {group.Dialect.Name} connection was canceled.",
+                ex,
+                cancellationToken
+            );
+        }
         catch (DbException ex)
         {
             await connection.DisposeAsync().ConfigureAwait(false);
@@ -726,6 +816,11 @@ public sealed partial class SchemaRunner(
                     + $"{string.Join(", ", group.Contributions.Select(c => c.Feature).Distinct(StringComparer.Ordinal))}.",
                 ex
             );
+        }
+        catch
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            throw;
         }
     }
 
@@ -741,7 +836,7 @@ public sealed partial class SchemaRunner(
         {
             var statements = new List<(string Sql, string? Feature)>();
 
-            foreach (var contribution in Enumerable.Reverse(group.Contributions))
+            foreach (var contribution in Enumerable.Reverse(group.DistinctContributions()))
             {
                 var kept = contribution.HostStateTables.ToHashSet(StringComparer.Ordinal);
                 statements.AddRange(
@@ -775,7 +870,7 @@ public sealed partial class SchemaRunner(
             // history table behind, which is what a later setup creates anyway.
             statements.AddRange(group.Schemas.Select(schema => (dialect.HistoryTableSql(schema), (string?)null)));
 
-            foreach (var contribution in Enumerable.Reverse(group.Contributions))
+            foreach (var contribution in Enumerable.Reverse(group.DistinctContributions()))
             {
                 statements.AddRange(
                     contribution
@@ -824,25 +919,19 @@ public sealed partial class SchemaRunner(
         CancellationToken cancellationToken
     )
     {
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        DbTransaction transaction;
 
         try
         {
-            foreach (var (sql, feature) in statements)
-            {
-                await using var command = _CreateCommand(connection);
-                command.Transaction = transaction;
-                command.CommandText = sql;
-
-                if (feature is not null)
-                {
-                    command.Parameters.Add(group.Dialect.CreateStringParameter("Feature", feature));
-                }
-
-                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(
+                $"Headless schema runner: {operation} on {group.Dialect.Name} was canceled.",
+                ex,
+                cancellationToken
+            );
         }
         catch (DbException ex)
         {
@@ -852,6 +941,52 @@ public sealed partial class SchemaRunner(
                     + $"{group.Dialect.Name}; nothing was changed.",
                 ex
             );
+        }
+
+        await using (transaction.ConfigureAwait(false))
+        {
+            var committing = false;
+
+            try
+            {
+                foreach (var (sql, feature) in statements)
+                {
+                    await using var command = _CreateCommand(connection);
+                    command.Transaction = transaction;
+                    command.CommandText = sql;
+
+                    if (feature is not null)
+                    {
+                        command.Parameters.Add(group.Dialect.CreateStringParameter("Feature", feature));
+                    }
+
+                    await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                committing = true;
+                await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (DbException ex) when (!committing && cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(
+                    $"Headless schema runner: {operation} on {group.Dialect.Name} was canceled.",
+                    ex,
+                    cancellationToken
+                );
+            }
+            catch (DbException ex)
+            {
+                var outcome = committing
+                    ? " during commit; changes may or may not have been applied."
+                    : "; nothing was changed.";
+
+                throw new SchemaRunnerException(
+                    $"Headless schema runner: {operation} of "
+                        + $"{string.Join(", ", group.Contributions.Select(c => $"{c.Schema}/{c.Feature}"))} failed on "
+                        + $"{group.Dialect.Name}{outcome}",
+                    ex
+                );
+            }
         }
     }
 
@@ -882,10 +1017,110 @@ public sealed partial class SchemaRunner(
         return groups;
     }
 
-    private static IEnumerable<SchemaContribution> _Distinct(IEnumerable<SchemaContribution> contributions)
+    private static TimeSpan _ValidateLockTimeout(TimeSpan lockTimeout)
     {
-        // A feature registered twice for one schema contributes its steps once.
-        return contributions.DistinctBy(c => c.Feature, StringComparer.Ordinal);
+        if (lockTimeout < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(lockTimeout),
+                lockTimeout,
+                "The schema lock timeout cannot be negative."
+            );
+        }
+
+        return lockTimeout;
+    }
+
+    private static int _ValidateCommandTimeoutSeconds(TimeSpan commandTimeout)
+    {
+        if (commandTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(commandTimeout),
+                commandTimeout,
+                "The schema command timeout must be greater than zero."
+            );
+        }
+
+        var seconds = Math.Ceiling(commandTimeout.TotalSeconds);
+
+        if (seconds > int.MaxValue)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(commandTimeout),
+                commandTimeout,
+                $"The schema command timeout must be at most {int.MaxValue} seconds."
+            );
+        }
+
+        return (int)seconds;
+    }
+
+    internal static void EnsureSameDefinition(SchemaContribution existing, SchemaContribution duplicate)
+    {
+        if (_HasSameDefinition(existing, duplicate))
+        {
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"Two schema contributions in schema '{duplicate.Schema}' share the feature ID "
+                + $"'{duplicate.Feature}' with different steps or objects. Use distinct feature IDs "
+                + "(for example via SchemaContribution.FeatureId) when two registrations manage different objects."
+        );
+    }
+
+    private static bool _HasSameDefinition(SchemaContribution left, SchemaContribution right)
+    {
+        if (left.Steps.Count != right.Steps.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Steps.Count; i++)
+        {
+            var a = left.Steps[i];
+            var b = right.Steps[i];
+
+            if (
+                !string.Equals(a.Version, b.Version, StringComparison.Ordinal)
+                || !string.Equals(
+                    SchemaRunnerChecksum.ForStep(a),
+                    SchemaRunnerChecksum.ForStep(b),
+                    StringComparison.Ordinal
+                )
+                || !a.SupersededChecksums.SequenceEqual(b.SupersededChecksums, StringComparer.Ordinal)
+            )
+            {
+                return false;
+            }
+        }
+
+        return left.ExportOnly == right.ExportOnly
+            && left.Objects.SequenceEqual(right.Objects)
+            && left.HostStateTables.SequenceEqual(right.HostStateTables, StringComparer.Ordinal);
+    }
+
+    private static List<SchemaContribution> _Distinct(IEnumerable<SchemaContribution> contributions)
+    {
+        // A feature registered twice for one schema contributes its steps once, provided both definitions agree.
+        var seen = new Dictionary<string, SchemaContribution>(StringComparer.Ordinal);
+        var result = new List<SchemaContribution>();
+
+        foreach (var contribution in contributions)
+        {
+            if (seen.TryGetValue(contribution.Feature, out var existing))
+            {
+                EnsureSameDefinition(existing, contribution);
+
+                continue;
+            }
+
+            seen.Add(contribution.Feature, contribution);
+            result.Add(contribution);
+        }
+
+        return result;
     }
 
     private static string _InlineHistoryInsert(ISchemaDialect dialect, string schema, string feature, SchemaStep step)
@@ -933,6 +1168,29 @@ public sealed partial class SchemaRunner(
         public IReadOnlyList<SchemaContribution> InSchema(string schema)
         {
             return [.. _Distinct(Contributions.Where(c => string.Equals(c.Schema, schema, StringComparison.Ordinal)))];
+        }
+
+        public List<SchemaContribution> DistinctContributions()
+        {
+            var seen = new Dictionary<(string Schema, string Feature), SchemaContribution>();
+            var result = new List<SchemaContribution>();
+
+            foreach (var contribution in Contributions)
+            {
+                var key = (contribution.Schema, contribution.Feature);
+
+                if (seen.TryGetValue(key, out var existing))
+                {
+                    EnsureSameDefinition(existing, contribution);
+
+                    continue;
+                }
+
+                seen.Add(key, contribution);
+                result.Add(contribution);
+            }
+
+            return result;
         }
     }
 

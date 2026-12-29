@@ -97,6 +97,55 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
     }
 
     [Fact]
+    public async Task should_leave_the_transaction_usable_when_acquire_is_called_with_a_pre_cancelled_token()
+    {
+        // given — a healthy active transaction and an already-cancelled token
+        var key = new PostgreSqlAdvisoryLockKey(Faker.Random.Long());
+        await using var connection = await _OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+        var cancelled = new CancellationToken(canceled: true);
+
+        // when
+        var act = async () =>
+            await PostgreSqlDistributedLock.TryAcquireWithTransactionAsync(key, transaction, cancelled);
+
+        // then — cancellation happens before SAVEPOINT, so the healthy transaction stays usable and commits cleanly
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        (await _CurrentSettingAsync(connection, "lock_timeout", AbortToken)).Should().Be("0");
+        await transaction.CommitAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_not_let_connection_command_timeout_abort_longer_bounded_transaction_lock_wait()
+    {
+        // given — another session holds the lock and the contender's connection has Command Timeout=1s, shorter than
+        // the 2s bounded lock wait
+        var key = new PostgreSqlAdvisoryLockKey(Faker.Random.Long());
+        await using var holderConnection = await _HoldSessionLockAsync(key);
+
+        var shortTimeoutConnectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+        {
+            CommandTimeout = 1,
+        }.ConnectionString;
+        await using var connection = new NpgsqlConnection(shortTimeoutConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+
+        // when
+        var acquired = await PostgreSqlDistributedLock.AcquireInSavepointAsync(
+            key,
+            transaction,
+            TimeSpan.FromSeconds(2),
+            isShared: false,
+            AbortToken
+        );
+
+        // then — PostgreSQL's 2s lock_timeout expires cleanly (no Npgsql 1s timeout error) and the transaction commits
+        acquired.Should().BeFalse();
+        await transaction.CommitAsync(AbortToken);
+    }
+
+    [Fact]
     public async Task should_leave_the_transaction_usable_when_the_callers_lock_timeout_expires()
     {
         // given — the caller bounds its own waits; the acquire runs under that lock_timeout

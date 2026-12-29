@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Maximum widths of stored challenge fields across all providers.</summary>
-[PublicAPI]
 public static class ChallengeFieldLimits
 {
     public const int TenantIdMaxLength = 64;

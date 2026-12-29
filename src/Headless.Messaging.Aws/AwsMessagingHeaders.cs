@@ -3,7 +3,6 @@
 namespace Headless.Messaging.Aws;
 
 /// <summary>Framework-defined header names used with the Amazon SQS/SNS transport.</summary>
-[PublicAPI]
 public static class AwsMessagingHeaders
 {
     /// <summary>

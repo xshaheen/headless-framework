@@ -107,25 +107,39 @@ internal static class ServiceBusHelpers
             return false;
         }
 
-        var keyValuePairs = connectionString.Split(';');
-
-        foreach (var kvp in keyValuePairs)
+        foreach (var segment in connectionString.Split(';'))
         {
-            if (!kvp.StartsWith("Endpoint", StringComparison.OrdinalIgnoreCase))
+            var separatorIndex = segment.IndexOf('=', StringComparison.Ordinal);
+
+            if (separatorIndex <= 0)
             {
                 continue;
             }
 
-            var endpointParts = kvp.Split('=');
+            var key = segment[..separatorIndex].Trim();
 
-            if (endpointParts.Length != 2)
+            if (!string.Equals(key, "Endpoint", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
 
-            var uri = new Uri(endpointParts[1]);
+            var value = segment[(separatorIndex + 1)..].Trim();
 
-            // Namespace is the host part without the .servicebus.windows.net
+            if (string.IsNullOrEmpty(value))
+            {
+                return false;
+            }
+
+            if (!value.Contains("://", StringComparison.Ordinal))
+            {
+                value = "sb://" + value;
+            }
+
+            if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || string.IsNullOrWhiteSpace(uri.Host))
+            {
+                return false;
+            }
+
             @namespace = uri.ToString();
 
             return true;

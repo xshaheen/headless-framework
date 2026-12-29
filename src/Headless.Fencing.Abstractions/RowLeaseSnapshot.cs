@@ -20,7 +20,6 @@ namespace Headless.Fencing;
 /// How many times the row's work was taken from an expired attempt since an attempt last settled, was released, or
 /// was revoked.
 /// </param>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct RowLeaseSnapshot(
     long Generation,

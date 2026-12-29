@@ -11,7 +11,6 @@ namespace Headless.Caching;
 /// distributed-cache adapters) feature-detect it via <see cref="BufferCacheExtensions"/> and fall back to the
 /// generic <c>byte[]</c> path on <see cref="ICache"/> when a provider does not implement it.
 /// </summary>
-[PublicAPI]
 public interface IBufferCache
 {
     /// <summary>

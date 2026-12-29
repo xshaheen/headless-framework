@@ -9,7 +9,6 @@ namespace Headless.Captcha;
 /// by canonical key or unkeyed. Keys use the <c>Headless.Captcha:</c> prefix to avoid collisions with consumer-owned
 /// keyed services. Named provider instances cannot use reserved names.
 /// </summary>
-[PublicAPI]
 public static class CaptchaConstants
 {
     /// <summary>Canonical key for the default Google reCAPTCHA v2 provider.</summary>

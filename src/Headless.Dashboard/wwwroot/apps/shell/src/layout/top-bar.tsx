@@ -3,7 +3,7 @@
 'use no memo'
 
 import { Announcer, Button, DensityControl, Kbd, LiveIndicator, traceAddress } from '@headless/dashboard-sdk/components'
-import { useNavigate } from '@headless/dashboard-sdk/router'
+import { useLocation, useNavigate } from '@headless/dashboard-sdk/router'
 import { TimeZoneField, useFormat, useLocale } from '@headless/dashboard-sdk/locale'
 import { useEffect, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import type { BootstrapProduct } from '../bootstrap.ts'
@@ -210,6 +210,7 @@ interface TopBarProps {
  */
 export function TopBar({ product, goTo, attention, onMany, menu }: TopBarProps) {
   const { state, signOut, live } = useShell()
+  const { pathname } = useLocation()
   const { timeZone } = useLocale()
   const format = useFormat()
   const narrow = useBelow('wide')
@@ -218,7 +219,9 @@ export function TopBar({ product, goTo, attention, onMany, menu }: TopBarProps) 
   const account = useFlyout()
   const zone = useFlyout()
   const items = useAttention()
-  const canOperate = useCanOperate(product?.modules[0])
+  const segment = pathname.split('/')[1]
+  const activeModule = segment && product?.modules.includes(segment) ? segment : product?.modules[0]
+  const canOperate = useCanOperate(activeModule)
   const paused = useSyncExternalStore(live.onPauseChange, live.getPending)
   const [signOutState, setSignOutState] = useState<'idle' | 'busy' | 'failed'>('idle')
   // A failed request is no answer, so the pill and the tabs read unknown rather than all clear.

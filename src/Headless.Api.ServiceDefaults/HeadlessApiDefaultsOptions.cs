@@ -7,7 +7,6 @@ namespace Headless.Api.ServiceDefaults;
 
 /// <summary>Options for <see cref="SetupApi.UseHeadless(WebApplication, Action{HeadlessApiDefaultsOptions}?)"/>.</summary>
 /// <remarks>Each <c>Use*</c> switch drops one step of the fixed pipeline; the order itself is not configurable.</remarks>
-[PublicAPI]
 public sealed class HeadlessApiDefaultsOptions
 {
     internal const string AppliedKey = HeadlessApiPipelineKeys.DefaultsApplied;

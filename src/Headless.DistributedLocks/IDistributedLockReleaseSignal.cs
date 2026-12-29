@@ -19,7 +19,6 @@ namespace Headless.DistributedLocks;
 /// <c>AddHeadlessDistributedLocks</c> to use a different transport.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDistributedLockReleaseSignal
 {
     /// <summary>

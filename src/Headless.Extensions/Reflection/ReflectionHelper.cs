@@ -10,7 +10,6 @@ namespace Headless.Reflection;
 /// Helpers for reading attributes from members and inspecting type relationships (nullable, flags enum, generic
 /// inheritance, and assignability).
 /// </summary>
-[PublicAPI]
 public static class ReflectionHelper
 {
     /// <summary>
@@ -29,6 +28,8 @@ public static class ReflectionHelper
     )
         where TAttribute : Attribute
     {
+        Argument.IsNotNull(memberInfo);
+
         return memberInfo.GetCustomAttributes<TAttribute>(inherit).FirstOrDefault() ?? defaultValue;
     }
 
@@ -49,10 +50,16 @@ public static class ReflectionHelper
     )
         where TAttribute : class
     {
-        // TAttribute is constrained to `class` (not `Attribute`), so the typed GetCustomAttributes<T>
-        // overload is unavailable here; use the object[] overload + OfType to preserve that flexibility.
-        return memberInfo.GetCustomAttributes(inherit).OfType<TAttribute>().FirstOrDefault()
-            ?? memberInfo.DeclaringType?.GetCustomAttributes(inherit).OfType<TAttribute>().FirstOrDefault()
+        Argument.IsNotNull(memberInfo);
+
+        // Use Attribute.GetCustomAttributes so inherit:true walks overridden PropertyInfo and EventInfo hierarchies;
+        // MemberInfo.GetCustomAttributes(bool) ignores inherit for properties and events.
+        return Attribute.GetCustomAttributes(memberInfo, inherit).OfType<TAttribute>().FirstOrDefault()
+            ?? (
+                memberInfo.DeclaringType is { } declaringType
+                    ? Attribute.GetCustomAttributes(declaringType, inherit).OfType<TAttribute>().FirstOrDefault()
+                    : null
+            )
             ?? defaultValue;
     }
 
@@ -70,10 +77,14 @@ public static class ReflectionHelper
     )
         where TAttribute : class
     {
-        // TAttribute is constrained to `class` (not `Attribute`); use the object[] overload + OfType.
-        var customAttributes = memberInfo.GetCustomAttributes(inherit).OfType<TAttribute>();
+        Argument.IsNotNull(memberInfo);
 
-        var declaringTypeCustomAttributes = memberInfo.DeclaringType?.GetCustomAttributes(inherit).OfType<TAttribute>();
+        // Use Attribute.GetCustomAttributes so inherit:true walks overridden PropertyInfo and EventInfo hierarchies.
+        var customAttributes = Attribute.GetCustomAttributes(memberInfo, inherit).OfType<TAttribute>();
+
+        var declaringTypeCustomAttributes = memberInfo.DeclaringType is { } declaringType
+            ? Attribute.GetCustomAttributes(declaringType, inherit).OfType<TAttribute>()
+            : null;
 
         return declaringTypeCustomAttributes is not null
             ? customAttributes.Concat(declaringTypeCustomAttributes).Distinct()
@@ -127,6 +138,9 @@ public static class ReflectionHelper
         Type parent
     )
     {
+        Argument.IsNotNull(child);
+        Argument.IsNotNull(parent);
+
         return _IsSubClassOfGenericCache.GetOrAdd((child, parent), static key =>
             _IsSubClassOfGenericCore(key.Child, key.Parent)
         );
@@ -143,81 +157,88 @@ public static class ReflectionHelper
             return false;
         }
 
-        if (child.IsSubclassOf(parent))
+        if (!parent.IsGenericType)
         {
-            return true;
+            return parent.IsAssignableFrom(child);
         }
 
-        var parameters = parent.GetGenericArguments();
-
-        var isParameterLessGeneric = !(
-            parameters is { Length: > 0 } && parameters[0].Attributes.HasFlag(TypeAttributes.BeforeFieldInit)
-        );
-
-        // Hoisted once per base-type-chain iteration: the full generic definition of `parent` is loop-invariant, so we
-        // compute it a single time instead of inside the inner LINQ/loops below.
-        var parentFullDefinition = _GetFullTypeDefinition(parent);
-
-        while (child is not null && child != typeof(object))
+        if (parent.IsGenericTypeDefinition)
         {
-            var cur = _GetFullTypeDefinition(child);
-
-            if (parent == cur)
+            if (parent.IsInterface)
             {
-                return true;
-            }
-
-            if (isParameterLessGeneric)
-            {
-                // Replaces `cur.GetInterfaces().Select(_GetFullTypeDefinition).Contains(...)`: hoist the interface
-                // array (was re-fetched and re-enumerated) and compare full generic definitions in a manual loop.
-                foreach (var interfaceType in cur.GetInterfaces())
+                if (child.IsGenericType && child.GetGenericTypeDefinition() == parent)
                 {
-                    if (_GetFullTypeDefinition(interfaceType) == parentFullDefinition)
+                    return true;
+                }
+
+                foreach (var interfaceType in child.GetInterfaces())
+                {
+                    if (interfaceType.IsGenericType && interfaceType.GetGenericTypeDefinition() == parent)
                     {
                         return true;
                     }
                 }
+
+                return false;
             }
-            else
+
+            for (var current = child; current is not null && current != typeof(object); current = current.BaseType)
             {
-                if (parentFullDefinition == cur && !cur.IsInterface)
+                if (current.IsGenericType && current.GetGenericTypeDefinition() == parent)
                 {
-                    if (_VerifyGenericArguments(parentFullDefinition, cur))
-                    {
-                        if (_VerifyGenericArguments(parent, child))
-                        {
-                            return true;
-                        }
-                    }
-                }
-                else
-                {
-                    // Note: this walks `child.GetInterfaces()` (constructed type), distinct from `cur` above.
-                    foreach (var item in child.GetInterfaces())
-                    {
-                        if (parentFullDefinition != _GetFullTypeDefinition(item))
-                        {
-                            continue;
-                        }
-
-                        if (_VerifyGenericArguments(parent, item))
-                        {
-                            return true;
-                        }
-                    }
+                    return true;
                 }
             }
 
-            child = child.BaseType!;
+            return false;
+        }
+
+        if (parent.IsAssignableFrom(child))
+        {
+            return true;
+        }
+
+        var parentDefinition = parent.GetGenericTypeDefinition();
+
+        if (parent.IsInterface)
+        {
+            if (
+                child.IsGenericType
+                && child.GetGenericTypeDefinition() == parentDefinition
+                && _VerifyGenericArguments(parent, child)
+            )
+            {
+                return true;
+            }
+
+            foreach (var interfaceType in child.GetInterfaces())
+            {
+                if (
+                    interfaceType.IsGenericType
+                    && interfaceType.GetGenericTypeDefinition() == parentDefinition
+                    && _VerifyGenericArguments(parent, interfaceType)
+                )
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        for (var current = child; current is not null && current != typeof(object); current = current.BaseType)
+        {
+            if (
+                current.IsGenericType
+                && current.GetGenericTypeDefinition() == parentDefinition
+                && _VerifyGenericArguments(parent, current)
+            )
+            {
+                return true;
+            }
         }
 
         return false;
-    }
-
-    private static Type _GetFullTypeDefinition(Type type)
-    {
-        return type.IsGenericType ? type.GetGenericTypeDefinition() : type;
     }
 
     private static bool _VerifyGenericArguments(Type parent, Type child)
@@ -227,21 +248,17 @@ public static class ReflectionHelper
 
         if (childArguments.Length != parentArguments.Length)
         {
-            return true;
+            return false;
         }
 
         for (var i = 0; i < childArguments.Length; i++)
         {
-            if (
-                childArguments[i].Assembly == parentArguments[i].Assembly
-                && string.Equals(childArguments[i].Name, parentArguments[i].Name, StringComparison.Ordinal)
-                && string.Equals(childArguments[i].Namespace, parentArguments[i].Namespace, StringComparison.Ordinal)
-            )
+            if (childArguments[i] == parentArguments[i])
             {
                 continue;
             }
 
-            if (!childArguments[i].IsSubclassOf(parentArguments[i]))
+            if (!parentArguments[i].IsAssignableFrom(childArguments[i]))
             {
                 return false;
             }
@@ -268,6 +285,9 @@ public static class ReflectionHelper
         Type genericType
     )
     {
+        Argument.IsNotNull(type);
+        Argument.IsNotNull(genericType);
+
         return _IsAssignableToGenericTypeCache.GetOrAdd((type, genericType), static key =>
             _IsAssignableToGenericTypeCore(key.Type, key.GenericType)
         );

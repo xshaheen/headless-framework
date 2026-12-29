@@ -121,4 +121,29 @@ public sealed class PostgreSqlMessagingOptionsValidatorTests : TestBase
         result.IsValid.Should().BeFalse();
         result.Errors.Should().Contain(e => e.PropertyName == nameof(PostgreSqlMessagingOptions.LeaseHolderMaxLength));
     }
+
+    [Theory]
+    [InlineData(850, true)]
+    [InlineData(851, false)]
+    public void should_validate_lease_holder_max_length_upper_bound(int maxLength, bool expectedValid)
+    {
+        // given
+        var options = new PostgreSqlMessagingOptions
+        {
+            ConnectionString = "Host=localhost;Database=test",
+            LeaseHolderMaxLength = maxLength,
+        };
+
+        // when
+        var result = _sut.Validate(options);
+
+        // then
+        result.IsValid.Should().Be(expectedValid);
+        if (!expectedValid)
+        {
+            result
+                .Errors.Should()
+                .Contain(e => e.PropertyName == nameof(PostgreSqlMessagingOptions.LeaseHolderMaxLength));
+        }
+    }
 }

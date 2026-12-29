@@ -20,13 +20,18 @@ internal static class SqlServerMessagingSchemaContribution
     public const string SequenceIndexStepVersion = "4";
     public const string TrimIndexesStepVersion = "5";
     public const string RetryPickupStepVersion = "6";
+    public const string BinaryKeyCollationStepVersion = "7";
 
     // The additional outbox's own history has one step before this, so its step is the second.
     public const string OutboxCorrelationStepVersion = "2";
     public const string OutboxTrimIndexesStepVersion = "3";
+    public const string OutboxBinaryKeyCollationStepVersion = "4";
 
     private const string _TrimIndexesDescription =
         "Replace the status and added indexes with ones a finished message writes less to, and drop the indexes no query needs.";
+
+    private const string _BinaryKeyCollationDescription =
+        "Set Latin1_General_100_BIN2 collation on version, name, lease holder, failure fingerprint, and published message id columns for ordinal comparisons.";
 
     /// <summary>Creates the contribution of the primary storage: the inbox, its history, and the published table.</summary>
     public static SchemaContribution Create(SqlServerMessagingOptions options, MessagingStorageOptions storageOptions)
@@ -77,6 +82,11 @@ internal static class SqlServerMessagingSchemaContribution
                     "Key the received retry index on the orphan flag, so neither retry pickup reads the other's backlog.",
                     _RetryPickupSql(schema)
                 ),
+                new SchemaStep(
+                    BinaryKeyCollationStepVersion,
+                    _BinaryKeyCollationDescription,
+                    _BinaryKeyCollationSql(schema, options.LeaseHolderMaxLength, inbox: true)
+                ),
             ],
             // Creation order: the audit table references the receipts table, so the reverse drops it first.
             objects:
@@ -125,6 +135,11 @@ internal static class SqlServerMessagingSchemaContribution
                     OutboxTrimIndexesStepVersion,
                     _TrimIndexesDescription,
                     _TrimIndexesSql(schema, inbox: false)
+                ),
+                new SchemaStep(
+                    OutboxBinaryKeyCollationStepVersion,
+                    _BinaryKeyCollationDescription,
+                    _BinaryKeyCollationSql(schema, options.LeaseHolderMaxLength, inbox: false)
                 ),
             ],
             exportOnly: exportOnly,
@@ -511,6 +526,130 @@ internal static class SqlServerMessagingSchemaContribution
             DROP INDEX IF EXISTS [IX_MessagingReceived_Version_NextRetryAt] ON {received};
 
             """;
+    }
+
+    private static string _BinaryKeyCollationSql(string schema, int leaseHolderMaxLength, bool inbox)
+    {
+        // Binary collation makes =, LIKE, and GROUP BY strictly ordinal under SQL Server's default case-insensitive
+        // database collation. Received goes before Published to match the transactional lock order. Each column alter
+        // drops only its dependent indexes and recreates them idempotently so a partial rerun converges cleanly.
+        var received = _Table(schema, "MessagingReceived");
+        var published = _Table(schema, "MessagingPublished");
+
+        var receivedSql = !inbox
+            ? string.Empty
+            : string.Create(
+                CultureInfo.InvariantCulture,
+                $"""
+                IF EXISTS (
+                    SELECT 1 FROM sys.columns
+                    WHERE object_id = OBJECT_ID(N'{received}') AND name = N'Version' AND collation_name <> N'Latin1_General_100_BIN2'
+                )
+                BEGIN
+                    DROP INDEX IF EXISTS [IX_MessagingReceived_RetryPickup] ON {received};
+                    DROP INDEX IF EXISTS [IX_MessagingReceived_Sequence] ON {received};
+                    DROP INDEX IF EXISTS [IX_MessagingReceived_Version_NextRetryAt] ON {received};
+                    DROP INDEX IF EXISTS [IX_MessagingReceived_Version_ExpiresAt_StatusName] ON {received};
+                    ALTER TABLE {received} ALTER COLUMN [Version] [nvarchar](20) COLLATE Latin1_General_100_BIN2 NOT NULL;
+                END;
+
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_MessagingReceived_RetryPickup' AND object_id = OBJECT_ID(N'{received}'))
+                    CREATE NONCLUSTERED INDEX [IX_MessagingReceived_RetryPickup] ON {received} ([Version] ASC,[IntentType] ASC,[IsInboxOrphaned] ASC,[NextRetryAt] ASC) INCLUDE ([Retries],[LeaseState],[LeaseExpiresAt]) WHERE [NextRetryAt] IS NOT NULL;
+
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_MessagingReceived_Sequence' AND object_id = OBJECT_ID(N'{received}'))
+                    CREATE NONCLUSTERED INDEX [IX_MessagingReceived_Sequence] ON {received} ([Version] ASC,[ConsumerIdentity] ASC,[SequenceKey] ASC,[SequenceNo] ASC) INCLUDE ([StatusName],[NextRetryAt]) WHERE [SequenceKey] IS NOT NULL;
+
+                IF EXISTS (
+                    SELECT 1 FROM sys.columns
+                    WHERE object_id = OBJECT_ID(N'{received}') AND name = N'Name' AND collation_name <> N'Latin1_General_100_BIN2'
+                )
+                    ALTER TABLE {received} ALTER COLUMN [Name] [nvarchar](200) COLLATE Latin1_General_100_BIN2 NOT NULL;
+
+                IF EXISTS (
+                    SELECT 1 FROM sys.columns
+                    WHERE object_id = OBJECT_ID(N'{received}') AND name = N'LeaseHolder' AND collation_name <> N'Latin1_General_100_BIN2'
+                )
+                BEGIN
+                    DROP INDEX IF EXISTS [IX_MessagingReceived_LeaseHolder_Active] ON {received};
+                    ALTER TABLE {received} ALTER COLUMN [LeaseHolder] [nvarchar]({leaseHolderMaxLength}) COLLATE Latin1_General_100_BIN2 NULL;
+                END;
+
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_MessagingReceived_LeaseHolder_Active' AND object_id = OBJECT_ID(N'{received}'))
+                    CREATE NONCLUSTERED INDEX [IX_MessagingReceived_LeaseHolder_Active] ON {received} ([LeaseHolder] ASC) WHERE [LeaseState] = 1;
+
+                IF EXISTS (
+                    SELECT 1 FROM sys.columns
+                    WHERE object_id = OBJECT_ID(N'{received}') AND name = N'FailureFingerprint' AND collation_name <> N'Latin1_General_100_BIN2'
+                )
+                BEGIN
+                    DROP INDEX IF EXISTS [IX_MessagingReceived_FailureGroups] ON {received};
+                    ALTER TABLE {received} ALTER COLUMN [FailureFingerprint] [nvarchar](64) COLLATE Latin1_General_100_BIN2 NULL;
+                END;
+
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_MessagingReceived_FailureGroups' AND object_id = OBJECT_ID(N'{received}'))
+                    EXEC(N'CREATE NONCLUSTERED INDEX [IX_MessagingReceived_FailureGroups] ON {received} ([FailureFingerprint],[ConsumerKeyHash])
+                        INCLUDE ([ChangedAt],[IntentType],[ConsumerIdentity]) WHERE [StatusName]=N''Failed'' AND [NextRetryAt] IS NULL AND [IsCurrentGeneration]=1');
+
+                """
+            );
+
+        var publishedSql = string.Create(
+            CultureInfo.InvariantCulture,
+            $"""
+            IF EXISTS (
+                SELECT 1 FROM sys.columns
+                WHERE object_id = OBJECT_ID(N'{published}') AND name = N'Version' AND collation_name <> N'Latin1_General_100_BIN2'
+            )
+            BEGIN
+                DROP INDEX IF EXISTS [IX_MessagingPublished_Version_NextRetryAt] ON {published};
+                DROP INDEX IF EXISTS [IX_MessagingPublished_Version_ExpiresAt_StatusName] ON {published};
+                ALTER TABLE {published} ALTER COLUMN [Version] [nvarchar](20) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            END;
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_MessagingPublished_Version_NextRetryAt' AND object_id = OBJECT_ID(N'{published}'))
+                CREATE NONCLUSTERED INDEX [IX_MessagingPublished_Version_NextRetryAt] ON {published} ([Version] ASC,[IntentType] ASC,[NextRetryAt] ASC) INCLUDE ([Retries],[LeaseState],[LeaseExpiresAt]) WHERE [NextRetryAt] IS NOT NULL;
+
+            IF EXISTS (
+                SELECT 1 FROM sys.columns
+                WHERE object_id = OBJECT_ID(N'{published}') AND name = N'Name' AND collation_name <> N'Latin1_General_100_BIN2'
+            )
+                ALTER TABLE {published} ALTER COLUMN [Name] [nvarchar](200) COLLATE Latin1_General_100_BIN2 NOT NULL;
+
+            IF EXISTS (
+                SELECT 1 FROM sys.columns
+                WHERE object_id = OBJECT_ID(N'{published}') AND name = N'LeaseHolder' AND collation_name <> N'Latin1_General_100_BIN2'
+            )
+            BEGIN
+                DROP INDEX IF EXISTS [IX_MessagingPublished_LeaseHolder_Active] ON {published};
+                ALTER TABLE {published} ALTER COLUMN [LeaseHolder] [nvarchar]({leaseHolderMaxLength}) COLLATE Latin1_General_100_BIN2 NULL;
+            END;
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_MessagingPublished_LeaseHolder_Active' AND object_id = OBJECT_ID(N'{published}'))
+                CREATE NONCLUSTERED INDEX [IX_MessagingPublished_LeaseHolder_Active] ON {published} ([LeaseHolder] ASC) WHERE [LeaseState] = 1;
+
+            IF EXISTS (
+                SELECT 1 FROM sys.columns
+                WHERE object_id = OBJECT_ID(N'{published}') AND name = N'MessageId' AND collation_name <> N'Latin1_General_100_BIN2'
+            )
+                ALTER TABLE {published} ALTER COLUMN [MessageId] [nvarchar](200) COLLATE Latin1_General_100_BIN2 NOT NULL;
+
+            IF EXISTS (
+                SELECT 1 FROM sys.columns
+                WHERE object_id = OBJECT_ID(N'{published}') AND name = N'FailureFingerprint' AND collation_name <> N'Latin1_General_100_BIN2'
+            )
+            BEGIN
+                DROP INDEX IF EXISTS [IX_MessagingPublished_FailureGroups] ON {published};
+                ALTER TABLE {published} ALTER COLUMN [FailureFingerprint] [nvarchar](64) COLLATE Latin1_General_100_BIN2 NULL;
+            END;
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_MessagingPublished_FailureGroups' AND object_id = OBJECT_ID(N'{published}'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_MessagingPublished_FailureGroups] ON {published} ([FailureFingerprint])
+                    INCLUDE ([ChangedAt],[IntentType]) WHERE [StatusName]=N''Failed'' AND [NextRetryAt] IS NULL');
+
+            """
+        );
+
+        return receivedSql + publishedSql;
     }
 
     private static string _TrimIndexesSql(string schema, bool inbox)

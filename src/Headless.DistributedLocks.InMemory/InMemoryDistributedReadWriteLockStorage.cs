@@ -90,7 +90,7 @@ internal sealed class InMemoryDistributedReadWriteLockStorage(TimeProvider timeP
 
                 _PruneExpired(state);
 
-                if (state.Writer is not null || state.WriterWaitingMarker is not null)
+                if (state.Writer is not null || state.WaitingWriters.Count > 0)
                 {
                     return ValueTask.FromResult(false);
                 }
@@ -153,7 +153,7 @@ internal sealed class InMemoryDistributedReadWriteLockStorage(TimeProvider timeP
                     return ValueTask.FromResult(false);
                 }
 
-                if (state.WriterWaitingMarker is not null)
+                if (state.WaitingWriters.Count > 0)
                 {
                     return ValueTask.FromResult(false);
                 }
@@ -277,17 +277,27 @@ internal sealed class InMemoryDistributedReadWriteLockStorage(TimeProvider timeP
                 if (state.Readers.Count is 0)
                 {
                     state.Writer = new WriterEntry(leaseId, LeaseDeadline.StartNow(timeProvider, ttl));
-                    // A successful claim drops any pending waiting marker (mirrors Redis's single-key overwrite).
-                    state.WriterWaitingMarker = null;
+                    // A successful claim drops any pending waiting markers (mirrors Redis's single-key overwrite).
+                    state.WaitingWriters.Clear();
 
                     return ValueTask.FromResult(true);
                 }
 
-                // Only plant when no waiter holds the slot so concurrent writers don't clobber the first waiter.
-                state.WriterWaitingMarker ??= new WriterEntry(
-                    waitingId,
-                    LeaseDeadline.StartNow(timeProvider, markerTtl)
-                );
+                // Track concurrent waiting writers (capped at 64, matching Redis) and refresh an active waiter's
+                // marker on retry without shortening an existing later/infinite deadline.
+                var candidateMarkerDeadline = LeaseDeadline.StartNow(timeProvider, markerTtl);
+                if (state.WaitingWriters.TryGetValue(waitingId, out var existingMarkerDeadline))
+                {
+                    state.WaitingWriters[waitingId] = _ExtendDeadline(
+                        existingMarkerDeadline,
+                        candidateMarkerDeadline,
+                        allowInfinite: true
+                    );
+                }
+                else if (state.WaitingWriters.Count < 64)
+                {
+                    state.WaitingWriters[waitingId] = candidateMarkerDeadline;
+                }
 
                 return ValueTask.FromResult(false);
             }
@@ -401,13 +411,7 @@ internal sealed class InMemoryDistributedReadWriteLockStorage(TimeProvider timeP
                 }
 
                 var waitingId = DistributedLockCoreHelpers.GetWriterWaitingId(leaseId);
-                if (
-                    state.WriterWaitingMarker is { } marker
-                    && string.Equals(marker.LeaseId, waitingId, StringComparison.Ordinal)
-                )
-                {
-                    state.WriterWaitingMarker = null;
-                }
+                state.WaitingWriters.Remove(waitingId);
 
                 _RemoveIfIdle(resource, state);
 
@@ -652,9 +656,26 @@ internal sealed class InMemoryDistributedReadWriteLockStorage(TimeProvider timeP
             state.Writer = null;
         }
 
-        if (state.WriterWaitingMarker is { } marker && _IsExpired(marker.Deadline))
+        if (state.WaitingWriters.Count > 0)
         {
-            state.WriterWaitingMarker = null;
+            List<string>? expiredWaiters = null;
+
+            foreach (var (waitingId, deadline) in state.WaitingWriters)
+            {
+                if (_IsExpired(deadline))
+                {
+                    expiredWaiters ??= [];
+                    expiredWaiters.Add(waitingId);
+                }
+            }
+
+            if (expiredWaiters is not null)
+            {
+                foreach (var waitingId in expiredWaiters)
+                {
+                    state.WaitingWriters.Remove(waitingId);
+                }
+            }
         }
     }
 
@@ -669,12 +690,7 @@ internal sealed class InMemoryDistributedReadWriteLockStorage(TimeProvider timeP
     /// </summary>
     private void _RemoveIfIdle(string resource, ResourceState state)
     {
-        if (
-            state.Readers.Count > 0
-            || state.Writer is not null
-            || state.WriterWaitingMarker is not null
-            || state.Removed
-        )
+        if (state.Readers.Count > 0 || state.Writer is not null || state.WaitingWriters.Count > 0 || state.Removed)
         {
             return;
         }
@@ -700,7 +716,7 @@ internal sealed class InMemoryDistributedReadWriteLockStorage(TimeProvider timeP
 
         public WriterEntry? Writer { get; set; }
 
-        public WriterEntry? WriterWaitingMarker { get; set; }
+        public Dictionary<string, LeaseDeadline?> WaitingWriters { get; } = [with(StringComparer.Ordinal)];
 
         public bool Removed { get; set; }
     }

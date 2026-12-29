@@ -18,6 +18,7 @@ public sealed class UrlValidatorsCorsOriginTests
     [InlineData("http://example.com", null)]
     [InlineData("https://example.com", null)]
     [InlineData("https://example.com:8443", null)]
+    [InlineData("https://[::1]:8443", null)]
     [InlineData("not-an-origin", "g:invalid_origin_format")]
     [InlineData("://example.com", "g:invalid_origin_format")]
     // Regression: a non-http(s) absolute scheme previously threw NullReferenceException while
@@ -28,7 +29,12 @@ public sealed class UrlValidatorsCorsOriginTests
     // Regression: an Origin (RFC 6454) is scheme://host[:port] only and must not carry userinfo.
     [InlineData("http://user@example.com", "g:invalid_origin_format")]
     [InlineData("http://user:pass@example.com", "g:invalid_origin_format")]
+    [InlineData("https://@example.com", "g:invalid_origin_format")]
     [InlineData("http://example.com/path", "g:invalid_origin_path")]
+    [InlineData("https://example.com/.", "g:invalid_origin_path")]
+    [InlineData("https://example.com/a/..", "g:invalid_origin_path")]
+    [InlineData("https://example.com\\", "g:invalid_origin_format")]
+    [InlineData("https://example.com/\\", "g:invalid_origin_path")]
     [InlineData("http://example.com?query=1", "g:invalid_origin_path")]
     [InlineData("http://example.com#fragment", "g:invalid_origin_path")]
     [InlineData("http://example.com/", "g:invalid_origin_trailing_slash")]
@@ -73,13 +79,13 @@ public sealed class UrlValidatorsCorsOriginTests
     {
         var formatError = _Validator
             .TestValidate(new Box<string?>("not-an-origin"))
-            .Errors.ToErrorDescriptors()["value"]
+            .Errors.ToValidationErrors()["value"]
             .Single();
         formatError.Params.Should().BeNull();
 
         var schemeError = _Validator
             .TestValidate(new Box<string?>("ftp://example.com"))
-            .Errors.ToErrorDescriptors()["value"]
+            .Errors.ToValidationErrors()["value"]
             .Single();
         schemeError.Params.Should().NotBeNull().And.NotContainKey("propertyValue");
         schemeError.Params.Should().ContainKey("scheme").WhoseValue.Should().Be("ftp");

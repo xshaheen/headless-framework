@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Primitives;
+using Headless.Api;
 
 namespace Headless.OpenApi;
 
@@ -10,8 +10,8 @@ namespace Headless.OpenApi;
 public sealed class ForbiddenProblemDetails : HeadlessProblemDetails
 {
     /// <summary>
-    /// The stable descriptor identifying why access was denied, when one was supplied. The framework emits
-    /// <c>g:tenant_required</c> here for a request that resolved no tenant; applications may supply their own.
+    /// The stable error identifying why access was denied: <c>g:forbidden</c> for a missing permission,
+    /// <c>g:tenant_required</c> for a request that resolved no tenant, or the application's own.
     /// </summary>
-    public ErrorDescriptor? Error { get; init; }
+    public required ProblemDetailsError Error { get; init; }
 }

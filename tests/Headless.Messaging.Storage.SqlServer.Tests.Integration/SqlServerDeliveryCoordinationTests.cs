@@ -82,9 +82,7 @@ public sealed class SqlServerDeliveryCoordinationTests(SqlServerTestFixture fixt
             NullLogger<RelationalDataStorage>.Instance
         );
 
-        await using var unit = await factory.BeginAsync(db, AbortToken);
-
-        return storage.Resolve(unit);
+        return await factory.RunAsync(db, (unit, _) => Task.FromResult(storage.Resolve(unit)), AbortToken);
     }
 
     private static string _SwapLoopback(string dataSource)

@@ -78,6 +78,35 @@ public sealed partial class TenantLogEnrichmentTests : TestBase
     }
 
     [Fact]
+    public void should_not_duplicate_tenant_id_for_classified_logger_message_or_dictionary_state()
+    {
+        // given
+        using var sink = new CapturingProvider();
+        using var host = _Build(sink);
+        var logger = _Logger(host);
+
+        // when
+        using (host.Services.GetRequiredService<ICurrentTenant>().Change("acme"))
+        {
+            LogClassifiedTenantSwitch(logger, "initech");
+            logger.Log(
+                LogLevel.Information,
+                new EventId(3),
+                new Dictionary<string, object?>(StringComparer.Ordinal) { [_TenantId] = "globex" },
+                exception: null,
+                static (_, _) => "Dictionary log"
+            );
+        }
+
+        // then
+        sink.Entries.Should().HaveCount(2);
+        sink.Entries[0].Keys.Should().ContainSingle(k => k == _TenantId);
+        sink.Entries[0].Properties[_TenantId].Should().Be(string.Empty);
+        sink.Entries[1].Keys.Should().ContainSingle(k => k == _TenantId);
+        sink.Entries[1].Properties[_TenantId].Should().Be("globex");
+    }
+
+    [Fact]
     public void should_add_no_tenant_when_log_enrichment_is_turned_off()
     {
         // given
@@ -136,6 +165,9 @@ public sealed partial class TenantLogEnrichmentTests : TestBase
 
     [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "Restoring tenant '{TenantId}'")]
     private static partial void LogTenantSwitch(ILogger logger, string tenantId);
+
+    [LoggerMessage(EventId = 2, Level = LogLevel.Information, Message = "Switching tenant '{TenantId}'")]
+    private static partial void LogClassifiedTenantSwitch(ILogger logger, [IdentifierData] string tenantId);
 
     private static ILogger _Logger(IHost host) =>
         host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Tests.Tenant");

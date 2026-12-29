@@ -4,7 +4,6 @@ using Headless.Payments.Paymob.CashIn.Internal;
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public sealed class CashInOrderMerchant
 {
     [JsonPropertyName("id")]
@@ -15,22 +14,52 @@ public sealed class CashInOrderMerchant
     public DateTimeOffset CreatedAt { get; init; }
 
     [JsonPropertyName("company_name")]
-    public string CompanyName { get; init; } = string.Empty;
+    [field: AllowNull, MaybeNull]
+    public string CompanyName
+    {
+        get => field ?? string.Empty;
+        init => field = value ?? string.Empty;
+    } = string.Empty;
 
     [JsonPropertyName("state")]
-    public string State { get; init; } = string.Empty;
+    [field: AllowNull, MaybeNull]
+    public string State
+    {
+        get => field ?? string.Empty;
+        init => field = value ?? string.Empty;
+    } = string.Empty;
 
     [JsonPropertyName("country")]
-    public string Country { get; init; } = string.Empty;
+    [field: AllowNull, MaybeNull]
+    public string Country
+    {
+        get => field ?? string.Empty;
+        init => field = value ?? string.Empty;
+    } = string.Empty;
 
     [JsonPropertyName("city")]
-    public string City { get; init; } = string.Empty;
+    [field: AllowNull, MaybeNull]
+    public string City
+    {
+        get => field ?? string.Empty;
+        init => field = value ?? string.Empty;
+    } = string.Empty;
 
     [JsonPropertyName("postal_code")]
-    public string PostalCode { get; init; } = string.Empty;
+    [field: AllowNull, MaybeNull]
+    public string PostalCode
+    {
+        get => field ?? string.Empty;
+        init => field = value ?? string.Empty;
+    } = string.Empty;
 
     [JsonPropertyName("street")]
-    public string Street { get; init; } = string.Empty;
+    [field: AllowNull, MaybeNull]
+    public string Street
+    {
+        get => field ?? string.Empty;
+        init => field = value ?? string.Empty;
+    } = string.Empty;
 
     [JsonPropertyName("phones")]
     [field: AllowNull, MaybeNull]

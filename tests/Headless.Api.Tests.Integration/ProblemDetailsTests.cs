@@ -8,6 +8,7 @@ using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Http;
 using Headless.Testing;
+using Headless.Testing.AspNetCore;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -32,6 +33,10 @@ public sealed class ProblemDetailsTests : TestBase
      *   "status" : 404,
      *   "detail" : "The requested endpoint '/minimal/12345678' was not found.",
      *   "instance" : "/minimal/12345678",
+     *   "error" : {
+     *     "code" : "g:not_found",
+     *     "message" : "The requested endpoint '/minimal/12345678' was not found."
+     *   },
      *   "traceId" : "00-f67982d0996492c0607b5cb52cc5fd8b-97a0db435cd3152d-00",
      *   "buildNumber" : "2.16.1.109",
      *   "commitNumber" : "2.16.1.109",
@@ -65,7 +70,8 @@ public sealed class ProblemDetailsTests : TestBase
             ApiMessagesText.Problem.EndpointNotFound("/12345678")
         );
 
-        jsonElement.EnumerateObject().Should().HaveCount(9);
+        _ValidateDefaultError(jsonElement, "g:not_found");
+        jsonElement.EnumerateObject().Should().HaveCount(10);
     }
 
     #endregion
@@ -79,6 +85,10 @@ public sealed class ProblemDetailsTests : TestBase
      *   "status" : 400,
      *   "detail" : "The request could not be read. Its body is empty or malformed.",
      *   "instance" : "/minimal/malformed-syntax",
+     *   "error" : {
+     *     "code" : "g:invalid_request",
+     *     "message" : "The request could not be read. Its body is empty or malformed."
+     *   },
      *   "traceId" : "00-1402a1325f82be1e9277e334c617d122-5a8c02fbde4b5d93-00",
      *   "buildNumber" : "2.16.1.109",
      *   "commitNumber" : "2.16.1.109",
@@ -173,8 +183,8 @@ public sealed class ProblemDetailsTests : TestBase
             ApiMessagesText.Problem.BadRequest()
         );
 
-        jsonElement.TryGetProperty("error", out _).Should().BeFalse();
-        jsonElement.EnumerateObject().Should().HaveCount(9);
+        _ValidateDefaultError(jsonElement, "g:invalid_request");
+        jsonElement.EnumerateObject().Should().HaveCount(10);
     }
 
     #endregion
@@ -186,8 +196,12 @@ public sealed class ProblemDetailsTests : TestBase
      *   "type" : "https://tools.ietf.org/html/rfc9110#section-15.5.5",
      *   "title" : "entity-not-found",
      *   "status" : 404,
-     *   "detail" : "The requested resource was not found.",
+     *   "detail" : "The entity does not exist.",
      *   "instance" : "/minimal/entity-not-found",
+     *   "error" : {
+     *     "code" : "demo:entity_not_found",
+     *     "message" : "The entity does not exist."
+     *   },
      *   "traceId" : "00-4782502e77808f3d0eff63531d30c35b-49c15b7ba6e935a6-00",
      *   "buildNumber" : "2.16.1.109",
      *   "commitNumber" : "2.16.1.109",
@@ -229,12 +243,12 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.EntityNotFound,
             HeadlessProblemDetailsConstants.Titles.EntityNotFound,
             StatusCodes.Status404NotFound,
-            ApiMessagesText.Problem.EntityNotFound()
+            "The entity does not exist."
         );
 
-        // Entity/key params removed for security (OWASP A01:2021 - prevents info disclosure)
-        jsonElement.TryGetProperty("error", out _).Should().BeFalse();
-        jsonElement.EnumerateObject().Should().HaveCount(9);
+        // The body says what is missing and never the key it was looked up by.
+        _ValidateDefaultError(jsonElement, "demo:entity_not_found");
+        jsonElement.EnumerateObject().Should().HaveCount(10);
     }
 
     #endregion
@@ -246,12 +260,12 @@ public sealed class ProblemDetailsTests : TestBase
      *   "type" : "https://tools.ietf.org/html/rfc9110#section-15.5.10",
      *   "title" : "conflict-request",
      *   "status" : 409,
-     *   "detail" : "Conflict request",
+     *   "detail" : "Error message",
      *   "instance" : "/minimal/conflict",
-     *   "errors" : [ {
-     *     "code" : "key",
-     *     "description" : "value"
-     *   } ],
+     *   "error" : {
+     *     "code" : "error-code",
+     *     "message" : "Error message"
+     *   },
      *   "traceId" : "00-4cb6fa7facd9168e5149073bc3fdea78-ac6a26b9cf09c4fa-00",
      *   "buildNumber" : "2.16.1.109",
      *   "commitNumber" : "2.16.1.109",
@@ -293,13 +307,11 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.Conflict,
             HeadlessProblemDetailsConstants.Titles.Conflict,
             StatusCodes.Status409Conflict,
-            ApiMessagesText.Problem.Conflict()
+            "Error message"
         );
 
-        var errors = jsonElement.GetProperty("errors").EnumerateArray().ToList();
-        errors.Should().ContainSingle();
-        _ValidateErrorDescriptor(errors[0]);
-        jsonElement.TryGetProperty("error", out _).Should().BeFalse();
+        _ValidateError(jsonElement.GetProperty("error"));
+        jsonElement.TryGetProperty("errors", out _).Should().BeFalse();
         jsonElement.EnumerateObject().Should().HaveCount(10);
     }
 
@@ -316,7 +328,7 @@ public sealed class ProblemDetailsTests : TestBase
      *   "errors" : {
      *     "property" : [ {
      *       "code" : "error-code",
-     *       "description" : "Error message"
+     *       "message" : "Error message"
      *     } ]
      *   },
      *   "traceId" : "00-b9a104ec955015318f70edcdf19819ce-73494e5484f1a67f-00",
@@ -369,7 +381,7 @@ public sealed class ProblemDetailsTests : TestBase
         var propertyErrorsArray = errorsObject[0].Value.EnumerateArray().ToList();
         propertyErrorsArray.Should().ContainSingle();
         var error = propertyErrorsArray[0];
-        _ValidateErrorDescriptor(error);
+        _ValidateError(error);
         jsonElement.EnumerateObject().Should().HaveCount(10);
     }
 
@@ -484,7 +496,8 @@ public sealed class ProblemDetailsTests : TestBase
             ApiMessagesText.Problem.Unauthorized()
         );
 
-        jsonElement.EnumerateObject().Should().HaveCount(9);
+        _ValidateDefaultError(jsonElement, "g:unauthenticated");
+        jsonElement.EnumerateObject().Should().HaveCount(10);
     }
 
     #endregion
@@ -532,8 +545,8 @@ public sealed class ProblemDetailsTests : TestBase
             ApiMessagesText.Problem.Forbidden()
         );
 
-        jsonElement.TryGetProperty("error", out _).Should().BeFalse();
-        jsonElement.EnumerateObject().Should().HaveCount(9);
+        _ValidateDefaultError(jsonElement, "g:forbidden");
+        jsonElement.EnumerateObject().Should().HaveCount(10);
     }
 
     #endregion
@@ -575,7 +588,7 @@ public sealed class ProblemDetailsTests : TestBase
     #region Problem assertion
 
     // ProblemDetailsHttpAssertions reads these bodies as the framework serializes them, so a change to the wire shape
-    // (the camelCase field key, the error list, the problem content type) breaks the assertion here first.
+    // (the camelCase field key, the error object, the problem content type) breaks the assertion here first.
 
     [Fact]
     public async Task problem_assertion_should_read_a_validation_field_error()
@@ -604,7 +617,7 @@ public sealed class ProblemDetailsTests : TestBase
     }
 
     [Fact]
-    public async Task problem_assertion_should_read_a_conflict_error_list()
+    public async Task problem_assertion_should_read_a_conflict_error()
     {
         await using var factory = _CreateDefaultFactory(EnvironmentNames.Production);
         using var client = factory.CreateClient();
@@ -636,14 +649,39 @@ public sealed class ProblemDetailsTests : TestBase
 
     #endregion
 
+    #region Declared codes
+
+    [Fact]
+    public async Task should_declare_every_error_code_the_mvc_and_minimal_endpoints_answer()
+    {
+        await using var factory = _CreateDefaultFactory(EnvironmentNames.Production);
+
+        var act = () =>
+            EndpointAssertions.ShouldBeValid(factory.Services, static options =>
+                options.RequireErrorCodes(typeof(Program).Assembly)
+            );
+
+        act.Should().NotThrow();
+    }
+
+    #endregion
+
     #region Helpers
 
-    private static void _ValidateErrorDescriptor(JsonElement error)
+    private static void _ValidateError(JsonElement error)
     {
         error.GetProperty("code").GetString().Should().Be("error-code");
-        error.GetProperty("description").GetString().Should().Be("Error message");
-        error.TryGetProperty("severity", out _).Should().BeFalse();
+        error.GetProperty("message").GetString().Should().Be("Error message");
         error.TryGetProperty("params", out _).Should().BeFalse();
+        error.EnumerateObject().Should().HaveCount(2);
+    }
+
+    // A failure that names no error of its own still answers with its kind's code and the text the detail shows.
+    private static void _ValidateDefaultError(JsonElement body, string code)
+    {
+        var error = body.GetProperty("error");
+        error.GetProperty("code").GetString().Should().Be(code);
+        error.GetProperty("message").GetString().Should().Be(body.GetProperty("detail").GetString());
         error.EnumerateObject().Should().HaveCount(2);
     }
 
@@ -713,12 +751,30 @@ public sealed class ProblemDetailsTests : TestBase
                 (ctx, services) =>
                 {
                     services.AddSingleton<TimeProvider>(new FakeTimeProvider(_ServerNow));
+                    services.AddSingleton<Headless.Context.IBuildInformationAccessor>(
+                        new TestBuildInformationAccessor()
+                    );
                     _configureServices?.Invoke(ctx, services);
                 }
             );
 
             _configureHost?.Invoke(builder);
         }
+    }
+
+    private sealed class TestBuildInformationAccessor : Headless.Context.IBuildInformationAccessor
+    {
+        public string? GetTitle() => "Headless.Api.Tests.Integration";
+
+        public string? GetProduct() => "Headless";
+
+        public string? GetDescription() => null;
+
+        public string? GetCompany() => null;
+
+        public string? GetVersion() => "1.0.0";
+
+        public string? GetCommitNumber() => "abc1234";
     }
 
     #endregion

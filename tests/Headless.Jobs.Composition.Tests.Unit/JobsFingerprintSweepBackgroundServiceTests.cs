@@ -144,6 +144,56 @@ public sealed class JobsFingerprintSweepBackgroundServiceTests : TestBase
         });
     }
 
+    [Fact]
+    public async Task should_not_log_drain_bound_reached_when_wrapped_page_ends_pass_and_resets_cursor()
+    {
+        var time = new TimerSignalingFakeTimeProvider();
+        var cursor = Guid.Parse("00000000-0000-0000-0000-000000000005");
+        var snapshot = Guid.Parse("00000000-0000-0000-0000-000000000009");
+        var manager = Substitute.For<IInternalJobManager>();
+        manager
+            .RebaseStaleFingerprintsAsync(
+                Arg.Any<int>(),
+                Arg.Any<Guid?>(),
+                Arg.Any<Guid?>(),
+                Arg.Any<bool>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                _Result(CronFingerprintSweepDeferralReason.None) with
+                {
+                    HasMore = true,
+                    Wrapped = true,
+                    NextCursorId = cursor,
+                    SnapshotHighWatermarkId = snapshot,
+                },
+                _Result(CronFingerprintSweepDeferralReason.None)
+            );
+        var logger = new Tests.Transactions.CapturingLogger<JobsFingerprintSweepBackgroundService>();
+        using var service = new JobsFingerprintSweepBackgroundService(
+            manager,
+            new SchedulerOptionsBuilder { FingerprintSweepInterval = _Interval, FingerprintSweepBatchSize = 2 },
+            TestActivationBarrier.Opened(),
+            time,
+            logger
+        );
+
+        await service.StartAsync(AbortToken);
+        await time.WaitForTimerAsync(AbortToken);
+        time.Advance(_Interval);
+        await time.WaitForTimerAsync(AbortToken);
+        time.Advance(_Interval);
+        await time.WaitForTimerAsync(AbortToken);
+        await service.StopAsync(AbortToken);
+
+        logger.Entries.Should().NotContain(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning);
+        Received.InOrder(() =>
+        {
+            _ = manager.RebaseStaleFingerprintsAsync(2, null, null, true, Arg.Any<CancellationToken>());
+            _ = manager.RebaseStaleFingerprintsAsync(2, null, null, true, Arg.Any<CancellationToken>());
+        });
+    }
+
     private static CronFingerprintSweepResult _Result(CronFingerprintSweepDeferralReason deferral) =>
         new()
         {

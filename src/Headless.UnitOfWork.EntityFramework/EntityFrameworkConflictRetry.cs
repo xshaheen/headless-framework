@@ -22,7 +22,6 @@ namespace Headless.UnitOfWork;
 /// exceptions, which only a retrying execution strategy (<c>EnableRetryOnFailure</c>) replays.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public static class EntityFrameworkConflictRetry
 {
     private const int _DefaultMaxAttempts = 3;

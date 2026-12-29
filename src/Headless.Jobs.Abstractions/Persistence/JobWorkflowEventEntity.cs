@@ -10,7 +10,6 @@ namespace Headless.Jobs;
 /// Setters are public so third-party <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}"/> implementations can
 /// hydrate and persist events without internal access.
 /// </remarks>
-[PublicAPI]
 public class JobWorkflowEventEntity
 {
     /// <summary>Maximum bounded length of <see cref="Diagnostics"/>.</summary>

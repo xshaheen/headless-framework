@@ -202,7 +202,7 @@ internal sealed class NatsMessagingOptionsValidator : AbstractValidator<NatsMess
 {
     public NatsMessagingOptionsValidator()
     {
-        RuleFor(x => x.Servers).NotEmpty();
+        RuleFor(x => x.Servers).NotEmpty().When(x => x.ConnectionFactory is null);
         RuleFor(x => x.ConnectionPoolSize).GreaterThan(0);
         RuleFor(x => x.ConnectionPoolSize)
             .Equal(1)

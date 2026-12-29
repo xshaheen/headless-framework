@@ -2,7 +2,10 @@ using Headless.Messaging;
 
 namespace Demo;
 
-public record SampleMessage(string Content);
+public record SampleMessage(string Content)
+{
+    public static readonly SignalTopic<SampleMessage> Topic = new("messaging.sample.tests");
+}
 
 [BusConsumer("azure-service-bus.sample")]
 public sealed class SampleSubscriber : IConsume<SampleMessage>

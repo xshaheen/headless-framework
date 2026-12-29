@@ -8,7 +8,6 @@ using Microsoft.Extensions.Logging;
 namespace Headless.Api.Identity;
 
 /// <summary>Invalidates one user's cached Basic and API-key authentications across hosts sharing the same store.</summary>
-[PublicAPI]
 public sealed partial class CredentialCacheInvalidator
 {
     // A version must outlive every entry filled before it, with room for clock drift between a host and the store.

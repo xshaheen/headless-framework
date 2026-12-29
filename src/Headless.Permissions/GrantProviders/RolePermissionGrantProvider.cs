@@ -12,7 +12,6 @@ namespace Headless.Permissions;
 /// <c>Prohibited</c>, otherwise one any role grants is <c>Granted</c>. A permission remains <c>Undefined</c>
 /// when no role has a record for it or the user has no roles.
 /// </summary>
-[PublicAPI]
 public sealed class RolePermissionGrantProvider(IPermissionGrantStore grantStore)
     : StorePermissionGrantProvider(grantStore)
 {

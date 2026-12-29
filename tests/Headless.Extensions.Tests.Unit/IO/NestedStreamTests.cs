@@ -516,4 +516,96 @@ public sealed class NestedStreamTests : TestBase
         readSpan.Should().Throw<ObjectDisposedException>();
         await readMemory.Should().ThrowAsync<ObjectDisposedException>();
     }
+
+    [Fact]
+    public async Task read_array_far_beyond_end_of_stream_returns_zero()
+    {
+        // given - seek more than int.MaxValue bytes past the slice end so _remainingBytes wraps positive if cast to int
+        await using var hugeStream = new LargeVirtualSeekableStream();
+        await using var slice = hugeStream.ReadSlice(_DefaultNestedLength);
+        slice.Seek((1L << 32) + _DefaultNestedLength - 4, SeekOrigin.Begin);
+        var buffer = new byte[8];
+
+        // when
+        var syncRead = slice.Read(buffer, 0, buffer.Length);
+#pragma warning disable CA1835 // Intentionally testing the byte[] ReadAsync overload.
+        var asyncRead = await slice.ReadAsync(buffer, 0, buffer.Length, AbortToken);
+#pragma warning restore CA1835
+
+        // then
+        syncRead.Should().Be(0);
+        asyncRead.Should().Be(0);
+        hugeStream.ReadCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task read_validates_overflowing_offset_plus_count()
+    {
+        await using var emptySlice = _underlyingStream.ReadSlice(0);
+        var buffer = new byte[4];
+
+        var actSync = () => emptySlice.Read(buffer, int.MaxValue, 1);
+        var actAsync = () => emptySlice.ReadAsync(buffer, int.MaxValue, 1, AbortToken);
+
+        actSync.Should().Throw<ArgumentException>();
+        await actAsync.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
+    public void seek_end_with_overflowing_offset_throws_overflow_exception()
+    {
+        var act = () => _stream.Seek(long.MaxValue, SeekOrigin.End);
+
+        act.Should().Throw<OverflowException>();
+    }
+
+    private sealed class LargeVirtualSeekableStream : Stream
+    {
+        private long _position;
+        public int ReadCount { get; private set; }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => long.MaxValue;
+        public override long Position
+        {
+            get => _position;
+            set => _position = value;
+        }
+
+        public override void Flush() => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            ReadCount++;
+            buffer.AsSpan(offset, count).Fill(0xAB);
+            _position += count;
+            return count;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            ReadCount++;
+            buffer.Span.Fill(0xAB);
+            _position += buffer.Length;
+            return ValueTask.FromResult(buffer.Length);
+        }
+
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            _position = origin switch
+            {
+                SeekOrigin.Begin => offset,
+                SeekOrigin.Current => _position + offset,
+                SeekOrigin.End => Length + offset,
+                _ => throw new ArgumentOutOfRangeException(nameof(origin)),
+            };
+            return _position;
+        }
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 }

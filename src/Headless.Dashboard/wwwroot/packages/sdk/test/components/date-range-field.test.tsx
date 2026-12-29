@@ -145,6 +145,28 @@ describe('DateRangeField calendar', () => {
     expect(days.length).toBeGreaterThan(27)
     expect(days.every((day) => day.getAttribute('aria-disabled') === 'true')).toBe(true)
   })
+
+  it('keeps showing the committed range on the compact chip and resets an out-of-order draft on close', async () => {
+    vi.setSystemTime(new Date('2026-11-10T10:00:00Z'))
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const onChange = vi.fn()
+    render(inZone('UTC', <Held initial={{ kind: 'custom', start: '2026-11-02', end: '2026-11-06' }} onChange={onChange} />))
+
+    const dialog = await openChip(user)
+    const typed = within(dialog).getByRole('group', { name: 'Due between' })
+    const endDay = within(typed).getAllByRole('spinbutton', { name: /day/i })[1]!
+
+    await user.click(endDay)
+    await user.keyboard('01')
+    await user.keyboard('{Escape}')
+
+    expect(onChange).not.toHaveBeenCalled()
+    expect((await screen.findByRole('button', { name: /Due between/ })).textContent).toBe('Due betweenNov 2 – Nov 6')
+
+    const reopened = await openChip(user)
+    const reopenedTyped = within(reopened).getByRole('group', { name: 'Due between' })
+    expect(within(reopenedTyped).getAllByRole('spinbutton', { name: /day/i })[1]!.getAttribute('aria-valuenow')).toBe('6')
+  })
 })
 
 describe('useTimeRangeSearch', () => {
@@ -200,5 +222,41 @@ describe('useTimeRangeSearch', () => {
 
     await user.click(within(dialog).getByRole('button', { name: 'Clear range' }))
     expect(shown('URL')).toBe('?open=r1')
+  })
+
+  it('advances a rolling preset window to now when the operator picks the same preset again', async () => {
+    vi.setSystemTime(new Date('2026-11-10T10:00:00Z'))
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    at('/?range=15m')
+
+    const initialEnd = Date.parse(shown('List range')!.split(' ')[1]!)
+    expect(initialEnd).toBe(Date.parse('2026-11-10T10:00:00Z'))
+
+    act(() => {
+      vi.advanceTimersByTime(5 * 60_000)
+    })
+
+    const dialog = await openChip(user)
+    await user.click(within(dialog).getByRole('button', { name: '15 min' }))
+
+    const nextEnd = Date.parse(shown('List range')!.split(' ')[1]!)
+    expect(nextEnd).toBeGreaterThanOrEqual(initialEnd + 5 * 60_000)
+  })
+
+  it('keeps an inline preset object stable across re-renders in useListRange', () => {
+    vi.setSystemTime(new Date('2026-11-10T10:00:00Z'))
+    const seen: (string | undefined)[] = []
+
+    function InlinePreset({ tick }: { tick: number }) {
+      const resolved = useListRange({ kind: 'preset', preset: '15m' })
+      seen.push(resolved?.end)
+      return <output aria-label="Inline tick">{tick}</output>
+    }
+
+    const { rerender } = render(inZone('UTC', <InlinePreset tick={1} />))
+    vi.advanceTimersByTime(60_000)
+    rerender(inZone('UTC', <InlinePreset tick={2} />))
+
+    expect(seen).toEqual(['2026-11-10T10:00:00.000Z', '2026-11-10T10:00:00.000Z'])
   })
 })

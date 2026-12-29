@@ -9,7 +9,6 @@ using Microsoft.Extensions.Options;
 namespace Headless.Testing.DependencyInjection;
 
 /// <summary>Extension methods for registering <see cref="SwitchableOptions{TOptions}"/> in test containers.</summary>
-[PublicAPI]
 public static class SwitchableOptionsServiceCollectionExtensions
 {
     /// <summary>

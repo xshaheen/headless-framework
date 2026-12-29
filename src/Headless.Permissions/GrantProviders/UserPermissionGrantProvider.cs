@@ -9,7 +9,6 @@ namespace Headless.Permissions;
 /// Queries <see cref="IPermissionGrantStore"/> with <c>providerName = "User"</c> and
 /// <c>providerKey = userId</c>. Returns <c>Undefined</c> for anonymous principals (null user id).
 /// </summary>
-[PublicAPI]
 public sealed class UserPermissionGrantProvider(IPermissionGrantStore grantStore)
     : StorePermissionGrantProvider(grantStore)
 {

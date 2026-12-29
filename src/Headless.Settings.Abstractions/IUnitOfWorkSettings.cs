@@ -16,7 +16,6 @@ namespace Headless.Settings;
 /// <see cref="SettingChangedMessage" /> is published only after the unit commits; a rolled-back unit does neither.
 /// Application code reaches it through <c>unit.Settings</c> rather than directly.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public interface IUnitOfWorkSettings : IUnitOfWorkFeature
 {

@@ -20,7 +20,6 @@ namespace Headless.Fencing;
 /// The lease's takeover count, including this abandonment. See <see cref="LeaseGrantResult.TakeoverCount" />.
 /// </param>
 /// <param name="Progress">The last progress any attempt recorded, or <see langword="null" /> when none did.</param>
-[PublicAPI]
 public sealed record ExpiredLease(
     string? TenantId,
     string Kind,

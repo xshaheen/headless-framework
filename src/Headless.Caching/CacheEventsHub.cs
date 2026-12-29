@@ -16,7 +16,6 @@ namespace Headless.Caching;
 /// <see cref="EventArgs"/> only when that snapshot is non-empty, so an unsubscribed event allocates nothing. Handler
 /// snapshots are accepted into one bounded, non-blocking FIFO shared by the root and tier sub-hubs.
 /// </remarks>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class CacheEventsHub : ICacheEvents, IDisposable, IAsyncDisposable
 {
@@ -383,7 +382,6 @@ public sealed class CacheEventsHub : ICacheEvents, IDisposable, IAsyncDisposable
 }
 
 /// <summary>The concrete low-level per-tier (L1/L2) event sub-hub owned by a hybrid cache.</summary>
-[PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class CacheTierEventsHub : ICacheMemoryEvents, ICacheDistributedEvents
 {

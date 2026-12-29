@@ -6,7 +6,6 @@ namespace Headless.Authentication;
 /// Application-facing service for issuing, verifying, revoking, and purging hashed, purpose-bound, single-use
 /// verification challenges (OTPs, magic links, invitations, and contact verification codes).
 /// </summary>
-[PublicAPI]
 public interface IChallengeService
 {
     /// <summary>Issues a new challenge and returns its plaintext secret for out-of-band delivery.</summary>

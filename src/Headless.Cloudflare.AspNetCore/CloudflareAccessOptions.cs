@@ -18,7 +18,6 @@ namespace Headless.Cloudflare;
 /// (<c>RS256</c> or <c>ES256</c>), was issued by <c>https://{TeamDomain}</c> for one of
 /// <see cref="AllowedAudiences"/>, has not expired, and is an application token (<c>type</c> is <c>app</c>).
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class CloudflareAccessOptions : AuthenticationSchemeOptions
 {

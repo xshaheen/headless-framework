@@ -59,13 +59,17 @@ public sealed class SqliteSequencesOverflowTests(SqliteSequencesFixture fixture)
             setup => setup.Policy(name, new SequencePolicy { Start = long.MaxValue, Mode = SequenceMode.GapFree }),
             AbortToken
         );
-        await using var unit = await fixture.BeginUnitAsync(host, AbortToken);
+        await fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(long.MaxValue);
 
-        (await unit.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken)).Should().Be(long.MaxValue);
-
-        var next = async () => await unit.Unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
-        await next.Should().ThrowAsync<OverflowException>();
-        await unit.CommitAsync(AbortToken);
+                var next = async () => await unit.Sequences.NextAsync(name, cancellationToken: AbortToken);
+                await next.Should().ThrowAsync<OverflowException>();
+            },
+            AbortToken
+        );
 
         (await fixture.ReadValueAsync(new SequenceKey("", name, ""), AbortToken)).Should().Be(long.MaxValue);
     }

@@ -3,7 +3,6 @@
 namespace Headless.Emails.Aws.Tracking;
 
 /// <summary>Information about the original email that produced an SES sending event.</summary>
-[PublicAPI]
 public sealed record MailDetails
 {
     /// <summary>
@@ -81,7 +80,6 @@ public sealed record MailDetails
 /// <summary>A single email header, as reported in <see cref="MailDetails.Headers"/>.</summary>
 /// <param name="Name">The header name.</param>
 /// <param name="Value">The header value.</param>
-[PublicAPI]
 public sealed record EmailHeader(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("value")] string Value
@@ -91,7 +89,6 @@ public sealed record EmailHeader(
 /// The email's commonly used headers, as reported in <see cref="MailDetails.CommonHeaders"/>. SES sends
 /// this as a JSON object (not a list of name/value pairs); address headers are arrays.
 /// </summary>
-[PublicAPI]
 public sealed record EmailCommonHeaders
 {
     /// <summary>The <c>From</c> addresses.</summary>

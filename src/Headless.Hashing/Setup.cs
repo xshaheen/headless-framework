@@ -18,7 +18,6 @@ namespace Headless.Hashing;
 /// <c>AddHeadlessSecretHasher</c> refuses a second call, because two calls could select two different algorithms for
 /// new hashes.
 /// </remarks>
-[PublicAPI]
 public static class SetupSecretHashing
 {
     /// <summary>The canonical configuration section path for <see cref="SecretHasherOptions" /> (<c>Headless:SecretHasher</c>).</summary>

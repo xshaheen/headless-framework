@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.Encryption;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Authentication;
@@ -18,6 +20,9 @@ internal sealed class TotpCredentialVerifier(
     IOptionsMonitor<TotpOptions> optionsMonitor
 ) : ICredentialVerifier<TotpCredential>
 {
+    internal static readonly Func<IServiceProvider, ICredentialVerifier<TotpCredential>> DefaultFactory = static sp =>
+        sp.GetRequiredService<TotpCredentialVerifier>();
+
     private readonly ITotpStore _store = Argument.IsNotNull(store);
     private readonly IFieldEncryptor _fieldEncryptor = Argument.IsNotNull(fieldEncryptor);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
@@ -40,14 +45,20 @@ internal sealed class TotpCredentialVerifier(
 
         var subjectId = credential.SubjectId.Trim();
 
-        if (subjectId.Length > TotpFieldLimits.SubjectIdMaxLength)
+        if (!PortableField.IsValid(subjectId, TotpFieldLimits.SubjectIdMaxLength))
         {
             return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials);
         }
 
         var authenticator = await _store.GetAsync(subjectId, cancellationToken).ConfigureAwait(false);
 
-        if (authenticator is not { IsConfirmed: true })
+        if (
+            authenticator is not { IsConfirmed: true }
+            || (
+                context.TenantId is not null
+                && !string.Equals(authenticator.TenantId, context.TenantId, StringComparison.Ordinal)
+            )
+        )
         {
             return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials);
         }

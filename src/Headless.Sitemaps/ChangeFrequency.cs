@@ -7,7 +7,6 @@ namespace Headless.Sitemaps;
 /// The value is a hint to search engines and may not affect the actual crawl rate. Use <see cref="Always"/> for pages
 /// that change with every access, and <see cref="Never"/> for archived content that does not change.
 /// </remarks>
-[PublicAPI]
 public enum ChangeFrequency
 {
     /// <summary>The page changes with every access, such as dynamically generated pages.</summary>

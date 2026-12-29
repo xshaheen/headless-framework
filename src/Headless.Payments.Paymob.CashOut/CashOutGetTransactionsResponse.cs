@@ -5,7 +5,6 @@ namespace Headless.Payments.Paymob.CashOut;
 /// <summary>
 /// A paginated response returned by the Paymob CashOut transaction inquiry endpoint.
 /// </summary>
-[PublicAPI]
 public sealed class CashOutGetTransactionsResponse
 {
     /// <summary>The total number of transactions matching the query across all pages.</summary>

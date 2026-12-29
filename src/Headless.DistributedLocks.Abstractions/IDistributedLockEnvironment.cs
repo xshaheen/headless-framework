@@ -21,7 +21,6 @@ namespace Headless.DistributedLocks;
 /// no logger of its own returns <see cref="Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance"/>.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IDistributedLockEnvironment
 {
     /// <summary>

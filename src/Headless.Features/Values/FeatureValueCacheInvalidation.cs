@@ -233,4 +233,13 @@ internal static partial class FeatureValueCacheInvalidationLog
         Message = "Failed to remove {KeyCount} feature value cache entries after their update failed; they serve the value the committed write replaced until they expire"
     )]
     internal static partial void LogFailedToRemoveFeatureCache(this ILogger logger, Exception exception, int keyCount);
+
+    [LoggerMessage(
+        EventId = 3,
+        EventName = "FailedToCheckFeatureCacheAfterDelete",
+        Level = LogLevel.Warning,
+        Message = "Failed to check the feature value cache for values an earlier delete left behind; "
+            + "they are served until they expire or the delete is repeated"
+    )]
+    internal static partial void LogFailedToCheckFeatureCacheAfterDelete(this ILogger logger, Exception exception);
 }

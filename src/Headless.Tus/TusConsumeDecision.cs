@@ -3,7 +3,6 @@
 namespace Headless.Tus;
 
 /// <summary>Creates the decision a consume callback returns: its value, and whether the upload is removed or kept.</summary>
-[PublicAPI]
 public static class TusConsumeDecision
 {
     /// <summary>Removes the staged upload and gives <paramref name="value"/> to the caller.</summary>
@@ -31,7 +30,6 @@ public static class TusConsumeDecision
 /// <see cref="TusConsumeDecision.Remove{T}"/> or <see cref="TusConsumeDecision.Keep{T}"/>.
 /// </summary>
 /// <typeparam name="T">The type of the callback's value.</typeparam>
-[PublicAPI]
 public sealed class TusConsumeDecision<T>
 {
     internal TusConsumeDecision(T value, bool keepsUpload)

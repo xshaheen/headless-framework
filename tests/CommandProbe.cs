@@ -31,7 +31,7 @@ internal sealed class CommandProbe
         _npgsql = new ActivityListener
         {
             ShouldListenTo = source => source.Name.Equals("Npgsql", StringComparison.Ordinal),
-            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            Sample = static (ref _) => ActivitySamplingResult.AllData,
             ActivityStopped = activity =>
                 _RunOnce((activity.GetTagItem("db.query.text") ?? activity.GetTagItem("db.statement")) as string),
         };

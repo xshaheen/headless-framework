@@ -16,37 +16,65 @@ namespace Headless.Testing.Retry;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class DelayedMessageBus(IMessageBus innerBus) : IMessageBus
 {
+    private readonly CancellationTokenSource? _cancellationTokenSource;
     private readonly List<IMessageSinkMessage> _messages = [];
+    private bool _disposed;
+    private bool _shouldContinue = true;
+
+    internal DelayedMessageBus(IMessageBus innerBus, CancellationTokenSource? cancellationTokenSource)
+        : this(innerBus)
+    {
+        _cancellationTokenSource = cancellationTokenSource;
+    }
 
     /// <summary>
-    /// Buffers <paramref name="message"/> for later forwarding. Always returns
-    /// <see langword="true"/> (continue execution) because the inner bus cannot be
-    /// consulted without delivering the message.
+    /// Buffers <paramref name="message"/> for later forwarding. Returns <see langword="false"/> once the bus has been
+    /// disposed or the inner bus requested cancellation.
     /// </summary>
     /// <param name="message">The message to buffer.</param>
-    /// <returns><see langword="true"/> always.</returns>
+    /// <returns><see langword="true"/> to continue execution; <see langword="false"/> if disposed or cancelled.</returns>
     public bool QueueMessage(IMessageSinkMessage message)
     {
-        // Technically speaking, this lock isn't necessary in our case, because we know we're using this
-        // message bus for a single test (so there's no possibility of parallelism). However, it's good
-        // practice when something might be used where parallel messages might arrive, so it is kept
-        // defensively.
         lock (_messages)
         {
+            if (_disposed)
+            {
+                return false;
+            }
+
             _messages.Add(message);
         }
 
-        // No way to ask the inner bus if they want to cancel without sending them the message, so
-        // we just go ahead and continue always.
-        return true;
+        return Volatile.Read(ref _shouldContinue);
     }
 
-    /// <summary>Flushes all buffered messages to the inner bus in the order they were received.</summary>
+    /// <summary>
+    /// Flushes all buffered messages to the inner bus once in arrival order. Subsequent calls are no-ops. If the inner
+    /// bus returns <see langword="false"/>, the associated cancellation token source is cancelled.
+    /// </summary>
     public void Dispose()
     {
-        foreach (var message in _messages)
+        List<IMessageSinkMessage> snapshot;
+
+        lock (_messages)
         {
-            innerBus.QueueMessage(message);
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            snapshot = [.. _messages];
+            _messages.Clear();
+        }
+
+        foreach (var message in snapshot)
+        {
+            if (!innerBus.QueueMessage(message))
+            {
+                Volatile.Write(ref _shouldContinue, false);
+                _cancellationTokenSource?.Cancel();
+            }
         }
     }
 }

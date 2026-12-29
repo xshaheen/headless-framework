@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Encryption;
 
 /// <summary>Configures the in-process cache of unwrapped data keys.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class EncryptionOptions
 {

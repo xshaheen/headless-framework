@@ -8,7 +8,6 @@ namespace Headless.Caching;
 /// <see cref="ICache"/> members; see that interface for behavioral details.
 /// </summary>
 /// <typeparam name="T">The type of every value stored in and retrieved from this cache projection.</typeparam>
-[PublicAPI]
 public interface ICache<T>
 {
     /// <summary>
@@ -145,19 +144,29 @@ public interface ICache<T>
 
     #region Get
 
-    /// <summary>Reads many keys in one call. Returns a result per key including misses.</summary>
+    /// <summary>
+    /// Reads many keys in one call. Returns a result per key including misses. Bulk reads stay read-only and do not
+    /// re-arm <see cref="CacheEntryOptions.SlidingExpiration"/>.
+    /// </summary>
     ValueTask<IDictionary<string, CacheValue<T>>> GetAllAsync(
         IEnumerable<string> cacheKeys,
         CancellationToken cancellationToken = default
     );
 
-    /// <summary>Reads all fresh entries whose key starts with <paramref name="prefix"/>. Returns only hits.</summary>
+    /// <summary>
+    /// Reads all fresh entries whose key starts with <paramref name="prefix"/>. Returns only hits. Bulk reads stay
+    /// read-only and do not re-arm <see cref="CacheEntryOptions.SlidingExpiration"/>.
+    /// </summary>
     ValueTask<IDictionary<string, CacheValue<T>>> GetByPrefixAsync(
         string prefix,
         CancellationToken cancellationToken = default
     );
 
-    /// <summary>Gets the value for <paramref name="cacheKey"/>. Returns <see cref="CacheValue{T}.NoValue"/> on a miss, logical expiry, or tag invalidation.</summary>
+    /// <summary>
+    /// Gets the value for <paramref name="cacheKey"/>. Returns <see cref="CacheValue{T}.NoValue"/> on a miss,
+    /// logical expiry, or tag invalidation. A fresh hit re-arms <see cref="CacheEntryOptions.SlidingExpiration"/>
+    /// (throttled); bulk reads do not.
+    /// </summary>
     ValueTask<CacheValue<T>> GetAsync(string cacheKey, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -320,7 +329,6 @@ public interface ICache<T>
 /// </summary>
 /// <typeparam name="T">The type of every value stored and retrieved through this wrapper.</typeparam>
 /// <param name="cache">The underlying untyped cache to delegate all operations to.</param>
-[PublicAPI]
 public sealed class Cache<T>(ICache cache) : ICache<T>
 {
     /// <inheritdoc />

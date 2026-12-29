@@ -6,15 +6,17 @@ using OpenTelemetry;
 namespace Headless.Logging.Internal;
 
 /// <summary>
-/// Redacts what a span carries when it ends: each tag whose name the app classified, and the text of every string tag
-/// and the status description through the app's text redactors.
+/// Redacts what a span carries when it ends: each tag whose name the app classified, and the text of strings and
+/// <c>char[]</c> buffers (alone or inside a collection or dictionary), collections with a custom
+/// <see cref="object.ToString"/>, and the status description through the app's text redactors.
 /// </summary>
 /// <remarks>
 /// <para>
 /// Instrumentation and app code set tags directly on the span, so a value never passes through the redacting logger:
 /// an <c>enduser.email</c> tag, or a failure the jobs scheduler records as <c>exception.message</c>, would otherwise be
-/// exported raw. A classified name is redacted whatever its value's type; text patterns apply only to string values,
-/// so a numeric tag such as a status code keeps its type.
+/// exported raw. A classified name is redacted whatever its value's type; text patterns apply only to strings,
+/// <c>char[]</c>, collections with a custom <see cref="object.ToString"/>, and strings inside collections or
+/// dictionaries, so a numeric tag (alone or in a collection) keeps its type.
 /// </para>
 /// <para>
 /// An exception event (<c>Activity.AddException</c>) cannot be rewritten once recorded: its tags are read-only. The
@@ -62,11 +64,11 @@ internal sealed class TextRedactionActivityProcessor(LogTextMasker? masker, LogP
             {
                 (changes ??= []).Add((current, tag.Key, LogPropertyRedactors.Redact(redactor, tag.Value)));
             }
-            else if (maskText && tag.Value is string text)
+            else if (maskText)
             {
-                var masked = masker!.Mask(text);
+                var masked = masker!.MaskTagValue(tag.Value);
 
-                if (!ReferenceEquals(masked, text))
+                if (!ReferenceEquals(masked, tag.Value))
                 {
                     (changes ??= []).Add((current, tag.Key, masked));
                 }

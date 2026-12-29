@@ -15,7 +15,6 @@ namespace Headless.Blobs.CloudflareR2;
 /// <see cref="EndpointUrl"/> is explicitly set. Uploads omit ACLs and chunked encoding. Only a loopback
 /// HTTP endpoint uses signed payloads, as required by the AWS SDK.
 /// </remarks>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class R2BlobStorageOptions
 {
@@ -96,7 +95,6 @@ public sealed class R2BlobStorageOptions
 }
 
 /// <summary>Cloudflare R2 jurisdiction, selecting the geographic S3 endpoint.</summary>
-[PublicAPI]
 public enum R2Jurisdiction
 {
     /// <summary>Global endpoint: <c>https://{account}.r2.cloudflarestorage.com</c>.</summary>
@@ -118,6 +116,7 @@ internal sealed class R2BlobStorageOptionsValidator : AbstractValidator<R2BlobSt
         RuleFor(x => x.AccountId).NotEmpty();
         RuleFor(x => x.AccessKeyId).NotEmpty();
         RuleFor(x => x.SecretAccessKey).NotEmpty();
+        RuleFor(x => x.Jurisdiction).IsInEnum();
         RuleFor(x => x.GetEffectiveEndpointUrl())
             .HttpsOrLoopbackHttpUrl()
             .OverridePropertyName(nameof(R2BlobStorageOptions.EndpointUrl));

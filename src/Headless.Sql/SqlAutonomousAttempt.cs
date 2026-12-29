@@ -9,7 +9,6 @@ namespace Headless.Sql;
 /// One attempt of <see cref="SqlAutonomousTransaction.RetryAsync{T}" />: it records whether the attempt opened its
 /// connection and whether its commit started, which decide whether its fault may be retried.
 /// </summary>
-[PublicAPI]
 public sealed class SqlAutonomousAttempt
 {
     /// <summary>Gets whether the attempt started its commit; a fault raised from then on is never retried.</summary>

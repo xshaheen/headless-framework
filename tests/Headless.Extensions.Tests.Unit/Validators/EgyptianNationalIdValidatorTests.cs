@@ -52,6 +52,8 @@ public sealed class EgyptianNationalIdValidatorTests
     [InlineData("2900101123456a")]
     [InlineData("abcdefghijklmn")]
     [InlineData("29001011234-67")]
+    [InlineData("290010101١٢٣٤٥")] // Arabic-Indic digits in trailing positions
+    [InlineData("290010101１２３４５")] // Fullwidth digits in trailing positions
     public void should_return_false_for_non_numeric(string nationalId)
     {
         var result = EgyptianNationalIdValidator.IsValid(nationalId);

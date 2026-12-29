@@ -17,7 +17,6 @@ namespace Headless.Settings;
 /// receives and never asks. Implementations that read a store should cache the answer.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface IUserTenantResolver
 {
     /// <summary>Returns the tenant <paramref name="userId"/> belongs to.</summary>

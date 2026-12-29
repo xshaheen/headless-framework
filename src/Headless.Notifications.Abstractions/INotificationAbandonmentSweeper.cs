@@ -7,7 +7,6 @@ namespace Headless.Notifications;
 /// ledger rows through guarded updates. Invoked periodically by the recurring Jobs sweep and callable directly in
 /// tests or custom schedulers.
 /// </summary>
-[PublicAPI]
 public interface INotificationAbandonmentSweeper
 {
     /// <summary>Runs one bounded sweep pass over expired active leases and abandoned pending or retrying rows.</summary>
@@ -17,7 +16,6 @@ public interface INotificationAbandonmentSweeper
 }
 
 /// <summary>Counts of rows ended by one run of the abandonment sweep.</summary>
-[PublicAPI]
 public sealed record NotificationSweepResult
 {
     /// <summary>
@@ -40,7 +38,6 @@ public sealed record NotificationSweepResult
 /// Composable observer notified of notification dispatch, attempt completion, delivery-status callback, and sweep
 /// milestones. Intended for testing harnesses, metrics, and application-side auditing.
 /// </summary>
-[PublicAPI]
 public interface INotificationSendObserver
 {
     /// <summary>Called after a notification request has been dispatched.</summary>

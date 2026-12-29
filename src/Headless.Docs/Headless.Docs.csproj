@@ -1,0 +1,20 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>The Headless Framework guides as files in a package, for a coding agent to read offline at the installed version.</Description>
+    <PackageTags>headless;documentation;agents;dotnet</PackageTags>
+    <!-- Content only: no assembly, so it adds nothing to a consumer's compile. NU5128 expects a lib folder. -->
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The whole folder keeps its layout, so the relative links between guides resolve inside the package. -->
+    <None
+      Include="$(MSBuildThisFileDirectory)..\..\docs\llms\**\*.md"
+      Pack="true"
+      PackagePath="docs\llms\%(RecursiveDir)%(Filename)%(Extension)"
+    />
+    <None Include="buildTransitive\Headless.Docs.props" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
+</Project>

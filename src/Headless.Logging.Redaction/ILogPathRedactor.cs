@@ -2,6 +2,7 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Headless.Checks;
+using Headless.Logging.Internal;
 
 namespace Headless.Logging;
 
@@ -17,7 +18,6 @@ namespace Headless.Logging;
 /// <c>AddHeadlessRequestLogRedaction</c> and <c>AddHeadlessLogPathRedaction</c> from
 /// <c>Headless.Logging.Redaction.AspNetCore</c> cover them.
 /// </remarks>
-[PublicAPI]
 public interface ILogPathRedactor
 {
     /// <summary>Replaces the credential part of <paramref name="path"/> when the path carries one.</summary>
@@ -26,11 +26,15 @@ public interface ILogPathRedactor
     /// <returns><see langword="true"/> when <paramref name="path"/> carried a credential and was rewritten.</returns>
     bool TryRedact(string path, [NotNullWhen(true)] out string? redacted);
 
-    /// <summary>Applies the first of <paramref name="redactors"/> that recognizes <paramref name="path"/>.</summary>
+    /// <summary>
+    /// Applies the first of <paramref name="redactors"/> that recognizes <paramref name="path"/>. When a redactor
+    /// throws a contained failure, this method stops asking later redactors and returns <see langword="true"/> with
+    /// <paramref name="redacted"/> set to a placeholder naming the exception type.
+    /// </summary>
     /// <param name="redactors">The registered redactors, in registration order.</param>
     /// <param name="path">The request path, starting with <c>/</c>.</param>
-    /// <param name="redacted">The rewritten path, when this method returns <see langword="true"/>.</param>
-    /// <returns><see langword="true"/> when one of <paramref name="redactors"/> rewrote <paramref name="path"/>.</returns>
+    /// <param name="redacted">The rewritten path or failure placeholder, when this method returns <see langword="true"/>.</param>
+    /// <returns><see langword="true"/> when one of <paramref name="redactors"/> rewrote <paramref name="path"/> or failed.</returns>
     static bool TryRedactAny(
         IReadOnlyList<ILogPathRedactor> redactors,
         string path,
@@ -41,8 +45,19 @@ public interface ILogPathRedactor
 
         foreach (var redactor in redactors)
         {
-            if (redactor.TryRedact(path, out redacted))
+            try
             {
+                if (redactor.TryRedact(path, out redacted))
+                {
+                    return true;
+                }
+            }
+#pragma warning disable CA1031 // A path redactor is pluggable: a failure is contained so a request never fails or logs the raw path.
+            catch (Exception ex) when (RedactionFailure.IsContained(ex))
+#pragma warning restore CA1031
+            {
+                redacted = RedactionFailure.Text(path, ex);
+
                 return true;
             }
         }
@@ -54,7 +69,8 @@ public interface ILogPathRedactor
 
     /// <summary>
     /// Returns <paramref name="path"/> with the first matching redactor applied, or <paramref name="path"/> itself
-    /// when none recognizes it, for a log entry that names the request path.
+    /// when none recognizes it, for a log entry that names the request path. When a redactor throws a contained
+    /// failure, returns a placeholder naming the exception type and stops asking later redactors.
     /// </summary>
     /// <param name="redactors">The registered redactors, in registration order.</param>
     /// <param name="path">The request path, starting with <c>/</c>.</param>

@@ -4,20 +4,19 @@ using Headless.Payments.Paymob.CashIn.Internal;
 
 namespace Headless.Payments.Paymob.CashIn;
 
-[PublicAPI]
 public sealed class CashInKioskPayResponse
 {
     [JsonPropertyName("id")]
     public long Id { get; init; }
 
     [JsonPropertyName("pending")]
-    public bool Pending { get; init; }
+    public required bool Pending { get; init; }
 
     [JsonPropertyName("amount_cents")]
     public long AmountCents { get; init; }
 
     [JsonPropertyName("success")]
-    public bool Success { get; init; }
+    public required bool Success { get; init; }
 
     [JsonPropertyName("is_auth")]
     public bool IsAuth { get; init; }

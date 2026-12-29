@@ -70,7 +70,8 @@ public sealed class FeatureManagementOptions
 
     /// <summary>
     /// How long dynamic feature definitions are held in the in-process memory cache before the distributed cache stamp
-    /// is re-checked. Default: 30 seconds.
+    /// is re-checked. <see cref="TimeSpan.Zero"/> re-checks the stamp on every read; a negative value is refused at
+    /// startup. Default: 30 seconds.
     /// </summary>
     public TimeSpan DynamicDefinitionsMemoryCacheExpiration { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -94,5 +95,7 @@ internal sealed class FeatureManagementOptionsValidator : AbstractValidator<Feat
         RuleFor(x => x.FeaturesHashCacheExpiration).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.CommonFeaturesUpdatedStampCacheExpiration).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.CommonFeaturesUpdatedStampCacheKey).NotEmpty();
+        RuleFor(x => x.DynamicDefinitionsMemoryCacheExpiration).GreaterThanOrEqualTo(TimeSpan.Zero);
+        RuleFor(x => x.FeatureValueCacheName).NotEmpty().When(x => !string.IsNullOrEmpty(x.FeatureValueCacheName));
     }
 }

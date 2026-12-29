@@ -27,6 +27,7 @@ dotnet add package Headless.Messaging.Kafka
 
 ```csharp
 using Confluent.Kafka;
+using Headless.Hosting;
 
 setup.UseKafka(options => options.Servers = "localhost:9092");
 
@@ -35,13 +36,17 @@ setup.Tune(PlaceOrderWorker.Identity, consumer =>
 );
 
 // In the Orders module:
+services.AddModule<Orders.AppModule>();
 services.ConfigureMessaging(messaging =>
-{
-    messaging.AddModule<Orders.MessagingModule>();
     messaging
-        .Message<PlaceOrder>("orders.place", MessageLanes.Queue)
-        .OnQueue(queue => queue.UseKafka(kafka => kafka.PartitionBy(order => order.CustomerId.ToString())));
-});
+        .Message(OrderTopics.Place, MessageLanes.Queue)
+        .OnQueue(queue => queue.UseKafka(kafka => kafka.PartitionBy(order => order.CustomerId.ToString())))
+);
+
+public static class OrderTopics
+{
+    public static readonly CommittedTopic<PlaceOrder> Place = new("orders.place");
+}
 
 [QueueConsumer(Identity)]
 public sealed class PlaceOrderWorker : IConsume<PlaceOrder>
@@ -80,13 +85,13 @@ Neither the producer nor a consumer asks the broker to create a topic: `allow.au
 
 `UseKafka()` binds `KafkaMessagingOptions` from `Headless:Messaging:Kafka` (`KafkaMessagingOptions.SectionPath`), alongside the bootstrap-servers string, `IConfiguration`, `Action<KafkaMessagingOptions>`, and `Action<KafkaMessagingOptions, IServiceProvider>` overloads. `Headless.Messaging.Kafka` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion under `Headless:Messaging:Kafka`; see [Configuration schemas and IDE completion](../utilities.md#configuration-schemas-and-ide-completion). Configure bootstrap servers, `MainConfig`, `TopicOptions` (`NumPartitions`, `ReplicationFactor` for the topics `resources provision` and runtime subscriptions create), `CustomHeadersBuilder`, `MaxDeliveryCount` (default `10`, `null` for no limit, otherwise greater than `0`; see the delivery budget below), and `RetriableErrorCodes` through `KafkaMessagingOptions`. `UseKafka("host:9092")` sets only the servers.
 
-- **`MainConfig` applies to the producer and the consumers.**
+- **`MainConfig` applies to the producer and the consumers.** Client-specific `dotnet.producer.*` keys are stripped from consumer and admin configs, and `dotnet.consumer.*` keys are stripped from producer and admin configs, so setting either in `MainConfig` does not break other clients on the same host. `TopicOptions.NumPartitions` and `TopicOptions.ReplicationFactor` must be `-1` (broker default) or greater than `0`.
 - **Producer.** Idempotence (`enable.idempotence`) is on unless `MainConfig` sets it, or sets something librdkafka cannot combine with it: `acks` other than `all`, more than five in-flight requests, zero retries, or a non-FIFO `queuing.strategy`. Each setting is recognized under every name librdkafka accepts, such as `request.required.acks` for `acks`. `message.timeout.ms` defaults to 5000 and `request.timeout.ms` to 3000. `allow.auto.create.topics` defaults to `false`.
 - **Consumers.** `partition.assignment.strategy` defaults to `cooperative-sticky`, so a rebalance moves only the partitions that change owner. The transport owns offset commits and always overrides `enable.auto.commit` and `enable.auto.offset.store`. `auto.commit.interval.ms` (librdkafka default 5000) still sets how often stored offsets reach the broker.
 - **Switching an existing group to cooperative-sticky** from an eager strategy (`range`, `roundrobin`) needs a two-step rolling upgrade, because a group cannot mix eager and cooperative members. First deploy with `MainConfig["partition.assignment.strategy"] = "cooperative-sticky,range"`, then remove `range`.
 - **`RetriableErrorCodes`** (default `DefaultRetriableErrorCodes`) are `int` values of Confluent's `ErrorCode` enum, so you configure them without a compile-time `Confluent.Kafka` reference.
 - **Routing affinity.** `QueueOptions.RoutingAffinityKey` maps to the native UTF-8 key on registered Queue routes. `PartitionBy(...)` and the `KafkaMessagingHeaders.KafkaKey` header must agree with it. `RequireRoutingAffinity()` rejects a random or unknown `MainConfig["partitioner"]`. The accepted partitioners are `consistent`, `consistent_random` (default), `murmur2`, `murmur2_random`, `fnv1a`, and `fnv1a_random`, all deterministic for a nonempty key. No key-length cap beyond the broker's message limits. Keep partition count, encoding, and partitioner fixed while placement matters. Different keys can share a partition, so affinity alone gives neither FIFO nor exclusive handling. A consumer tuned `Sequential()` handles each key one message at a time, in partition order.
-- **Consumer hatch.** `Tune(identity, c => c.UseKafka(k => k.WithIsolationLevel(IsolationLevel.ReadCommitted)))` sets the consumer's isolation level.
+- **Consumer hatch.** `Tune(identity, c => c.UseKafka(k => k.WithIsolationLevel(IsolationLevel.ReadCommitted)))` sets the consumer's isolation level and overrides `MainConfig["isolation.level"]` for that consumer.
 - **Group id.** A Queue consumer's Kafka `group.id` is its message name, so every host that consumes the message joins one consumer group.
 - **Host prefix.** With `Headless:Prefix` set to `wt1`, topics and consumer groups start with `wt1.` (`wt1.orders.placed`), and a topic past 249 characters takes the hash fallback. Message names, headers, and storage keep the unprefixed name. A `group.id` set in `MainConfig` stays as written, so it joins every environment to one group. See [host prefix](transports.md#host-prefix).
 - Not supported: request/reply (Kafka has no per-process address short of a partition per instance) and every-instance consumers (no Bus lane). A host that sends requests or declares a responder fails startup.

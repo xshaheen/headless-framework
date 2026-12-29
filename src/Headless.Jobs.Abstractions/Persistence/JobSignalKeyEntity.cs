@@ -5,7 +5,6 @@ namespace Headless.Jobs;
 #pragma warning disable MA0048 // Topic file grouping the signal key entity and its persisted lifecycle state enum.
 
 /// <summary>Lifecycle state of a durable workflow signal key row.</summary>
-[PublicAPI]
 public enum JobSignalKeyState
 {
     /// <summary>An early reply arrived before any wait reserved this key; expires after the early-reply lifetime.</summary>
@@ -37,7 +36,6 @@ public enum JobSignalKeyState
 /// <see cref="JobWorkflowInstanceEntity"/> because workflow deletion detaches keys while retaining tombstones
 /// through the redelivery window.
 /// </remarks>
-[PublicAPI]
 public class JobSignalKeyEntity
 {
     /// <summary>Surrogate primary key keeping the clustered index narrow on SQL Server.</summary>

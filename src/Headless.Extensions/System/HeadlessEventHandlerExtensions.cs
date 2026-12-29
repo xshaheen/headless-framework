@@ -3,7 +3,6 @@
 namespace System;
 
 /// <summary>Extension methods for <see cref="EventHandler"/>.</summary>
-[PublicAPI]
 public static class HeadlessEventHandlerExtensions
 {
     /// <summary>Invokes the event handler with <see cref="EventArgs.Empty"/> if it is not <see langword="null"/>; does nothing otherwise.</summary>

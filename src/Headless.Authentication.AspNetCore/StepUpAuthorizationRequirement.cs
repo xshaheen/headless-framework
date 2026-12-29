@@ -9,11 +9,18 @@ namespace Headless.Authentication;
 /// ASP.NET Core authorization requirement demanding a minimum authenticator assurance level, specific authentication
 /// methods, and/or recent factor proof timestamps.
 /// </summary>
-[PublicAPI]
-public sealed class StepUpAuthorizationRequirement(StepUpRequirement requirement) : IAuthorizationRequirement
+public sealed class StepUpAuthorizationRequirement : IAuthorizationRequirement
 {
+    public StepUpAuthorizationRequirement(StepUpRequirement requirement)
+    {
+        Argument.IsNotNull(requirement);
+        Argument.IsPositive(requirement.MaxAge, "A step-up maximum age must be positive.", nameof(requirement));
+
+        Requirement = requirement;
+    }
+
     /// <summary>The step-up criteria evaluated by <see cref="StepUpAuthorizationHandler"/>.</summary>
-    public StepUpRequirement Requirement { get; } = Argument.IsNotNull(requirement);
+    public StepUpRequirement Requirement { get; }
 
     public override string ToString()
     {

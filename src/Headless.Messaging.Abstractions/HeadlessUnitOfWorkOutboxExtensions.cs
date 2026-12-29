@@ -9,7 +9,6 @@ namespace Headless.UnitOfWork;
 /// Adds the messaging outbox accessor to <see cref="IUnitOfWork" />, so an enlisted publish is reached from the
 /// unit it enlists in and needs no second import to discover.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkOutboxExtensions
 {
     extension(IUnitOfWork unitOfWork)

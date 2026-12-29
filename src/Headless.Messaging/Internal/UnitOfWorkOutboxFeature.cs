@@ -26,16 +26,19 @@ internal sealed class UnitOfWorkOutboxFeature(MessagePublisher publisher) : IUni
 
     public Task<PublishReceipt> PublishAsync<T>(
         IUnitOfWork unitOfWork,
-        T? contentObj,
+        CommittedTopic<T> topic,
+        T? message,
         OutboxOptions? options,
         CancellationToken cancellationToken = default
     )
+        where T : class
     {
         Argument.IsNotNull(unitOfWork);
 
         return publisher.PublishAsync(
             MessageLane.Bus,
-            contentObj,
+            topic,
+            message,
             options,
             unitOfWork,
             requireCoordination: true,
@@ -45,16 +48,19 @@ internal sealed class UnitOfWorkOutboxFeature(MessagePublisher publisher) : IUni
 
     public Task<PublishReceipt> EnqueueAsync<T>(
         IUnitOfWork unitOfWork,
-        T? contentObj,
+        CommittedTopic<T> topic,
+        T? message,
         OutboxOptions? options,
         CancellationToken cancellationToken = default
     )
+        where T : class
     {
         Argument.IsNotNull(unitOfWork);
 
         return publisher.PublishAsync(
             MessageLane.Queue,
-            contentObj,
+            topic,
+            message,
             options,
             unitOfWork,
             requireCoordination: true,

@@ -10,7 +10,6 @@ namespace Headless.Fencing;
 /// revoked generation reports <see cref="Revoked" /> to both verbs, never success, because the attempt that held it
 /// did not end it.
 /// </remarks>
-[PublicAPI]
 public enum LeaseSettlementStatus
 {
     /// <summary>The attempt settled, now or by an earlier call with the same generation.</summary>

@@ -3,7 +3,6 @@
 namespace Headless.Hosting.Schema;
 
 /// <summary>What one <see cref="SchemaRunner.RunAsync"/> pass does.</summary>
-[PublicAPI]
 public enum SchemaRunnerMode
 {
     /// <summary>Apply every missing step. What <c>resources provision</c> does for each feature.</summary>
@@ -17,7 +16,6 @@ public enum SchemaRunnerMode
 }
 
 /// <summary>Options of the Headless schema runner, shared by every contributing feature.</summary>
-[PublicAPI]
 public sealed class SchemaRunnerOptions
 {
     /// <summary>

@@ -22,7 +22,6 @@ namespace Headless.Encryption;
 /// calls <see cref="RetiredAsync" /> on every guard.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ILookupKeyRetirementGuard
 {
     /// <summary>
@@ -64,7 +63,6 @@ public interface ILookupKeyRetirementGuard
 /// <param name="scope">The scope whose version was not retired.</param>
 /// <param name="version">The lookup-key version still in use.</param>
 /// <param name="blockingCount">How many stored indexes still use it, summed over every guard.</param>
-[PublicAPI]
 public sealed class LookupKeyInUseException(string scope, int version, long blockingCount)
     : InvalidOperationException(
         string.Create(

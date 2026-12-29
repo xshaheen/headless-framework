@@ -12,6 +12,5 @@ namespace Headless.Api;
 /// For endpoints that must skip tenant resolution entirely (e.g., authentication endpoints),
 /// prefer <see cref="SkipTenantResolutionAttribute"/> instead.
 /// </remarks>
-[PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, Inherited = false, AllowMultiple = false)]
 public sealed class AllowMissingTenantAttribute : Attribute;

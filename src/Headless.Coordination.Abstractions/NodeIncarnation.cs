@@ -8,7 +8,6 @@ namespace Headless.Coordination;
 /// Represents a store-allocated monotonic generation counter for a node identifier. A higher value represents
 /// a later registration of the same node identifier, enabling stale-owner detection without clock synchronization.
 /// </summary>
-[PublicAPI]
 public readonly record struct NodeIncarnation : IComparable<NodeIncarnation>
 {
     /// <summary>Initializes a new instance of the <see cref="NodeIncarnation"/> struct.</summary>

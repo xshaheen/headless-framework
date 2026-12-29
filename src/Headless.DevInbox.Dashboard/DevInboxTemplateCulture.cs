@@ -6,7 +6,6 @@ namespace Headless.DevInbox.Dashboard;
 /// A selectable culture preset for rendering Razor templates in the Dev inbox dashboard, controlling formatting and
 /// optionally a distinct UI culture (<c>lang</c>, <c>dir</c>, and localized catalogs).
 /// </summary>
-[PublicAPI]
 public sealed record DevInboxTemplateCulture
 {
     /// <summary>

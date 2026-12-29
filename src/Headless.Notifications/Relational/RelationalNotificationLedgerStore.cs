@@ -38,6 +38,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
     private readonly string _lockByProviderMessageIdSql;
     private readonly string _applyCallbackSql;
     private readonly string _sweepIdlePendingSql;
+    private readonly string _purgeTerminalSql;
     private readonly string _selectAllColumns;
     private readonly string _readTable;
     private readonly string _getByIdSql;
@@ -57,8 +58,11 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
         var active = NotificationLedgerTable.LeaseStateLiteral(RowLeaseState.Active);
         var settled = NotificationLedgerTable.LeaseStateLiteral(RowLeaseState.Settled);
         var pending = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Pending);
+        var sent = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Sent);
         var retrying = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Retrying);
         var failed = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Failed);
+        var unknown = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Unknown);
+        var denied = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Denied);
 
         _insertIfAbsentSql = _dialect.Render(
             new SqlInsertIfAbsent(
@@ -180,6 +184,18 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                 [t.Id],
                 "BatchSize"
             )
+        );
+
+        _purgeTerminalSql = _dialect.Render(
+            new SqlDeleteBatch(
+                t.Table,
+                [t.Id],
+                $"{t.SendStatus} IN ({sent}, {failed}, {unknown}, {denied}) AND {t.LeaseState} <> {active} AND {t.UpdatedAt} <= {_dialect.ShiftByDuration(now, "Retention", subtract: true)}",
+                "BatchSize"
+            )
+            {
+                Seek = true,
+            }
         );
 
         _selectAllColumns = string.Join(", ", t.AllSelectColumns);
@@ -771,6 +787,31 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     ExpiredLeasesMarkedUnknown = abandonedLeases.Count,
                     AbandonedPendingMarkedFailed = abandonedIdleCount,
                 };
+            },
+            _timeProvider,
+            cancellationToken
+        );
+    }
+
+    public ValueTask<int> PurgeTerminalAsync(
+        TimeSpan retentionWindow,
+        int batchSize,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsPositive(retentionWindow);
+        Argument.IsPositive(batchSize);
+
+        return SqlAutonomousTransaction.RunAsync(
+            "notifications.retention.purge",
+            _storage.CreateConnection,
+            async (connection, transaction, ct) =>
+            {
+                await using var command = _CreateCommand(connection, transaction, _purgeTerminalSql);
+                _dialect.AddDuration(command, "Retention", retentionWindow);
+                _dialect.AddParameter(command, "BatchSize", SqlColumnType.Int32, batchSize);
+
+                return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             },
             _timeProvider,
             cancellationToken

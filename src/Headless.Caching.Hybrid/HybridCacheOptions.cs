@@ -6,7 +6,6 @@ using Headless.ConfigurationSchema;
 namespace Headless.Caching;
 
 /// <summary>Configuration options for the hybrid cache.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class HybridCacheOptions : CacheOptions
 {
@@ -157,6 +156,9 @@ public sealed class HybridCacheOptions : CacheOptions
 
 internal sealed class HybridCacheOptionsValidator : AbstractValidator<HybridCacheOptions>
 {
+    // TimeProvider.CreateTimer and Task.WaitAsync reject finite durations exceeding uint.MaxValue - 1 milliseconds (~49.7 days).
+    private static readonly TimeSpan _MaxTimerDuration = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     public HybridCacheOptionsValidator()
     {
         RuleFor(x => x.KeyPrefix).NotNull().WithMessage("KeyPrefix cannot be null");
@@ -189,16 +191,22 @@ internal sealed class HybridCacheOptionsValidator : AbstractValidator<HybridCach
         RuleFor(x => x.AutoRecoveryMaxRetries).GreaterThan(0).WithMessage("AutoRecoveryMaxRetries must be > 0");
 
         RuleFor(x => x.AutoRecoveryDelay)
-            .Must(x => x > TimeSpan.Zero)
-            .WithMessage("AutoRecoveryDelay must be positive");
+            .Must(static x => x > TimeSpan.Zero && x <= _MaxTimerDuration)
+            .WithMessage(
+                "AutoRecoveryDelay must be positive and at most 4294967294 milliseconds (uint.MaxValue - 1 ms)"
+            );
 
         RuleFor(x => x.DistributedCacheSoftTimeout)
             .Must(_IsValidTimeout)
-            .WithMessage("DistributedCacheSoftTimeout must be positive or Timeout.InfiniteTimeSpan");
+            .WithMessage(
+                "DistributedCacheSoftTimeout must be positive (at most 4294967294 milliseconds) or Timeout.InfiniteTimeSpan"
+            );
 
         RuleFor(x => x.DistributedCacheHardTimeout)
             .Must(_IsValidTimeout)
-            .WithMessage("DistributedCacheHardTimeout must be positive or Timeout.InfiniteTimeSpan");
+            .WithMessage(
+                "DistributedCacheHardTimeout must be positive (at most 4294967294 milliseconds) or Timeout.InfiniteTimeSpan"
+            );
 
         RuleFor(x => x.DistributedCacheHardTimeout)
             .GreaterThan(x => x.DistributedCacheSoftTimeout)
@@ -215,6 +223,6 @@ internal sealed class HybridCacheOptionsValidator : AbstractValidator<HybridCach
 
     private static bool _IsValidTimeout(TimeSpan timeout)
     {
-        return timeout == Timeout.InfiniteTimeSpan || timeout > TimeSpan.Zero;
+        return timeout == Timeout.InfiniteTimeSpan || (timeout > TimeSpan.Zero && timeout <= _MaxTimerDuration);
     }
 }

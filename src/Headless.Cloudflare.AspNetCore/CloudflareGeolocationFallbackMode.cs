@@ -10,7 +10,6 @@ namespace Headless.Cloudflare;
 /// only <see cref="IpLocation.AutonomousSystemNumber"/> and <see cref="IpLocation.AutonomousSystemOrganization"/> come
 /// from it, because the exit relay's location is not the visitor's.
 /// </remarks>
-[PublicAPI]
 public enum CloudflareGeolocationFallbackMode
 {
     /// <summary>

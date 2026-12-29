@@ -13,7 +13,6 @@ namespace Headless.Authentication;
 /// connection, commits nothing, and retries nothing, so the unit's outcome alone decides whether the write happened.
 /// The caller runs <see cref="ValidateEnlistment" /> first.
 /// </remarks>
-[PublicAPI]
 public interface IEnlistableSessionStore : ISessionStore
 {
     /// <summary>Throws unless this store can write inside <paramref name="unitOfWork" />. Runs no command.</summary>

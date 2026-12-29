@@ -15,7 +15,6 @@ namespace Headless.Messaging;
 /// interface methods with a behavior-preserving fallback, and existing members never gain parameters.
 /// </para>
 /// </remarks>
-[PublicAPI]
 public interface ITransport : IAsyncDisposable
 {
     /// <summary>

@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.DataProtection;
 
 /// <summary>Key-ring validation extensions for <see cref="IDataProtectionBuilder"/>.</summary>
-[PublicAPI]
 public static class DataProtectionKeyRingValidationExtensions
 {
     /// <summary>

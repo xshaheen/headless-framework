@@ -16,19 +16,18 @@ public static class ProblemsEndpoints
         api.MapGet("policy-authorized", () => Results.Ok()).RequireAuthorization("NamePolicy");
 
         api.MapPost("entity-not-found", () =>
-        {
-            throw Error.NotFound("Entity", "Key");
-        });
+            {
+                throw Error.NotFound(DemoErrorCodes.EntityNotFound, "The entity does not exist.");
+            })
+            .ProducesErrorCode(StatusCodes.Status404NotFound, DemoErrorCodes.EntityNotFound);
 
         api.MapPost("internal-error", () =>
         {
             throw new InvalidOperationException("This is a test exception.");
         });
 
-        api.MapPost("conflict", () =>
-        {
-            throw Error.Conflict("error-code", "Error message");
-        });
+        api.MapPost("conflict", () => Error.Conflict(DemoErrorCodes.Conflict, "Error message").ToHttpResult())
+            .ProducesErrorCode(StatusCodes.Status409Conflict, DemoErrorCodes.Conflict);
 
         api.MapPost("unprocessable", () =>
         {

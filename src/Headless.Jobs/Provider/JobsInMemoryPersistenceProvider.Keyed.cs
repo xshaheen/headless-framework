@@ -189,8 +189,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 }
 
                 var updated = _CloneTicker(current);
+                var now = _timeProvider.GetUtcNow();
                 updated.CancelRequested = true;
-                updated.UpdatedAt = _timeProvider.GetUtcNow();
+                updated.CancelRequestedAt = current.CancelRequestedAt ?? now;
+                updated.UpdatedAt = now;
                 updated.ChangedAt = _NextChangeMarker();
                 // An idle row under an active lease is a claimed chain descendant, so only the running chain may end it.
                 var pending = current.Status == JobStatus.Idle && current.Lease.State != RowLeaseState.Active;

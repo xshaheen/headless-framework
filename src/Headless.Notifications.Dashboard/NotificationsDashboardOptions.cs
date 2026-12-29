@@ -9,7 +9,6 @@ namespace Headless.Notifications;
 /// Settings of the Notifications dashboard module: the view and operate policies every module carries. The module is
 /// read-only, so only <see cref="DashboardModuleOptions.ViewPolicy"/> guards a route.
 /// </summary>
-[PublicAPI]
 public sealed class NotificationsDashboardOptions : DashboardModuleOptions
 {
     /// <summary>The id the Notifications module serves under: its URL segment and API group.</summary>

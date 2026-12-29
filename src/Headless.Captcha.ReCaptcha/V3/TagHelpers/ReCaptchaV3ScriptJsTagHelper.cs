@@ -10,7 +10,6 @@ namespace Headless.Captcha;
 /// <summary>
 /// Renders an inline <c>&lt;script&gt;</c> element configuring client execution for reCAPTCHA v3.
 /// </summary>
-[PublicAPI]
 [HtmlTargetElement("recaptcha-script-v3-js", TagStructure = TagStructure.WithoutEndTag)]
 public sealed partial class ReCaptchaV3ScriptJsTagHelper(IOptionsSnapshot<ReCaptchaOptions> optionsAccessor) : TagHelper
 {

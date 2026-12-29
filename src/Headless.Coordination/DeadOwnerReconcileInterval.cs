@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -11,7 +12,6 @@ namespace Headless.Coordination;
 /// to every registered reclaimer; a feature that runs its own sweep on the same cadence calls it to get the value the
 /// bridge uses.
 /// </summary>
-[PublicAPI]
 public static class DeadOwnerReconcileInterval
 {
     /// <summary>Returns the effective reconcile interval.</summary>
@@ -28,6 +28,9 @@ public static class DeadOwnerReconcileInterval
     /// the window of default <see cref="CoordinationOptions"/> when <paramref name="configured"/> is
     /// <see langword="null"/> and <paramref name="coordination"/> is <see langword="null"/> too.
     /// </returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when <paramref name="configured"/> is zero or negative.
+    /// </exception>
     public static TimeSpan Resolve(TimeSpan? configured, CoordinationOptions? coordination)
     {
         return Resolve(configured, coordination, NullLogger.Instance);
@@ -48,6 +51,8 @@ public static class DeadOwnerReconcileInterval
         {
             return ceiling;
         }
+
+        Argument.IsPositive(explicitInterval, paramName: nameof(configured));
 
         if (coordination is null || ceiling <= TimeSpan.Zero || explicitInterval <= ceiling)
         {

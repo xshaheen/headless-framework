@@ -9,7 +9,6 @@ namespace Headless.Api;
 /// action (<see cref="ControllerType"/> and <see cref="ActionName"/>). When both are set, <see cref="OperationId"/>
 /// takes precedence.
 /// </remarks>
-[PublicAPI]
 public interface IEntityTagSourceMetadata
 {
     /// <summary>The published operation id of the source GET, when declared by operation id.</summary>

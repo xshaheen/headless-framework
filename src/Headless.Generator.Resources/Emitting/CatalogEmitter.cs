@@ -13,6 +13,17 @@ internal static class CatalogEmitter
 {
     private const string _GeneratorName = "Headless.Generator.Resources";
 
+    private static readonly HashSet<string> _SystemObjectMembers =
+    [
+        with(StringComparer.Ordinal),
+        "Equals",
+        "ReferenceEquals",
+        "ToString",
+        "GetHashCode",
+        "GetType",
+        "MemberwiseClone",
+    ];
+
     public static void EmitCatalog(
         SourceProductionContext context,
         CatalogEmitModel catalog,
@@ -124,30 +135,72 @@ internal static class CatalogEmitter
             return;
         }
 
-        var selectedSet =
-            target.SelectedCatalogFullNames.Count > 0
-                ? new HashSet<string>(target.SelectedCatalogFullNames, StringComparer.Ordinal)
-                : null;
+        List<CatalogEmitModel> matchingCatalogs;
+        if (target.SelectedCatalogFullNames.Count == 0)
+        {
+            matchingCatalogs = [.. catalogs.Where(c => c.Errors is not null)];
+        }
+        else
+        {
+            var errorCatalogs = catalogs.Where(c => c.Errors is not null).ToList();
+            var matchedIndices = new HashSet<int>();
 
-        var matchingCatalogs = catalogs
-            .Where(c =>
+            foreach (var selector in target.SelectedCatalogFullNames)
             {
-                if (c.Errors is null)
+                // Semicolon separates ordered lexical scope levels; stop at the first scope that matches a catalog.
+                foreach (var scope in selector.Split(';'))
                 {
-                    return false;
-                }
+                    if (scope.Length == 0)
+                    {
+                        continue;
+                    }
 
-                if (selectedSet is null)
+                    var exactCandidates = new HashSet<string>(StringComparer.Ordinal);
+                    var wildcardCandidates = new HashSet<string>(StringComparer.Ordinal);
+
+                    foreach (var candidate in scope.Split(','))
+                    {
+                        if (candidate.StartsWith("*", StringComparison.Ordinal))
+                        {
+                            wildcardCandidates.Add(candidate.Substring(1));
+                        }
+                        else if (candidate.Length > 0)
+                        {
+                            exactCandidates.Add(candidate);
+                        }
+                    }
+
+                    var matchedInScope = false;
+                    for (var i = 0; i < errorCatalogs.Count; i++)
+                    {
+                        var c = errorCatalogs[i];
+                        var fullName = string.IsNullOrEmpty(c.Namespace)
+                            ? c.Errors!.ClassName
+                            : $"{c.Namespace}.{c.Errors!.ClassName}";
+
+                        if (exactCandidates.Contains(fullName) || wildcardCandidates.Contains(c.Errors!.ClassName))
+                        {
+                            matchedIndices.Add(i);
+                            matchedInScope = true;
+                        }
+                    }
+
+                    if (matchedInScope)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            matchingCatalogs = [];
+            for (var i = 0; i < errorCatalogs.Count; i++)
+            {
+                if (matchedIndices.Contains(i))
                 {
-                    return true;
+                    matchingCatalogs.Add(errorCatalogs[i]);
                 }
-
-                var fullName = string.IsNullOrEmpty(c.Namespace)
-                    ? c.Errors.ClassName
-                    : $"{c.Namespace}.{c.Errors.ClassName}";
-                return selectedSet.Contains(fullName) || selectedSet.Contains("*" + c.Errors.ClassName);
-            })
-            .ToList();
+            }
+        }
 
         var sb = new SourceCodeBuilder();
         sb.AppendSourceHeader(_GeneratorName);
@@ -158,7 +211,7 @@ internal static class CatalogEmitter
         );
         sb.OpenBracket();
         sb.AppendLine("/// <inheritdoc/>");
-        sb.AppendLine("public string? Localize(global::Headless.Primitives.ErrorDescriptor error)");
+        sb.AppendLine("public string? Localize(global::Headless.Primitives.Error error)");
         sb.OpenBracket();
         sb.AppendLine("if (error is null)");
         sb.OpenBracket();
@@ -210,6 +263,9 @@ internal static class CatalogEmitter
                 continue;
             }
 
+            // Only the message is read, so the wait a rate-limited entry requires does not matter.
+            var waitArgument = _RequiresWait(entry) ? "default(global::System.TimeSpan), " : string.Empty;
+
             // Skip entries overridden with a private _Method (not callable from another class unless same class)
             // or parameterized entries with non-captured placeholders (their values are not in error.Params).
             var typeFullNameNoGlobal = typeExprPrefix.Substring("global::".Length);
@@ -222,7 +278,7 @@ internal static class CatalogEmitter
             {
                 sb.AppendLine($"case {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)}:");
                 sb.AppendIndentation()
-                    .ContinueLine($"return {typeExprPrefix}.{entry.MemberName}(uiCulture).Description;");
+                    .ContinueLine($"return {typeExprPrefix}.{entry.MemberName}({waitArgument}uiCulture).Message;");
                 continue;
             }
 
@@ -266,9 +322,14 @@ internal static class CatalogEmitter
                     }
                 }
 
+                if (_RequiresWait(entry))
+                {
+                    args.Add("default(global::System.TimeSpan)");
+                }
+
                 args.Add("uiCulture");
                 args.Add("formatCulture");
-                sb.AppendLine($"return {typeExprPrefix}.{entry.MemberName}({string.Join(", ", args)}).Description;");
+                sb.AppendLine($"return {typeExprPrefix}.{entry.MemberName}({string.Join(", ", args)}).Message;");
                 sb.CloseBracket();
             }
         }
@@ -293,7 +354,11 @@ internal static class CatalogEmitter
         HashSet<string> partialOverrides
     )
     {
-        sb.AppendLine($"[global::System.CodeDom.Compiler.GeneratedCode(\"{_GeneratorName}\", \"1.0.0\")]");
+        if (section.EmitGeneratedCodeAttribute)
+        {
+            sb.AppendLine($"[global::System.CodeDom.Compiler.GeneratedCode(\"{_GeneratorName}\", \"1.0.0\")]");
+        }
+
         sb.AppendLine($"{catalog.Visibility} static partial class {section.ClassName}");
         sb.OpenBracket();
 
@@ -304,7 +369,7 @@ internal static class CatalogEmitter
         if (section.Kind is CatalogSectionKind.Errors or CatalogSectionKind.Messages)
         {
             sb.AppendSummary($"Machine-readable wire codes for <see cref=\"{section.ClassName}\"/>.");
-            sb.AppendLine("public static class Codes");
+            sb.AppendLine("public static partial class Codes");
             sb.OpenBracket();
             _EmitCodesNode(sb, section.Root);
             sb.CloseBracket();
@@ -341,8 +406,9 @@ internal static class CatalogEmitter
             }
 
             sb.AppendSummary($"Wire code <c>{_EscapeXml(entry.WireCode)}</c>: {_EscapeXml(entry.NeutralSummary)}");
+            var constNew = _SystemObjectMembers.Contains(entry.MemberName) ? "new " : string.Empty;
             sb.AppendLine(
-                $"public const string {entry.MemberName} = {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)};"
+                $"public {constNew}const string {entry.MemberName} = {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)};"
             );
             first = false;
         }
@@ -354,7 +420,8 @@ internal static class CatalogEmitter
                 sb.NewLine();
             }
 
-            sb.AppendLine($"public static class {child.Name}");
+            var classNew = _SystemObjectMembers.Contains(child.Name) ? "new " : string.Empty;
+            sb.AppendLine($"public {classNew}static partial class {child.Name}");
             sb.OpenBracket();
             _EmitCodesNode(sb, child);
             sb.CloseBracket();
@@ -386,7 +453,7 @@ internal static class CatalogEmitter
             var methodName = isOverridden ? "_" + entry.MemberName : entry.MemberName;
             var codeExpr = $"{codesPathPrefix}.{entry.MemberName}";
 
-            if (entry.Parameters.Count == 0 && !entry.IsPlural)
+            if (entry.Parameters.Count == 0 && !entry.IsPlural && !_RequiresWait(entry))
             {
                 _EmitParameterlessEntry(sb, kind, entry, methodVisibility, methodName, codeExpr);
             }
@@ -405,7 +472,8 @@ internal static class CatalogEmitter
                 sb.NewLine();
             }
 
-            sb.AppendLine($"public static partial class {child.Name}");
+            var classNew = _SystemObjectMembers.Contains(child.Name) ? "new " : string.Empty;
+            sb.AppendLine($"public {classNew}static partial class {child.Name}");
             sb.OpenBracket();
             _EmitMembersNode(
                 sb,
@@ -430,13 +498,13 @@ internal static class CatalogEmitter
         string codeExpr
     )
     {
-        var returnType = _ReturnType(kind);
+        var returnType = _ReturnType(kind, entry);
         var neutralTemplate = entry.Templates.First(t => t.IsNeutral);
         var localizedTemplates = entry.Templates.Where(t => !t.IsNeutral).ToList();
 
         if (kind is CatalogSectionKind.Errors or CatalogSectionKind.Messages)
         {
-            // Emit zero-allocation pre-allocated immutable descriptors per locale.
+            // One shared immutable instance per locale, so a call allocates nothing.
             foreach (var tmpl in entry.Templates)
             {
                 var fieldName = _SingletonFieldName(entry.MemberName, tmpl.Culture, tmpl.IsNeutral);
@@ -477,7 +545,7 @@ internal static class CatalogEmitter
         string codeExpr
     )
     {
-        var returnType = _ReturnType(kind);
+        var returnType = _ReturnType(kind, entry);
         var genericParams = entry.Parameters.Where(p => !p.IsPluralCount).Select(p => p.GenericTypeName).ToList();
         var genericSuffix = genericParams.Count > 0 ? $"<{string.Join(", ", genericParams)}>" : string.Empty;
 
@@ -490,8 +558,21 @@ internal static class CatalogEmitter
                 p.IsPluralCount ? $"long {p.EscapedParameterName}" : $"{p.GenericTypeName} {p.EscapedParameterName}"
             )
             .ToList();
+
+        // A 429 without the wait would leave the client guessing when to come back, so the caller must state it.
+        var waitArgument = string.Empty;
+        if (_RequiresWait(entry))
+        {
+            var waitParamName = usedParamNames.Contains("retryAfter") ? "__retryAfter" : "retryAfter";
+            paramDeclList.Add($"global::System.TimeSpan {waitParamName}");
+            waitArgument = $", {waitParamName}";
+        }
+
         paramDeclList.Add($"global::System.Globalization.CultureInfo? {uiCultureParamName} = null");
-        paramDeclList.Add($"global::System.Globalization.CultureInfo? {formatCultureParamName} = null");
+        if (entry.Parameters.Count > 0)
+        {
+            paramDeclList.Add($"global::System.Globalization.CultureInfo? {formatCultureParamName} = null");
+        }
 
         var paramDecls = string.Join(", ", paramDeclList);
 
@@ -510,9 +591,12 @@ internal static class CatalogEmitter
             );
         }
 
-        sb.AppendLine(
-            $"var __fmt = {formatCultureParamName} ?? global::System.Globalization.CultureInfo.CurrentCulture;"
-        );
+        if (entry.Parameters.Count > 0)
+        {
+            sb.AppendLine(
+                $"var __fmt = {formatCultureParamName} ?? global::System.Globalization.CultureInfo.CurrentCulture;"
+            );
+        }
 
         string RenderLocale(LocaleTemplateModel tmpl)
         {
@@ -537,19 +621,19 @@ internal static class CatalogEmitter
             return;
         }
 
-        _EmitCultureAssignment(sb, "var description", localizedTemplates, neutralTemplate, RenderLocale);
+        _EmitCultureAssignment(sb, "var __message", localizedTemplates, neutralTemplate, RenderLocale);
         sb.NewLine();
 
         if (kind == CatalogSectionKind.Messages)
         {
-            sb.AppendLine($"return new {returnType}({codeExpr}, description);");
+            sb.AppendLine($"return new {returnType}({codeExpr}, __message{waitArgument});");
         }
         else
         {
             var capturedParams = entry.Parameters.Where(p => p.IsParam).ToList();
             if (capturedParams.Count == 0)
             {
-                sb.AppendLine($"return new {returnType}({codeExpr}, description);");
+                sb.AppendLine($"return new {returnType}({codeExpr}, __message{waitArgument});");
             }
             else
             {
@@ -559,7 +643,7 @@ internal static class CatalogEmitter
                         $"({SymbolDisplay.FormatLiteral(p.Name, quote: true)}, (object?){p.EscapedParameterName})"
                     )
                 );
-                sb.AppendLine($"return new {returnType}({codeExpr}, description, {tuples});");
+                sb.AppendLine($"return new {returnType}({codeExpr}, __message{waitArgument}, {tuples});");
             }
         }
 
@@ -579,7 +663,8 @@ internal static class CatalogEmitter
             return;
         }
 
-        var hasRegional = localized.Exists(t => t.Culture.IndexOf('-') >= 0);
+        var hasAncestorOfNeutral = _HasAncestorOfNeutral(localized, neutral.Culture);
+        var hasRegional = hasAncestorOfNeutral || localized.Exists(t => t.Culture.IndexOf('-') >= 0);
 
         if (!hasRegional)
         {
@@ -600,6 +685,16 @@ internal static class CatalogEmitter
         // Multi-level fallback: walk CultureInfo.Parent chain (e.g., ar-EG -> ar -> neutral) with zero allocations.
         sb.AppendLine("for (var __c = __ui; __c is not null && __c.Name.Length > 0; __c = __c.Parent)");
         sb.OpenBracket();
+
+        if (hasAncestorOfNeutral)
+        {
+            sb.AppendLine(
+                $"if (string.Equals(__c.Name, {SymbolDisplay.FormatLiteral(neutral.Culture, quote: true)}, global::System.StringComparison.OrdinalIgnoreCase))"
+            );
+            sb.OpenBracket();
+            sb.AppendLine("break;");
+            sb.CloseBracket();
+        }
 
         foreach (var tmpl in localized)
         {
@@ -630,7 +725,8 @@ internal static class CatalogEmitter
             return;
         }
 
-        var hasRegional = localized.Exists(t => t.Culture.IndexOf('-') >= 0);
+        var hasAncestorOfNeutral = _HasAncestorOfNeutral(localized, neutral.Culture);
+        var hasRegional = hasAncestorOfNeutral || localized.Exists(t => t.Culture.IndexOf('-') >= 0);
 
         if (!hasRegional)
         {
@@ -652,6 +748,16 @@ internal static class CatalogEmitter
         sb.AppendLine("for (var __c = __ui; __c is not null && __c.Name.Length > 0; __c = __c.Parent)");
         sb.OpenBracket();
 
+        if (hasAncestorOfNeutral)
+        {
+            sb.AppendLine(
+                $"if (string.Equals(__c.Name, {SymbolDisplay.FormatLiteral(neutral.Culture, quote: true)}, global::System.StringComparison.OrdinalIgnoreCase))"
+            );
+            sb.OpenBracket();
+            sb.AppendLine("break;");
+            sb.CloseBracket();
+        }
+
         foreach (var tmpl in localized)
         {
             sb.AppendLine(
@@ -665,6 +771,29 @@ internal static class CatalogEmitter
 
         sb.CloseBracket();
         sb.AppendLine($"{target} = __resolved ?? {renderExpr(neutral)};");
+    }
+
+    private static bool _HasAncestorOfNeutral(List<LocaleTemplateModel> localized, string neutralCulture)
+    {
+        if (string.IsNullOrEmpty(neutralCulture) || neutralCulture.IndexOf('-') < 0)
+        {
+            return false;
+        }
+
+        foreach (var tmpl in localized)
+        {
+            if (
+                tmpl.Culture.Length > 0
+                && tmpl.Culture.Length < neutralCulture.Length
+                && neutralCulture[tmpl.Culture.Length] == '-'
+                && neutralCulture.StartsWith(tmpl.Culture, StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string _RenderInterpolatedTemplate(
@@ -751,7 +880,7 @@ internal static class CatalogEmitter
                     sb.Append("}}");
                     break;
                 default:
-                    if (char.IsControl(ch))
+                    if (char.IsControl(ch) || ch is '\u0085' or '\u2028' or '\u2029')
                     {
                         sb.Append("\\u").Append(((int)ch).ToString("X4", CultureInfo.InvariantCulture));
                     }
@@ -777,8 +906,25 @@ internal static class CatalogEmitter
                 case '\\':
                     sb.Append("\\\\");
                     break;
+                case '\r':
+                    sb.Append("\\r");
+                    break;
+                case '\n':
+                    sb.Append("\\n");
+                    break;
+                case '\t':
+                    sb.Append("\\t");
+                    break;
                 default:
-                    sb.Append(ch);
+                    if (char.IsControl(ch) || ch is '\u0085' or '\u2028' or '\u2029')
+                    {
+                        sb.Append("\\u").Append(((int)ch).ToString("X4", CultureInfo.InvariantCulture));
+                    }
+                    else
+                    {
+                        sb.Append(ch);
+                    }
+
                     break;
             }
         }
@@ -795,17 +941,20 @@ internal static class CatalogEmitter
         return $"_{memberName}_{suffix}";
     }
 
-    private static string _ReturnType(CatalogSectionKind kind) =>
+    private static bool _RequiresWait(CatalogEntryModel entry) => entry.ErrorKind is CatalogErrorKind.RateLimited;
+
+    // The enum members carry the names of the error types, so a new kind needs no line here.
+    private static string _ReturnType(CatalogSectionKind kind, CatalogEntryModel entry) =>
         kind switch
         {
-            CatalogSectionKind.Errors => "global::Headless.Primitives.ErrorDescriptor",
+            CatalogSectionKind.Errors => $"global::Headless.Primitives.{entry.ErrorKind}Error",
             CatalogSectionKind.Messages => "global::Headless.Primitives.MessageDescriptor",
             _ => "string",
         };
 
     private static string _EntrySummary(CatalogEntryModel entry) =>
         entry.WireCode is not null
-            ? $"Looks up localized descriptor for <c>{_EscapeXml(entry.WireCode)}</c> (similar to \"{_EscapeXml(entry.NeutralSummary)}\")."
+            ? $"Gets <c>{_EscapeXml(entry.WireCode)}</c> with a localized message similar to \"{_EscapeXml(entry.NeutralSummary)}\"."
             : $"Looks up localized string similar to \"{_EscapeXml(entry.NeutralSummary)}\".";
 
     private static string _EscapeXml(string text)
@@ -814,6 +963,9 @@ internal static class CatalogEmitter
             .Replace("<", "&lt;")
             .Replace(">", "&gt;")
             .Replace('\r', ' ')
-            .Replace('\n', ' ');
+            .Replace('\n', ' ')
+            .Replace('\u0085', ' ')
+            .Replace('\u2028', ' ')
+            .Replace('\u2029', ' ');
     }
 }

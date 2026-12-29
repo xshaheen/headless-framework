@@ -190,11 +190,9 @@ internal sealed class MessagingChangeSource(MessagingStores stores, int pageSize
                 row =>
                     MessagingRowView.From(
                         new MessagingObjectId(_stores.NodeName, store.Name, row.View.StorageId),
-                        row.View
-                    ) with
-                    {
-                        Reason = MessagingViews.ReasonOf(row.View.StatusName, row.ExceptionInfo),
-                    }
+                        row.View,
+                        row.ExceptionInfo
+                    )
             );
         }
 
@@ -221,10 +219,7 @@ internal sealed class MessagingChangeSource(MessagingStores stores, int pageSize
                 change.Id,
                 view is null
                     ? MessagingRowView.From(id, type, row, change.Status, change.ChangedAt)
-                    : MessagingRowView.From(id, view) with
-                    {
-                        Reason = MessagingViews.ReasonOf(view.StatusName, row.ExceptionInfo),
-                    }
+                    : MessagingRowView.From(id, view, row.ExceptionInfo)
             );
         }
 

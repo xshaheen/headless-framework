@@ -8,7 +8,6 @@ namespace Headless.Security;
 /// specification. Use these when reading or constructing tokens instead of hard-coded strings.
 /// For framework-specific user/profile claims see <see cref="UserClaimTypes"/>.
 /// </summary>
-[PublicAPI]
 public static class JwtClaimTypes
 {
     /// <summary>JWT ID. A unique identifier for the token, which can be used to prevent reuse of the token. These tokens MUST only be used once, unless conditions for reuse were negotiated between the parties; any such negotiation is beyond the scope of this specification.</summary>

@@ -10,6 +10,23 @@ namespace Headless.Permissions;
 /// <summary>Rewrites grant cache entries with the status a write stored, once a unit of work commits.</summary>
 internal static class PermissionGrantCacheInvalidation
 {
+    /// <summary>Fills each of <paramref name="cacheItems"/> only where the cache holds no entry yet.</summary>
+    /// <returns>How many entries were absent and are now filled.</returns>
+    public static async ValueTask<int> FillAbsentAsync(
+        ICache<PermissionGrantCacheItem> cache,
+        IDictionary<string, PermissionGrantCacheItem> cacheItems,
+        TimeSpan expiration,
+        CancellationToken cancellationToken
+    )
+    {
+        if (cacheItems.Count == 0)
+        {
+            return 0;
+        }
+
+        return await cache.TryInsertAllAsync(cacheItems, expiration, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Brings the entries of <paramref name="names"/> for one provider target to what the repository holds now, under
     /// the current tenant. A store write calls it after its commit instead of storing the status it wrote, so two
@@ -109,7 +126,7 @@ internal static class PermissionGrantCacheInvalidation
             logger.LogFailedToInvalidateGrantCache(exception, names.Count);
         }
 
-        await _RemoveAsync(cache, names, providerName, providerKey, logger).ConfigureAwait(false);
+        await RemoveAsync(cache, names, providerName, providerKey, logger).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -136,13 +153,13 @@ internal static class PermissionGrantCacheInvalidation
         }
         catch
         {
-            await _RemoveAsync(cache, names, providerName, providerKey, logger).ConfigureAwait(false);
+            await RemoveAsync(cache, names, providerName, providerKey, logger).ConfigureAwait(false);
 
             throw;
         }
     }
 
-    private static async ValueTask _RemoveAsync(
+    internal static async ValueTask RemoveAsync(
         ICache<PermissionGrantCacheItem> cache,
         IReadOnlyCollection<string> names,
         string providerName,
@@ -226,4 +243,13 @@ internal static partial class PermissionGrantCacheInvalidationLog
         Message = "Failed to remove {KeyCount} permission grant cache entries after their update failed; they serve the status the committed write replaced until they expire"
     )]
     internal static partial void LogFailedToRemoveGrantCache(this ILogger logger, Exception exception, int keyCount);
+
+    [LoggerMessage(
+        EventId = 3,
+        EventName = "FailedToCheckGrantCacheAfterDelete",
+        Level = LogLevel.Warning,
+        Message = "Failed to check the permission grant cache for statuses an earlier delete left behind; "
+            + "they are served until they expire or the delete is repeated"
+    )]
+    internal static partial void LogFailedToCheckGrantCacheAfterDelete(this ILogger logger, Exception exception);
 }

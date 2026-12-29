@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Builder;
 
 namespace Headless.Idempotency;
 
-[PublicAPI]
 public static class HttpIdempotencyApplicationBuilderExtensions
 {
     extension(IApplicationBuilder app)

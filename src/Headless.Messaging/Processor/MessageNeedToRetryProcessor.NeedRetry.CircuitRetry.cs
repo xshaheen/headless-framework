@@ -248,6 +248,11 @@ internal sealed partial class MessageNeedToRetryProcessor
         {
             if (Interlocked.Exchange(ref _released, 1) == 0)
             {
+                if (Work.Message.ProbeEpoch > 0 && !Work.Message.TryClaimProbeRelease(out _))
+                {
+                    return;
+                }
+
                 stateManager?.ReleaseHalfOpenProbe(probeKey, Work.Decision.Epoch);
             }
         }

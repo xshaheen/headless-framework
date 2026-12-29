@@ -38,7 +38,7 @@ internal static class MessagePackFormatterSourceFilesGeneratorEmitter
 
         builder.AppendClass(
             isRecord: false,
-            "public sealed",
+            $"{data.ConverterAccessibility} sealed",
             CreateClassName(data.UnescapedClassName),
             $"{TypeNames.IMessagePackFormatter}<{formattedName}>"
         );

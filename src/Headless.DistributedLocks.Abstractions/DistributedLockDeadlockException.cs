@@ -5,7 +5,6 @@ using Headless.Checks;
 namespace Headless.DistributedLocks;
 
 /// <summary>Exception raised when a distributed-lock backend detects deadlock while acquiring a lock.</summary>
-[PublicAPI]
 public sealed class DistributedLockDeadlockException : DistributedLockException
 {
     /// <summary>Initializes the exception with the default deadlock message for <paramref name="resource"/>.</summary>

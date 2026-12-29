@@ -7,7 +7,6 @@ using Headless.EntityFramework.SqlServer;
 namespace Microsoft.EntityFrameworkCore;
 
 /// <summary>Enables SQL Server row-lock queries on a context.</summary>
-[PublicAPI]
 public static class HeadlessSqlServerRowLockOptionsExtensions
 {
     // One instance for every context: EF Core keys its internal service provider on it.

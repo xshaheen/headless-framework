@@ -13,7 +13,6 @@ namespace Headless.EntityFramework;
 /// Read it with <c>model.GetAuditPolicies(options)</c> or <c>entityType.GetAuditPolicy(options)</c>, for example
 /// in an application test that asserts every entity is audited and every personal-data property is sensitive.
 /// </remarks>
-[PublicAPI]
 public sealed class AuditEntityPolicy
 {
     /// <summary>Gets the entity type this policy describes.</summary>
@@ -58,7 +57,6 @@ public sealed class AuditEntityPolicy
 }
 
 /// <summary>How automatic audit capture treats one property.</summary>
-[PublicAPI]
 public sealed class AuditPropertyPolicy
 {
     /// <summary>Gets the property this policy describes.</summary>

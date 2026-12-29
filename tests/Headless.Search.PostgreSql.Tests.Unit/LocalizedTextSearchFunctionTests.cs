@@ -17,6 +17,7 @@ public sealed class LocalizedTextSearchFunctionTests : TestBase
 
         sql.Should().Contain("\"headless\".localized_text_v1(input jsonb) RETURNS text");
         sql.Should().Contain("IMMUTABLE STRICT PARALLEL SAFE");
+        sql.Should().Contain("p.proargtypes = ARRAY['pg_catalog.jsonb'::regtype]::oidvector");
         sql.Should().Contain("jsonb_typeof(input) = 'object'");
         sql.Should().Contain("ORDER BY e.key COLLATE \"C\"");
         sql.Should().NotContain("CREATE OR REPLACE");
@@ -27,6 +28,16 @@ public sealed class LocalizedTextSearchFunctionTests : TestBase
             .Call("headless", "Name")
             .Should()
             .Be("\"headless\".localized_text_v1(\"Name\")");
+    }
+
+    [Theory]
+    [InlineData("a_very_long_postgresql_search_schema_name_that_exceeds_63_bytes_limit")]
+    [InlineData("bad$localized_text_v1$schema")]
+    public void should_reject_invalid_or_overlong_schema_in_localized_text_create_sql(string invalidSchema)
+    {
+        var act = () => PostgreSqlLocalizedTextSearchFunction.CreateSql(invalidSchema);
+
+        act.Should().Throw<ArgumentException>().WithParameterName("schema");
     }
 
     [Fact]

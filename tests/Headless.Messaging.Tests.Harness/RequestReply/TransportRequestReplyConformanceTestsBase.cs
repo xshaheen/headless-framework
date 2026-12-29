@@ -9,7 +9,6 @@ namespace Tests.RequestReply;
 /// The shared request/reply suite as executable tests. A provider leaf supplies only its driver; every scenario of
 /// <see cref="TransportRequestReplyConformance"/> runs once per leaf.
 /// </summary>
-[PublicAPI]
 public abstract class TransportRequestReplyConformanceTestsBase : TestBase
 {
     /// <summary>Creates the driver one scenario runs against.</summary>

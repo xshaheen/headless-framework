@@ -44,7 +44,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 // a cron or hosted service recovers abandoned attempts:
 await leases.SweepExpiredAsync("exports", async (expired, unit, ct) =>
 {
-    await unit.Outbox.PublishAsync(new ExportAbandoned(expired.Resource), ct);
+    await unit.Outbox.PublishAsync(ExportTopics.Abandoned, new ExportAbandoned(expired.Resource), ct);
 }, limit: 100, ct);
 ```
 
@@ -232,7 +232,7 @@ A relational provider remembers, in process, up to 10,000 generations a status r
 
 `unit.Leases.ClaimExpiredAsync(kind, after)` is one claim of the same sweep inside a unit you began, so your handoff can use any writer that joins that unit, EF Core included. It claims the next expired `Active` lease of the kind across every tenant (skipping one another transaction holds), marks it `Abandoned`, and returns it, or `null` when none is left after `after`. Pass the previous result as `after` to continue. The abandonment commits or rolls back with your unit, and the takeover-count warning is logged only once it commits.
 
-`PurgeAsync(kind, olderThan)` deletes `Settled`, `Released`, `Abandoned`, and `Revoked` rows of that kind that ended at least `olderThan` ago, by the database clock. Live and expired-but-still-`Active` leases are never touched.
+`PurgeAsync(kind, olderThan)` deletes `Settled`, `Released`, `Abandoned`, and `Revoked` rows of that kind that ended at least `olderThan` ago, by the database clock, in bounded batches controlled by `FencingOptions.Retention` (`BatchSize`, `MaxBatchesPerRun`, `MaxRunDuration`). Live and expired-but-still-`Active` leases are never touched. For scheduled retention across kinds, configure `FencingOptions.Retention.KindWindows` (opt-in; empty by default), which enables the registered `IRetentionTarget` named `fencing.leases` (run automatically by `headless.retention` when `Headless.Jobs` is installed, or via `retention run --target fencing.leases`).
 
 ### Inspect leases
 
@@ -266,13 +266,13 @@ var one = await inspector.GetAsync(tenantId: "acme", "exports", "order-42", ct);
 
 Enlisted calls (`unit.Leases.*`) follow the same rules as `unit.Sequences` (see [unit-of-work.md](unit-of-work.md)):
 
-- The unit must carry a live transaction, on its own connection, on the same database as the configured provider. The in-memory provider instead refuses any unit over a database connection and accepts a resource-less unit (`IUnitOfWorkFactory.BeginAsync()`).
+- The unit must carry a live transaction, on its own connection, on the same database as the configured provider. The in-memory provider instead refuses any unit over a database connection and accepts a resource-less unit (`IUnitOfWorkFactory.RunAsync(operation, ct)`).
 - Grant, renew, settle, release, and `ClaimExpiredAsync` mark an *observed*-mode unit non-retryable before they run. The fence read does not.
 - Enlisted calls are never retried. A refused call runs no statement and leaves the unit retryable.
 
 Autonomous calls open their own connection at READ COMMITTED and retry only a deadlock or serialization failure raised before the commit (PostgreSQL `40P01`/`40001`, SQL Server 1205/3960), in a fresh transaction, up to three attempts, waiting a jittered delay (`n × 10–50 ms` before retry `n`, on the registered `TimeProvider`) between them.
 
-With `Headless.UnitOfWork.Analyzers` referenced, [HF2004](unit-of-work.md#hf2004) reports an `IFencedLeases` grant, renew, settle, or release made while a unit of work is in scope, and its code fix moves the call onto `unit.Leases`. `SweepExpiredAsync`, `GetStatusAsync`, `GetCurrentAsync`, `RevokeAsync`, and `PurgeAsync` are not reported; `RevokeAsync` has no enlisted form.
+[HF2004](diagnostics.md#hf2004) reports an `IFencedLeases` grant, renew, settle, or release made while a unit of work is in scope, and its code fix moves the call onto `unit.Leases`. `SweepExpiredAsync`, `GetStatusAsync`, `GetCurrentAsync`, `RevokeAsync`, and `PurgeAsync` are not reported; `RevokeAsync` has no enlisted form.
 
 ## Lease on your own row
 
@@ -411,7 +411,7 @@ Applications reach it through a provider package; call `AddHeadlessFencing` as s
 
 | Builder member | Effect |
 | --- | --- |
-| `ConfigureOptions()` / `ConfigureOptions(IConfiguration)` / `ConfigureOptions(Action<FencingOptions>)` / `ConfigureOptions(Action<FencingOptions, IServiceProvider>)` | Binds `Headless:Fencing` (`FencingOptions.SectionPath`), a custom section, or configures in code: sets `MinimumLeaseDuration` (default 1 second) and `MaximumLeaseDuration` (default 1 day); every grant and renewal duration must fall within these bounds, and is then applied truncated to whole microseconds, the finest resolution every provider stores, so a lease expires at the same offset from its grant on every provider. Also sets `TakeoverWarningThreshold` (default `null`, off; must be positive when set): the takeover count at which a takeover grant or committed sweep abandonment logs a warning |
+| `ConfigureOptions()` / `ConfigureOptions(IConfiguration)` / `ConfigureOptions(Action<FencingOptions>)` / `ConfigureOptions(Action<FencingOptions, IServiceProvider>)` | Binds `Headless:Fencing` (`FencingOptions.SectionPath`), a custom section, or configures in code: sets `MinimumLeaseDuration` (default 1 second) and `MaximumLeaseDuration` (default 1 day); every grant and renewal duration must fall within these bounds, and is then applied truncated to whole microseconds, the finest resolution every provider stores, so a lease expires at the same offset from its grant on every provider. Also sets `TakeoverWarningThreshold` (default `null`, off; must be positive when set) and `Retention` (`FencingRetentionOptions`: opt-in `KindWindows` dictionary mapping lease kind to retention window, plus `BatchSize` 500, `MaxBatchesPerRun` 20, `MaxRunDuration` 30s) |
 | `ConfigureStorage()` / `ConfigureStorage(IConfiguration)` / `ConfigureStorage(Action<FencingStorageOptions>)` | Binds `Headless:Fencing:Storage` (`FencingStorageOptions.SectionPath`), a custom section, or configures in code: sets `Schema` (default `"headless"`, the schema every Headless feature shares), the schema the lease table and its generation sequence live in (`fencing_leases` and `fencing_lease_generations` on PostgreSQL, `FencingLeases` and `FencingLeaseGenerations` on SQL Server) |
 
 `Headless.Fencing` and the relational provider packages (`Headless.Fencing.PostgreSql`, `Headless.Fencing.SqlServer`, `Headless.Fencing.Sqlite`) ship generated `ConfigurationSchema.json` files for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion). Parameterless `UsePostgreSql()`, `UseSqlServer()`, and `UseSqlite()` bind `Headless:Fencing:{Provider}` (`*FencingOptions.SectionPath`) when present and fall back to the shared `Add*Sql` connection when `ConnectionString` is not set there.
@@ -453,7 +453,8 @@ Rules every store honors:
 | `ListKindsAsync(ct)` | Return every distinct kind with a row, in ordinal order. |
 | `RevokeAsync(key, ct)` | End the active attempt, live or expired, as revoked, committed before it returns. Clear progress and takeover count, keep the holder, and return the ended lease or `null`. |
 | `ClaimExpiredEnlistedAsync(unit, kind, after, ct)` | Claim one expired, active lease of `kind` inside the unit, skipping rows another transaction holds, and mark it abandoned in the same statement. Visit leases in (expiry, tenant id, resource) order, strictly after `after`; a `null` `after` starts from the earliest expiry. Return the `ExpiredLease` with its count after the abandonment and its last progress, or `null` when none is left. |
-| `PurgeAsync(kind, olderThan, ct)` | Delete, in bounded batches on the store's own connection, the settled, released, abandoned, and revoked leases of `kind` that ended at least `olderThan` before the store clock. Return the count deleted. |
+| `PurgeAsync(kind, olderThan, ct)` | Delete, in bounded batches on the store's own connection, the settled, released, abandoned, and revoked leases of `kind` that ended at least `olderThan` before the store clock. Return the count deleted. `IFencedLeases.PurgeAsync` and `fencing.leases` drive `PurgeBatchAsync` directly. |
+| `PurgeBatchAsync(kind, olderThan, batchSize, ct)` | Delete at most `batchSize` settled, released, abandoned, or revoked leases of `kind` that ended at least `olderThan` before the store clock, in one transaction on the store's own connection, skipping rows held by concurrent transactions. Return the count deleted. |
 
 A relational store can build its statements on the SQL store kit; see [Store statement kit](sql.md#store-statement-kit-for-provider-authors).
 
@@ -508,7 +509,7 @@ builder.Services.AddHeadlessFencing(setup => setup.UseInMemory());
 - Leases live in a singleton table in this process and disappear when it stops. They coordinate only the callers of this process: two processes each with `UseInMemory()` each grant the same lease. Use a relational provider for work several processes share.
 - The registered `TimeProvider` decides expiry, read once per call after the key's lock is held. A lease whose expiry equals the clock's instant is already expired.
 - Every verb takes an exclusive per-key lock, so grants, renewals, settlements, and releases of one key serialize. Generations come from one process-wide counter, so they grow per key across releases, takeovers, and purges, but restart from 1 when the process restarts, when every earlier lease is gone too.
-- Enlisted calls (`unit.Leases`) run only on a resource-less unit (`IUnitOfWorkFactory.BeginAsync()`); a unit over a database connection or `DbContext` is refused with `InvalidOperationException`, because in-memory state cannot commit or roll back with that transaction. The unit is the commit boundary: the key's lock is held until the unit ends, the call's writes reach the table only when the unit completes, and a rollback or a dispose without completing drops them. One unit may touch the same key again (fence, then settle) without waiting on itself.
+- Enlisted calls (`unit.Leases`) run only on a resource-less unit (`IUnitOfWorkFactory.RunAsync(operation, ct)`); a unit over a database connection or `DbContext` is refused with `InvalidOperationException`, because in-memory state cannot commit or roll back with that transaction. The unit is the commit boundary: the key's lock is held until the unit ends, the call's writes reach the table only when the unit completes, and a rollback or a dispose without completing drops them. One unit may touch the same key again (fence, then settle) without waiting on itself.
 - `FenceAsync` holds the key until the unit ends, so no grant, renewal, or sweep in this process changes the lease under the unit. It guards nothing outside the process and is not coupled to any database transaction: writes the unit makes to a database are not fenced atomically.
 - Completion callbacks the unit registered before its first lease call run before the lease writes are visible; a callback that waits on the same key there would wait until the unit ends. Register such work after the lease calls, or run it after the unit completes.
 - There is no deadlock detection. Units that lock several keys must lock them in one consistent order. Pass a cancellation token that bounds the wait.

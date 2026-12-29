@@ -6,7 +6,6 @@ using Headless.Hosting;
 namespace Headless.Encryption.SqlServer;
 
 /// <summary>Connection, command, and table options for the SQL Server encryption key store.</summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class SqlServerEncryptionKeyStoreOptions()
     : RelationalEncryptionKeyStoreOptions(DefaultTableName, DefaultScopesTableName)

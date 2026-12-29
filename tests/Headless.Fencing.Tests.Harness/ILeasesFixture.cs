@@ -41,6 +41,16 @@ public interface ILeasesFixture
     /// <summary>Creates an unopened connection to a different database on the same server.</summary>
     DbConnection CreateOtherDatabaseConnection();
 
+    /// <summary>
+    /// Runs <paramref name="operation"/> in an owned unit on <paramref name="connection"/>, through <c>RunAsync</c>.
+    /// </summary>
+    Task RunOwnedAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>Begins an owned unit on <paramref name="connection" /> through the provider's raw-ADO entry point.</summary>
     ValueTask<IUnitOfWork> BeginOwnedAsync(
         IUnitOfWorkFactory factory,
@@ -153,6 +163,37 @@ public static class LeasesFixtureExtensions
         return new LeasesHost(provider);
     }
 
+    /// <summary>Runs <paramref name="operation"/> in an owned unit on a new connection, through <c>RunAsync</c>.</summary>
+    public static async ValueTask RunUnitAsync(
+        this ILeasesFixture fixture,
+        LeasesHost host,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!fixture.RunsUnitsOnConnections)
+        {
+            await host.Factory.RunAsync((unit, _) => operation(unit), cancellationToken).ConfigureAwait(false);
+
+            return;
+        }
+
+        await using var connection = fixture.CreateConnection();
+        await fixture.RunOwnedAsync(host.Factory, connection, operation, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Runs <paramref name="operation"/> in an owned unit on a new connection to the other database, through <c>RunAsync</c>.</summary>
+    public static async ValueTask RunUnitOnOtherDatabaseAsync(
+        this ILeasesFixture fixture,
+        LeasesHost host,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await using var connection = fixture.CreateOtherDatabaseConnection();
+        await fixture.RunOwnedAsync(host.Factory, connection, operation, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Begins an owned unit on a new connection to the lease database, or a resource-less unit when the provider runs
     /// its units on no connection.
@@ -172,16 +213,6 @@ public static class LeasesFixtureExtensions
 
         return await _BeginOwnedAsync(fixture, host, fixture.CreateConnection(), cancellationToken)
             .ConfigureAwait(false);
-    }
-
-    /// <summary>Begins an owned unit on a new connection to the other database.</summary>
-    public static ValueTask<LeasesUnit> BeginUnitOnOtherDatabaseAsync(
-        this ILeasesFixture fixture,
-        LeasesHost host,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return _BeginOwnedAsync(fixture, host, fixture.CreateOtherDatabaseConnection(), cancellationToken);
     }
 
     /// <summary>

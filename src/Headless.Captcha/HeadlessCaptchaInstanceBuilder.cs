@@ -9,7 +9,6 @@ namespace Headless.Captcha;
 /// <summary>
 /// Configures a single named captcha verifier instance.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessCaptchaInstanceBuilder
 {
     internal HeadlessCaptchaInstanceBuilder(string name)

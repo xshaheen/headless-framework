@@ -8,7 +8,6 @@ namespace Headless.Primitives;
 /// <summary>Represents a user's preferred locale as a country/language pair (for example <c>en-USA</c>).</summary>
 /// <param name="country">Three-letter ISO country code in uppercase.</param>
 /// <param name="language">Two-letter ISO language code in lowercase.</param>
-[PublicAPI]
 [ComplexType]
 [DebuggerDisplay("{" + nameof(Language) + "}-{" + nameof(Country) + "}")]
 public sealed class PreferredLocale(string country, string language) : IEquatable<PreferredLocale>

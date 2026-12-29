@@ -5,6 +5,7 @@ using Headless.Dashboard;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Modules.Fixtures;
 
@@ -172,6 +173,44 @@ public sealed class CredentialSessionTests : TestBase
         using var exchange = await ShellTestHost.ExchangeAsync(client, _OpsBasic, AbortToken);
 
         exchange.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task should_authenticate_custom_auth_service_without_authorization_header_and_with_null_username()
+    {
+        var customAuth = Substitute.For<IAuthService>();
+        customAuth
+            .AuthenticateAsync(Arg.Any<Microsoft.AspNetCore.Http.HttpContext>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                var ctx = callInfo.Arg<Microsoft.AspNetCore.Http.HttpContext>();
+                return string.Equals(ctx.Request.Headers["X-Custom-Key"], "valid-key", StringComparison.Ordinal)
+                    ? Task.FromResult(AuthResult.Success(username: null))
+                    : Task.FromResult(AuthResult.Failure("missing custom key"));
+            });
+
+        await using var app = await ShellTestHost.StartAsync(
+            dashboard =>
+            {
+                dashboard.WithApiKey("unused-default-key");
+                dashboard.AddModule<DiagEndpointModule, DiagModuleOptions>("diag");
+            },
+            new ShellTestHostOptions
+            {
+                Time = _time,
+                ConfigureServices = services =>
+                    services.AddKeyedScoped<IAuthService>(SetupDashboard.AuthenticationName, (_, _) => customAuth),
+            },
+            AbortToken
+        );
+        using var client = ShellTestHost.Client(app);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/headless/api/diag/whoami");
+        request.Headers.Add("X-Custom-Key", "valid-key");
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("user");
     }
 
     private Task<WebApplication> _StartAsync(

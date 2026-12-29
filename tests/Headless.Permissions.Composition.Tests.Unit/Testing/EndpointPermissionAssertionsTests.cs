@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using Headless.Api;
 using Headless.Dashboard;
 using Headless.Permissions;
 using Headless.Permissions.Testing;
@@ -102,6 +103,35 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
             .And.Contain("GET /requirement: attached authorization declares no permission name");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_accept_a_typed_permission_in_both_modes_and_list_an_undefined_one(bool requireName)
+    {
+        // given
+        await using var app = await _StartAsync(app =>
+        {
+            app.MapPut("/orders", () => "orders").RequirePermission(Permission.FromRuntimeName(_Permission));
+            app.MapGroup("/team")
+                .RequirePermission(Permission.FromRuntimeName(_Permission))
+                .MapGet("/orders", () => "orders");
+            app.MapGet("/reports", () => "reports").RequirePermission(Permission.FromRuntimeName("Orders.Typo"));
+        });
+
+        // when
+        var act = () =>
+            EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(app.Services, options =>
+                options.RequirePermissionName = requireName
+            );
+
+        // then
+        (await act.Should().ThrowAsync<Exception>())
+            .Which.Message.Should()
+            .Contain("1 endpoint(s) declare none")
+            .And.Contain("GET /reports: ")
+            .And.Contain("Orders.Typo");
+    }
+
     [Fact]
     public async Task should_skip_excluded_endpoints_before_checking_their_authorization()
     {
@@ -172,6 +202,18 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         "anonymous-then-permission",
         "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids policy 'Orders.Edit'"
     )]
+    [InlineData(
+        "anonymous-then-required",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids permission 'Orders.Edit'; anonymous"
+    )]
+    [InlineData(
+        "anonymous-then-attached",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids permission 'Orders.Edit'; anonymous"
+    )]
+    [InlineData(
+        "anonymous-then-other",
+        "[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids its RolesAuthorizationRequirement; anonymous"
+    )]
     public async Task should_fail_naming_route_and_method_when_minimal_api_endpoint_declares_no_decision(
         string shape,
         string reason
@@ -196,6 +238,15 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
                 "anonymous-unknown" => reports.AllowAnonymous().RequireAuthorization("Orders.Typo"),
                 "anonymous-group" => reports.RequireAuthorization(_Permission),
                 "anonymous-then-permission" => reports.AllowAnonymous().RequireAuthorization(_Permission),
+                "anonymous-then-required" => reports
+                    .AllowAnonymous()
+                    .RequirePermission(Permission.FromRuntimeName(_Permission)),
+                "anonymous-then-attached" => reports
+                    .AllowAnonymous()
+                    .RequireAuthorization(policy =>
+                        policy.AddRequirements(new PermissionRequirement(Permission.FromRuntimeName(_Permission)))
+                    ),
+                "anonymous-then-other" => reports.AllowAnonymous().WithMetadata(new OperatorRequirementData()),
                 "attached-unknown" => reports
                     .RequireAuthorization(policy => policy.RequireAuthenticatedUser())
                     .RequireAuthorization("Orders.Typo"),
@@ -219,6 +270,12 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
     [InlineData("anonymous-base-controller", "GET /mvc/derived (")]
     [InlineData("anonymous-controller-over-authorized-base", null)]
     [InlineData("anonymous-action-in-authorized-map-controllers", null)]
+    [InlineData("three-level-anonymous-mid-override", "GET /mvc/override-voided (")]
+    [InlineData("three-level-authorize-mid-override-under-anonymous-base", "GET /mvc/override-mid-voided (")]
+    [InlineData("three-level-authorize-mid-override-opened-by-leaf", null)]
+    [InlineData("generic-base-anonymous-mid-override", "GET /mvc/generic-override-voided (")]
+    [InlineData("non-overridden-action", null)]
+    [InlineData("new-hiding-action-over-anonymous-base-method", null)]
     public async Task should_apply_allow_anonymous_by_scope_on_controller_actions(string shape, string? failingEndpoint)
     {
         // given
@@ -228,6 +285,15 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
                 "anonymous-controller" => [typeof(AnonymousControllerWithPermissionAction)],
                 "anonymous-base-controller" => [typeof(PermissionOverAnonymousBaseController)],
                 "anonymous-controller-over-authorized-base" => [typeof(AnonymousOverPermissionBaseController)],
+                "three-level-anonymous-mid-override" => [typeof(LeafOverrideWithPermissionController)],
+                "three-level-authorize-mid-override-under-anonymous-base" =>
+                [
+                    typeof(LeafPassThroughOverAuthorizedMidController),
+                ],
+                "three-level-authorize-mid-override-opened-by-leaf" => [typeof(LeafOpenOverAuthorizedMidController)],
+                "generic-base-anonymous-mid-override" => [typeof(GenericLeafOverrideController)],
+                "non-overridden-action" => [typeof(NonOverriddenPermissionController)],
+                "new-hiding-action-over-anonymous-base-method" => [typeof(NewHidingPermissionController)],
                 "anonymous-map-controllers" or "anonymous-group-map-controllers" =>
                 [
                     typeof(PermissionActionController),
@@ -375,7 +441,7 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         var definitions = Substitute.For<IPermissionDefinitionManager>();
         definitions
             .FindAsync(_Permission, Arg.Any<CancellationToken>())
-            .Returns(new PermissionGroupDefinition("Orders").AddChild(_Permission));
+            .Returns(new PermissionGroupDefinition("Orders").AddChild(Permission.FromRuntimeName(_Permission)));
 
         builder.Services.AddAuthorizationBuilder().AddPolicy(_RegisteredPolicy, policy => policy.RequireRole("admin"));
         builder.Services.AddSingleton(definitions);
@@ -513,5 +579,98 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         [HttpGet("admin")]
         [Authorize(_RegisteredPolicy)]
         public string Admin() => "admin";
+    }
+
+    public abstract class GrandBaseOverrideController : ControllerBase
+    {
+        public virtual string Get() => "grand";
+    }
+
+    public abstract class MidAnonymousOverrideController : GrandBaseOverrideController
+    {
+        [AllowAnonymous]
+        public override string Get() => "mid";
+    }
+
+    [Route("mvc/override-voided")]
+    public sealed class LeafOverrideWithPermissionController : MidAnonymousOverrideController
+    {
+        [HttpGet]
+        [Authorize(_Permission)]
+        public override string Get() => "leaf";
+    }
+
+    public abstract class GrandAnonymousOverrideController : ControllerBase
+    {
+        [AllowAnonymous]
+        public virtual string Get() => "grand";
+    }
+
+    public abstract class MidAuthorizedOverrideController : GrandAnonymousOverrideController
+    {
+        [Authorize(_Permission)]
+        public override string Get() => "mid";
+    }
+
+    [Route("mvc/override-mid-voided")]
+    public sealed class LeafPassThroughOverAuthorizedMidController : MidAuthorizedOverrideController
+    {
+        [HttpGet]
+        public override string Get() => "leaf";
+    }
+
+    public abstract class MidAuthorizedOverPlainGrandController : GrandBaseOverrideController
+    {
+        [Authorize(_Permission)]
+        public override string Get() => "mid";
+    }
+
+    [Route("mvc/override-mid-opened")]
+    public sealed class LeafOpenOverAuthorizedMidController : MidAuthorizedOverPlainGrandController
+    {
+        [HttpGet]
+        [AllowAnonymous]
+        public override string Get() => "leaf";
+    }
+
+    public abstract class GenericGrandBaseController<T> : ControllerBase
+    {
+        public virtual string Get() => typeof(T).Name;
+    }
+
+    public abstract class GenericMidAnonymousController<T> : GenericGrandBaseController<T>
+    {
+        [AllowAnonymous]
+        public override string Get() => typeof(T).Name;
+    }
+
+    [Route("mvc/generic-override-voided")]
+    public sealed class GenericLeafOverrideController : GenericMidAnonymousController<string>
+    {
+        [HttpGet]
+        [Authorize(_Permission)]
+        public override string Get() => "leaf";
+    }
+
+    [Route("mvc/non-overridden")]
+    public sealed class NonOverriddenPermissionController : ControllerBase
+    {
+        [HttpGet]
+        [Authorize(_Permission)]
+        public string Get() => "plain";
+    }
+
+    public abstract class BaseAnonymousHidableController : ControllerBase
+    {
+        [AllowAnonymous]
+        public string Get() => "base";
+    }
+
+    [Route("mvc/new-hiding")]
+    public sealed class NewHidingPermissionController : BaseAnonymousHidableController
+    {
+        [HttpGet]
+        [Authorize(_Permission)]
+        public new string Get() => "derived";
     }
 }

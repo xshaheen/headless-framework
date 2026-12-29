@@ -114,9 +114,7 @@ internal sealed class JobsForwarding(PeerDirectory directory, ForwardingClient c
             return (UnknownState, reason);
         }
 
-        var payload = _ReadPeerJson(response.Body, static body =>
-            JsonSerializer.Deserialize(body, JobsDashboardJsonContext.Default.JobsPeerSchedulerState)
-        );
+        var payload = PeerResponseReader.ReadJson<JobsPeerSchedulerState>(response.Body);
 
         if (payload is null)
         {
@@ -191,11 +189,9 @@ internal sealed class JobsForwarding(PeerDirectory directory, ForwardingClient c
 
         if (response.IsSuccess)
         {
-            var rows = _ReadPeerJson(response.Body, static payload =>
-                JsonSerializer.Deserialize<PeerRows>(payload, _JsonOptions)
-            );
+            var rows = PeerResponseReader.ReadJson<PeerRows>(response.Body);
 
-            if (rows?.Rows is [{ } first, ..])
+            if (rows?.Rows is [{ Id.Length: > 0 } first, ..] && rows.Rows.All(static row => row is { Id.Length: > 0 }))
             {
                 return (first, Refused: false);
             }
@@ -212,18 +208,15 @@ internal sealed class JobsForwarding(PeerDirectory directory, ForwardingClient c
             );
         }
 
-        var reason = response.Answered
-            ? _Detail(response)
-                ?? $"Node {peer.Name} refused the command ({response.Status.ToString(CultureInfo.InvariantCulture)})."
-            : response.State.Describe(peer.Name);
+        var reason = PeerResponseReader.CommandFailureReason(peer.Name, response);
 
         var outcome =
             response.Answered && response.Status == (int)HttpStatusCode.Conflict
                 ? DashboardRowOutcome.Skipped
                 : DashboardRowOutcome.Failed;
 
-        // A lost reply may mean the peer already ran the command, so report a failed row rather than a refusal.
-        var refused = response.State != PeerState.NotAnswering;
+        // A lost reply or a 5xx may mean the peer already ran the command, so report a failed row, not a refusal.
+        var refused = PeerResponseReader.IsPreMutationRefusal(response);
 
         return (
             new DashboardRowResult
@@ -234,52 +227,6 @@ internal sealed class JobsForwarding(PeerDirectory directory, ForwardingClient c
             },
             Refused: refused
         );
-    }
-
-    // A proxy in front of the peer can answer 200 with a page of its own instead of the expected JSON payload.
-    private static T? _ReadPeerJson<T>(byte[] body, Func<byte[], T?> deserialize)
-    {
-        if (body.Length == 0)
-        {
-            return default;
-        }
-
-        try
-        {
-            return deserialize(body);
-        }
-        catch (JsonException)
-        {
-            return default;
-        }
-    }
-
-    private static string? _Detail(ForwardResponse response)
-    {
-        if (response.Body.Length == 0)
-        {
-            return null;
-        }
-
-        try
-        {
-            using var document = JsonDocument.Parse(response.Body);
-
-            if (
-                document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty("detail", out var detail)
-                && detail.ValueKind == JsonValueKind.String
-            )
-            {
-                return detail.GetString();
-            }
-        }
-        catch (JsonException)
-        {
-            // Non-JSON error body from peer; fall back to status code message.
-        }
-
-        return null;
     }
 
     private sealed record PeerCommandBody(

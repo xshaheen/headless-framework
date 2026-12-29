@@ -45,7 +45,7 @@ public static partial class Argument
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static IEnumerable<T> HasCount<T>(
-        [JetBrainsNoEnumeration] [SystemNotNull] IEnumerable<T>? argument,
+        [SystemNotNull] IEnumerable<T>? argument,
         int count,
         string? message = null,
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
@@ -99,7 +99,7 @@ public static partial class Argument
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static IEnumerable<T> HasMinCount<T>(
-        [JetBrainsNoEnumeration] [SystemNotNull] IEnumerable<T>? argument,
+        [SystemNotNull] IEnumerable<T>? argument,
         int minCount,
         string? message = null,
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
@@ -153,7 +153,7 @@ public static partial class Argument
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static IEnumerable<T> HasMaxCount<T>(
-        [JetBrainsNoEnumeration] [SystemNotNull] IEnumerable<T>? argument,
+        [SystemNotNull] IEnumerable<T>? argument,
         int maxCount,
         string? message = null,
         [CallerArgumentExpression(nameof(argument))] string? paramName = null
@@ -212,7 +212,7 @@ public static partial class Argument
     [DebuggerStepThrough]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static IEnumerable<T> HasCountBetween<T>(
-        [JetBrainsNoEnumeration] [SystemNotNull] IEnumerable<T>? argument,
+        [SystemNotNull] IEnumerable<T>? argument,
         int minCount,
         int maxCount,
         string? message = null,

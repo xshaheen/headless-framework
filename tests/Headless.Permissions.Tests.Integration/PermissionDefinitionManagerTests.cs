@@ -91,7 +91,6 @@ public sealed class PermissionDefinitionManagerTests(PermissionsTestFixture fixt
         definition.IsEnabled.Should().Be(existDefinition.IsEnabled);
     }
 
-    [UsedImplicitly]
     private sealed class PermissionsDefinitionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)

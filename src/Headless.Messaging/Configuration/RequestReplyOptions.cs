@@ -10,7 +10,6 @@ namespace Headless.Messaging;
 /// A host sends requests only after <see cref="MessagingSetupBuilder.AddRequestReply"/>; these settings apply to the
 /// requests it sends and the replies its responders send.
 /// </remarks>
-[PublicAPI]
 public sealed class RequestReplyOptions
 {
     /// <summary>

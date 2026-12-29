@@ -3,7 +3,6 @@
 namespace Headless.Jobs;
 
 /// <summary>One bounded, keyset-ordered read of cron definitions requiring fingerprint reconciliation.</summary>
-[PublicAPI]
 public sealed record CronFingerprintSweepRequest
 {
     public required IReadOnlyCollection<string> CurrentFingerprints { get; init; }
@@ -14,7 +13,6 @@ public sealed record CronFingerprintSweepRequest
 }
 
 /// <summary>Provider-owned sweep page and activation snapshot boundary.</summary>
-[PublicAPI]
 public sealed record CronFingerprintSweepPage
 {
     public required IReadOnlyList<CronDispatchCandidate> Candidates { get; init; }
@@ -30,7 +28,6 @@ public sealed record CronFingerprintSweepPage
 }
 
 /// <summary>Durably defers a deterministic definition-evaluation failure behind its existing position fence.</summary>
-[PublicAPI]
 public sealed record CronFingerprintDeferRequest
 {
     public required Guid CronJobId { get; init; }
@@ -42,7 +39,6 @@ public sealed record CronFingerprintDeferRequest
 }
 
 /// <summary>Outcome of one bounded reconciliation page.</summary>
-[PublicAPI]
 public sealed record CronFingerprintSweepResult
 {
     public required int Scanned { get; init; }
@@ -81,7 +77,6 @@ public sealed record CronFingerprintSweepResult
 }
 
 /// <summary>Why a fingerprint sweep pass rebased nothing.</summary>
-[PublicAPI]
 public enum CronFingerprintSweepDeferralReason
 {
     /// <summary>The pass was not deferred.</summary>

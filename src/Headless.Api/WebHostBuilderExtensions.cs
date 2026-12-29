@@ -8,7 +8,6 @@ namespace Headless.Api;
 /// <summary>
 /// <see cref="IWebHostBuilder"/> extension methods.
 /// </summary>
-[PublicAPI]
 public static class WebHostBuilderExtensions
 {
     /// <summary>

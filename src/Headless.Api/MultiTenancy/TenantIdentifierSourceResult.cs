@@ -6,7 +6,6 @@ namespace Headless.Api;
 /// The closed set of states one <see cref="ITenantIdentifierSource"/> can report for a request:
 /// no identifier present, an identifier found, or an input too ambiguous to interpret.
 /// </summary>
-[PublicAPI]
 public enum TenantIdentifierSourceResultKind
 {
     /// <summary>
@@ -39,7 +38,6 @@ public enum TenantIdentifierSourceResultKind
 /// parameterless default leaves <see cref="Identifier"/> null, so an uninitialized result never
 /// masquerades as a found identifier.
 /// </remarks>
-[PublicAPI]
 public readonly record struct TenantIdentifierSourceResult
 {
     private TenantIdentifierSourceResult(TenantIdentifierSourceResultKind kind, string? identifier)

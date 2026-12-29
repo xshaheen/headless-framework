@@ -32,7 +32,12 @@ public sealed class InMemoryRequestReplyHostTests : TestBase
         var act = () =>
             caller
                 .GetRequiredService<IRequestClient>()
-                .RequestAsync<GetLegacyQuote, Quote>(new GetLegacyQuote("sku-1"), _Patient, AbortToken);
+                .RequestAsync<GetLegacyQuote, Quote>(
+                    GetLegacyQuote.Topic,
+                    new GetLegacyQuote("sku-1"),
+                    _Patient,
+                    AbortToken
+                );
 
         // then
         var fault = (await act.Should().ThrowAsync<RequestFaultedException>()).Which;
@@ -55,6 +60,7 @@ public sealed class InMemoryRequestReplyHostTests : TestBase
         var call = caller
             .GetRequiredService<IRequestClient>()
             .RequestAsync<GetQuote, Quote>(
+                GetQuote.Topic,
                 new GetQuote("sku-1"),
                 new RequestOptions { Timeout = TimeSpan.FromSeconds(1) },
                 AbortToken
@@ -136,9 +142,9 @@ public sealed class InMemoryRequestReplyHostTests : TestBase
 
     private static void _NameContracts(MessagingContributionBuilder messaging, string legacyQuoteVersion)
     {
-        messaging.Message<GetQuote>("pricing.get-quote", MessageLanes.Queue);
-        messaging.Message<GetLegacyQuote>("pricing.get-legacy-quote", MessageLanes.Queue, legacyQuoteVersion);
-        messaging.Message<Quote>("pricing.quote", MessageLanes.Queue);
+        messaging.Message(GetQuote.Topic, MessageLanes.Queue);
+        messaging.Message(GetLegacyQuote.Topic, MessageLanes.Queue, legacyQuoteVersion);
+        messaging.Message(Quote.Topic, MessageLanes.Queue);
     }
 
     private sealed class LogEventSignal(string eventName) : ILoggerProvider, ILogger
@@ -172,11 +178,20 @@ public sealed class InMemoryRequestReplyHostTests : TestBase
     }
 }
 
-public sealed record GetQuote(string Sku);
+public sealed record GetQuote(string Sku)
+{
+    public static readonly SignalTopic<GetQuote> Topic = new("pricing.get-quote");
+}
 
-public sealed record GetLegacyQuote(string Sku);
+public sealed record GetLegacyQuote(string Sku)
+{
+    public static readonly SignalTopic<GetLegacyQuote> Topic = new("pricing.get-legacy-quote");
+}
 
-public sealed record Quote(string Sku, decimal Price);
+public sealed record Quote(string Sku, decimal Price)
+{
+    public static readonly SignalTopic<Quote> Topic = new("pricing.quote");
+}
 
 public sealed class ResponderProbe
 {
@@ -203,6 +218,9 @@ public sealed class PricingModule : IMessagingModule
 {
     public static void Register(MessagingCatalogBuilder catalog)
     {
+        catalog.AddTopic(GetQuote.Topic);
+        catalog.AddTopic(GetLegacyQuote.Topic);
+
         catalog.AddQueueResponder<QuoteDesk, GetQuote, Quote>("pricing.quote-desk", _Respond<GetQuote>());
         catalog.AddQueueResponder<QuoteDesk, GetLegacyQuote, Quote>("pricing.quote-desk", _Respond<GetLegacyQuote>());
     }

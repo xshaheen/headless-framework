@@ -12,7 +12,6 @@ namespace Headless.Hashing;
 /// one, then calls <see cref="AddServices" />, which must register an <see cref="ISecretHashAlgorithm" /> whose
 /// <see cref="ISecretHashAlgorithm.Id" /> equals <see cref="AlgorithmId" />, plus that algorithm's options.
 /// </remarks>
-[PublicAPI]
 public interface ISecretHashAlgorithmOptionsExtension
 {
     /// <summary>Gets the PHC identifier of the algorithm this extension selects for new hashes.</summary>

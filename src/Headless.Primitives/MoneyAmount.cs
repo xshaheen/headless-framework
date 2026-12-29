@@ -9,7 +9,6 @@ namespace Headless.Primitives;
 /// A monetary amount represented as a bare <see cref="decimal"/> primitive value, with no currency code.
 /// Use <see cref="Money"/> when an amount must travel with its currency code.
 /// </summary>
-[PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly partial struct MoneyAmount : IPrimitive<decimal>
 {

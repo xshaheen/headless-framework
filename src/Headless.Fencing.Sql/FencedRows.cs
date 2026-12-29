@@ -32,7 +32,6 @@ namespace Headless.Fencing;
 /// </para>
 /// </remarks>
 #pragma warning disable CA2100 // SQL text is rendered from validated identifiers, dialect statements, and the consumer's trusted fragments; values are parameters.
-[PublicAPI]
 public static class FencedRows
 {
     #region Grant and claim

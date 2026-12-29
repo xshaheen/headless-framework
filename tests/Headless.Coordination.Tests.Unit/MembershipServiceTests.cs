@@ -494,6 +494,101 @@ public sealed class MembershipServiceTests : TestBase
     }
 
     [Fact]
+    public async Task should_fail_stop_and_throw_from_wait_for_registration_past_the_deadline_when_the_timer_is_late()
+    {
+        // given: the deadline passed before the fence timer ran
+        var realTime = new LateTimerTimeProvider();
+        using var sut = _CreateService(new FakeMembershipStore(), _FenceOptions(), realTimeProvider: realTime);
+        sut.EnableSelfFence();
+        await sut.RegisterAsync(AbortToken);
+        realTime.Advance(TimeSpan.FromSeconds(2));
+
+        // when
+        var act = async () => await sut.WaitForRegistrationAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        sut.LocalMembershipLostToken.IsCancellationRequested.Should().BeTrue();
+        sut.Identity.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_fail_stop_and_throw_from_register_past_the_deadline_when_the_timer_is_late()
+    {
+        // given: the deadline passed before the fence timer ran
+        var realTime = new LateTimerTimeProvider();
+        using var sut = _CreateService(new FakeMembershipStore(), _FenceOptions(), realTimeProvider: realTime);
+        sut.EnableSelfFence();
+        await sut.RegisterAsync(AbortToken);
+        realTime.Advance(TimeSpan.FromSeconds(2));
+
+        // when
+        var act = async () => await sut.RegisterAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        sut.LocalMembershipLostToken.IsCancellationRequested.Should().BeTrue();
+        sut.Identity.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_fail_stop_and_wait_for_rejoin_from_wait_for_registration_past_the_deadline_when_rejoin_is_enabled()
+    {
+        // given: Rejoin enabled and the deadline passed before the fence timer ran
+        var realTime = new LateTimerTimeProvider();
+        var options = _FenceOptions();
+        options.MembershipLostBehavior = MembershipLostBehavior.Rejoin;
+        using var sut = _CreateService(new FakeMembershipStore(), options, realTimeProvider: realTime);
+        sut.EnableSelfFence();
+        await sut.RegisterAsync(AbortToken);
+        realTime.Advance(TimeSpan.FromSeconds(2));
+
+        // when: WaitForRegistrationAsync is called while expired
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var waiting = sut.WaitForRegistrationAsync(waitCts.Token).AsTask();
+        await waitCts.CancelAsync();
+
+        // then: does not hand out the fenced identity; fail-stops it and waits for the next incarnation
+        await FluentActions.Awaiting(() => waiting).Should().ThrowAsync<OperationCanceledException>();
+        sut.LocalMembershipLostToken.IsCancellationRequested.Should().BeTrue();
+        sut.Identity.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_drop_the_lease_when_leave_completes_after_a_concurrent_heartbeat_renewed_it()
+    {
+        // given: a beat and a leave run concurrently for the same incarnation
+        var realTime = new FakeTimeProvider();
+        var store = new FakeMembershipStore
+        {
+            BlockOnHeartbeat = true,
+            LeaveRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+        };
+        using var sut = _CreateService(store, _FenceOptions(), realTimeProvider: realTime);
+        sut.EnableSelfFence();
+        var identity = await sut.RegisterAsync(AbortToken);
+        realTime.Advance(TimeSpan.FromSeconds(1));
+
+        // when: the heartbeat finishes and renews _lease before LeaveAsync finishes its store call
+        var beat = sut.HeartbeatAsync(AbortToken).AsTask();
+        await store.WaitForHeartbeatsAsync(1).Bounded();
+
+        var leave = sut.LeaveAsync(AbortToken).AsTask();
+        await store.LeaveEntered.Bounded();
+
+        store.HeartbeatRelease.TrySetResult();
+        (await beat.Bounded()).Should().BeTrue();
+
+        store.LeaveRelease.TrySetResult();
+        await leave.Bounded();
+
+        // then: the departed incarnation is no longer held locally
+        store.Leaves.Should().ContainSingle().Which.Should().Be(identity);
+        sut.Identity.Should().BeNull();
+        sut.TryGetFence(out _, out _).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task should_not_fence_a_host_that_never_enables_the_self_fence()
     {
         // given: no heartbeat service (DisableMembershipHeartbeat), so no beat source and no fence
@@ -682,7 +777,7 @@ public sealed class MembershipServiceTests : TestBase
     public async Task should_not_publish_a_fresh_identity_when_membership_is_lost_while_a_registration_starts()
     {
         // given: a registered, fenced node
-        var realTime = new FakeTimeProvider();
+        var realTime = new LateTimerTimeProvider();
         var store = new FakeMembershipStore();
         var source = new MembershipEventSource(NullLogger<MembershipEventSource>.Instance, new FakeTimeProvider());
         using var sut = _CreateService(store, _FenceOptions(), source: source, realTimeProvider: realTime);
@@ -696,17 +791,19 @@ public sealed class MembershipServiceTests : TestBase
         sut.RegisterLossCheckedHookForTest = () =>
         {
             sut.RegisterLossCheckedHookForTest = null;
+            realTime.Advance(TimeSpan.FromSeconds(2));
             loss = sut.FailStopAsync(first).AsTask();
         };
 
         var act = async () => await sut.RegisterAsync(AbortToken);
 
-        // then: the registration reached the store but refuses to publish its identity
+        // then: the registration reached the store, leaves the unpublished incarnation, and refuses to publish
         await act.Should().ThrowAsync<InvalidOperationException>();
         loss.Should().NotBeNull();
         await loss!.WaitAsync(AbortToken);
         store.AllocateIncarnationCalls.Should().Be(2);
         store.Descriptors.Should().HaveCount(2);
+        store.Leaves.Should().ContainSingle().Which.Should().Be(new NodeIdentity(first.NodeId, new NodeIncarnation(2)));
         sut.Identity.Should().BeNull();
         sut.TryGetFence(out _, out _).Should().BeFalse();
         sut.LocalMembershipLostToken.IsCancellationRequested.Should().BeTrue();

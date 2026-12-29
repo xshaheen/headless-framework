@@ -10,7 +10,6 @@ namespace Headless.Leases;
 /// Settings of the Leases dashboard module: the view and operate policies every dashboard module carries. The module
 /// is read-only, so the operate policy guards nothing it serves today.
 /// </summary>
-[PublicAPI]
 [ConfigurationSchema(SectionPath)]
 public sealed class LeasesDashboardOptions : DashboardModuleOptions
 {

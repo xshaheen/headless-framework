@@ -11,7 +11,6 @@ namespace Headless.Blobs;
 /// Each provider package registers its own implementation. Normalizers are applied automatically by the storage
 /// implementation — callers do not need to pre-sanitize names before passing them to <see cref="IBlobStorage"/>.
 /// </remarks>
-[PublicAPI]
 public interface IBlobNamingNormalizer
 {
     /// <summary>Normalizes a blob name to be valid for the target provider.</summary>

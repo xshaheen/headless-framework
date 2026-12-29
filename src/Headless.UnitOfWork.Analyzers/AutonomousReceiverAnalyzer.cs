@@ -16,16 +16,20 @@ namespace Headless.UnitOfWork.Analyzers;
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
 {
-    /// <summary>Diagnostic property holding the name of the unit of work in scope.</summary>
+    /// <summary>Diagnostic property holding the expression that reads the unit of work in scope, such as <c>unit</c>.</summary>
     internal const string UnitProperty = "Unit";
 
     /// <summary>
-    /// Diagnostic property holding the enlisted receiver to write after <c>unit.</c>, such as <c>Outbox</c>. Present only
+    /// Diagnostic property holding the enlisted receiver to write after the unit and a dot, such as <c>Outbox</c>. Present only
     /// when the rewritten call binds, so the code fix offers itself exactly when the swap is one-to-one.
     /// </summary>
     internal const string ReceiverProperty = "Receiver";
 
-    private const string _UnitOfWorkMetadataName = "Headless.UnitOfWork.IUnitOfWork";
+    /// <summary>
+    /// Diagnostic property holding the member to call on the enlisted receiver when it is named differently, such as
+    /// <c>SetAsync</c> for <c>SetAndCommitAsync</c>.
+    /// </summary>
+    internal const string MemberProperty = "Member";
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
     [.. ReceiverRule.All.Select(rule => rule.Descriptor).Distinct()];
@@ -39,7 +43,7 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
 
     private static void _OnCompilationStart(CompilationStartAnalysisContext context)
     {
-        var unitOfWorkType = context.Compilation.GetTypeByMetadataName(_UnitOfWorkMetadataName);
+        var unitOfWorkType = context.Compilation.GetTypeByMetadataName(UnitOfWorkBlock.UnitOfWorkMetadataName);
 
         if (unitOfWorkType is null)
         {
@@ -55,11 +59,9 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            // The Jobs accessors return the receiver interface itself, constructed per call, so it is resolved there.
-            var enlisted =
-                rule.EnlistedMetadataName is null || rule.EnlistedIsReceiver
-                    ? null
-                    : context.Compilation.GetTypeByMetadataName(rule.EnlistedMetadataName);
+            var enlisted = rule.EnlistedMetadataName is null
+                ? null
+                : context.Compilation.GetTypeByMetadataName(rule.EnlistedMetadataName);
 
             rules.Add(new ResolvedRule(rule, receiver, enlisted));
         }
@@ -91,7 +93,7 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
         if (
             !memberNames.Contains(invocation.TargetMethod.Name)
             || invocation.Syntax is not InvocationExpressionSyntax syntax
-            || InvocationShape.ExtendedType(invocation.TargetMethod) is not INamedTypeSymbol extendedType
+            || ExtendedMember.TypeOf(invocation.TargetMethod) is not INamedTypeSymbol extendedType
         )
         {
             return;
@@ -99,20 +101,12 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
 
         var match = _Match(rules, invocation.TargetMethod.Name, extendedType);
 
-        if (match is null || invocation.SemanticModel is not { } model)
+        if (match is null || invocation.SemanticModel is not { } model || Mocks.IsSetupOrCheck(invocation))
         {
             return;
         }
 
         var rule = match.Rule;
-
-        if (
-            rule.EnlistedIsReceiver
-            && EnlistedReceiver.IsCalledOn(invocation, rule, unitOfWorkType, context.CancellationToken)
-        )
-        {
-            return;
-        }
 
         var unit = UnitScope.Find(model, syntax, unitOfWorkType, context.CancellationToken);
 
@@ -121,15 +115,28 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var receiverDisplay = _ReceiverText(rule, extendedType, model, syntax.SpanStart);
+        var member = invocation.TargetMethod.Name;
+
+        if (rule.Accessor is not { } accessor)
+        {
+            context.ReportDiagnostic(Diagnostic.Create(rule.Descriptor, syntax.GetLocation(), unit.Text, member));
+            return;
+        }
+
+        var receiverDisplay = _ReceiverText(rule, accessor, extendedType, model, syntax.SpanStart);
+        var enlistedMember = ReceiverRule.EnlistedMember(member);
+        var isRenamed = !string.Equals(enlistedMember, member, StringComparison.Ordinal);
         var properties = ImmutableDictionary.CreateBuilder<string, string?>(StringComparer.Ordinal);
-        properties[UnitProperty] = unit.Name;
+        properties[UnitProperty] = unit.Text;
 
-        var enlistedType = rule.EnlistedIsReceiver ? extendedType : match.Enlisted;
-
-        if (enlistedType is not null && _CanRewrite(rule, enlistedType, extendedType, model, syntax))
+        if (match.Enlisted is { } enlisted && _CanRewrite(rule, enlisted, enlistedMember, extendedType, model, syntax))
         {
             properties[ReceiverProperty] = receiverDisplay;
+
+            if (isRenamed)
+            {
+                properties[MemberProperty] = enlistedMember;
+            }
         }
 
         context.ReportDiagnostic(
@@ -137,8 +144,8 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
                 rule.Descriptor,
                 syntax.GetLocation(),
                 properties.ToImmutable(),
-                unit.Name,
-                unit.Name + "." + receiverDisplay
+                unit.Text,
+                unit.Text + "." + receiverDisplay + (isRenamed ? "." + enlistedMember : string.Empty)
             )
         );
     }
@@ -165,6 +172,7 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
 
     private static string _ReceiverText(
         ReceiverRule rule,
+        string accessor,
         INamedTypeSymbol extendedType,
         SemanticModel model,
         int position
@@ -172,26 +180,27 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
     {
         if (rule.AccessorShape == AccessorShape.Property || extendedType.TypeArguments.Length == 0)
         {
-            return rule.Accessor;
+            return accessor;
         }
 
-        return rule.Accessor + "<" + extendedType.TypeArguments[0].ToMinimalDisplayString(model, position) + ">()";
+        return accessor + "<" + extendedType.TypeArguments[0].ToMinimalDisplayString(model, position) + ">()";
     }
 
     /// <summary>
     /// Whether the same call binds on the enlisted receiver: the call's own arguments, with its receiver replaced by an
-    /// expression of the enlisted type. An overload the enlisted receiver lacks, such as the <c>PublishOptions</c>
-    /// overload, fails to bind and gets the diagnostic without a fix.
+    /// expression of the enlisted type and its member by the enlisted one. An overload the enlisted receiver lacks, such
+    /// as the <c>PublishOptions</c> overload, fails to bind and gets the diagnostic without a fix.
     /// </summary>
     private static bool _CanRewrite(
         ReceiverRule rule,
-        ITypeSymbol enlistedType,
+        INamedTypeSymbol enlisted,
+        string enlistedMember,
         INamedTypeSymbol extendedType,
         SemanticModel model,
         InvocationExpressionSyntax call
     )
     {
-        if (rule.EnlistedMetadataName is null || call.Expression is not MemberAccessExpressionSyntax memberAccess)
+        if (call.Expression is not MemberAccessExpressionSyntax memberAccess)
         {
             return false;
         }
@@ -204,10 +213,15 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
+        var enlistedType = enlisted.IsGenericType ? enlisted.Construct([.. extendedType.TypeArguments]) : enlisted;
         var typedReceiver = SyntaxFactory.ParseExpression(
             "((" + enlistedType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ")null!)"
         );
-        var rewritten = call.ReplaceNode(memberAccess.Expression, typedReceiver);
+        var rewritten = call.WithExpression(
+            memberAccess
+                .WithExpression(typedReceiver)
+                .WithName(memberAccess.Name.WithIdentifier(SyntaxFactory.Identifier(enlistedMember)))
+        );
 
         return model
                 .GetSpeculativeSymbolInfo(call.SpanStart, rewritten, SpeculativeBindingOption.BindAsExpression)
@@ -273,6 +287,6 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
         return true;
     }
 
-    /// <summary>A rule with its receiver type, and its enlisted type when that differs from the receiver.</summary>
+    /// <summary>A rule with its receiver type, and its enlisted type when the rule names one the compilation references.</summary>
     private sealed record ResolvedRule(ReceiverRule Rule, INamedTypeSymbol Receiver, INamedTypeSymbol? Enlisted);
 }

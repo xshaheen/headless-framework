@@ -3,7 +3,6 @@
 namespace Headless.Authentication;
 
 /// <summary>Credential payload for password verification (username, email, or custom identifier + password).</summary>
-[PublicAPI]
 public sealed record PasswordCredential
 {
     /// <summary>User identifier (username, email, or phone depending on the configured user lookup). Ignored if <see cref="SubjectId"/> is set.</summary>

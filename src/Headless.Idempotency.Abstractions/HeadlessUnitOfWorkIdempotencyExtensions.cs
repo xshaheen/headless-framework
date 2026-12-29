@@ -9,7 +9,6 @@ namespace Headless.UnitOfWork;
 /// Adds the enlisted idempotency accessor to <see cref="IUnitOfWork" />, so an admission, fence, or completion commits
 /// or rolls back with the business writes of the unit that makes it.
 /// </summary>
-[PublicAPI]
 public static class HeadlessUnitOfWorkIdempotencyExtensions
 {
     private const string _NotRegisteredMessage =

@@ -44,6 +44,7 @@ The base store installs no database driver. Each native claim package supplies i
 Prefer the application-context path in [Headless.Jobs.EntityFramework.PostgreSql](#headlessjobsentityframeworkpostgresql) or [Headless.Jobs.EntityFramework.SqlServer](#headlessjobsentityframeworksqlserver). Use `UseEntityFramework` directly for a dedicated Jobs context, a separately configured coordination store, custom entities, or custom pool and model settings. Register coordination first, then choose one claim strategy for the context.
 
 ```csharp
+using Headless.Hosting;
 using Headless.Jobs;
 using Microsoft.EntityFrameworkCore;
 
@@ -53,9 +54,9 @@ var conn = builder.Configuration.GetConnectionString("DefaultConnection");
 builder.Services.AddHeadlessCoordination(c => c.UseSqlServer(conn));
 
 // 2. Register Jobs with the durable store.
+builder.Services.AddModule<MyApp.AppModule>();
 builder.Services.AddHeadlessJobs(options =>
 {
-    options.AddModule<MyApp.JobsModule>();
     options.UseEntityFramework(ef =>
     {
         ef.UseJobsDbContext<JobsDbContext>(db => db.UseSqlServer(conn));
@@ -77,7 +78,7 @@ If you previously omitted the claim call, add the portable call to keep the same
 
 Create the Jobs tables from the EF model before you start workers or schedule anything. Jobs never creates or alters the schema at run time.
 
-On SQLite, also run `PRAGMA journal_mode=WAL;` once on the database file. In WAL mode, a call that stores a job waits only for other writers. Without it, the call also waits for every read in progress on the file, so every call you make inside an `await foreach` over a query on that file fails. When a wait exceeds the connection's `Default Timeout` (30 seconds), the call throws `SqliteException` and stores nothing. See [sql.md](../sql.md#sqlite-in-the-kit) for the trade-offs of WAL mode.
+On SQLite, also run `PRAGMA journal_mode=WAL;` once on the database file. In WAL mode, a call that stores a job waits only for other writers. Without it, the call also waits for every read in progress on the file, so every call you make inside an `await foreach` over a query on that file fails. When a wait exceeds the connection's `Default Timeout` (30 seconds), the call throws `SqliteException` and stores nothing. The scheduler waits the same way to claim a due job, to confirm the claim before the job starts, and to renew the lease of a running job. A read that outlasts the timeout, or `LeaseRenewalInterval` when that is shorter, keeps a claimed job from starting until its lease expires (`LeaseDuration`, 5 minutes by default). See [sql.md](../sql.md#sqlite-in-the-kit) for the trade-offs of WAL mode.
 
 **Verify:** the `jobs-storage-{DbContext full name}` readiness check is `Healthy` (it runs `Database.CanConnectAsync` and writes nothing). Without a coordination provider, startup throws:
 
@@ -126,6 +127,7 @@ If your design-time factory runs outside the Jobs host, register `JobsStorageOpt
 With `UseApplicationDbContext<TContext>(ConfigurationType.IgnoreModelCustomizer)`, or a `JobsDbContext` subclass whose model is built without the customizer (such as from a design-time factory), you add the Jobs mappings yourself and call `modelBuilder.FinalizeJobsModel<TTimeJob>(this)` at the end of `OnModelCreating`, after every Jobs and application mapping. It builds the filtered indexes, the keyed indexes, and the check constraint from the final names. It changes only the EF model, never the database.
 
 ```csharp
+using Headless.Hosting;
 using Microsoft.EntityFrameworkCore;
 
 public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
@@ -162,13 +164,13 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 - **Database-clock leases.** Lease expiry is judged and stamped with the database's statement clock (`clock_timestamp()` on PostgreSQL, `SYSUTCDATETIME()` on SQL Server), inside the statement that uses it. Cross-node clock skew cannot reclaim a healthy job.
 - **Integration tests.** Use the [PostgreSQL test clock](../testing.md#postgresql-test-clock) to advance the scheduler, due times and leases together. Key lock contention still times out in real time.
 - **Execution strategy.** Every store write that opens its own transaction runs inside the context's execution strategy, so a context configured with `EnableRetryOnFailure` works. Under a retrying strategy, a transient fault before the commit replays the whole transaction on a fresh context. A replayed insert starts from the values you passed, so what a save interceptor rewrote in the failed attempt is not rewritten twice. A fault once the commit started, or a command that ran past its timeout, surfaces unchanged and is never replayed. A write enlisted in your unit of work never retries on its own: your unit owns replay. Reads and other single-statement writes also run under the strategy, with the same exception (a lease renewal and a running job's own state write do not: the store retries only their deadlocks, within a bound): a command that ran past its timeout surfaces after one attempt, although Npgsql calls it transient.
-- **Deadlock retries on renewals and reads.** `RenewTimeJobLeaseAsync` (including its waiting-descendant lease slide) and `RenewCronJobOccurrenceLeaseAsync` retry database deadlocks (SQL Server error `1205` and PostgreSQL `40P01`) within `LeaseRenewalInterval`, re-evaluating ownership, the generation fence, the store clock, cancellation grace, and compensation attempt timeouts on each attempt. Read-only EF store queries and standalone pre-write probes retry database deadlocks and serialization conflicts on fresh contexts, up to five attempts, except the periodic retention sweeps (`PurgeFinishedJobsAsync`, `PurgeExpiredWorkflowsAsync`, which re-run on the next sweep). Neither renewals nor reads retry when a caller transaction is active or after a configured execution strategy exhausts its own retry limit.
-- **Deadlock retries on writes.** These writes retry a database deadlock up to five attempts, each in a fresh transaction: a requeue; a cron definition pause, resume, delete, or `UpdateCronJobsAtomicallyAsync` edit; an occurrence insert or delete; a time-job edit; a keyed or idempotent schedule or cancel; a cancellation request; a run's completion; the release of a waiting join or workflow completion; a workflow or signal transaction; the passes that reclaim the runs of a stalled lease or a dead node; and the passes that skip stranded children (`SkipStrandedTimedChildrenAsync` among them). A deadlock victim's transaction is rolled back, so the retry evaluates every eligibility rule again and can return another outcome, such as `Conflict`. The release of a waiting join or workflow completion runs its statements without a shared transaction: what it wrote before the deadlock stays, and the retry repeats the release from the start. The entities you passed change only after the commit.
-- **Writes without a deadlock retry.** The store itself does not retry `UpdateCronJobsAsync`; an insert of time jobs, cron definitions, or a workflow; opening an attempt; saving a checkpoint; releasing a claimed run that never started; the cron seed, materialization, recovery, and schedule advance; or the retention and idempotency sweeps. The scheduler or the next sweep repeats the background ones. For the others, configure `EnableRetryOnFailure` or retry the call. No write retries inside your own transaction, because the database already ended that transaction, and the deadlock reaches you.
+- **Deadlock retries on renewals and reads.** `RenewTimeJobLeaseAsync` (including its waiting-descendant lease slide) and `RenewCronJobOccurrenceLeaseAsync` retry database deadlocks (SQL Server error `1205` and PostgreSQL `40P01`) within `LeaseRenewalInterval`, re-evaluating ownership, the generation fence, the store clock, cancellation grace, and compensation attempt timeouts on each attempt. Read-only EF store queries and standalone pre-write probes retry database deadlocks and serialization conflicts on fresh contexts, up to five attempts, except the periodic retention sweeps (`PurgeFinishedJobsAsync`, `PurgeExpiredWorkflowsAsync`, which re-run on the next sweep). Neither renewals nor reads retry on a connection that carries your transaction, or after a configured execution strategy exhausts its own retry limit. An open `TransactionScope` does not stop the retry, because a store call runs outside it.
+- **Deadlock retries on writes.** These writes retry a database deadlock up to five attempts, each in a fresh transaction: a requeue; a cron definition pause, resume, delete, or `UpdateCronJobsAtomicallyAsync` edit; an occurrence insert or delete; a time-job edit; a keyed or idempotent schedule or cancel; a cancellation request; saving a checkpoint; post-commit change-marker restamps; a run's completion; the delete of finished cron occurrences; the release of a waiting join or workflow completion; a workflow or signal transaction; the passes that reclaim the runs of a stalled lease or a dead node; and the passes that skip stranded children (`SkipStrandedTimedChildrenAsync` among them). A deadlock victim's transaction is rolled back, so the retry evaluates every eligibility rule again and can return another outcome, such as `Conflict`. The release of a waiting join or workflow completion runs its statements without a shared transaction: what it wrote before the deadlock stays, and the retry repeats the release from the start. The entities you passed change only after the commit.
+- **Writes without a deadlock retry.** The store itself does not retry `UpdateCronJobsAsync`; an insert of time jobs, cron definitions, or a workflow; opening an attempt; releasing a claimed run that never started; the cron seed, materialization, recovery, and schedule advance; or the idempotency and signal key sweeps. The scheduler or the next sweep repeats the background ones. For the others, configure `EnableRetryOnFailure` or retry the call. No write retries inside your own transaction, because the database already ended that transaction, and the deadlock reaches you.
 - **Your execution strategy has the last word.** When a configured strategy exhausts its own retry limit, the store throws its `RetryLimitExceededException` and starts no further round. This holds for every deadlock retry above, workflow and signal transactions, and chain deletes. A context whose services have no `JobsSqlDialect` runs reads and writes without the store's deadlock retry.
 - **Key locks.** Keyed and idempotency locks take one database command per acquisition, in sorted order for a batch, with one 30-second contention budget and a 60-second command timeout. Contention throws `TimeoutException` without aborting your transaction. Locks already taken stay owned by that transaction until it ends.
 - **Cancellation.** A cancelled store call throws `OperationCanceledException` on every database, including when the cancel interrupts a statement running on SQL Server, such as a wait on a key or run lock. Catch `OperationCanceledException`, not `SqlException`, to detect a cancel.
-- **Chain deletes.** Deleting a time job deletes its whole descendant subtree in one read-committed transaction, deepest first. A foreign-key violation, deadlock, serialization failure, or transient error retries the whole delete up to three times with jittered backoff. Exhausting those retries leaves the tree intact and returns a failed `JobResult`. A commit failure, or a command that ran past its timeout, is never retried. Reissuing the delete is safe and returns zero rows if the first commit succeeded.
+- **Chain deletes.** Deleting a time job deletes its whole descendant subtree in one read-committed transaction, deepest first. A foreign-key violation, deadlock, serialization failure, or transient error retries the whole delete up to three times with jittered backoff. Exhausting those retries leaves the tree intact and returns a failed `JobResult`. The cleanup of finished time jobs retries each batch of chains within the same limit. A commit failure, or a command that ran past its timeout, is never retried. Reissuing the delete is safe and returns zero rows if the first commit succeeded.
 - **Cron materialization.** One transaction locks the definition, inserts or recognizes the one `Idle` occurrence for the instant, and advances the schedule, so a crash leaves exactly one claimable occurrence and never a skipped tick.
 - **CAS fallback.** With portable claims, overdue roots are processed at most 100 per sweep, in scheduled-time and id order.
 
@@ -219,13 +221,14 @@ dotnet add package Headless.Jobs.EntityFramework.PostgreSql
 ```
 
 ```csharp
+using Headless.Hosting;
 using Headless.Jobs;
 using Microsoft.EntityFrameworkCore;
 
 builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
+builder.Services.AddModule<MyApp.AppModule>();
 builder.Services.AddHeadlessJobs(jobs =>
 {
-    jobs.AddModule<MyApp.JobsModule>();
     jobs.UsePostgreSql<AppDbContext>(coordination => coordination.ConfigureOptions(o => o.ClusterName = "orders"));
     jobs.ConfigureJob<OrderReminderRequest>(new JobOptions { OnNodeDeath = NodeDeathPolicy.MarkFailed });
 });
@@ -266,13 +269,14 @@ dotnet add package Headless.Jobs.EntityFramework.SqlServer
 ```
 
 ```csharp
+using Headless.Hosting;
 using Headless.Jobs;
 using Microsoft.EntityFrameworkCore;
 
 builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlServer(connectionString));
+builder.Services.AddModule<MyApp.AppModule>();
 builder.Services.AddHeadlessJobs(jobs =>
 {
-    jobs.AddModule<MyApp.JobsModule>();
     jobs.UseSqlServer<AppDbContext>(coordination => coordination.ConfigureOptions(o => o.ClusterName = "orders"));
     jobs.ConfigureJob<OrderReminderRequest>(new JobOptions { OnNodeDeath = NodeDeathPolicy.MarkFailed });
 });
@@ -309,9 +313,10 @@ ALTER DATABASE [orders] SET READ_COMMITTED_SNAPSHOT ON;
 
 - Selects claim candidates with `UPDLOCK`, `READPAST`, `ROWLOCK`, and `READCOMMITTEDLOCK`, and returns winners through `OUTPUT inserted...`, at most 100 per transaction. Claims behave the same with or without `READ_COMMITTED_SNAPSHOT`.
 - **The scheduler's search skips locked rows.** The scheduler looks for the next due time job, cron occurrence, and workflow deadline without waiting for a candidate another transaction has locked, with or without `READ_COMMITTED_SNAPSHOT`. With the setting off, the read leaves such a candidate out, and still waits for a row the candidate depends on, such as a locked parent job or cron definition. If your own transaction updates a waiting run's row while the scheduler looks, and nothing wakes the scheduler after the commit, the fallback sweep can start that run up to `FallbackIntervalChecker` plus one second late, about 31 seconds by default. Keep such transactions short. With the setting on, the read sees the last committed rows, so it waits for nothing and misses nothing. For a job with `ClusterMaxConcurrency`, the search also leaves locked runs out of its count of live runs. That can cost one spare poll, but never a run over the limit, because the claim counts again and waits for those runs.
+- **The cleanup sweeps skip locked rows.** The deletion of finished runs and expired workflows, the sweeps of expired idempotency reservations and signal keys, and the orphan sweep's list of lease owners leave out a row another transaction has locked. The next pass picks it up, so a workflow retry, a requeue, or a completion that runs at the same moment does not deadlock with the search. With `READ_COMMITTED_SNAPSHOT` on, a search can still return a run or workflow that is locked, and the step that then locks it waits for the other transaction and checks it again.
 - `READPAST` skips row locks, not page locks, so page locking or lock escalation can still block claimers. The package does not change `LOCK_ESCALATION`. Measure contention and lock memory before changing database settings.
 - Claims a root and its descendants in one transaction, and returns work only after commit.
 - Enforces `ClusterMaxConcurrency` inside each claim with a transaction-owned `sp_getapplock` per limited job.
 - Retries a claim that failed with a transient fault before its commit (deadlock victim 1205, lock timeout 1222, or a connection fault in EF Core's SQL Server retry set), in a fresh transaction, up to three attempts, and logs event `JobsClaimTransientRetry` (20102) per retry. A commit fault, or a statement that ran past its command timeout, is never retried. The read that loads the claimed rows after the commit is retried the same way.
 - Keys every Jobs row with a sequential SQL Server comb GUID, so clustered primary keys do not fragment.
-- Inside `factory.RunAsync(db, ...)`, application writes, `unit.Outbox` publishes on the same database, and `unit.Jobs` schedules share one transaction. On SQL Server without `READ_COMMITTED_SNAPSHOT`, a non-enlisting call on a row the same unit inserted blocks until it times out ([atomic-enqueue.md](atomic-enqueue.md#what-enlists-and-what-does-not)).
+- Inside `factory.RunAsync(db, ...)`, application writes, `unit.Outbox` publishes on the same database, and `unit.Jobs` schedules share one transaction. On SQL Server without `READ_COMMITTED_SNAPSHOT`, a call on the injected scheduler or managers that changes a row the same unit inserted blocks until it times out ([atomic-enqueue.md](atomic-enqueue.md#what-enlists-and-what-does-not)).

@@ -9,7 +9,6 @@ namespace Headless.Authentication.Identity;
 #pragma warning disable MA0048 // Topic file: lookup and mapper contracts paired with their defaults.
 
 /// <summary>Resolves an ASP.NET Core Identity user from a login identifier (username, email, or custom key).</summary>
-[PublicAPI]
 public interface IIdentityUserLookup<TUser>
     where TUser : class
 {
@@ -21,7 +20,6 @@ public interface IIdentityUserLookup<TUser>
 }
 
 /// <summary>Maps a verified ASP.NET Core Identity user and factor proofs to a <see cref="VerifiedSubject"/>.</summary>
-[PublicAPI]
 public interface IIdentitySubjectMapper<in TUser>
     where TUser : class
 {

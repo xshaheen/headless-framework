@@ -48,11 +48,19 @@ public abstract class EntityFrameworkVersionedRepositoryConformanceTests<TContex
         _unitConnection = new SqliteConnection(_ConnectionString);
     }
 
+    /// <summary>The value before and after of every update a repository's context has saved, in save order.</summary>
+    protected IReadOnlyList<(object? Before, object? After)> SavedValueChanges => _saveObserver.ValueChanges;
+
     /// <summary>The container the feature's storage is registered in.</summary>
     protected IServiceProvider Services =>
         _services ?? throw new InvalidOperationException("The test has not been initialized.");
 
     protected IUnitOfWorkFactory Factory => Services.GetRequiredService<IUnitOfWorkFactory>();
+
+    /// <summary>Entities the <see cref="SaveChangesInterceptor" /> saw in <see cref="EntityState.Deleted" /> state.</summary>
+    protected IReadOnlyList<object> ObservedDeletedEntities => _saveObserver.DeletedEntities;
+
+    protected void ClearObservedDeletedEntities() => _saveObserver.DeletedEntities.Clear();
 
     private string _ConnectionString => $"Data Source={_databasePath};Pooling=False";
 
@@ -112,15 +120,19 @@ public abstract class EntityFrameworkVersionedRepositoryConformanceTests<TContex
         await using var owner = await CreateOwnerAsync();
 
         // when
-        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
-        {
-            await InsertEnlistedAsync(unit, [CreateRecord(Name), CreateRecord(OtherName)]);
+        await Factory.RunAsync(
+            owner,
+            async (unit, _) =>
+            {
+                await InsertEnlistedAsync(unit, [CreateRecord(Name), CreateRecord(OtherName)]);
 
-            (await GetListEnlistedAsync(unit, names: null)).Should().HaveCount(2);
-            (await GetListEnlistedAsync(unit, [Name])).Should().ContainSingle();
+                (await GetListEnlistedAsync(unit, names: null)).Should().HaveCount(2);
+                (await GetListEnlistedAsync(unit, [Name])).Should().ContainSingle();
 
-            await unit.RollbackAsync();
-        }
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         // then
         (await GetListAsync()).Should().BeEmpty();
@@ -392,6 +404,8 @@ public abstract class EntityFrameworkVersionedRepositoryConformanceTests<TContex
         public Exception? Failure { get; set; }
         public int FailuresRemaining { get; set; }
         public HashSet<Guid> Contexts { get; } = [];
+        public List<(object? Before, object? After)> ValueChanges { get; } = [];
+        public List<object> DeletedEntities { get; } = [];
 
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData,
@@ -403,6 +417,18 @@ public abstract class EntityFrameworkVersionedRepositoryConformanceTests<TContex
             if (eventData.Context is { } context)
             {
                 Contexts.Add(context.ContextId.InstanceId);
+                ValueChanges.AddRange(
+                    context
+                        .ChangeTracker.Entries()
+                        .Where(x => x.State is EntityState.Modified && x.Metadata.FindProperty("Value") is not null)
+                        .Select(x => (x.OriginalValues["Value"], x.CurrentValues["Value"]))
+                );
+                DeletedEntities.AddRange(
+                    context
+                        .ChangeTracker.Entries()
+                        .Where(static entry => entry.State == EntityState.Deleted)
+                        .Select(static entry => entry.Entity)
+                );
             }
 
             if (FailuresRemaining > 0 && Failure is { } failure)

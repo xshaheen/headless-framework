@@ -5,4 +5,4 @@ using Headless.Primitives;
 namespace Headless.Captcha.Internal;
 
 /// <summary>Why a request was refused, and the status code to refuse it with.</summary>
-internal sealed record CaptchaRejection(int StatusCode, ErrorDescriptor Error);
+internal sealed record CaptchaRejection(int StatusCode, Error Error);

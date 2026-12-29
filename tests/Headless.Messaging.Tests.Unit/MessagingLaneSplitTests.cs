@@ -23,7 +23,9 @@ public sealed class MessagingLaneSplitTests : TestBase
     {
         var services = new ServiceCollection();
 
-        services.ConfigureMessaging(messaging => messaging.Message<TestMessage>("events.orders", MessageLanes.Bus));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message(SignalTopic.FromRuntimeName<TestMessage>("events.orders"), MessageLanes.Bus)
+        );
         services.AddHeadlessMessaging(setup => setup.AddConsumer<TestBusConsumer>());
 
         var metadata = services.BuildServiceProvider().GetRequiredService<ConsumerRegistry>().GetAll().Single();
@@ -37,7 +39,9 @@ public sealed class MessagingLaneSplitTests : TestBase
     {
         var services = new ServiceCollection();
 
-        services.ConfigureMessaging(messaging => messaging.Message<TestMessage>("jobs.orders", MessageLanes.Queue));
+        services.ConfigureMessaging(messaging =>
+            messaging.Message(SignalTopic.FromRuntimeName<TestMessage>("jobs.orders"), MessageLanes.Queue)
+        );
         services.AddHeadlessMessaging(setup => setup.AddConsumer<TestQueueConsumer>());
 
         var metadata = services.BuildServiceProvider().GetRequiredService<ConsumerRegistry>().GetAll().Single();
@@ -247,6 +251,7 @@ public sealed class MessagingLaneSplitTests : TestBase
         // when
         var act = () =>
             bus.PublishAsync(
+                SignalTopic.FromRuntimeName<TestMessage>("events.orders"),
                 new TestMessage(),
                 new PublishOptions { DeliveryMode = DeliveryMode.Direct },
                 cancellationToken: AbortToken
@@ -265,6 +270,7 @@ public sealed class MessagingLaneSplitTests : TestBase
             .Create(
                 Arg.Any<object?>(),
                 typeof(TestMessage),
+                "events.orders",
                 Arg.Any<PublishOptions?>(),
                 Arg.Any<TimeSpan?>(),
                 MessageLane.Bus
@@ -278,6 +284,7 @@ public sealed class MessagingLaneSplitTests : TestBase
 
         // when
         await bus.PublishAsync(
+            SignalTopic.FromRuntimeName<TestMessage>("events.orders"),
             new TestMessage(),
             new PublishOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken: AbortToken
@@ -289,6 +296,7 @@ public sealed class MessagingLaneSplitTests : TestBase
             .Create(
                 Arg.Any<object?>(),
                 typeof(TestMessage),
+                "events.orders",
                 Arg.Any<PublishOptions?>(),
                 Arg.Is<TimeSpan?>(delay => delay == null),
                 MessageLane.Bus
@@ -313,6 +321,7 @@ public sealed class MessagingLaneSplitTests : TestBase
         // when
         var act = () =>
             queue.EnqueueAsync(
+                SignalTopic.FromRuntimeName<TestMessage>("events.orders"),
                 new TestMessage(),
                 new QueueOptions { DeliveryMode = DeliveryMode.Direct },
                 cancellationToken: AbortToken
@@ -331,6 +340,7 @@ public sealed class MessagingLaneSplitTests : TestBase
             .Create(
                 Arg.Any<object?>(),
                 typeof(TestMessage),
+                "events.orders",
                 Arg.Any<QueueOptions?>(),
                 Arg.Any<TimeSpan?>(),
                 MessageLane.Queue
@@ -344,6 +354,7 @@ public sealed class MessagingLaneSplitTests : TestBase
 
         // when
         await queue.EnqueueAsync(
+            SignalTopic.FromRuntimeName<TestMessage>("events.orders"),
             new TestMessage(),
             new QueueOptions { DeliveryMode = DeliveryMode.Direct },
             cancellationToken: AbortToken
@@ -355,6 +366,7 @@ public sealed class MessagingLaneSplitTests : TestBase
             .Create(
                 Arg.Any<object?>(),
                 typeof(TestMessage),
+                "events.orders",
                 Arg.Any<QueueOptions?>(),
                 Arg.Is<TimeSpan?>(delay => delay == null),
                 MessageLane.Queue

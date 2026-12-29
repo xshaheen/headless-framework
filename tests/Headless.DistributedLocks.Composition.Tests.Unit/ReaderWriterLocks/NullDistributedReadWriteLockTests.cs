@@ -151,4 +151,76 @@ public sealed class NullDistributedReadWriteLockTests : TestBase
         // then
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
+
+    [Fact]
+    public async Task should_validate_constructor_and_method_arguments()
+    {
+        // given
+        var nullTimeProvider = () => new NullDistributedReadWriteLock(null!);
+        var provider = _CreateProvider();
+
+        // when / then
+        nullTimeProvider.Should().Throw<ArgumentNullException>().WithParameterName("timeProvider");
+
+        await FluentActions
+            .Awaiting(() => provider.AcquireReadLockAsync(" ", cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.AcquireWriteLockAsync("orders:1 ", cancellationToken: AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.IsReadLockedAsync(" ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.IsWriteLockedAsync(" ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+        await FluentActions
+            .Awaiting(() => provider.GetReaderCountAsync(" ", AbortToken))
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .WithParameterName("resource");
+
+        await FluentActions
+            .Awaiting(() =>
+                provider.TryAcquireReadLockAsync(
+                    "resource",
+                    new DistributedLockAcquireOptions { TimeUntilExpires = TimeSpan.FromSeconds(-5) },
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>();
+        await FluentActions
+            .Awaiting(() =>
+                provider.TryAcquireWriteLockAsync(
+                    "resource",
+                    new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(-2) },
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>();
+        await FluentActions
+            .Awaiting(() =>
+                provider.TryAcquireWriteLockAsync(
+                    "resource",
+                    new DistributedLockAcquireOptions
+                    {
+                        AcquireTimeout = TimeSpan.FromSeconds(5),
+                        NotifyWaitersOnRelease = false,
+                    },
+                    AbortToken
+                )
+            )
+            .Should()
+            .ThrowAsync<ArgumentException>();
+    }
 }

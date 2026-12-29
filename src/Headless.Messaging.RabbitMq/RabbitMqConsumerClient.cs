@@ -23,7 +23,9 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
     // so the larger buffer does not change delivery order.
     private const int _DefaultPrefetchPerHandlerSlot = 4;
 
+#pragma warning disable CA2213 // Fix makes the code worse: disposing _semaphore while PauseAsync, ResumeAsync, ConnectAsync, or _StartConsumingAsync holds it throws ObjectDisposedException from finally; SemaphoreSlim allocates no WaitHandle unless AvailableWaitHandle is read.
     private readonly SemaphoreSlim _semaphore = new(1, 1);
+#pragma warning restore CA2213
     private readonly string _subscriptionName;
     private readonly byte _groupConcurrent;
     private readonly IConnectionChannelPool _connectionChannelPool;
@@ -225,14 +227,17 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
                 .ConfigureAwait(false);
         }
 
-        await _pauseGate.WaitIfPausedAsync(cancellationToken).ConfigureAwait(false);
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
 
         if (_lifecycleCheckpointAsync is not null)
         {
             await _lifecycleCheckpointAsync(RabbitMqConsumerLifecycleCheckpoint.BeforeStartLock).ConfigureAwait(false);
         }
 
-        var consumer = new RabbitMqBasicConsumer(
+        RabbitMqBasicConsumer? pendingConsumer = new(
             _channel!,
             _groupConcurrent,
             OnMessageCallback!,
@@ -247,18 +252,42 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
         try
         {
-            await _StartConsumingAsync(consumer, cancellationToken).ConfigureAwait(false);
+            await _StartConsumingAsync(pendingConsumer, cancellationToken).ConfigureAwait(false);
+
+            if (ReferenceEquals(_consumer, pendingConsumer))
+            {
+                pendingConsumer = null;
+            }
+
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
 
             _ready.TrySetResult();
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            if (ReferenceEquals(_consumer, pendingConsumer))
+            {
+                pendingConsumer = null;
+            }
+
+            return;
+        }
         catch (ResourceProvisioningException ex)
         {
+            if (ReferenceEquals(_consumer, pendingConsumer))
+            {
+                pendingConsumer = null;
+            }
+
             _ready.TrySetException(ex);
             throw;
         }
         catch (TimeoutException ex)
         {
-            await consumer
+            await pendingConsumer!
                 .HandleChannelShutdownAsync(
                     null!,
                     new ShutdownEventArgs(
@@ -268,8 +297,26 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
                     )
                 )
                 .ConfigureAwait(false);
+            if (ReferenceEquals(_consumer, pendingConsumer))
+            {
+                pendingConsumer = null;
+            }
+
             _ready.TrySetException(ex);
             throw;
+        }
+        catch
+        {
+            if (ReferenceEquals(_consumer, pendingConsumer))
+            {
+                pendingConsumer = null;
+            }
+
+            throw;
+        }
+        finally
+        {
+            pendingConsumer?.Dispose();
         }
 
         // RabbitMQ pushes deliveries through the consumer callback, so listening only waits until the client stops
@@ -315,7 +362,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
         try
         {
-            if (!await _pauseGate.PauseAsync().ConfigureAwait(false))
+            if (Volatile.Read(ref _disposed) != 0 || !await _pauseGate.PauseAsync().ConfigureAwait(false))
             {
                 return;
             }
@@ -366,7 +413,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
         try
         {
-            if (!_pauseGate.IsPaused)
+            if (Volatile.Read(ref _disposed) != 0 || !_pauseGate.IsPaused)
             {
                 return;
             }
@@ -426,8 +473,6 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
             }
         }
 
-        _semaphore.Dispose();
-
         // Closing the channel and the connection waits for the broker's answer. A client that never connected has neither.
         if (
             (_consumer is not null || _channel is not null || _ownedConnection is not null)
@@ -479,7 +524,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
         await _semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_channel?.IsClosed == false)
+            if (Volatile.Read(ref _disposed) != 0 || _channel?.IsClosed == false)
             {
                 return;
             }
@@ -596,6 +641,11 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
             try
             {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
+
                 // Publish the consumer under the same lock as registration so ResumeAsync can safely
                 // take ownership when PauseAsync wins the lifecycle race.
                 _consumer = consumer;
@@ -617,6 +667,8 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
             if (waitForResume)
             {
+                _ready.TrySetResult();
+
                 if (_lifecycleCheckpointAsync is not null)
                 {
                     await _lifecycleCheckpointAsync(RabbitMqConsumerLifecycleCheckpoint.StartDeferredByPause)
@@ -624,6 +676,11 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
                 }
 
                 await _pauseGate.WaitIfPausedAsync(cancellationToken).ConfigureAwait(false);
+
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return;
+                }
             }
         }
     }

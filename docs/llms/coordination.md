@@ -151,7 +151,7 @@ Coordination is fencing-safe, fail-stop, and fail-closed when backed by an autho
 - `IDeadOwnerReclaimer`: the reclaim sink the dead-owner recovery bridge in `Headless.Coordination` drives. `TimeSpan? ReconcileInterval` is the reconcile cadence (`null` means half of `CoordinationOptions.DeadRetentionWindow`). `ReclaimAsync(owners, ct)` receives a single owner from the event path or the whole dead set from a reconcile tick, so you can reclaim in one batched write. A normal return is final: the owner is not passed again while its node stays listed as dead. Throw while any of its resources is left, such as a row another transaction has locked, and the next reconcile passes the owner again. `ct` is always `CancellationToken.None`. Jobs and Messaging implement it; register your own with `AddDeadOwnerReclaimer<TReclaimer>()`.
 - `CoordinationOptions` for thresholds, cluster name, role, metadata, and membership-loss behavior. The node id is not an option here: it is `IHostIdentityAccessor.HostName` from `Headless.Context`.
 - `NullNodeMembership`: a membership that reports no node leaving and no dead node.
-- `IClusterDutyElection`, `IClusterDuty`, and `LocalClusterDutyElection`: run an idempotent periodic duty on one host per interval; see [Cluster Duties](#cluster-duties). `Declare(name, interval)` throws `ArgumentException` for an empty name, a name with leading or trailing white space, or one longer than 200 characters, `ArgumentOutOfRangeException` for a negative interval, and `InvalidOperationException` when the name is already declared on this host and its handle is not disposed. Dispose the handle to withdraw the host; `ShouldRun()` on a disposed handle throws `ObjectDisposedException`.
+- `IClusterDutyElection`, `IClusterDuty`, and `LocalClusterDutyElection`: run an idempotent periodic duty on one host per interval; see [Cluster Duties](#cluster-duties). `Declare(name, interval)` throws `ArgumentException` for an empty name, a name with leading or trailing white space, a NUL character, an unpaired UTF-16 surrogate, or one longer than 200 characters, `ArgumentOutOfRangeException` for a negative interval, and `InvalidOperationException` when the name is already declared on this host and its handle is not disposed. Dispose the handle to withdraw the host; `ShouldRun()` on a disposed handle throws `ObjectDisposedException`.
 
 ### Design constraints
 
@@ -217,7 +217,7 @@ An incarnation is terminal once it leaves, reaches `DeadThreshold`, or its retai
 
 **Dead-owner recovery.** `services.AddDeadOwnerReclaimer<TReclaimer>()` registers the reclaimer as a singleton and hosts a background service that calls it on `NodeLeft` events and on a periodic reconcile of `Dead` owners. A repeat call for the same `TReclaimer` adds nothing. Each reclaimer type gets its own hosted service and logger category, `Headless.Coordination.DeadOwnerRecoveryBridge<TReclaimer>`, and implements the public `IDeadOwnerRecoveryBridge` marker. Coordination registers no reclaimer itself. Under `NullNodeMembership` the service sees no node leave and no dead node and never calls the reclaimer.
 
-The reconcile cadence is resolved once at start: `null` becomes half of `DeadRetentionWindow` (15 seconds with default options), because relational providers keep a dead identity observable for only that window. An explicit value above that ceiling is clamped to it, with one warning (EventId 14, `DeadNodeReconcileIntervalClamped`). Under `NullNodeMembership` an explicit value is used as set. To run your own sweep on the same cadence, call `DeadOwnerReconcileInterval.Resolve(configured, coordination)`, which logs nothing.
+The reconcile cadence is resolved once at start: `null` becomes half of `DeadRetentionWindow` (15 seconds with default options), because relational providers keep a dead identity observable for only that window. An explicit value above that ceiling is clamped to it, with one warning (EventId 14, `DeadNodeReconcileIntervalClamped`). Under `NullNodeMembership` an explicit value is used as set. To run your own sweep on the same cadence, call `DeadOwnerReconcileInterval.Resolve(configured, coordination)`, which logs nothing and throws `ArgumentOutOfRangeException` when `configured` is zero or negative.
 
 ### Install
 
@@ -255,7 +255,7 @@ public sealed class LeaseReclaimer(ILeaseStore leases) : IDeadOwnerReclaimer
 | Option | Default | Notes |
 | --- | --- | --- |
 | `ClusterName` | `default` | At most 128 characters. Membership is per cluster. |
-| `Role` | `null` | Published in the node descriptor. |
+| `Role` | `null` | Published in the node descriptor. At most 200 characters (`CoordinationOptions.RoleMaxLength`); no NUL characters or unpaired UTF-16 surrogates. |
 | `Metadata` | empty | Write-once per incarnation; see [Node Metadata](#node-metadata). |
 | `HeartbeatInterval` | 5 seconds | |
 | `SuspicionThreshold` | 15 seconds | |
@@ -462,7 +462,7 @@ A relational store can build its statements on the SQL store kit; see [Store sta
 - `LeaveAsync` stamps the leave once. Leaving an incarnation that already left is a no-op.
 - Every write runs in its own READ COMMITTED transaction and retries a transient fault raised before its commit (a deadlock, a serialization conflict, a lock timeout, a dropped connection), at most 3 attempts. A fault from the commit is never retried.
 - Liveness reads are one statement each on their own connection, and retry any transient fault, at most 3 attempts.
-- A liveness read never returns a row at or past the retention cutoff (`DeadThreshold + DeadRetentionWindow`), whether or not that row has been deleted yet. Expired rows are pruned at most once a minute per store. A prune that fails after its retries is logged as a warning and retried later; the read still returns.
+- A liveness read never returns a row at or past the retention cutoff (`DeadThreshold + DeadRetentionWindow`), whether or not that row has been deleted yet. Expired rows are pruned at most once a minute per store; the prune honors the caller's cancellation token, and a non-cancellation prune failure after retries is logged as a warning and retried later while the read still returns.
 - Cluster names and node ids compare ordinally on every engine: `node-a` and `Node-A` are two nodes.
 - **Backups.** Incarnations come from a counter in each node's generation row. A database restored from a backup rolls those counters back, so incarnations issued after the backup are issued again while rows in other stores may still carry them as owners. Restore coordination together with the stores that hold its owner tags, or not at all.
 
@@ -553,7 +553,7 @@ Set the schema with `setup.ConfigureStorage(storage => storage.Schema = "…")` 
 - Incarnation allocation takes the larger of the current value plus one and the Redis server time in microseconds, so an incarnation allocated after a reset or a lossy failover still exceeds every earlier one, provided the server clock did not step back.
 - Heartbeat, read, leave, and cleanup scripts use Redis `TIME`.
 - A heartbeat whose generation key is missing (the store was flushed or failed over without it) is refused like a superseded one, and the store logs a `RedisCoordinationStoreReset` error.
-- Leave never recreates a member that is absent, pruned, or superseded.
+- Leave is a no-op for an absent, pruned, superseded, already-dead, or already-left member, and persists a terminal left marker so a backward Redis clock step never resurrects a gracefully departed node.
 - Generation counters are never purged.
 
 ### Design constraints

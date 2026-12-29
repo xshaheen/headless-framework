@@ -21,7 +21,6 @@ namespace Headless.Caching;
 /// <see cref="HasValue"/> and <see cref="IsStale"/> <see langword="false"/>), so it never violates the
 /// <c>IsStale implies HasValue</c> invariant the constructor enforces.
 /// </remarks>
-[PublicAPI]
 public readonly struct CacheValue<T>
 {
     /// <summary>Initializes a new instance of the <see cref="CacheValue{T}"/> struct.</summary>

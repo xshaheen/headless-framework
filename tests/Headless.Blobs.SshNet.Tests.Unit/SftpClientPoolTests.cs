@@ -158,6 +158,126 @@ public sealed class SftpClientPoolTests : TestBase
         await uploadStream.Should().ThrowAsync<SocketException>();
     }
 
+    [Theory]
+    [InlineData("sftp://user@127.0.0.1:1")]
+    [InlineData("sftp://user:@127.0.0.1:1")]
+    public async Task should_throw_when_no_password_or_private_key_and_none_auth_is_disallowed(string connectionString)
+    {
+        // given
+        var options = _CreateValidOptions();
+        options.ConnectionString = connectionString;
+        options.PrivateKey = null;
+        options.AllowNoneAuthentication = false;
+        using var pool = new SftpClientPool(Options.Create(options), NullLogger<SftpClientPool>.Instance);
+
+        // when
+        var act = async () => await pool.AcquireAsync(AbortToken);
+
+        // then - must fail before attempting a network connection
+        await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Theory]
+    [InlineData("sftp://:secret@127.0.0.1:1", null)]
+    [InlineData("sftp://:@127.0.0.1:1", null)]
+    [InlineData("sftp://user:pass@127.0.0.1:1", "http://:secret@127.0.0.1:8080")]
+    [InlineData("sftp://user:pass@127.0.0.1:1", "http://:@127.0.0.1:8080")]
+    public async Task should_reject_empty_username_in_connection_string_or_proxy(string connectionString, string? proxy)
+    {
+        // given
+        var options = _CreateValidOptions();
+        options.ConnectionString = connectionString;
+        options.Proxy = proxy;
+        using var pool = new SftpClientPool(Options.Create(options), NullLogger<SftpClientPool>.Instance);
+
+        // when
+        var act = async () => await pool.AcquireAsync(AbortToken);
+
+        // then - must throw InvalidOperationException rather than misreading the password as username or throwing IndexOutOfRangeException
+        await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Fact]
+    public void should_allow_none_authentication_when_explicitly_enabled()
+    {
+        // given
+        var options = _CreateValidOptions();
+        options.ConnectionString = "sftp://user@localhost:22";
+        options.AllowNoneAuthentication = true;
+
+        // when
+        var info = SftpClientPool.BuildConnectionInfo(options, privateKey: null);
+
+        // then
+        info.Username.Should().Be("user");
+        info.AuthenticationMethods.Should().ContainSingle().Which.Should().BeOfType<NoneAuthenticationMethod>();
+    }
+
+    [Fact]
+    public void should_preserve_colons_in_connection_string_and_proxy_passwords()
+    {
+        // given
+        var options = _CreateValidOptions();
+        options.ConnectionString = "sftp://user:pa:ss:word@localhost:22";
+        options.Proxy = "http://puser:pr:oxy:pw@proxy.local:8080";
+
+        // when
+        var parsed = SftpClientPool.TryParseUserInfo("user:pa:ss:word", out var username, out var password);
+        var info = SftpClientPool.BuildConnectionInfo(options, privateKey: null);
+
+        // then
+        parsed.Should().BeTrue();
+        username.Should().Be("user");
+        password.Should().Be("pa:ss:word");
+        info.Username.Should().Be("user");
+        info.AuthenticationMethods.Should().ContainSingle().Which.Should().BeOfType<PasswordAuthenticationMethod>();
+        info.ProxyUsername.Should().Be("puser");
+        info.ProxyPassword.Should().Be("pr:oxy:pw");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_dispose_client_when_connect_or_working_directory_fails(bool failOnConnect)
+    {
+        // given
+        var client = Substitute.For<ISftpClient>();
+        client.ConnectionInfo.Returns(new ConnectionInfo("localhost", "user", new NoneAuthenticationMethod("user")));
+
+        if (failOnConnect)
+        {
+            client.ConnectAsync(Arg.Any<CancellationToken>()).Returns(Task.FromException(new SocketException()));
+        }
+        else
+        {
+            client.ConnectAsync(Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+            client.IsConnected.Returns(true);
+            client.WorkingDirectory.Returns(_ => throw new InvalidOperationException("post-connect failure"));
+        }
+
+        using var pool = new SftpClientPool(
+            Options.Create(_CreateValidOptions()),
+            NullLogger<SftpClientPool>.Instance,
+            _ => client
+        );
+
+        // when
+        var act = async () => await pool.AcquireAsync(AbortToken);
+
+        // then
+        if (failOnConnect)
+        {
+            await act.Should().ThrowAsync<SocketException>();
+        }
+        else
+        {
+            await act.Should().ThrowAsync<InvalidOperationException>();
+            client.Received(1).Disconnect();
+        }
+
+        client.Received(1).Dispose();
+    }
+
     private static SshBlobStorageOptions _CreateValidOptions()
     {
         return new SshBlobStorageOptions

@@ -5,7 +5,6 @@ namespace Headless.Authentication;
 /// <summary>
 /// Standard RFC 8176 and framework authentication method reference (<c>amr</c>) identifiers.
 /// </summary>
-[PublicAPI]
 public static class AuthenticationMethodNames
 {
     /// <summary>Password authentication (<c>pwd</c>).</summary>

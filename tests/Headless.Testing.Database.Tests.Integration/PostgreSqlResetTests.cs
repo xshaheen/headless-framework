@@ -8,7 +8,6 @@ using Npgsql;
 
 namespace Tests;
 
-[UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class ResetPostgreSqlFixture : HeadlessPostgreSqlFixture, ICollectionFixture<ResetPostgreSqlFixture>;
 
@@ -374,6 +373,148 @@ public sealed class PostgreSqlResetTests(ResetPostgreSqlFixture fixture) : TestB
         finally
         {
             await _ExecuteAsync(connection, "DROP SCHEMA IF EXISTS part_app CASCADE;");
+        }
+    }
+
+    [Fact]
+    public async Task should_order_deletes_and_detect_cycles_for_foreign_keys_on_declarative_leaf_partitions()
+    {
+        await using var connection = await _OpenAsync();
+        await _ExecuteAsync(
+            connection,
+            """
+            DROP SCHEMA IF EXISTS part_fk CASCADE;
+            CREATE SCHEMA part_fk;
+            CREATE TABLE part_fk.accounts (id int PRIMARY KEY);
+            CREATE TABLE part_fk.events (id int NOT NULL, bucket int NOT NULL, account_id int NOT NULL, PRIMARY KEY (id, bucket)) PARTITION BY RANGE (bucket);
+            CREATE TABLE part_fk.events_p1 PARTITION OF part_fk.events FOR VALUES FROM (0) TO (10);
+            ALTER TABLE part_fk.events_p1 ADD FOREIGN KEY (account_id) REFERENCES part_fk.accounts (id);
+            INSERT INTO part_fk.accounts VALUES (1);
+            INSERT INTO part_fk.events VALUES (10, 5, 1);
+            """
+        );
+
+        try
+        {
+            var reset = await DatabaseReset.CreateAsync(
+                connection,
+                new DatabaseResetOptions
+                {
+                    PostgreSqlStrategy = PostgreSqlResetStrategy.OrderedDelete,
+                    SchemasToInclude = ["part_fk"],
+                    MaxAttempts = 1,
+                },
+                AbortToken
+            );
+
+            await reset.ResetAsync(connection, AbortToken);
+            (await _CountAsync(connection, "part_fk.events")).Should().Be(0);
+            (await _CountAsync(connection, "part_fk.accounts")).Should().Be(0);
+
+            // Adding a reverse FK into the partitioned table creates a cycle through the leaf partition.
+            await _ExecuteAsync(
+                connection,
+                """
+                ALTER TABLE part_fk.accounts ADD COLUMN last_event_id int;
+                ALTER TABLE part_fk.accounts ADD COLUMN last_event_bucket int;
+                ALTER TABLE part_fk.accounts ADD FOREIGN KEY (last_event_id, last_event_bucket) REFERENCES part_fk.events (id, bucket);
+                """
+            );
+
+            var cycleAct = async () =>
+                await DatabaseReset.CreateAsync(
+                    connection,
+                    new DatabaseResetOptions
+                    {
+                        PostgreSqlStrategy = PostgreSqlResetStrategy.OrderedDelete,
+                        SchemasToInclude = ["part_fk"],
+                        MaxAttempts = 1,
+                    },
+                    AbortToken
+                );
+
+            await cycleAct
+                .Should()
+                .ThrowExactlyAsync<InvalidOperationException>()
+                .WithMessage("*foreign-key cycle*accounts*events*");
+        }
+        finally
+        {
+            await _ExecuteAsync(connection, "DROP SCHEMA IF EXISTS part_fk CASCADE;");
+        }
+    }
+
+    [Fact]
+    public async Task should_order_deletes_and_detect_cycles_across_cascading_preserved_tables_under_ordered_delete()
+    {
+        await using var connection = await _OpenAsync();
+        await _ExecuteAsync(
+            connection,
+            """
+            DROP SCHEMA IF EXISTS cascade_p CASCADE;
+            CREATE SCHEMA cascade_p;
+            CREATE TABLE cascade_p.alpha_parent (id int PRIMARY KEY);
+            CREATE TABLE cascade_p.mid_preserved (
+                id int PRIMARY KEY,
+                parent_id int NOT NULL REFERENCES cascade_p.alpha_parent (id) ON DELETE CASCADE
+            );
+            CREATE TABLE cascade_p.zebra_child (
+                id int PRIMARY KEY,
+                mid_id int NOT NULL REFERENCES cascade_p.mid_preserved (id) ON DELETE NO ACTION
+            );
+            INSERT INTO cascade_p.alpha_parent VALUES (1);
+            INSERT INTO cascade_p.mid_preserved VALUES (10, 1);
+            INSERT INTO cascade_p.zebra_child VALUES (100, 10);
+            """
+        );
+
+        try
+        {
+            var reset = await DatabaseReset.CreateAsync(
+                connection,
+                new DatabaseResetOptions
+                {
+                    PostgreSqlStrategy = PostgreSqlResetStrategy.OrderedDelete,
+                    SchemasToInclude = ["cascade_p"],
+                    TablesToPreserve = [new DatabaseTable("cascade_p", "mid_preserved")],
+                    MaxAttempts = 1,
+                },
+                AbortToken
+            );
+
+            await reset.ResetAsync(connection, AbortToken);
+            (await _CountAsync(connection, "cascade_p.zebra_child")).Should().Be(0);
+            (await _CountAsync(connection, "cascade_p.alpha_parent")).Should().Be(0);
+            (await _CountAsync(connection, "cascade_p.mid_preserved")).Should().Be(0);
+
+            await _ExecuteAsync(
+                connection,
+                """
+                ALTER TABLE cascade_p.alpha_parent ADD COLUMN zebra_id int REFERENCES cascade_p.zebra_child (id);
+                """
+            );
+
+            var cycleAct = async () =>
+                await DatabaseReset.CreateAsync(
+                    connection,
+                    new DatabaseResetOptions
+                    {
+                        PostgreSqlStrategy = PostgreSqlResetStrategy.OrderedDelete,
+                        SchemasToInclude = ["cascade_p"],
+                        TablesToPreserve = [new DatabaseTable("cascade_p", "mid_preserved")],
+                        MaxAttempts = 1,
+                    },
+                    AbortToken
+                );
+
+            await cycleAct
+                .Should()
+                .ThrowExactlyAsync<InvalidOperationException>()
+                .WithMessage("*foreign-key cycle*alpha_parent*zebra_child*");
+        }
+        finally
+        {
+            await _ExecuteAsync(connection, "DROP SCHEMA IF EXISTS cascade_p CASCADE;");
         }
     }
 

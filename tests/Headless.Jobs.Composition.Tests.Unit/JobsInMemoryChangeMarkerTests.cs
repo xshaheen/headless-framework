@@ -90,6 +90,17 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
         var pausedMarker = (await _MarkersAsync(store, JobChangeKind.CronJob))[definition.Id];
         pausedMarker.Should().BeAfter(added, "the pause");
 
+        var edited = (await store.GetCronJobByIdAsync(definition.Id, AbortToken))!;
+        edited.Description = "updated";
+        edited.ChangedAt = DateTimeOffset.MinValue;
+        (await store.UpdateCronJobsAsync([edited], AbortToken)).Should().Be(1);
+        edited.Description = "mutated-by-caller-after-update";
+        var updatedMarker = (await _MarkersAsync(store, JobChangeKind.CronJob))[definition.Id];
+        updatedMarker.Should().BeAfter(pausedMarker, "updating a cron definition must advance ChangedAt");
+        (await store.GetCronJobByIdAsync(definition.Id, AbortToken))!
+            .Description.Should()
+            .Be("updated", "updating a cron definition must store a clone isolated from later caller mutations");
+
         var resumed = await store.ResumeCronJobAsync(
             definition.Id,
             paused!.ScheduleRevision,
@@ -104,7 +115,9 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
             AbortToken
         );
         resumed.Should().NotBeNull();
-        (await _MarkersAsync(store, JobChangeKind.CronJob))[definition.Id].Should().BeAfter(pausedMarker, "the resume");
+        (await _MarkersAsync(store, JobChangeKind.CronJob))[definition.Id]
+            .Should()
+            .BeAfter(updatedMarker, "the resume");
 
         var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
         {

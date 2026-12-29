@@ -171,4 +171,44 @@ public sealed class AuthenticationHeaderFactoryTests
         // then
         result.Parameter.Should().Be(expectedParameter);
     }
+
+    [Theory]
+    [InlineData("alice:admin")]
+    [InlineData(":")]
+    [InlineData("user:")]
+    [InlineData(":user")]
+    public void should_throw_for_colon_in_username_when_create_basic(string userName)
+    {
+        // when
+        var act = () => AuthenticationHeaderFactory.CreateBasic(userName, "pass");
+
+        // then
+        act.Should().Throw<ArgumentException>().WithParameterName(nameof(userName));
+    }
+
+    [Fact]
+    public void should_throw_for_whitespace_when_create_basic_string_overload()
+    {
+        // when
+        var act = () => AuthenticationHeaderFactory.CreateBasic("   ");
+
+        // then
+        act.Should().Throw<ArgumentException>().WithParameterName("value");
+    }
+
+    [Theory]
+    [InlineData("user:pass:accountId")]
+    [InlineData(":pass")]
+    public void should_encode_value_with_colons_when_create_basic_string_overload(string value)
+    {
+        // given
+        var expectedParameter = Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
+
+        // when
+        var result = AuthenticationHeaderFactory.CreateBasic(value);
+
+        // then
+        result.Scheme.Should().Be("Basic");
+        result.Parameter.Should().Be(expectedParameter);
+    }
 }

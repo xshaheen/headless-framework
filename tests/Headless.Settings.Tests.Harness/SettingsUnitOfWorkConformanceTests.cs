@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Transactions;
 using Headless;
 using Headless.Caching;
 using Headless.Context;
@@ -15,22 +16,28 @@ using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using IsolationLevel = System.Data.IsolationLevel;
 
 namespace Tests;
+
+#pragma warning disable HF2010 // The tests commit a rival save on purpose while a unit is open, to prove how the two meet.
 
 /// <summary>
 /// <c>unit.Settings</c> on every raw-ADO settings provider: a write commits or rolls back with the caller's unit, the
 /// value cache keeps its pre-commit value until the unit commits, a value equal to the inherited one is stored, an
 /// enlisted read sees what the unit already wrote, and a unit on another database is refused before any write. The
 /// versioned scenarios also run on the EF Core store over the same tables: of two saves from one version, one succeeds,
-/// whatever the units' isolation.
+/// whatever the units' isolation. On both stores, a definition save and every read given no unit stay outside a caller's
+/// <see cref="TransactionScope" />.
 /// </summary>
 public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : ISettingsStorageFixture
 {
     private const string _Schema = "settings_uow";
     private const string _Setting = "App.Theme";
+    private static readonly Setting<string?> _SettingKey = new(_Setting, SettingScope.User);
     private const string _OtherSetting = "App.Locale";
+    private static readonly Setting<string?> _OtherSettingKey = Setting.FromRuntimeName<string?>(_OtherSetting);
     private static readonly string[] _Group = [_Setting, _OtherSetting];
 
     private readonly IBus _bus = Substitute.For<IBus>();
@@ -68,16 +75,14 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
-            await unit.Settings.SetGlobalAsync(_Setting, "dark", AbortToken);
+            await unit.Settings.SetGlobalAsync(_SettingKey, "dark", AbortToken);
 
             // then an owned unit stays replayable, and the cache still holds the pre-commit value
             unit.IsRetryPrevented.Should().BeFalse();
             (await _GlobalAsync(manager)).Should().BeNull();
-
-            await unit.CompleteAsync(AbortToken);
-        }
+        });
 
         // and the committed value is read once the unit committed
         (await _GlobalAsync(manager)).Should().Be("dark");
@@ -91,15 +96,118 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
-            await unit.Settings.SetGlobalAsync(_Setting, "dark", AbortToken);
+            await unit.Settings.SetGlobalAsync(_SettingKey, "dark", AbortToken);
             await unit.RollbackAsync();
-        }
+        });
 
         // then
         (await _StoredAsync(host, SettingValueProviderNames.Global, null)).Should().BeEmpty();
         (await _GlobalAsync(host.Services.GetRequiredService<ISettingManager>())).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_commit_every_scoped_write_with_the_unit_and_announce_only_after_the_commit(
+        bool entityFramework
+    )
+    {
+        // given scopes with a stored value for the writes that remove one
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        await _SeedScopesAsync(host.Services.GetRequiredService<ISettingManager>());
+        _bus.ClearReceivedCalls();
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+
+        // when
+        await fixture.RunUnitOfWorkAsync(
+            host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+            connection,
+            async (unit, cancellationToken) =>
+            {
+                await _WriteScopesAsync(unit.Settings, cancellationToken);
+
+                // then nothing is announced while the unit is open
+                _bus.ReceivedCalls().Should().BeEmpty();
+            },
+            AbortToken
+        );
+
+        // and the commit stores every write and announces each one
+        (await _ReadScopesAsync(host)).Should().Equal(_ScopesAfterWrites);
+        _bus.ReceivedCalls().Should().HaveCount(8);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_store_and_announce_every_scoped_write_once_when_the_block_is_rehearsed(
+        bool entityFramework
+    )
+    {
+        // given a host that rehearses, as an application does in Test
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework, rehearses: true);
+        await _SeedScopesAsync(host.Services.GetRequiredService<ISettingManager>());
+        _bus.ClearReceivedCalls();
+        var contexts = host.Services.GetRequiredService<IDbContextFactory<SettingsDbContext>>();
+        await using var db = await contexts.CreateDbContextAsync(AbortToken);
+        var passes = 0;
+
+        // when
+        await host
+            .Services.GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                db,
+                async (unit, cancellationToken) =>
+                {
+                    passes++;
+                    await _WriteScopesAsync(unit.Settings, cancellationToken);
+
+                    // then the pass that rolled back announced nothing
+                    _bus.ReceivedCalls().Should().BeEmpty();
+                },
+                cancellationToken: AbortToken
+            );
+
+        // and the pass that committed stores every write and announces each one once
+        passes.Should().Be(2);
+        (await _ReadScopesAsync(host)).Should().Equal(_ScopesAfterWrites);
+        _bus.ReceivedCalls().Should().HaveCount(8);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_discard_every_scoped_write_when_the_unit_rolls_back(bool entityFramework)
+    {
+        // given
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        await _SeedScopesAsync(host.Services.GetRequiredService<ISettingManager>());
+        var before = await _ReadScopesAsync(host);
+        _bus.ClearReceivedCalls();
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+
+        // when the block throws after its last write
+        var act = async () =>
+            await fixture.RunUnitOfWorkAsync(
+                host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+                connection,
+                async (unit, cancellationToken) =>
+                {
+                    await _WriteScopesAsync(unit.Settings, cancellationToken);
+                    throw new TimeoutException("The block failed.");
+                },
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<TimeoutException>();
+        (await _ReadScopesAsync(host)).Should().Equal(before).And.HaveCount(3);
+        _bus.ReceivedCalls().Should().BeEmpty();
     }
 
     [Fact]
@@ -111,26 +219,25 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when one unit writes the global value, then the same value for a tenant and a user
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
-            await unit.Settings.SetGlobalAsync(_Setting, "dark", AbortToken);
-            await unit.Settings.SetForTenantAsync(_Setting, "dark", "t1", cancellationToken: AbortToken);
-            await unit.Settings.SetForUserAsync(_Setting, "dark", "u1", cancellationToken: AbortToken);
-            await unit.CompleteAsync(AbortToken);
-        }
+            await unit.Settings.SetGlobalAsync(_SettingKey, "dark", AbortToken);
+            await unit.Settings.SetForTenantAsync(_SettingKey, "dark", "t1", cancellationToken: AbortToken);
+            await unit.Settings.SetForUserAsync(_SettingKey, "dark", "u1", cancellationToken: AbortToken);
+        });
 
         // then every scope holds its own row, so a later global change reaches neither of the other two
         (await _StoredAsync(host, SettingValueProviderNames.Global, null)).Should().ContainSingle();
         (await _StoredAsync(host, SettingValueProviderNames.Tenant, "t1")).Should().ContainSingle();
         (await _StoredAsync(host, SettingValueProviderNames.User, "u1")).Should().ContainSingle();
-        await manager.SetGlobalAsync(_Setting, "light", AbortToken);
-        (await manager.GetForTenantAsync(_Setting, "t1", cancellationToken: AbortToken)).Should().Be("dark");
-        (await manager.GetForUserAsync(_Setting, "u1", cancellationToken: AbortToken)).Should().Be("dark");
+        await manager.SetGlobalAndCommitAsync(_SettingKey, "light", AbortToken);
+        (await manager.GetForTenantAsync(_SettingKey, "t1", cancellationToken: AbortToken)).Should().Be("dark");
+        (await manager.GetForUserAsync(_SettingKey, "u1", cancellationToken: AbortToken)).Should().Be("dark");
 
         // and null returns the tenant to the inherited value
-        await manager.SetForTenantAsync(_Setting, null, "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(_SettingKey, null, "t1", cancellationToken: AbortToken);
         (await _StoredAsync(host, SettingValueProviderNames.Tenant, "t1")).Should().BeEmpty();
-        (await manager.GetForTenantAsync(_Setting, "t1", cancellationToken: AbortToken)).Should().Be("light");
+        (await manager.GetForTenantAsync(_SettingKey, "t1", cancellationToken: AbortToken)).Should().Be("light");
     }
 
     [Fact]
@@ -145,16 +252,19 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
             .Services.GetRequiredService<ISettingValueProviderManager>()
             .Providers.Single(x => string.Equals(x.Name, SettingValueProviderNames.Global, StringComparison.Ordinal));
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
+        await _RunAsync(host, connection, async unit =>
+        {
+            // when
+            await unit.Settings.SetGlobalAsync(_SettingKey, "dark", AbortToken);
+            var single = await global.GetOrDefaultEnlistedAsync(unit, definition!, providerKey: null, AbortToken);
+            var batch = await global.GetAllEnlistedAsync(unit, [definition!], providerKey: null, AbortToken);
 
-        // when
-        await unit.Settings.SetGlobalAsync(_Setting, "dark", AbortToken);
-        var single = await global.GetOrDefaultEnlistedAsync(unit, definition!, providerKey: null, AbortToken);
-        var batch = await global.GetAllEnlistedAsync(unit, [definition!], providerKey: null, AbortToken);
+            // then both see the value the unit has not committed yet
+            single.Should().Be("dark");
+            batch.Should().ContainSingle().Which.Value.Should().Be("dark");
 
-        // then both see the value the unit has not committed yet
-        single.Should().Be("dark");
-        batch.Should().ContainSingle().Which.Value.Should().Be("dark");
+            await unit.RollbackAsync();
+        });
     }
 
     [Fact]
@@ -163,16 +273,15 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         // given a committed tenant value the cache already holds
         using var host = await _StartHostAsync();
         var manager = host.Services.GetRequiredService<ISettingManager>();
-        await manager.SetForTenantAsync(_Setting, "light", "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(_SettingKey, "light", "t1", cancellationToken: AbortToken);
         (await _TenantAsync(manager)).Should().Be("light");
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             await unit.Settings.DeleteAsync(SettingValueProviderNames.Tenant, "t1", AbortToken);
-            await unit.CompleteAsync(AbortToken);
-        }
+        });
 
         // then
         (await _StoredAsync(host, SettingValueProviderNames.Tenant, "t1")).Should().BeEmpty();
@@ -193,7 +302,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         );
 
         // when
-        await unit.Settings.SetGlobalAsync(_Setting, "dark", AbortToken);
+        await unit.Settings.SetGlobalAsync(_SettingKey, "dark", AbortToken);
         await transaction.CommitAsync(AbortToken);
         await unit.CompleteAsync(AbortToken);
 
@@ -202,21 +311,53 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         (await _StoredAsync(host, SettingValueProviderNames.Global, null)).Should().ContainSingle();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_leave_an_observed_unit_replayable_and_usable_when_a_key_does_not_fit(bool entityFramework)
+    {
+        // given a transaction the caller commits itself
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+        await using var unit = fixture.EnlistUnitOfWork(
+            host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+            connection,
+            transaction
+        );
+
+        // when
+        var act = () =>
+            unit.Settings.SetForTenantAsync(_SettingKey, "dark", new string('t', 65), cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<ArgumentException>().WithMessage("*SettingValuesProviderKeyMaxLength*");
+        unit.IsRetryPrevented.Should().BeFalse();
+        await unit.Settings.SetForTenantAsync(_SettingKey, "dark", "t1", cancellationToken: AbortToken);
+        await transaction.CommitAsync(AbortToken);
+        await unit.CompleteAsync(AbortToken);
+        (await _StoredAsync(host, SettingValueProviderNames.Tenant, "t1")).Should().ContainSingle();
+    }
+
     [Fact]
     public async Task should_refuse_a_unit_on_another_database_before_writing()
     {
         // given
         using var host = await _StartHostAsync();
         await using var connection = await _OpenAsync(fixture.OtherDatabaseConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
+        await _RunAsync(host, connection, async unit =>
+        {
+            // when
+            var act = () => unit.Settings.SetGlobalAsync(_SettingKey, "dark", AbortToken);
 
-        // when
-        var act = () => unit.Settings.SetGlobalAsync(_Setting, "dark", AbortToken);
+            // then
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*configured for database*");
+            unit.State.Should().Be(UnitOfWorkState.Active);
+            (await _StoredAsync(host, SettingValueProviderNames.Global, null)).Should().BeEmpty();
 
-        // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*configured for database*");
-        unit.State.Should().Be(UnitOfWorkState.Active);
-        (await _StoredAsync(host, SettingValueProviderNames.Global, null)).Should().BeEmpty();
+            await unit.RollbackAsync();
+        });
     }
 
     [Theory]
@@ -228,7 +369,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         using var provisioned = await _StartHostAsync();
         using var host = await _StartStoreHostAsync(entityFramework);
         var manager = host.Services.GetRequiredService<ISettingManager>();
-        await manager.SetForTenantAsync(_Setting, "light", "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(_SettingKey, "light", "t1", cancellationToken: AbortToken);
         (await _TenantAsync(manager)).Should().Be("light");
         var read = await _ReadGroupAsync(manager);
         _bus.ClearReceivedCalls();
@@ -270,7 +411,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         using var provisioned = await _StartHostAsync();
         using var host = await _StartStoreHostAsync(entityFramework);
         var manager = host.Services.GetRequiredService<ISettingManager>();
-        await manager.SetForTenantAsync(_Setting, "light", "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(_SettingKey, "light", "t1", cancellationToken: AbortToken);
         var read = await _ReadGroupAsync(manager);
         _bus.ClearReceivedCalls();
         await using var connection = await _OpenAsync(fixture.ConnectionString);
@@ -308,7 +449,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
 
         if (stored)
         {
-            await manager.SetForTenantAsync(_Setting, "light", "t1", cancellationToken: AbortToken);
+            await manager.SetForTenantAndCommitAsync(_SettingKey, "light", "t1", cancellationToken: AbortToken);
         }
 
         var read = await _ReadGroupAsync(manager);
@@ -399,24 +540,25 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
 
         if (stored)
         {
-            await manager.SetForTenantAsync(_Setting, "light", "t1", cancellationToken: AbortToken);
+            await manager.SetForTenantAndCommitAsync(_SettingKey, "light", "t1", cancellationToken: AbortToken);
         }
 
         var read = await _ReadGroupAsync(manager);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
-
-        // when the injected save starts while the unit holds the group
-        await _SaveAsync(unit, ("dark", null), read.Version);
-        var losing = manager.SetVersionedAsync(
-            _Values((null, "ar")),
-            SettingValueProviderNames.Tenant,
-            "t1",
-            read.Version,
-            AbortToken
-        );
-        await _WaitUntilBlockedAsync(losing);
-        await unit.CompleteAsync(AbortToken);
+        Task<string> losing = null!;
+        await _RunAsync(host, connection, async unit =>
+        {
+            // when the injected save starts while the unit holds the group
+            await _SaveAsync(unit, ("dark", null), read.Version);
+            losing = manager.SetVersionedAndCommitAsync(
+                _Values((null, "ar")),
+                SettingValueProviderNames.Tenant,
+                "t1",
+                read.Version,
+                AbortToken
+            );
+            await _WaitUntilBlockedAsync(losing);
+        });
 
         // then
         var act = () => losing;
@@ -435,19 +577,21 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         var manager = host.Services.GetRequiredService<ISettingManager>();
         var read = await _ReadGroupAsync(manager);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
-        await unit.Settings.SetForTenantAsync(_Setting, "dark", "t1", cancellationToken: AbortToken);
+        Task<string> losing = null!;
+        await _RunAsync(host, connection, async unit =>
+        {
+            await unit.Settings.SetForTenantAsync(_SettingKey, "dark", "t1", cancellationToken: AbortToken);
 
-        // when a versioned save starts from the version read before it
-        var losing = manager.SetVersionedAsync(
-            _Values((null, "ar")),
-            SettingValueProviderNames.Tenant,
-            "t1",
-            read.Version,
-            AbortToken
-        );
-        await _WaitUntilBlockedAsync(losing);
-        await unit.CompleteAsync(AbortToken);
+            // when a versioned save starts from the version read before it
+            losing = manager.SetVersionedAndCommitAsync(
+                _Values((null, "ar")),
+                SettingValueProviderNames.Tenant,
+                "t1",
+                read.Version,
+                AbortToken
+            );
+            await _WaitUntilBlockedAsync(losing);
+        });
 
         // then
         var act = () => losing;
@@ -474,8 +618,8 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         if (scopeWrittenBefore)
         {
             // Cleared again, so only the lock row stays: two writes of one stored value would conflict without it.
-            await manager.SetForTenantAsync(_Setting, "light", "t1", cancellationToken: AbortToken);
-            await manager.SetForTenantAsync(_Setting, null, "t1", cancellationToken: AbortToken);
+            await manager.SetForTenantAndCommitAsync(_SettingKey, "light", "t1", cancellationToken: AbortToken);
+            await manager.SetForTenantAndCommitAsync(_SettingKey, null, "t1", cancellationToken: AbortToken);
         }
 
         var read = await _ReadGroupAsync(manager);
@@ -485,7 +629,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         await host
             .Services.GetRequiredService<ISettingValueRecordRepository>()
             .GetListEnlistedAsync(unit, SettingValueProviderNames.Tenant, "t1", AbortToken);
-        await manager.SetForTenantAsync(_Setting, "dark", "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(_SettingKey, "dark", "t1", cancellationToken: AbortToken);
 
         // when
         var act = async () => await _SaveAsync(unit, (null, "ar"), read.Version);
@@ -509,25 +653,26 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         var theme = await readAsync(_Setting);
         var locale = await readAsync(_OtherSetting);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
-
-        // when the second save waits for the first
-        await unit.Settings.SetVersionedAsync(
-            new Dictionary<string, string?>(StringComparer.Ordinal) { [_Setting] = "dark" },
-            SettingValueProviderNames.Tenant,
-            "t1",
-            theme.Version,
-            AbortToken
-        );
-        var waiting = manager.SetVersionedAsync(
-            new Dictionary<string, string?>(StringComparer.Ordinal) { [_OtherSetting] = "ar" },
-            SettingValueProviderNames.Tenant,
-            "t1",
-            locale.Version,
-            AbortToken
-        );
-        await _WaitUntilBlockedAsync(waiting);
-        await unit.CompleteAsync(AbortToken);
+        Task<string> waiting = null!;
+        await _RunAsync(host, connection, async unit =>
+        {
+            // when the second save waits for the first
+            await unit.Settings.SetVersionedAsync(
+                new Dictionary<string, string?>(StringComparer.Ordinal) { [_Setting] = "dark" },
+                SettingValueProviderNames.Tenant,
+                "t1",
+                theme.Version,
+                AbortToken
+            );
+            waiting = manager.SetVersionedAndCommitAsync(
+                new Dictionary<string, string?>(StringComparer.Ordinal) { [_OtherSetting] = "ar" },
+                SettingValueProviderNames.Tenant,
+                "t1",
+                locale.Version,
+                AbortToken
+            );
+            await _WaitUntilBlockedAsync(waiting);
+        });
         await waiting;
 
         // then
@@ -536,7 +681,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         Task<VersionedSettingValues> readAsync(string name)
         {
             return manager.GetVersionedAsync(
-                [name],
+                [Setting.FromRuntimeName<string?>(name)],
                 SettingValueProviderNames.Tenant,
                 "t1",
                 cancellationToken: AbortToken
@@ -564,12 +709,11 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         var read = await _ReadGroupAsync(manager);
 
         // when one save changes nothing and one sets a single name
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             var version = await _SaveAsync(unit, (null, null), read.Version);
             await _SaveAsync(unit, ("dark", null), version);
-            await unit.CompleteAsync(AbortToken);
-        }
+        });
 
         // then
         (await _CountOrdersAsync(connection)).Should().Be(1);
@@ -588,7 +732,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         var manager = host.Services.GetRequiredService<ISettingManager>();
         var read = await _ReadGroupAsync(manager);
         using var probe = new CommandProbe(() =>
-            manager.SetForTenantAsync(_Setting, "dark", "t1", cancellationToken: AbortToken)
+            manager.SetForTenantAndCommitAsync(_SettingKey, "dark", "t1", cancellationToken: AbortToken)
         );
 
         // when
@@ -626,7 +770,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
 
         // when a rival saves the same group before the unit that changed nothing ends
         (await _SaveAsync(unit, (null, null), read.Version)).Should().Be(read.Version);
-        var waiting = manager.SetVersionedAsync(
+        var waiting = manager.SetVersionedAndCommitAsync(
             _Values((null, "ar")),
             SettingValueProviderNames.Tenant,
             "t1",
@@ -641,6 +785,69 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         // then a replay cannot skip the check either
         unit.IsRetryPrevented.Should().BeTrue();
         (await _ReadGroupAsync(manager)).Values.Select(x => x.Value).Should().Equal(null, "ar");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_keep_saved_definitions_when_a_callers_transaction_scope_rolls_back(bool entityFramework)
+    {
+        // given
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var definitions = host.Services.GetRequiredService<ISettingDefinitionRecordRepository>();
+        var definition = new SettingDefinitionRecord(
+            Guid.NewGuid(),
+            _Setting,
+            _Setting,
+            description: null,
+            defaultValue: null,
+            providers: null,
+            isVisibleToClients: false,
+            isInherited: true,
+            isEncrypted: false,
+            SettingScope.Tenant
+        );
+
+        // when (the read comes first, because one that joined the scope would hold locks the save then waits for)
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            (await definitions.GetListAsync(AbortToken)).Should().BeEmpty();
+            await definitions.SaveAsync([definition], [], [], AbortToken);
+        }
+
+        // then
+        (await definitions.GetListAsync(AbortToken)).Should().ContainSingle().Which.Name.Should().Be(_Setting);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_let_a_callers_transaction_scope_commit_when_the_stores_are_read_inside_it(
+        bool entityFramework
+    )
+    {
+        // given (the caller's own connection joins the scope, as a repository's connection does)
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var values = host.Services.GetRequiredService<ISettingValueRecordRepository>();
+        var definitions = host.Services.GetRequiredService<ISettingDefinitionRecordRepository>();
+
+        // when (a read that joined too would make this a distributed commit, which fails here on either database)
+        var act = async () =>
+        {
+            using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+            await using var connection = await _OpenAsync(fixture.ConnectionString);
+            await values.FindAsync(_Setting, SettingValueProviderNames.Tenant, "t1", AbortToken);
+            await values.FindAllAsync(_Setting, SettingValueProviderNames.Tenant, "t1", AbortToken);
+            await values.GetListAsync([.. _Group], SettingValueProviderNames.Tenant, "t1", AbortToken);
+            await values.GetListAsync(SettingValueProviderNames.Tenant, "t1", AbortToken);
+            await definitions.GetListAsync(AbortToken);
+            scope.Complete();
+        };
+
+        // then
+        await act.Should().NotThrowAsync();
     }
 
     /// <summary>
@@ -677,7 +884,75 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
 
     private static Task<VersionedSettingValues> _ReadGroupAsync(ISettingManager manager)
     {
-        return manager.GetVersionedAsync(_Group, SettingValueProviderNames.Tenant, "t1", cancellationToken: AbortToken);
+        return manager.GetVersionedAsync(
+            [.. _Group.Select(name => Setting.FromRuntimeName<string?>(name))],
+            SettingValueProviderNames.Tenant,
+            "t1",
+            cancellationToken: AbortToken
+        );
+    }
+
+    /// <summary>What <see cref="_WriteScopesAsync"/> leaves over <see cref="_SeedScopesAsync"/>, in reading order.</summary>
+    private static readonly string[] _ScopesAfterWrites =
+    [
+        " App.Theme=dark",
+        "tenant-set App.Theme=blue",
+        "tenant-set-all App.Locale=ar",
+        "tenant-set-all App.Theme=red",
+        "user-set App.Theme=blue",
+        "user-set-all App.Locale=ar",
+        "user-set-all App.Theme=red",
+    ];
+
+    private static async Task _SeedScopesAsync(ISettingManager manager)
+    {
+        await manager.SetGlobalAndCommitAsync(_OtherSettingKey, "en", AbortToken);
+        await manager.SetForTenantAndCommitAsync(_SettingKey, "light", "tenant-unset", AbortToken);
+        await manager.SetForUserAndCommitAsync(_SettingKey, "light", "user-unset", AbortToken);
+    }
+
+    /// <summary>Calls each write that names its scope once, every one on a scope of its own.</summary>
+    private static async Task _WriteScopesAsync(UnitOfWorkSettings settings, CancellationToken cancellationToken)
+    {
+        await settings.SetAllGlobalAsync(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { [_Setting] = "dark" },
+            cancellationToken
+        );
+        await settings.UnsetGlobalAsync(_OtherSettingKey, cancellationToken);
+
+        await settings.SetForTenantAsync(_SettingKey, "blue", "tenant-set", cancellationToken);
+        await settings.SetAllForTenantAsync(_Values(("red", "ar")), "tenant-set-all", cancellationToken);
+        await settings.UnsetForTenantAsync(_SettingKey, "tenant-unset", cancellationToken);
+
+        await settings.SetForUserAsync(_SettingKey, "blue", "user-set", cancellationToken);
+        await settings.SetAllForUserAsync(_Values(("red", "ar")), "user-set-all", cancellationToken);
+        await settings.UnsetForUserAsync(_SettingKey, "user-unset", cancellationToken);
+    }
+
+    private static async Task<List<string>> _ReadScopesAsync(IHost host)
+    {
+        (string Provider, string? Key)[] scopes =
+        [
+            (SettingValueProviderNames.Global, null),
+            (SettingValueProviderNames.Tenant, "tenant-set"),
+            (SettingValueProviderNames.Tenant, "tenant-set-all"),
+            (SettingValueProviderNames.Tenant, "tenant-unset"),
+            (SettingValueProviderNames.User, "user-set"),
+            (SettingValueProviderNames.User, "user-set-all"),
+            (SettingValueProviderNames.User, "user-unset"),
+        ];
+        var repository = host.Services.GetRequiredService<ISettingValueRecordRepository>();
+        List<string> rows = [];
+
+        foreach (var (provider, key) in scopes)
+        {
+            var records = await repository.GetListAsync(provider, key, AbortToken);
+            rows.AddRange(
+                records.OrderBy(x => x.Name, StringComparer.Ordinal).Select(x => $"{key} {x.Name}={x.Value}")
+            );
+        }
+
+        return rows;
     }
 
     private IUnitOfWork _Enlist(IHost host, DbConnection connection, DbTransaction transaction)
@@ -711,7 +986,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
     /// Returns a host over the tables <see cref="_StartHostAsync"/> created: the same raw-ADO store, or the EF Core store
     /// mapped to them.
     /// </summary>
-    private async Task<IHost> _StartStoreHostAsync(bool entityFramework)
+    private async Task<IHost> _StartStoreHostAsync(bool entityFramework, bool rehearses = false)
     {
         var builder = Host.CreateApplicationBuilder(
             new HostApplicationBuilderSettings { EnvironmentName = EnvironmentNames.Test }
@@ -737,6 +1012,13 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         builder.Services.AddSettingDefinitionProvider<ThemeSettingDefinitionProvider>();
         builder.Services.AddSingleton(Substitute.For<IDistributedLock>());
         builder.Services.AddSingleton(_bus);
+
+        if (rehearses)
+        {
+            // The test projects turn the rehearsal off for the whole process.
+            builder.Services.Configure<UnitOfWorkRehearsalOptions>(options => options.Enabled = true);
+        }
+
         var host = builder.Build();
         await host.StartAsync(AbortToken);
 
@@ -773,6 +1055,16 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         return connection;
     }
 
+    private Task _RunAsync(IHost host, DbConnection connection, Func<IUnitOfWork, Task> operation)
+    {
+        return fixture.RunUnitOfWorkAsync(
+            host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+            connection,
+            operation,
+            AbortToken
+        );
+    }
+
     private ValueTask<IUnitOfWork> _BeginAsync(IHost host, DbConnection connection)
     {
         return fixture.BeginUnitOfWorkAsync(
@@ -784,8 +1076,8 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
 
     private async Task<string?> _GlobalAsync(ISettingManager manager)
     {
-        var value = await manager.GetAsync(
-            _Setting,
+        var value = await manager.GetValueAsync(
+            _SettingKey,
             SettingValueProviderNames.Global,
             providerKey: null,
             fallback: false,
@@ -797,8 +1089,8 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
 
     private async Task<string?> _TenantAsync(ISettingManager manager)
     {
-        var value = await manager.GetAsync(
-            _Setting,
+        var value = await manager.GetValueAsync(
+            _SettingKey,
             SettingValueProviderNames.Tenant,
             "t1",
             fallback: false,
@@ -815,13 +1107,12 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
             .GetListAsync(providerName, providerKey, AbortToken);
     }
 
-    [UsedImplicitly]
     private sealed class ThemeSettingDefinitionProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context)
         {
-            context.Add(new SettingDefinitionCreateOptions { Name = _Setting });
-            context.Add(new SettingDefinitionCreateOptions { Name = _OtherSetting });
+            context.Add(_SettingKey, null);
+            context.Add(_OtherSettingKey, null);
         }
     }
 }

@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Microsoft.AspNetCore.Http;
 
-[PublicAPI]
 public static class HeadlessHttpContextSurfaceExtensions
 {
     /// <summary>

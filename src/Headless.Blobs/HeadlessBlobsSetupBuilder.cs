@@ -11,7 +11,6 @@ namespace Headless.Blobs;
 /// extensions. Nothing is registered into <see cref="Services"/> until the setup gates pass; contributions are
 /// queued only.
 /// </summary>
-[PublicAPI]
 public sealed class HeadlessBlobsSetupBuilder
 {
     private readonly HashSet<string> _instanceNames = [with(StringComparer.Ordinal)];

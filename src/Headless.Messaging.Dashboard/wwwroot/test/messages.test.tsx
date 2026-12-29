@@ -1,7 +1,9 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
+import type { ApiRequest } from '@headless/dashboard-sdk/data'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { restoreRealTimers } from '@headless/dashboard-sdk/testing/timers'
-import { change, described, message, now, open, twoNodes, user, type FakeServer } from './fake-server.ts'
+import type { MessageRow } from '../src/messages.ts'
+import { change, commands, described, message, now, open, twoNodes, user, type FakeServer } from './fake-server.ts'
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -394,5 +396,285 @@ describe('messaging lists', () => {
 
     await user().click(await screen.findByRole('button', { name: /Message/ }))
     await waitFor(() => expect(screen.getByRole('option', { name: 'OrderPlaced' })).toBeTruthy())
+  })
+})
+
+describe('messaging answers about a message another list serves later', () => {
+  /**
+   * A server with one received message that can change between two reads. Its list rows carry no version, as the real
+   * server's do not, and every answer is for the message as it is at that read.
+   */
+  function changingServer() {
+    const row = message('received', 'Failed', { name: 'OrderPlaced', version: undefined })
+    let current: MessageRow = row
+    let exceptionInfo = 'TimeoutException: The gateway did not answer.'
+
+    return {
+      row,
+      change(changed: Partial<MessageRow>, failure = exceptionInfo) {
+        current = { ...row, changedAt: '2026-11-05T09:59:00Z', ...changed }
+        exceptionInfo = failure
+      },
+      extra(request: ApiRequest) {
+        switch (request.path) {
+          case 'messaging/received':
+            return { items: [current], count: 1, countCapped: false }
+          case 'messaging/received/generations':
+            return { items: [current] }
+          case `messaging/messages/received/${row.id}`:
+            return { row: current, headers: {}, content: '', exceptionInfo }
+          case 'messaging/commands/allowed':
+            return {
+              objects: [
+                {
+                  kind: 'received',
+                  id: row.id,
+                  commands: commands.map(({ id }) =>
+                    id === 'messaging.release' && !current.isHeld
+                      ? { id, allowed: false, disabledReason: 'Not held' }
+                      : { id, allowed: true },
+                  ),
+                },
+              ],
+            }
+          default:
+            return undefined
+        }
+      },
+    }
+  }
+
+  const isEnabled = (button: HTMLElement) => button.getAttribute('aria-disabled') !== 'true'
+
+  it('offers Release in the panel on a held message whose actions were read before it was held', async () => {
+    const actor = user()
+    const server = changingServer()
+    const view = list({ extra: server.extra }, 'received?status=Failed&terminal=true')
+
+    await actor.click(await screen.findByRole('row', { name: /OrderPlaced/ }))
+    const before = screen.getByRole('region', { name: `Message ${server.row.id}` })
+    const hold = await within(before).findByRole('button', { name: 'Hold' })
+    await waitFor(() => expect(isEnabled(hold)).toBe(true))
+
+    server.change({ isHeld: true })
+    await act(() => view.navigate('received?held=true'))
+    await waitFor(() => expect(within(screen.getByRole('row', { name: /OrderPlaced/ })).getByText('Held')).toBeTruthy())
+    await actor.click(screen.getByRole('row', { name: /OrderPlaced/ }))
+
+    const after = screen.getByRole('region', { name: `Message ${server.row.id}` })
+    const release = await within(after).findByRole('button', { name: 'Release' })
+    await waitFor(() => expect(isEnabled(release)).toBe(true))
+  })
+
+  it('offers Release on a checked held message whose actions were read before it was held', async () => {
+    const actor = user()
+    const server = changingServer()
+    const view = list({ extra: server.extra }, 'received?status=Failed&terminal=true')
+
+    await screen.findByRole('row', { name: /OrderPlaced/ })
+    await actor.click(screen.getByRole('checkbox', { name: 'Select all loaded' }))
+    const hold = await screen.findByRole('button', { name: 'Hold' })
+    await waitFor(() => expect(isEnabled(hold)).toBe(true))
+
+    server.change({ isHeld: true })
+    await act(() => view.navigate('received?held=true'))
+    await waitFor(() => expect(within(screen.getByRole('row', { name: /OrderPlaced/ })).getByText('Held')).toBeTruthy())
+    await actor.click(screen.getByRole('checkbox', { name: 'Select all loaded' }))
+
+    const release = await screen.findByRole('button', { name: 'Release' })
+    await waitFor(() => expect(isEnabled(release)).toBe(true))
+  })
+
+  it('reads the failure and the generations again for a message that failed anew', async () => {
+    const actor = user()
+    const server = changingServer()
+    const view = list({ extra: server.extra }, 'received?status=Failed&terminal=true')
+
+    await actor.click(await screen.findByRole('row', { name: /OrderPlaced/ }))
+    const before = screen.getByRole('region', { name: `Message ${server.row.id}` })
+    expect(await within(before).findByText('The gateway did not answer.', { exact: false })).toBeTruthy()
+    await actor.click(within(before).getByRole('tab', { name: 'Generations' }))
+    expect(await within(before).findByText(/3 retries/)).toBeTruthy()
+
+    server.change({ retries: 6 }, 'DeclinedException: The card was declined.')
+    await act(() => view.navigate('received?name=OrderPlaced'))
+    await waitFor(() => expect(view.requests.some(({ query }) => query?.name === 'OrderPlaced')).toBe(true))
+    await actor.click(await screen.findByRole('row', { name: /OrderPlaced/ }))
+
+    const after = screen.getByRole('region', { name: `Message ${server.row.id}` })
+    expect(await within(after).findByText('The card was declined.', { exact: false })).toBeTruthy()
+    await actor.click(within(after).getByRole('tab', { name: 'Generations' }))
+    expect(await within(after).findByText(/6 retries/)).toBeTruthy()
+  })
+})
+
+describe('messaging pending labels on the list page', () => {
+  async function runHold(actor: ReturnType<typeof user>, rowId: string) {
+    await actor.click(await screen.findByRole('row', { name: /OrderPlaced/ }))
+    const panel = await screen.findByRole('region', { name: `Message ${rowId}` })
+    const hold = await within(panel).findByRole('button', { name: 'Hold' })
+    await waitFor(() => expect(hold.getAttribute('aria-disabled')).not.toBe('true'))
+    await actor.click(hold)
+    const dialog = await screen.findByRole('alertdialog')
+    await actor.type(within(dialog).getByRole('textbox', { name: /Reason/ }), 'investigating')
+    await actor.click(within(dialog).getByRole('button', { name: /^Hold/ }))
+  }
+
+  it('does not resurrect a pending label after a stream patch settles it and a refetch drops row.version', async () => {
+    const actor = user()
+    const base = message('received', 'Failed', { name: 'OrderPlaced', version: undefined })
+    let currentRow = { ...base }
+    const view = list(
+      {
+        received: [base],
+        extra: (request) =>
+          request.method === 'GET' && request.path === 'messaging/received'
+            ? { items: [{ ...currentRow }], count: 1, countCapped: false }
+            : undefined,
+      },
+      'received',
+    )
+
+    await runHold(actor, base.id)
+    const row = await screen.findByRole('row', { name: /OrderPlaced/ })
+    await waitFor(() => expect(within(row).getByText('Holding…')).toBeTruthy())
+
+    currentRow = { ...base, isHeld: true }
+    act(() => view.stream.push('change', change('received', { ...currentRow, version: '10' })))
+    await waitFor(() => expect(within(screen.getByRole('row', { name: /OrderPlaced/ })).getByText('Held')).toBeTruthy())
+
+    // A stream reset forces a full list refetch whose rows carry no version again.
+    act(() => view.stream.push('reset', {}))
+    await waitFor(() =>
+      expect(view.requests.filter((request) => request.path === 'messaging/received').length).toBeGreaterThanOrEqual(2),
+    )
+
+    const refetchedRow = screen.getByRole('row', { name: /OrderPlaced/ })
+    expect(within(refetchedRow).getByText('Held')).toBeTruthy()
+    expect(within(refetchedRow).queryByText('Holding…')).toBeNull()
+  })
+
+  it('clears a pending label when a list refetch starts after the command finished without any stream event', async () => {
+    const actor = user()
+    const base = message('received', 'Failed', { name: 'OrderPlaced', version: undefined })
+    let currentRow = { ...base }
+    const view = list(
+      {
+        received: [base],
+        extra: (request) =>
+          request.method === 'GET' && request.path === 'messaging/received'
+            ? { items: [{ ...currentRow }], count: 1, countCapped: false }
+            : undefined,
+      },
+      'received',
+    )
+
+    await runHold(actor, base.id)
+    const row = await screen.findByRole('row', { name: /OrderPlaced/ })
+    await waitFor(() => expect(within(row).getByText('Holding…')).toBeTruthy())
+
+    currentRow = { ...base, isHeld: true }
+    act(() => view.stream.push('module.stale', { module: 'messaging', stale: true }))
+    await actor.click(await screen.findByRole('button', { name: 'Refresh' }))
+
+    await waitFor(() => expect(within(screen.getByRole('row', { name: /OrderPlaced/ })).getByText('Held')).toBeTruthy())
+    expect(within(screen.getByRole('row', { name: /OrderPlaced/ })).queryByText('Holding…')).toBeNull()
+  })
+
+  it('keeps the pending label when an older list fetch started before the command finished resolves afterward', async () => {
+    const actor = user()
+    const base = message('received', 'Failed', { name: 'OrderPlaced', version: undefined })
+    let listReads = 0
+    let resolveInFlight: ((value: unknown) => void) | undefined
+    const view = list(
+      {
+        received: [base],
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'messaging/received') {
+            listReads += 1
+
+            if (listReads === 2) {
+              return new Promise((resolve) => {
+                resolveInFlight = resolve
+              })
+            }
+
+            return { items: [{ ...base }], count: 1, countCapped: false }
+          }
+
+          return undefined
+        },
+      },
+      'received',
+    )
+
+    await screen.findByRole('row', { name: /OrderPlaced/ })
+    // Start a list refetch before the Hold command finishes.
+    act(() => view.stream.push('reset', {}))
+    await waitFor(() => expect(listReads).toBe(2))
+
+    await runHold(actor, base.id)
+    await waitFor(() =>
+      expect(within(screen.getByRole('row', { name: /OrderPlaced/ })).getByText('Holding…')).toBeTruthy(),
+    )
+
+    // Now the older refetch resolves with the pre-command row; it must not clear the pending label.
+    await act(async () => {
+      resolveInFlight?.({ items: [{ ...base }], count: 1, countCapped: false })
+      await Promise.resolve()
+    })
+
+    expect(within(screen.getByRole('row', { name: /OrderPlaced/ })).getByText('Holding…')).toBeTruthy()
+  })
+
+  it('does not resurrect a pending label on a looked-up message outside the loaded list after a change and reset', async () => {
+    const actor = user()
+    const lookedUp = message('received', 'Failed', { name: 'LookedUpOrder', version: undefined })
+    let currentRow = { ...lookedUp }
+    const detailPath = `messaging/messages/received/${lookedUp.id}`
+    const view = list(
+      {
+        received: [],
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'messaging/received') {
+            return { items: [], count: 0, countCapped: false }
+          }
+
+          if (request.method === 'GET' && request.path === detailPath) {
+            return { row: { ...currentRow }, headers: {}, content: '' }
+          }
+
+          return undefined
+        },
+      },
+      `received?open=${encodeURIComponent(lookedUp.id)}`,
+    )
+
+    const hold = await screen.findByRole('button', { name: 'Hold' })
+    const panel = screen.getByRole('region', { name: `Message ${lookedUp.id}` })
+    await waitFor(() => expect(hold.getAttribute('aria-disabled')).not.toBe('true'))
+    await actor.click(hold)
+    const dialog = await screen.findByRole('alertdialog')
+    await actor.type(within(dialog).getByRole('textbox', { name: /Reason/ }), 'investigating')
+    await actor.click(within(dialog).getByRole('button', { name: /^Hold/ }))
+
+    await waitFor(() => expect(within(panel).getByText('Holding…')).toBeTruthy())
+
+    currentRow = { ...lookedUp, isHeld: true }
+    act(() => view.stream.push('change', change('received', { ...currentRow, version: '10' })))
+    await waitFor(() => expect(within(panel).queryByText('Holding…')).toBeNull())
+
+    const detailReadsBefore = view.requests.filter(
+      (request) => request.method === 'GET' && request.path === detailPath,
+    ).length
+    act(() => view.stream.push('reset', {}))
+    await waitFor(() =>
+      expect(
+        view.requests.filter((request) => request.method === 'GET' && request.path === detailPath).length,
+      ).toBeGreaterThan(detailReadsBefore),
+    )
+
+    expect(within(panel).queryByText('Holding…')).toBeNull()
+    expect(within(panel).getAllByText('Held').length).toBeGreaterThan(0)
   })
 })

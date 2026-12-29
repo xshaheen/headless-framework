@@ -66,4 +66,28 @@ public sealed class QueueExtensionsTests
         // then
         queue.Should().Equal(1, 2, 3);
     }
+
+    [Fact]
+    public void should_throw_argument_null_when_enqueue_range_arguments_are_null()
+    {
+        // given
+        Queue<int>? nullQueue = null;
+        var queue = new Queue<int>();
+
+        // when & then
+        FluentActions
+            .Invoking(() => nullQueue!.EnqueueRange((ReadOnlySpan<int>)[]))
+            .Should()
+            .Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => nullQueue!.EnqueueRange(new List<int>())).Should().Throw<ArgumentNullException>();
+        FluentActions
+            .Invoking(() => nullQueue!.EnqueueRange((IEnumerable<int>)[]))
+            .Should()
+            .Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => queue.EnqueueRange((List<int>)null!)).Should().Throw<ArgumentNullException>();
+        FluentActions
+            .Invoking(() => queue.EnqueueRange((IEnumerable<int>)null!))
+            .Should()
+            .Throw<ArgumentNullException>();
+    }
 }

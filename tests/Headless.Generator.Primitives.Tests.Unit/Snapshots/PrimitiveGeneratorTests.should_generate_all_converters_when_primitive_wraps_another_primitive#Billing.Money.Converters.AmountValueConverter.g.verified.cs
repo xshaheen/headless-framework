@@ -8,7 +8,6 @@
 
 #nullable enable
 
-using Billing.Money;
 using System;
 using Headless.Generator.Primitives;
 using Microsoft.EntityFrameworkCore;
@@ -16,10 +15,10 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Billing.Money.Converters;
 
-/// <summary>ValueConverter for <see cref = "Amount"/></summary>
-public sealed class AmountValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<Amount, decimal>
+/// <summary>ValueConverter for <see cref = "global::Billing.Money.Amount"/></summary>
+public sealed class AmountValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<global::Billing.Money.Amount, decimal>
 {
-    public AmountValueConverter() : base(v => (decimal)v, v => (Amount)v) { }
+    public AmountValueConverter() : base(v => (decimal)v, v => (global::Billing.Money.Amount)v) { }
 
-    public AmountValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (decimal)v, v => (Amount)v, mappingHints) { }
+    public AmountValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (decimal)v, v => (global::Billing.Money.Amount)v, mappingHints) { }
 }

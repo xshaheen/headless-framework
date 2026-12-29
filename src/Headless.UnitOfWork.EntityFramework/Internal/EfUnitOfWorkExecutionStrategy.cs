@@ -12,12 +12,19 @@ namespace Headless.UnitOfWork.Internal;
 /// </summary>
 internal sealed class EfUnitOfWorkExecutionStrategy(IExecutionStrategy strategy) : IUnitOfWorkExecutionStrategy
 {
-    public Task<TResult> ExecuteAsync<TResult>(
-        Func<CancellationToken, Task<TResult>> attempt,
+    public Task<TResult> ExecuteAsync<TState, TResult>(
+        TState state,
+        Func<TState, CancellationToken, Task<TResult>> attempt,
         CancellationToken cancellationToken
     )
     {
-        return strategy.ExecuteAsync(attempt, static (attempt, ct) => attempt(ct), cancellationToken);
+        // The interface member, because EF Core's shorter extension overloads wrap the delegate in a closure per call.
+        return strategy.ExecuteAsync(
+            (Attempt: attempt, State: state),
+            static (_, call, ct) => call.Attempt(call.State, ct),
+            verifySucceeded: null,
+            cancellationToken
+        );
     }
 
     public ValueTask<bool> WouldReplayAsync(Exception exception, CancellationToken cancellationToken)

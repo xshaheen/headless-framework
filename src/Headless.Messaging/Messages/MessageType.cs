@@ -10,7 +10,6 @@ namespace Headless.Messaging;
 /// not persisted as integers. Additional members may be added in future versions, so consumers that switch
 /// on this enum should include a default branch to handle values they do not recognize.
 /// </remarks>
-[PublicAPI]
 public enum MessageType
 {
     /// <summary>

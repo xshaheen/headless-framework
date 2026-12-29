@@ -5,7 +5,6 @@ using System.Text;
 namespace Headless.Encryption;
 
 /// <summary>The result of <see cref="IFieldEncryptor.DecryptAsync" />.</summary>
-[PublicAPI]
 public sealed class FieldDecryption
 {
     /// <summary>Gets the decrypted bytes. The caller owns the array and may clear it after use.</summary>

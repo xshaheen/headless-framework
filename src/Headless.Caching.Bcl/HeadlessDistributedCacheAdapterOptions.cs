@@ -10,7 +10,6 @@ namespace Headless.Caching;
 /// native wire format); no serializer is applied. The named cache instance is separate from the default
 /// <see cref="ICache"/> registration so BCL consumers have their own keyspace.
 /// </remarks>
-[PublicAPI]
 public sealed class HeadlessDistributedCacheAdapterOptions
 {
     /// <summary>The default named cache instance name used by the BCL distributed-cache adapter.</summary>
@@ -36,6 +35,7 @@ internal sealed class HeadlessDistributedCacheAdapterOptionsValidator
     public HeadlessDistributedCacheAdapterOptionsValidator()
     {
         RuleFor(x => x.CacheName)
+            .Cascade(CascadeMode.Stop)
             .NotEmpty()
             .Must(static name => !CacheConstants.IsReservedProviderKey(name))
             .WithMessage("The BCL distributed-cache adapter cache name must not be a reserved cache provider key.");

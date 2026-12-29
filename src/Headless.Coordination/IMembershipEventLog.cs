@@ -8,7 +8,6 @@ namespace Headless.Coordination;
 /// history. It is not a recovery path. Consumers that act on membership reconcile from
 /// <see cref="INodeMembership.GetLivenessSnapshotAsync"/>.
 /// </remarks>
-[PublicAPI]
 public interface IMembershipEventLog
 {
     /// <summary>Returns the most recent membership events this process published, oldest first.</summary>

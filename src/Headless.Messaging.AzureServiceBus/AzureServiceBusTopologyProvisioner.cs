@@ -34,7 +34,7 @@ internal sealed class AzureServiceBusTopologyProvisioner(
         var plan = Plan(topology, _options);
         var administration = pool.GetAdministrationClient();
 
-        foreach (var (topicPath, _) in plan.Topics)
+        foreach (var (topicPath, _, _) in plan.Topics)
         {
             await AzureServiceBusTopology
                 .EnsureTopicAsync(administration, topicPath, logger, cancellationToken)
@@ -51,7 +51,8 @@ internal sealed class AzureServiceBusTopologyProvisioner(
                         _options,
                         subscription.TopicPath,
                         subscription.Name,
-                        _options.SubscriptionAutoDeleteOnIdle
+                        _options.SubscriptionAutoDeleteOnIdle,
+                        subscription.EnableSessions
                     ),
                     subscription.RuleNames?[0],
                     logger,
@@ -101,7 +102,7 @@ internal sealed class AzureServiceBusTopologyProvisioner(
         var topics = await _ListAsync(administration.GetTopicsAsync(cancellationToken), static t => t.Name)
             .ConfigureAwait(false);
 
-        foreach (var (topicPath, _) in plan.Topics.Where(t => !topics.Contains(t.TopicPath)))
+        foreach (var (topicPath, _, _) in plan.Topics.Where(t => !topics.Contains(t.TopicPath)))
         {
             problems.Add($"topic '{topicPath}' does not exist");
         }
@@ -165,12 +166,12 @@ internal sealed class AzureServiceBusTopologyProvisioner(
         var client = pool.GetClient();
         var problems = new List<string>();
 
-        foreach (var (entity, path, subscription) in _OwnedEntities(plan))
+        foreach (var (entity, path, subscription, enableSessions) in _OwnedEntities(plan, _options.EnableSessions))
         {
             try
             {
                 // A session entity hands out its messages one session at a time; its dead-letter subqueue never does.
-                if (_options.EnableSessions)
+                if (enableSessions)
                 {
                     await _DrainSessionsAsync(client, path, subscription, cancellationToken).ConfigureAwait(false);
                 }
@@ -241,7 +242,7 @@ internal sealed class AzureServiceBusTopologyProvisioner(
         var administration = pool.GetAdministrationClient();
         var status = new List<KeyValuePair<string, string>>();
 
-        foreach (var (topicPath, _) in plan.Topics)
+        foreach (var (topicPath, _, _) in plan.Topics)
         {
             var exists = await administration.TopicExistsAsync(topicPath, cancellationToken).ConfigureAwait(false);
             status.Add(new($"topic {topicPath}", exists.Value ? "exists" : "missing"));
@@ -283,16 +284,36 @@ internal sealed class AzureServiceBusTopologyProvisioner(
     }
 
     /// <summary>
+    /// Returns whether subscriptions on <paramref name="topicPath"/> require Service Bus sessions, combining global
+    /// <see cref="AzureServiceBusMessagingOptions.EnableSessions"/> with any custom producer targeting that topic.
+    /// </summary>
+    internal static bool RequiresSessions(AzureServiceBusMessagingOptions options, string topicPath) =>
+        options.EnableSessions
+        || options.CustomProducers.Any(producer =>
+            producer.EnableSessions && string.Equals(producer.TopicPath, topicPath, StringComparison.OrdinalIgnoreCase)
+        );
+
+    /// <summary>
     /// The topics every host of these options publishes or consumes through, in a stable order: the Bus topic and each
     /// custom producer's topic, with whether a competing consumer identity also gets a subscription on it.
     /// </summary>
-    internal static List<(string TopicPath, bool Subscribe)> Topics(AzureServiceBusMessagingOptions options) =>
+    internal static List<(string TopicPath, bool Subscribe, bool EnableSessions)> Topics(
+        AzureServiceBusMessagingOptions options
+    ) =>
         [
             .. options
-                .CustomProducers.Select(static producer => (producer.TopicPath, Subscribe: producer.CreateSubscription))
-                .Append((options.TopicPath, Subscribe: true))
+                .CustomProducers.Select(static producer =>
+                    (producer.TopicPath, Subscribe: producer.CreateSubscription, producer.EnableSessions)
+                )
+                .Append((options.TopicPath, Subscribe: true, options.EnableSessions))
                 .GroupBy(static n => n.TopicPath, StringComparer.OrdinalIgnoreCase)
-                .Select(static n => (TopicPath: n.Key, Subscribe: n.Any(static o => o.Subscribe)))
+                .Select(n =>
+                    (
+                        TopicPath: n.Key,
+                        Subscribe: n.Any(static o => o.Subscribe),
+                        EnableSessions: options.EnableSessions || n.Any(static o => o.EnableSessions)
+                    )
+                )
                 .OrderBy(static n => n.TopicPath, StringComparer.Ordinal),
         ];
 
@@ -327,7 +348,7 @@ internal sealed class AzureServiceBusTopologyProvisioner(
             var name = AzureServiceBusConsumerClientFactory.BusSubscriptionName(subscription.SubscriptionName);
             AzureServiceBusConsumerClient.CheckValidSubscriptionName(name);
 
-            foreach (var (topicPath, subscribe) in topics)
+            foreach (var (topicPath, subscribe, enableSessions) in topics)
             {
                 if (!subscribe)
                 {
@@ -341,7 +362,8 @@ internal sealed class AzureServiceBusTopologyProvisioner(
                     new AzureServiceBusTopologySubscription(
                         topicPath,
                         name,
-                        isBusTopic ? AzureServiceBusTopology.RuleNames(options, subscription.MessageNames) : null
+                        isBusTopic ? AzureServiceBusTopology.RuleNames(options, subscription.MessageNames) : null,
+                        enableSessions
                     )
                 );
             }
@@ -429,18 +451,24 @@ internal sealed class AzureServiceBusTopologyProvisioner(
         }
     }
 
-    private static IEnumerable<(string Entity, string Path, string? Subscription)> _OwnedEntities(
-        AzureServiceBusTopologyPlan plan
+    private static IEnumerable<(string Entity, string Path, string? Subscription, bool EnableSessions)> _OwnedEntities(
+        AzureServiceBusTopologyPlan plan,
+        bool queueEnableSessions
     )
     {
         foreach (var subscription in plan.Subscriptions)
         {
-            yield return (_Describe(subscription), subscription.TopicPath, subscription.Name);
+            yield return (
+                _Describe(subscription),
+                subscription.TopicPath,
+                subscription.Name,
+                subscription.EnableSessions
+            );
         }
 
         foreach (var queue in plan.Queues.Where(static q => q.Owned))
         {
-            yield return ($"queue '{queue.Name}'", queue.Name, null);
+            yield return ($"queue '{queue.Name}'", queue.Name, null, queueEnableSessions);
         }
     }
 
@@ -593,7 +621,7 @@ internal sealed class AzureServiceBusTopologyProvisioner(
 
 /// <summary>The shared entities one host's topology needs, in a stable order.</summary>
 internal sealed record AzureServiceBusTopologyPlan(
-    IReadOnlyList<(string TopicPath, bool Subscribe)> Topics,
+    IReadOnlyList<(string TopicPath, bool Subscribe, bool EnableSessions)> Topics,
     IReadOnlyList<AzureServiceBusTopologySubscription> Subscriptions,
     IReadOnlyList<AzureServiceBusTopologyQueue> Queues
 );
@@ -605,7 +633,8 @@ internal sealed record AzureServiceBusTopologyPlan(
 internal sealed record AzureServiceBusTopologySubscription(
     string TopicPath,
     string Name,
-    IReadOnlyList<string>? RuleNames
+    IReadOnlyList<string>? RuleNames,
+    bool EnableSessions = false
 );
 
 /// <summary>One Queue-lane queue the topology needs.</summary>

@@ -2,6 +2,7 @@
 
 using System.Net;
 using Headless.Dashboard;
+using Headless.Jobs;
 using Headless.Notifications;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
@@ -117,7 +118,7 @@ public sealed class NotificationsSetupTests : TestBase
             addModule: static dashboard =>
             {
                 dashboard.AddNotifications();
-                dashboard.Services.AddHeadlessNotifications(static setup => setup.UseInMemory().UseMessagingDelivery());
+                NotificationsHost.AddNotificationsWithMessaging(dashboard.Services);
             }
         );
 

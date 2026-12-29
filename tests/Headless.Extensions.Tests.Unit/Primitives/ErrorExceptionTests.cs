@@ -7,20 +7,22 @@ namespace Tests.Primitives;
 
 public sealed class ErrorExceptionTests
 {
-    private static readonly ErrorDescriptor _Descriptor = new("order:closed", "The order is closed.");
+    private static readonly ConflictError _Closed = Error.Conflict("order:closed", "The order is closed.");
+    private static readonly NotFoundError _Missing = Error.NotFound("order:not_found", "The order was not found.");
     private static readonly InvalidOperationException _Cause = new("cause");
 
     public static TheoryData<Error, Type> Kinds =>
         new()
         {
-            { Error.NotFound("Order", 7), typeof(NotFoundException) },
-            { Error.Conflict(_Descriptor), typeof(ConflictException) },
+            { Error.InvalidRequest(), typeof(InvalidRequestException) },
+            { _Missing, typeof(NotFoundException) },
+            { _Closed, typeof(ConflictException) },
             { Error.Validation(("email", "Required.")), typeof(ValidationFailedException) },
-            { Error.Forbidden(_Descriptor), typeof(ForbiddenException) },
+            { Error.Forbidden("Not permitted."), typeof(ForbiddenException) },
             { Error.Unauthenticated(), typeof(UnauthenticatedException) },
             { Error.PreconditionFailed(), typeof(PreconditionFailedException) },
-            { Error.RateLimited(TimeSpan.FromSeconds(12), _Descriptor, 3, 60), typeof(RateLimitedException) },
-            { Error.Unavailable(_Descriptor, TimeSpan.FromSeconds(12)), typeof(UnavailableException) },
+            { Error.RateLimited(TimeSpan.FromSeconds(12)), typeof(RateLimitedException) },
+            { Error.Unavailable(), typeof(UnavailableException) },
             { new AppError(), typeof(ErrorException) },
         };
 
@@ -100,26 +102,6 @@ public sealed class ErrorExceptionTests
     }
 
     [Fact]
-    public void should_list_every_reason_of_a_conflict_in_the_log_message()
-    {
-        // given
-        var error = Error.Conflict(_Descriptor, new ErrorDescriptor("order:paid", "The order is paid."));
-
-        // when
-        var exception = error.ToException();
-
-        // then
-        exception
-            .Message.Split(Environment.NewLine)
-            .Should()
-            .Equal(
-                "conflict:multiple_errors: 2 conflicts occurred.",
-                "-- order:closed: The order is closed.",
-                "-- order:paid: The order is paid."
-            );
-    }
-
-    [Fact]
     public void should_list_every_field_of_a_validation_error_in_the_log_message()
     {
         // given
@@ -140,34 +122,18 @@ public sealed class ErrorExceptionTests
     }
 
     [Fact]
-    public void should_write_the_log_message_only_when_it_is_read()
-    {
-        // given
-        var error = new CountingError();
-        Action act = () => throw error;
-
-        // when
-        var exception = act.Should().Throw<ErrorException>().Which;
-
-        // then
-        error.Reads.Should().Be(0);
-        exception.Message.Should().Be("app:counting: Counting failure.");
-        exception.ToString().Should().Contain("app:counting: Counting failure.");
-        error.Reads.Should().Be(1);
-    }
-
-    [Fact]
     public void should_keep_the_log_message_and_the_cause_it_was_given()
     {
         // given
         ErrorException[] exceptions =
         [
             new ErrorException(new AppError(), "log text", _Cause),
-            new NotFoundException(Error.NotFound("Order", 7), "log text", _Cause),
-            new ConflictException(Error.Conflict(_Descriptor), "log text", _Cause),
-            new VersionMismatchException(Error.Conflict(_Descriptor), "log text", _Cause),
+            new InvalidRequestException(Error.InvalidRequest(), "log text", _Cause),
+            new NotFoundException(_Missing, "log text", _Cause),
+            new ConflictException(_Closed, "log text", _Cause),
+            new VersionMismatchException(_Closed, "log text", _Cause),
             new ValidationFailedException(Error.Validation(("email", "Required.")), "log text", _Cause),
-            new ForbiddenException(Error.Forbidden(_Descriptor), "log text", _Cause),
+            new ForbiddenException(Error.Forbidden("Not permitted."), "log text", _Cause),
             new UnauthenticatedException(Error.Unauthenticated(), "log text", _Cause),
             new PreconditionFailedException(Error.PreconditionFailed(), "log text", _Cause),
             new RateLimitedException(Error.RateLimited(TimeSpan.FromSeconds(3)), "log text", _Cause),
@@ -200,25 +166,9 @@ public sealed class ErrorExceptionTests
     [Fact]
     public void should_catch_a_version_mismatch_as_a_conflict()
     {
-        Action act = () => throw new VersionMismatchException(Error.Conflict(_Descriptor), innerException: _Cause);
+        Action act = () => throw new VersionMismatchException(_Closed, innerException: _Cause);
 
-        act.Should().Throw<ConflictException>().Which.Error.Should().Be(Error.Conflict(_Descriptor));
-    }
-
-    [Fact]
-    public void should_expose_the_reasons_of_a_conflict_on_its_exception_and_on_the_types_derived_from_it()
-    {
-        // given
-        var error = Error.Conflict(_Descriptor, new ErrorDescriptor("order:paid", "The order is paid."));
-
-        // then
-        error.ToException().Errors.Should().BeSameAs(error.Errors);
-        new VersionMismatchException(error).Errors.Should().BeSameAs(error.Errors);
-        new OrderAlreadyShippedException(42)
-            .Errors.Should()
-            .ContainSingle()
-            .Which.Code.Should()
-            .Be("order:already_shipped");
+        act.Should().Throw<ConflictException>().Which.Error.Should().Be(_Closed);
     }
 
     [Fact]
@@ -235,7 +185,7 @@ public sealed class ErrorExceptionTests
         var delay = TimeSpan.FromSeconds(12);
 
         Error.RateLimited(delay).ToException().RetryAfter.Should().Be(delay);
-        Error.Unavailable(_Descriptor, delay).ToException().RetryAfter.Should().Be(delay);
+        (Error.Unavailable() with { RetryAfter = delay }).ToException().RetryAfter.Should().Be(delay);
         Error.Unavailable().ToException().RetryAfter.Should().BeNull();
     }
 
@@ -275,36 +225,10 @@ public sealed class ErrorExceptionTests
         public int OrderId { get; } = orderId;
     }
 
-    private sealed record AppError : CustomError
+    private sealed record AppError() : CustomError("app:custom", "Custom failure.");
+
+    private sealed record QuotaError() : CustomError("billing:quota_used", "The plan's quota is used up.")
     {
-        public override string Code => "app:custom";
-
-        public override string Message => "Custom failure.";
-    }
-
-    private sealed record CountingError : CustomError
-    {
-        public int Reads { get; private set; }
-
-        public override string Code => "app:counting";
-
-        public override string Message
-        {
-            get
-            {
-                Reads++;
-
-                return "Counting failure.";
-            }
-        }
-    }
-
-    private sealed record QuotaError : CustomError
-    {
-        public override string Code => "billing:quota_used";
-
-        public override string Message => "The plan's quota is used up.";
-
         public override QuotaException ToException(Exception? innerException = null, string? message = null)
         {
             return new QuotaException(this, message, innerException);

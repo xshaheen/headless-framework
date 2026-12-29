@@ -60,4 +60,82 @@ public sealed class PaymobCashOutResultTests : TestBase
         // then - a default outcome must never look safe to act on as a success
         default(PaymobCashOutOutcome).Should().Be(PaymobCashOutOutcome.Unknown);
     }
+
+    [Fact]
+    public void should_redact_sensitive_fields_in_cash_out_record_to_string_outputs()
+    {
+        // given
+        var error = new PaymobCashOutResultError(
+            "Paymob rejected the request.",
+            HttpStatusCode.BadRequest,
+            Body: """{"msisdn":"01012345678","full_name":"Ahmed Ali"}"""
+        );
+        var auth = new CashOutAuthenticationResponse
+        {
+            AccessToken = "secret-access-token-value",
+            RefreshToken = "secret-refresh-token-value",
+            Scope = "read write",
+            TokenType = "Bearer",
+            ExpiresIn = 3600,
+        };
+        var bankRequest = CashOutDisburseRequest.BankCard(
+            100m,
+            "1234567890123456",
+            "CIB",
+            BankTransactionTypes.CashTransfer,
+            "Ahmed Ali"
+        );
+        var kioskRequest = CashOutDisburseRequest.Accept(100m, "01012345678", "Ahmed", "Ali", "ahmed@example.com");
+
+        // when
+        var errorText = error.ToString();
+        var authText = auth.ToString();
+        var bankText = bankRequest.ToString();
+        var kioskText = kioskRequest.ToString();
+
+        // then
+        errorText.Should().NotContain("01012345678").And.NotContain("Ahmed Ali");
+        authText.Should().NotContain("secret-access-token-value").And.NotContain("secret-refresh-token-value");
+        bankText.Should().NotContain("1234567890123456").And.NotContain("Ahmed Ali");
+        kioskText
+            .Should()
+            .NotContain("01012345678")
+            .And.NotContain("Ahmed")
+            .And.NotContain("Ali")
+            .And.NotContain("ahmed@example.com");
+
+        // service-level request records and Aman cashing details also redact PII and pickup references
+        var bankAccountReq = new BankAccountCashOutRequest(
+            100m,
+            "1234567890123456",
+            "CIB",
+            BankTransactionType.CashTransfer,
+            "Ahmed Ali"
+        );
+        var bankWalletReq = new BankWalletCashOutRequest(100m, "01012345678", "Ahmed Ali");
+        var orangeReq = new OrangeCashOutRequest(100m, "01212345678", "Ahmed Ali");
+        var vodafoneReq = new VodafoneCashOutRequest(100m, "01012345678");
+        var etisalatReq = new EtisalatCashOutRequest(100m, "01112345678");
+        var kioskReq = new KioskCashOutRequest(100m, "01012345678", "Ahmed", "Ali", "ahmed@example.com");
+        var amanDetails = new CashOutDisburseResponseAmanCashingDetails
+        {
+            BillingReference = 987654321,
+            IsPaid = false,
+            ExtensionData = new Dictionary<string, object?>(StringComparer.Ordinal) { ["secret"] = "extra-pii" },
+        };
+
+        bankAccountReq.ToString().Should().NotContain("1234567890123456").And.NotContain("Ahmed Ali");
+        bankWalletReq.ToString().Should().NotContain("01012345678").And.NotContain("Ahmed Ali");
+        orangeReq.ToString().Should().NotContain("01212345678").And.NotContain("Ahmed Ali");
+        vodafoneReq.ToString().Should().NotContain("01012345678");
+        etisalatReq.ToString().Should().NotContain("01112345678");
+        kioskReq
+            .ToString()
+            .Should()
+            .NotContain("01012345678")
+            .And.NotContain("Ahmed")
+            .And.NotContain("Ali")
+            .And.NotContain("ahmed@example.com");
+        amanDetails.ToString().Should().NotContain("987654321").And.NotContain("extra-pii");
+    }
 }

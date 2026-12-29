@@ -12,7 +12,6 @@ using Microsoft.Extensions.Primitives;
 namespace Headless.Settings;
 
 /// <summary>Extension members that configure the PostgreSQL storage backend for the Headless settings feature.</summary>
-[PublicAPI]
 public static class SetupSettingsPostgreSql
 {
     extension(HeadlessSettingsSetupBuilder setup)
