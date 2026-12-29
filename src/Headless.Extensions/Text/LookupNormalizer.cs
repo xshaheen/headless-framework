@@ -9,23 +9,30 @@ namespace Headless.Text;
 public static class LookupNormalizer
 {
     /// <summary>
-    /// Normalizes a user name by trimming whitespace, applying Unicode normalization, and uppercasing it using the
-    /// invariant culture.
+    /// Normalizes a user name by removing invisible formatting marks
+    /// (<see cref="HeadlessStringExtensions.RemoveInvisibleFormattingMarks"/>), trimming whitespace, applying Unicode
+    /// normalization, and uppercasing it using the invariant culture.
     /// </summary>
     /// <param name="name">The user name to normalize.</param>
-    /// <returns>The normalized user name, or <see langword="null"/> when <paramref name="name"/> is <see langword="null"/>.</returns>
+    /// <returns>
+    /// The normalized user name, <see cref="string.Empty"/> when <paramref name="name"/> holds only whitespace and
+    /// invisible marks, or <see langword="null"/> when <paramref name="name"/> is <see langword="null"/>.
+    /// </returns>
     [return: NotNullIfNotNull(nameof(name))]
     public static string? NormalizeUserName(string? name)
     {
-        return name?.Trim().Normalize().ToUpperInvariant();
+        return name?.RemoveInvisibleFormattingMarks().Trim().Normalize().ToUpperInvariant();
     }
 
     /// <summary>
-    /// Normalizes an email address using the same rules as <see cref="NormalizeUserName"/> (trim, Unicode normalize,
-    /// uppercase invariant).
+    /// Normalizes an email address using the same rules as <see cref="NormalizeUserName"/> (remove invisible marks,
+    /// trim, Unicode normalize, uppercase invariant).
     /// </summary>
     /// <param name="email">The email address to normalize.</param>
-    /// <returns>The normalized email, or <see langword="null"/> when <paramref name="email"/> is <see langword="null"/>.</returns>
+    /// <returns>
+    /// The normalized email, <see cref="string.Empty"/> when <paramref name="email"/> holds only whitespace and
+    /// invisible marks, or <see langword="null"/> when <paramref name="email"/> is <see langword="null"/>.
+    /// </returns>
     [return: NotNullIfNotNull(nameof(email))]
     public static string? NormalizeEmail(string? email)
     {
@@ -33,15 +40,19 @@ public static class LookupNormalizer
     }
 
     /// <summary>
-    /// Normalizes a phone number by trimming whitespace, removing spaces, and converting digits to their invariant
-    /// (ASCII) form. Every digit is kept: dropping a national trunk prefix needs the number's region, so parse it
-    /// with <c>Headless.PhoneNumbers</c> first.
+    /// Normalizes a phone number by removing invisible formatting marks
+    /// (<see cref="HeadlessStringExtensions.RemoveInvisibleFormattingMarks"/>), trimming whitespace, removing spaces,
+    /// and converting digits to their invariant (ASCII) form. Every digit is kept: dropping a national trunk prefix
+    /// needs the number's region, so parse it with <c>Headless.PhoneNumbers</c> first.
     /// </summary>
     /// <param name="number">The phone number to normalize.</param>
-    /// <returns>The normalized phone number, or <see langword="null"/> when <paramref name="number"/> is <see langword="null"/>.</returns>
+    /// <returns>
+    /// The normalized phone number, <see cref="string.Empty"/> when <paramref name="number"/> holds only whitespace
+    /// and invisible marks, or <see langword="null"/> when <paramref name="number"/> is <see langword="null"/>.
+    /// </returns>
     [return: NotNullIfNotNull(nameof(number))]
     public static string? NormalizePhoneNumber(string? number)
     {
-        return number?.Trim().RemoveCharacter(' ').ToInvariantDigits();
+        return number?.RemoveInvisibleFormattingMarks().Trim().RemoveCharacter(' ').ToInvariantDigits();
     }
 }

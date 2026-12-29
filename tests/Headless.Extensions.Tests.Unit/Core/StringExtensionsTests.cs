@@ -573,4 +573,26 @@ public sealed class StringExtensionsTests(ITestOutputHelper output) : IDisposabl
             value.Should().Be(1.5m);
         }
     }
+
+    [Fact]
+    public void should_remove_every_mark_when_remove_invisible_formatting_marks()
+    {
+        const string marks =
+            "\u061C\u200B\u200C\u200D\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2060\u2066\u2067\u2068\u2069\uFEFF";
+
+        var result = ("a" + marks + "b" + marks).RemoveInvisibleFormattingMarks();
+
+        result.Should().Be("ab");
+    }
+
+    [Fact]
+    public void should_return_same_instance_when_remove_invisible_formatting_marks_finds_none()
+    {
+        // The soft hyphen and U+06DD are in Unicode category Format but are not in the removed set.
+        const string input = "a b\u00AD\u06DD" + _Emoji;
+
+        var result = input.RemoveInvisibleFormattingMarks();
+
+        result.Should().BeSameAs(input);
+    }
 }
