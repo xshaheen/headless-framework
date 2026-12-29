@@ -351,6 +351,167 @@ public sealed class NotificationCallbackAspNetCoreTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task should_return_4xx_instead_of_500_for_oversized_multipart_boundary_on_minimal_api_and_mvc()
+    {
+        var capturedRawBodies = new List<string>();
+        var verifier = new TestTwilioVerifier(capturedRawBodies);
+
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
+        builder.WebHost.UseTestServer();
+        builder.Services.AddControllers().AddApplicationPart(typeof(TestNotificationWebhookController).Assembly);
+        builder.Services.AddSingleton<INotificationWebhookVerifier>(verifier);
+        builder.Services.AddHeadlessJobs(static jobs => jobs.DisableBackgroundServices());
+        builder.Services.AddHeadlessMessaging(static setup =>
+        {
+            setup.UseInMemory();
+            setup.UseInMemoryStorage();
+            setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+        });
+        builder.Services.AddHeadlessNotifications(setup => setup.UseInMemory().UseMessagingDelivery());
+
+        await using var app = builder.Build();
+        app.MapNotificationCallback("/minimal/webhooks/{channel}/{provider}");
+        app.MapControllers();
+        await app.StartAsync(AbortToken);
+
+        using var client = app.GetTestClient();
+
+        string[] rawBodyEndpoints = ["/minimal/webhooks/sms/twilio", "/mvc/webhooks/twilio/sms-buffered"];
+        var hugeBoundary = new string('b', 4090);
+        var overLimitBoundary = new string('c', 129);
+        var maxAllowedBoundary = new string('d', 128);
+
+        foreach (var endpoint in rawBodyEndpoints)
+        {
+            // Boundary exceeding MultipartReader's 4 KiB buffer, unsigned -> 401 InvalidSignature (never 500).
+            using (var req = new HttpRequestMessage(HttpMethod.Post, endpoint))
+            {
+                req.Headers.Add("X-Test-Sig", "bad");
+                req.Content = new StringContent("x");
+                req.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(
+                    $"multipart/form-data; boundary={hugeBoundary}"
+                );
+                var res = await client.SendAsync(req, AbortToken);
+                res.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+            }
+
+            // Boundary exceeding MultipartReader's 4 KiB buffer, signed -> 400 MalformedPayload (never 500).
+            using (var req = new HttpRequestMessage(HttpMethod.Post, endpoint))
+            {
+                req.Headers.Add("X-Test-Sig", "valid");
+                req.Content = new StringContent("x");
+                req.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(
+                    $"multipart/form-data; boundary={hugeBoundary}"
+                );
+                var res = await client.SendAsync(req, AbortToken);
+                res.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            }
+
+            // Boundary exceeding FormOptions.DefaultMultipartBoundaryLengthLimit (128), even with valid form body -> 400.
+            using (var req = new HttpRequestMessage(HttpMethod.Post, $"{endpoint}?token=missing-token"))
+            {
+                req.Headers.Add("X-Test-Sig", "valid");
+                req.Content = new StringContent(
+                    $"--{overLimitBoundary}\r\nContent-Disposition: form-data; name=\"MessageStatus\"\r\n\r\ndelivered\r\n--{overLimitBoundary}--\r\n"
+                );
+                req.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(
+                    $"multipart/form-data; boundary={overLimitBoundary}"
+                );
+                var res = await client.SendAsync(req, AbortToken);
+                res.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            }
+
+            // Boundary at exact FormOptions.DefaultMultipartBoundaryLengthLimit (128) parses form fields -> 404 NotFound.
+            using (var req = new HttpRequestMessage(HttpMethod.Post, $"{endpoint}?token=missing-token"))
+            {
+                req.Headers.Add("X-Test-Sig", "valid");
+                req.Content = new StringContent(
+                    $"--{maxAllowedBoundary}\r\nContent-Disposition: form-data; name=\"MessageStatus\"\r\n\r\ndelivered\r\n--{maxAllowedBoundary}--\r\n"
+                );
+                req.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(
+                    $"multipart/form-data; boundary={maxAllowedBoundary}"
+                );
+                var res = await client.SendAsync(req, AbortToken);
+                res.StatusCode.Should().Be(HttpStatusCode.NotFound);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task should_return_413_when_method_raw_body_attribute_exceeds_class_attribute_limit()
+    {
+        var capturedRawBodies = new List<string>();
+        var verifier = new TestTwilioVerifier(capturedRawBodies);
+
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
+        builder.WebHost.UseTestServer();
+        builder.Services.AddControllers().AddApplicationPart(typeof(TestNotificationWebhookController).Assembly);
+        builder.Services.AddSingleton<INotificationWebhookVerifier>(verifier);
+        builder.Services.AddHeadlessJobs(static jobs => jobs.DisableBackgroundServices());
+        builder.Services.AddHeadlessMessaging(static setup =>
+        {
+            setup.UseInMemory();
+            setup.UseInMemoryStorage();
+            setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+        });
+        builder.Services.AddHeadlessNotifications(setup => setup.UseInMemory().UseMessagingDelivery());
+
+        await using var app = builder.Build();
+        app.MapControllers();
+        await app.StartAsync(AbortToken);
+
+        using var client = app.GetTestClient();
+
+        // Class [NotificationCallbackRawBody(MaxBodyBytes = 16)] + Method [NotificationCallbackRawBody(MaxBodyBytes = 1024)]:
+        // a 32-byte chunked body exceeds the class buffer limit and must return 413 instead of 500.
+        using (
+            var req = new HttpRequestMessage(
+                HttpMethod.Post,
+                "/mvc/webhooks-class-buffered/twilio/sms-wider-action-limit"
+            )
+        )
+        {
+            req.Headers.Add("X-Test-Sig", "valid");
+            req.Content = new UnknownLengthContent(new string('x', 32), "application/x-www-form-urlencoded");
+            var res = await client.SendAsync(req, AbortToken);
+            res.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        }
+
+        // Exact 16-byte chunked body stays within the clamped limit and reaches the verifier -> 401 for bad sig.
+        using (
+            var req = new HttpRequestMessage(
+                HttpMethod.Post,
+                "/mvc/webhooks-class-buffered/twilio/sms-wider-action-limit"
+            )
+        )
+        {
+            req.Headers.Add("X-Test-Sig", "bad");
+            req.Content = new UnknownLengthContent("0123456789abcdef", "application/x-www-form-urlencoded");
+            var res = await client.SendAsync(req, AbortToken);
+            res.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        }
+
+        // Class [NotificationCallbackRawBody(MaxBodyBytes = 1024)] + Method [NotificationCallbackRawBody(MaxBodyBytes = 16)]:
+        // the tighter action limit still enforces 413 on a 17-byte chunked body.
+        using (
+            var req = new HttpRequestMessage(
+                HttpMethod.Post,
+                "/mvc/webhooks-class-wide-buffered/twilio/sms-tighter-action-limit"
+            )
+        )
+        {
+            req.Headers.Add("X-Test-Sig", "valid");
+            req.Content = new UnknownLengthContent("0123456789abcdefX", "application/x-www-form-urlencoded");
+            var res = await client.SendAsync(req, AbortToken);
+            res.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        }
+    }
+
     private sealed class UnknownLengthContent : HttpContent
     {
         private readonly byte[] _bytes;
@@ -463,5 +624,27 @@ public sealed class TestNotificationWebhookController : ControllerBase
     [HttpPost("twilio/sms-attr-only-limit")]
     [NotificationCallbackRawBody(MaxBodyBytes = 16)]
     public Task<IActionResult> ReceiveTwilioSmsAttrOnlyLimitAsync(CancellationToken ct) =>
+        this.ProcessNotificationCallbackAsync(NotificationChannels.Sms, "twilio", cancellationToken: ct);
+}
+
+[ApiController]
+[Route("mvc/webhooks-class-buffered")]
+[NotificationCallbackRawBody(MaxBodyBytes = 16)]
+public sealed class TestClassBufferedNotificationWebhookController : ControllerBase
+{
+    [HttpPost("twilio/sms-wider-action-limit")]
+    [NotificationCallbackRawBody(MaxBodyBytes = 1024)]
+    public Task<IActionResult> ReceiveTwilioSmsWithWiderActionLimitAsync(CancellationToken ct) =>
+        this.ProcessNotificationCallbackAsync(NotificationChannels.Sms, "twilio", cancellationToken: ct);
+}
+
+[ApiController]
+[Route("mvc/webhooks-class-wide-buffered")]
+[NotificationCallbackRawBody(MaxBodyBytes = 1024)]
+public sealed class TestClassWideBufferedNotificationWebhookController : ControllerBase
+{
+    [HttpPost("twilio/sms-tighter-action-limit")]
+    [NotificationCallbackRawBody(MaxBodyBytes = 16)]
+    public Task<IActionResult> ReceiveTwilioSmsWithTighterActionLimitAsync(CancellationToken ct) =>
         this.ProcessNotificationCallbackAsync(NotificationChannels.Sms, "twilio", cancellationToken: ct);
 }

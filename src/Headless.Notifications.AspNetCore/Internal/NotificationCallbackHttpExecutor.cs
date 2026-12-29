@@ -4,6 +4,7 @@ using System.Buffers;
 using System.Text;
 using Headless.Checks;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Net.Http.Headers;
@@ -236,6 +237,11 @@ internal static class NotificationCallbackHttpExecutor
         CancellationToken cancellationToken
     )
     {
+        if (boundary.Length > FormOptions.DefaultMultipartBoundaryLengthLimit)
+        {
+            return null;
+        }
+
         try
         {
             using var stream = new MemoryStream(rawBody, writable: false);
