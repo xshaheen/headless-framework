@@ -371,9 +371,11 @@ internal static class JobsClaimedWrite
             {
                 bindStoreNow = tables.IsSqlite && sqliteStoreNow is not null;
                 var now = bindStoreNow ? "@JobsRenewStoreNow" : SqlDialectTokens.Now;
+                // Lateness always reads the database clock: the bound instant is this node's, so a slow node would start a
+                // run that the store holds to be expired.
                 projected =
                     $"{timeJobs.CancelRequested}, CASE WHEN {forwardMember(string.Empty)} THEN COALESCE((SELECT CASE WHEN wf_dl.{workflows.DeadlineAt} IS NULL THEN 0 WHEN wf_dl.{workflows.DeadlineAt} <= {now} THEN 2 ELSE 1 END FROM {workflows.Sql} AS wf_dl WHERE wf_dl.{workflows.Id} = {timeJobs.WorkflowId}), 0) ELSE 0 END"
-                    + $", CASE WHEN {PastMaxLateness(tables, string.Empty, now)} AND {NeverAttempted(tables)} THEN 1 ELSE 0 END";
+                    + $", CASE WHEN {PastMaxLateness(tables, string.Empty, SqlDialectTokens.Now)} AND {NeverAttempted(tables)} THEN 1 ELSE 0 END";
                 sql =
                     $"UPDATE {table.Sql} SET {table.LeaseExpiresAt} = {deadline} WHERE {where} RETURNING {projected};";
             }

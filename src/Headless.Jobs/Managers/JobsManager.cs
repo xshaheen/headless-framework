@@ -1344,6 +1344,23 @@ internal partial class JobsManager(
                 );
             }
 
+            if (job.MaxLatenessTicks is { } ticks)
+            {
+                if (ticks <= 0 || ticks > JobContract.MaxSafeWaitTimeout.Ticks)
+                {
+                    errors.Add(
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Maximum lateness must be positive and at most {JobContract.MaxSafeWaitTimeout} for function '{job.Function}'."
+                        )
+                    );
+                }
+                else if (!ReferenceEquals(job, root))
+                {
+                    errors.Add($"Maximum lateness belongs on the root job, not on child function '{job.Function}'.");
+                }
+            }
+
             foreach (var child in job.Children.Reverse())
             {
                 pending.Push(child);

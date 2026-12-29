@@ -184,7 +184,7 @@ Tag values:
 | `headless.jobs.outcome` | `succeeded` (including a success the fallback sweep recorded), `failed`, `cancelled`, `skipped`, or `lease_lost`. The first four count once the store holds that status. `lease_lost` is not a status: the run stopped without owning its row, counted once per run, and its `OnNodeDeath` policy settles it on reclaim. A run a graceful stop hands back records nothing |
 | `headless.jobs.reclaim.reason` | `lease_expired` (a lease lapsed), `dead_node` (membership declared the owner dead), or `orphaned_owner` (the owner is absent from membership) |
 | `headless.jobs.reclaim.action` | `released` (back to `Idle`), `marked_failed` (`MarkFailed`), `skipped` (`Skip`), or `cancelled` (a cancelled workflow or fan-out member) |
-| `headless.jobs.workflow.outcome` | `succeeded`, `failed`, `cancelled`, `compensated`, or `resolved`; paired with `headless.jobs.function` (the workflow's root function, bounded by the host's registry or `_other`) |
+| `headless.jobs.workflow.outcome` | `succeeded`, `failed`, `cancelled`, `compensated`, `resolved`, or `skipped`; paired with `headless.jobs.function` (the workflow's root function, bounded by the host's registry or `_other`) |
 | `error.type` | Fully qualified type name of the exception behind a `failed` outcome; absent on other outcomes |
 | `headless.jobs.lease_loss.reason` | On `lease_lost` only, the first reason the run lost its row: `renewal_unmatched`, `renewal_timed_out`, `renewal_failed`, `membership_lost`, `row_not_owned`, `retry_write_unmatched`, `completion_rejected`, `release_unmatched`, `release_failed`, or `start_rejected` (the write that starts a chain child matched no row) |
 | `headless.jobs.retry.kind` | `in_process` (the failure policy retried inside the run) or `recovery` (a run claimed with attempts already spent) |
@@ -372,7 +372,7 @@ A run means the unit committed, and your business writes committed with it. `nul
 It erases only finished work:
 
 - A standalone time job must be in a terminal status with no active lease.
-- A workflow must have ended `Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved` with no leased member. Only its terminal member rows are erased.
+- A workflow must have ended `Succeeded`, `Failed`, `Cancelled`, `Compensated`, `Resolved`, or `Skipped` with no leased member. Only its terminal member rows are erased.
 - A held signal reply must belong to a finished workflow. A reply that no wait owns yet is removed whole: a workflow enqueued later never receives it, and sending it again stores it again. Set `CompletedBefore` to keep recent early replies.
 
 Live and leased runs, running, compensating, and compensation-failed workflows, and cron definitions and occurrences with their stored values are left alone. Erasure keeps `UpdatedAt`, so it does not extend retention or move a row past your cutoff. A requeued run whose request was erased runs without one.

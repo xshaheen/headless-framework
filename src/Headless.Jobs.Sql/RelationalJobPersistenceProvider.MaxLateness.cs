@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Internal;
+using Headless.Sql;
 
 namespace Headless.Jobs;
 
@@ -51,7 +52,9 @@ internal sealed partial class RelationalJobPersistenceProvider
                     row,
                     ChainRunConditionRules.MaxLatenessExceededReason,
                     now,
-                    at => $"{condition} AND {JobsClaimedWrite.PastMaxLateness(Tables, string.Empty, at)}",
+                    // SQLite's "now" above is this node's clock, so the check reads the database clock itself.
+                    at =>
+                        $"{condition} AND {JobsClaimedWrite.PastMaxLateness(Tables, string.Empty, Tables.IsSqlite ? SqlDialectTokens.Now : at)}",
                     cancellationToken
                 )
                 .ConfigureAwait(false)

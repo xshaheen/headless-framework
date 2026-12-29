@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Reliability;
 using Headless.Testing;
@@ -99,32 +100,146 @@ public static class JobsMaxLatenessScenarios
                 Reason = "retry a late workflow",
             };
             (await scheduler.RetryWorkflowAsync(workflowId, repair, ct)).Should().BeFalse();
+            var events = await scheduler.GetWorkflowEventsAsync(workflowId, cancellationToken: ct);
+            events.Should().NotBeNull();
+            events![^1].Kind.Should().Be(JobWorkflowEventKind.Completed);
         }
 
-        // Only the first attempt is judged: a requeued run has attempt history, so its age no longer matters.
+        // A late standalone parent is judged like any run. No terminal run condition matches Skipped, so even the
+        // child that runs after any completed status is skipped with it.
         {
-            var correlation = Guid.NewGuid().ToString("N");
-            MaxLatenessTestModule.FailFirstAttempt(correlation);
-            var jobId = await scheduler.ScheduleAsync(
-                new LatenessArgs(correlation),
-                _Now(),
-                new JobOptions { Retries = 0, MaxLateness = TimeSpan.FromSeconds(5) },
-                ct
-            );
-            var failed = await _WaitForJobAsync(store, jobId, JobStatus.Failed, ct);
+            var manager = services.GetRequiredService<ITimeJobManager>();
+            var serialization = services.GetRequiredService<JobsRequestSerializationOptions>();
+            var onAny = Guid.NewGuid().ToString("N");
+            var onSuccess = Guid.NewGuid().ToString("N");
 
-            // Past the window as measured from the original due time.
-            await Eventually.UntilAsync(
-                _ => Task.FromResult(_Now()),
-                now => now > failed.ScheduledAt!.Value.AddSeconds(6),
+            TimeJobEntity Node(string correlation, RunCondition? condition) =>
+                new()
+                {
+                    Function = MaxLatenessTestModule.Function,
+                    Request = JobsHelper.CreateJobRequest(new LatenessArgs(correlation), serialization),
+                    RunCondition = condition,
+                    Retries = 0,
+                };
+
+            var anyChild = Node(onAny, RunCondition.OnAnyCompletedStatus);
+            var successChild = Node(onSuccess, RunCondition.OnSuccess);
+            var parent = Node(Guid.NewGuid().ToString("N"), condition: null);
+            parent.ScheduledAt = _Now().AddHours(-1);
+            parent.MaxLatenessTicks = TimeSpan.FromMinutes(5).Ticks;
+            parent.Children = [anyChild, successChild];
+
+            var root = await manager.AddAsync(parent, ct);
+
+            await _WaitForJobAsync(store, root.Id, JobStatus.Skipped, ct);
+            await _WaitForJobAsync(store, anyChild.Id, JobStatus.Skipped, ct);
+            await _WaitForJobAsync(store, successChild.Id, JobStatus.Skipped, ct);
+            MaxLatenessTestModule.Invocations(onAny).Should().Be(0);
+            MaxLatenessTestModule.Invocations(onSuccess).Should().Be(0);
+        }
+
+        // A workflow that only its deadline can end: the store's deadline queries have to find and claim it.
+        {
+            var builder = JobWorkflow
+                .Named("lateness-deadline")
+                .Deadline(TimeSpan.FromMilliseconds(200))
+                .Start(
+                    new LatenessArgs(Guid.NewGuid().ToString("N")),
+                    _Now().AddMinutes(30),
+                    new JobOptions { Retries = 0 }
+                );
+            var workflowId = await scheduler.EnqueueAsync(builder.Build(), ct);
+
+            var run = await Eventually.UntilAsync(
+                probeCt => scheduler.GetWorkflowAsync(workflowId, probeCt),
+                r => r is not null && r.Status != JobWorkflowStatus.Running,
                 timeout: _WaitBudget,
-                interval: TimeSpan.FromMilliseconds(100),
+                interval: TimeSpan.FromMilliseconds(25),
                 cancellationToken: ct
             );
-            (await scheduler.RequeueAsync(jobId, ct)).Should().Be(JobRequeueOutcome.Requeued);
 
-            await _WaitForJobAsync(store, jobId, JobStatus.Succeeded, ct);
-            MaxLatenessTestModule.Invocations(correlation).Should().Be(2);
+            run!.Status.Should().Be(JobWorkflowStatus.Failed);
+            run.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
+        }
+    }
+
+    /// <summary>
+    /// What the store refuses to expire. <paramref name="services" /> must run no job background services, so the
+    /// claims below are the only ones.
+    /// </summary>
+    public static async Task StoreProtocolScenariosAsync(IServiceProvider services, CancellationToken ct)
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
+
+        Task<Guid> ScheduleLateAsync() =>
+            scheduler.ScheduleAsync(
+                new LatenessArgs(Guid.NewGuid().ToString("N")),
+                _Now().AddHours(-1),
+                new JobOptions { Retries = 0, MaxLateness = TimeSpan.FromMinutes(5) },
+                ct
+            );
+
+        async Task<(FencedRow<Guid> Row, string Holder)> ClaimAsync(Guid jobId)
+        {
+            var claimed = (await store.AcquireImmediateTimeJobsAsync([jobId], ct)).Single();
+
+            return (JobsLeaseTables.TimeJob(claimed.Id, claimed.Lease.Generation), claimed.Lease.Holder!);
+        }
+
+        // Control: an unstarted late run is reported at renewal and settles as skipped.
+        {
+            var jobId = await ScheduleLateAsync();
+            var (row, holder) = await ClaimAsync(jobId);
+
+            (await store.RenewTimeJobLeaseAsync(row, holder, cancellationToken: ct)).LatenessExpired.Should().BeTrue();
+            (await store.SettleMaxLatenessExpiredJobAsync(row, [], ct)).Should().BeTrue();
+            await _WaitForJobAsync(store, jobId, JobStatus.Skipped, ct);
+        }
+
+        // Attempt history alone, with no retry charged and the due time unchanged, ends the judgement.
+        {
+            var jobId = await ScheduleLateAsync();
+            var (row, holder) = await ClaimAsync(jobId);
+            (await store.OpenTimeJobAttemptAsync(row, holder, _Now(), ct)).Should().BeTrue();
+
+            (await store.RenewTimeJobLeaseAsync(row, holder, cancellationToken: ct)).LatenessExpired.Should().BeFalse();
+            (await store.SettleMaxLatenessExpiredJobAsync(row, [], ct)).Should().BeFalse();
+            (await JobsScenarioReads.ReadAsync(store, jobId, ct))!.Status.Should().Be(JobStatus.InProgress);
+        }
+
+        // A requested cancellation takes precedence over lateness.
+        {
+            var jobId = await ScheduleLateAsync();
+            var (row, _) = await ClaimAsync(jobId);
+            (await scheduler.CancelAsync(jobId, ct)).Should().BeTrue();
+
+            (await store.SettleMaxLatenessExpiredJobAsync(row, [], ct)).Should().BeFalse();
+        }
+
+        // So does an elapsed workflow deadline.
+        {
+            var builder = JobWorkflow
+                .Named("lateness-precedence")
+                .Deadline(TimeSpan.FromMilliseconds(100))
+                .Start(
+                    new LatenessArgs(Guid.NewGuid().ToString("N")),
+                    _Now().AddHours(-1),
+                    new JobOptions { Retries = 0 }
+                )
+                .MaxLateness(TimeSpan.FromMinutes(5));
+            var workflowId = await scheduler.EnqueueAsync(builder.Build(), ct);
+            var deadlineAt = (await scheduler.GetWorkflowAsync(workflowId, ct))!.DeadlineAt!.Value;
+            var (row, holder) = await ClaimAsync(workflowId);
+            await Eventually.UntilAsync(
+                _ => Task.FromResult(_Now()),
+                now => now > deadlineAt.AddMilliseconds(100),
+                timeout: _WaitBudget,
+                interval: TimeSpan.FromMilliseconds(20),
+                cancellationToken: ct
+            );
+
+            (await store.RenewTimeJobLeaseAsync(row, holder, cancellationToken: ct)).LatenessExpired.Should().BeFalse();
         }
     }
 
@@ -170,6 +285,12 @@ public static class JobsMaxLatenessScenarios
     }
 }
 
+/// <summary>A worker clock that disagrees with the store's by a fixed offset.</summary>
+public sealed class BehindStoreTimeProvider(TimeSpan offset) : TimeProvider
+{
+    public override DateTimeOffset GetUtcNow() => System.GetUtcNow() + offset;
+}
+
 public sealed record LatenessArgs(string Correlation);
 
 public sealed class MaxLatenessTestModule : IJobsModule
@@ -177,11 +298,8 @@ public sealed class MaxLatenessTestModule : IJobsModule
     public const string Function = "tests.lateness.standard";
 
     private static readonly ConcurrentDictionary<string, int> _Invocations = new(StringComparer.Ordinal);
-    private static readonly ConcurrentDictionary<string, bool> _FailFirst = new(StringComparer.Ordinal);
 
     public static int Invocations(string correlation) => _Invocations.GetValueOrDefault(correlation);
-
-    public static void FailFirstAttempt(string correlation) => _FailFirst[correlation] = true;
 
     public static void Register(JobsCatalogBuilder catalog)
     {
@@ -200,12 +318,7 @@ public sealed class MaxLatenessTestModule : IJobsModule
                         var args = (
                             await JobsRequestProvider.GetRequestAsync<LatenessArgs>(ctx, ct).ConfigureAwait(false)
                         )!;
-                        var attempt = _Invocations.AddOrUpdate(args.Correlation, 1, static (_, count) => count + 1);
-
-                        if (attempt == 1 && _FailFirst.ContainsKey(args.Correlation))
-                        {
-                            throw new InvalidOperationException("The first attempt fails.");
-                        }
+                        _Invocations.AddOrUpdate(args.Correlation, 1, static (_, count) => count + 1);
                     },
                 },
             }
