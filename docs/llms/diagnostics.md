@@ -1587,7 +1587,7 @@ public sealed class RebuildOrders : IJob
 
 ## HF014
 
-**Error.** An assembly-level job middleware attribute sets `Function` to an identity that the [generated module](core.md#generated-module) of no referenced project registers. Check the spelling, that this project references the one that declares the job, and that the other project does not set `GenerateHeadlessAppModule` to `false`.
+**Error.** An assembly-level job middleware attribute sets `Function` to an identity that the [generated module](core.md#generated-module) of neither this project nor any referenced project registers. Check the spelling, that the declaring project is this project or a referenced one, and that it does not set `GenerateHeadlessAppModule` to `false`.
 
 **Wrong**
 
@@ -1606,7 +1606,7 @@ public sealed class AuditMiddleware : IJobExecuteMiddleware
 
 **Right**
 
-The job lives in a referenced project:
+The job lives in this project or a referenced one:
 
 ```csharp
 [Job("orders.cleanup")]
@@ -1616,7 +1616,7 @@ public sealed class CleanupOrders : IJob
 }
 ```
 
-The project that references it names its identity:
+The assembly-level attribute names its identity:
 
 ```csharp
 [assembly: JobExecuteMiddleware<AuditMiddleware>(Function = "orders.cleanup")]

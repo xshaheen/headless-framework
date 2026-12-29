@@ -460,7 +460,10 @@ public sealed partial class JobSectionTests
         diagnostics
             .Where(diagnostic => string.Equals(diagnostic.Id, "HF014", StringComparison.Ordinal))
             .Should()
-            .ContainSingle();
+            .ContainSingle()
+            .Which.GetMessage()
+            .Should()
+            .Contain("declared in this assembly or a referenced one");
         diagnostics
             .Where(diagnostic => string.Equals(diagnostic.Id, "HF015", StringComparison.Ordinal))
             .Should()

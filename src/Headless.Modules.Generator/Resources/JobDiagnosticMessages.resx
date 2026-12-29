@@ -112,7 +112,7 @@
     <value>Unknown Jobs middleware target</value>
   </data>
   <data name="UnknownMiddlewareTargetMessage" xml:space="preserve">
-    <value>The Jobs middleware target '{0}' does not match a job identity published by a referenced assembly</value>
+    <value>The Jobs middleware target '{0}' does not match a job identity declared in this assembly or a referenced one</value>
   </data>
   <data name="DuplicateMiddlewareTitle" xml:space="preserve">
     <value>Duplicate Jobs middleware declaration</value>
