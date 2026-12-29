@@ -31,4 +31,26 @@ public sealed record RecurringWorkflowRun
 
     /// <summary>Resolves the due times the store owns, or <see langword="null"/> when every row carries one.</summary>
     public TimeJobDueTimeSeeder? Seeder { get; init; }
+
+    // The receipt records a firing that already happened; no node ever claims it.
+    internal void MarkReceipt(CronJobOccurrenceEntity occurrence, DateTimeOffset at)
+    {
+        occurrence.Status = JobStatus.Succeeded;
+        occurrence.ExecutedAt = at;
+        occurrence.UpdatedAt = at;
+        occurrence.CorrelationId = Root.CorrelationId;
+        occurrence.IsWorkflowOccurrence = true;
+        occurrence.WorkflowInstanceId = Instance.Id;
+    }
+
+    // A definition cannot gain or lose a workflow without a new schedule revision, which the fence already checked.
+    internal static void EnsureMatches(CronJobEntity definition, RecurringWorkflowRun? workflow)
+    {
+        if ((definition.WorkflowTemplate is not null) != (workflow is not null))
+        {
+            throw new InvalidOperationException(
+                $"Cron definition '{definition.Id}' and the request disagree on whether it starts a workflow."
+            );
+        }
+    }
 }

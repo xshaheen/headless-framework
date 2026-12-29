@@ -323,6 +323,10 @@ internal static class RecurringWorkflowTemplateHash
     }
 }
 
-[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault)]
+// Each step nests an object and a list, so the default depth of 64 would refuse chains the workflow builder allows.
+[JsonSourceGenerationOptions(
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault,
+    MaxDepth = (2 * JobWorkflow.MaxStructuralDepth) + 8
+)]
 [JsonSerializable(typeof(RecurringWorkflowTemplate))]
 internal sealed partial class RecurringWorkflowTemplateJsonContext : JsonSerializerContext;

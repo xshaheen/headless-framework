@@ -1376,21 +1376,55 @@ internal sealed partial class JobsInMemoryPersistenceProvider
         repair.Validate();
         cancellationToken.ThrowIfCancellationRequested();
 
+        // A recurring workflow is judged under its definition's lock, which is taken before _keyedOperations.
+        var cronJobId = _workflowInstances.TryGetValue(workflowId, out var owned) ? owned.CronJobId : null;
+
+        if (cronJobId is not { } definitionId)
+        {
+            return Task.FromResult(_RetryWorkflow(workflowId, repair, callerTenantId, rejectCrossTenant));
+        }
+
+        lock (_GetCronDefinitionLock(definitionId))
+        {
+            if (
+                _cronJobs.TryGetValue(definitionId, out var definition)
+                && CronOverlapRule.ForbidsOverlap(definition.OnOverlap)
+                && (
+                    _cronOccurrences.Values.Any(x =>
+                        x.CronJobId == definitionId && CronOverlapRule.IsUnfinished(x.Status)
+                    ) || _HasUnfinishedRecurringWorkflow(definitionId)
+                )
+            )
+            {
+                return Task.FromResult(WorkflowRepairResult.Refused);
+            }
+
+            return Task.FromResult(_RetryWorkflow(workflowId, repair, callerTenantId, rejectCrossTenant));
+        }
+    }
+
+    private WorkflowRepairResult _RetryWorkflow(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        string? callerTenantId,
+        bool rejectCrossTenant
+    )
+    {
         lock (_keyedOperations)
         {
             if (!_workflowInstances.TryGetValue(workflowId, out var instance))
             {
-                return Task.FromResult(WorkflowRepairResult.Refused);
+                return WorkflowRepairResult.Refused;
             }
 
             if (!JobContract.IsWorkflowTenantAllowed(instance.TenantId, callerTenantId, rejectCrossTenant))
             {
-                return Task.FromResult(WorkflowRepairResult.Refused);
+                return WorkflowRepairResult.Refused;
             }
 
             if (instance.Revision != repair.ExpectedRevision)
             {
-                return Task.FromResult(WorkflowRepairResult.Refused);
+                return WorkflowRepairResult.Refused;
             }
 
             var now = _timeProvider.GetUtcNow();
@@ -1398,7 +1432,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
 
             if (!plan.CanRetry || completionJob is null)
             {
-                return Task.FromResult(WorkflowRepairResult.Refused);
+                return WorkflowRepairResult.Refused;
             }
 
             var frontierSet = new HashSet<Guid>(plan.FrontierRootIds);
@@ -1513,14 +1547,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider
                 diagnostics: diagnostics
             );
 
-            return Task.FromResult(
-                new WorkflowRepairResult
-                {
-                    Accepted = true,
-                    WakeScheduler = true,
-                    RootFunction = updatedInstance.RootFunction,
-                }
-            );
+            return new WorkflowRepairResult
+            {
+                Accepted = true,
+                WakeScheduler = true,
+                RootFunction = updatedInstance.RootFunction,
+            };
         }
     }
 

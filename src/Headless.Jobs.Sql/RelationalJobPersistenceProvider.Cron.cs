@@ -911,7 +911,7 @@ internal sealed partial class RelationalJobPersistenceProvider
         var definition = await _CronReadByIdAsync(session, advance.CronJobId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The advanced cron definition no longer exists.");
         var workflow = materialization.Workflow;
-        _EnsureWorkflowMatches(definition, workflow);
+        RecurringWorkflowRun.EnsureMatches(definition, workflow);
         var forbidsOverlap = CronOverlapRule.ForbidsOverlap(definition.OnOverlap);
         var rowsAtInstant = await _CronReadInstantAsync(
                 session,
@@ -974,7 +974,7 @@ internal sealed partial class RelationalJobPersistenceProvider
 
             if (!skipForOverlap && workflow is not null)
             {
-                _MarkWorkflowReceipt(created, workflow, storeNow);
+                workflow!.MarkReceipt(created, storeNow);
             }
 
             if (
@@ -1248,7 +1248,7 @@ internal sealed partial class RelationalJobPersistenceProvider
             var definition = await _CronReadByIdAsync(session, cronJobId, cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("The recovered cron definition no longer exists.");
             var workflow = request.Workflow;
-            _EnsureWorkflowMatches(definition, workflow);
+            RecurringWorkflowRun.EnsureMatches(definition, workflow);
 
             if (
                 CronOverlapRule.ForbidsOverlap(definition.OnOverlap)
@@ -1290,7 +1290,7 @@ internal sealed partial class RelationalJobPersistenceProvider
             {
                 // Started last: a workflow cannot be taken back, so the backlog and the overlap rule are settled first.
                 var now = await _StoreNowAsync(session, cancellationToken).ConfigureAwait(false);
-                _MarkWorkflowReceipt(coalescedRun, workflow, now);
+                workflow!.MarkReceipt(coalescedRun, now);
                 var receipt = coalescedRun;
                 const bool isWorkflowReceipt = true;
 
@@ -1477,10 +1477,15 @@ internal sealed partial class RelationalJobPersistenceProvider
                     var definition = await _CronReadByIdAsync(session, cronJobId, ct).ConfigureAwait(false)
                         ?? throw new InvalidOperationException("The resumed cron definition no longer exists.");
 
-                    // An unfinished run of a definition that forbids overlap leaves the replacement to the scheduler.
+                    // An unfinished run of a definition that forbids overlap leaves the replacement to the scheduler. A
+                    // workflow definition owes no row at all: an ordinary one would run the root step alone.
                     if (
-                        !CronOverlapRule.ForbidsOverlap(definition.OnOverlap)
-                        || !await _CronHasUnfinishedAsync(session, cronJobId, except: null, ct).ConfigureAwait(false)
+                        definition.WorkflowTemplate is null
+                        && (
+                            !CronOverlapRule.ForbidsOverlap(definition.OnOverlap)
+                            || !await _CronHasUnfinishedAsync(session, cronJobId, except: null, ct)
+                                .ConfigureAwait(false)
+                        )
                     )
                     {
                         next.SnapshotContract(definition);
@@ -1660,6 +1665,7 @@ internal sealed partial class RelationalJobPersistenceProvider
 
             if (
                 replacement is null
+                || current.WorkflowTemplate is not null
                 || (
                     CronOverlapRule.ForbidsOverlap(definition.OnOverlap)
                     && await _CronHasUnfinishedAsync(session, current.Id, except: null, cancellationToken)
@@ -2533,15 +2539,6 @@ internal sealed partial class RelationalJobPersistenceProvider
     }
 
     // A definition cannot gain or lose a workflow without a new schedule revision, which the fence already checked.
-    private static void _EnsureWorkflowMatches(CronJobEntity definition, RecurringWorkflowRun? workflow)
-    {
-        if ((definition.WorkflowTemplate is not null) != (workflow is not null))
-        {
-            throw new InvalidOperationException(
-                $"Cron definition '{definition.Id}' and the request disagree on whether it starts a workflow."
-            );
-        }
-    }
 
     private Task<bool> _CronHasUnfinishedAsync(
         JobsSession session,

@@ -118,6 +118,72 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
     }
 
     [Fact]
+    public async Task should_stop_waking_for_a_workflow_definition_whose_template_this_node_cannot_read()
+    {
+        var (manager, provider) = _Create();
+        var unreadable = _Definition(nextDue: _Now);
+        unreadable.WorkflowTemplate = "written by a newer host"u8.ToArray();
+        unreadable.WorkflowTemplateHash = "newer";
+        await provider.InsertCronJobsAsync([unreadable], AbortToken);
+        var before = (await provider.GetCronJobByIdAsync(unreadable.Id, AbortToken))!;
+
+        await manager.GetNextJobs(AbortToken);
+        var (wake, functions) = await manager.GetNextJobs(AbortToken);
+
+        wake.Remaining.Should()
+            .Be(Timeout.InfiniteTimeSpan, "a definition that stays due would wake this node without a pause");
+        functions.Should().BeEmpty();
+        var after = (await provider.GetCronJobByIdAsync(unreadable.Id, AbortToken))!;
+        after.ReconciledThrough.Should().Be(before.ReconciledThrough, "a node that can read it must still start it");
+    }
+
+    [Theory]
+    [InlineData(CronOverlapPolicy.Allow, false, JobStatus.Succeeded)]
+    [InlineData(CronOverlapPolicy.Skip, true, JobStatus.Skipped)]
+    public async Task should_recover_a_workflow_backlog_by_starting_at_most_one_workflow(
+        CronOverlapPolicy overlap,
+        bool hasUnfinishedRun,
+        JobStatus expected
+    )
+    {
+        var (manager, provider) = _Create();
+        var definition = _Definition(nextDue: _Now.AddHours(-3));
+        definition.Expression = "0 0 * * * *";
+        definition.ReconciledThrough = _Now.AddHours(-4);
+        definition.OnMissedRun = MissedRunPolicy.Coalesce;
+        definition.MissedRunGraceSeconds = 60;
+        definition.OnOverlap = overlap;
+        definition.WorkflowTemplate = new RecurringWorkflowTemplate
+        {
+            Root = new RecurringWorkflowTemplateStep { Function = "cron-dispatch", ContractVersion = "1" },
+        }.Serialize();
+        definition.WorkflowTemplateHash = "template";
+        await provider.InsertCronJobsAsync([definition], AbortToken);
+
+        if (hasUnfinishedRun)
+        {
+            var unfinished = _Occurrence(definition.Id, _Now.AddHours(-4));
+            unfinished.Status = JobStatus.InProgress;
+            await provider.InsertCronJobOccurrencesAsync([unfinished], AbortToken);
+        }
+
+        var (_, functions) = await manager.GetNextJobs(AbortToken);
+
+        functions.Should().NotContain(x => x.Type == JobType.CronJobOccurrence, "a workflow's steps run as time jobs");
+        var receipt = (
+            await provider.GetAllCronJobOccurrencesAsync(
+                x => x.CronJobId == definition.Id && x.ScheduledAt == _Now.AddHours(-3),
+                AbortToken
+            )
+        )
+            .Should()
+            .ContainSingle()
+            .Subject;
+        receipt.Status.Should().Be(expected);
+        receipt.WorkflowInstanceId.HasValue.Should().Be(expected == JobStatus.Succeeded);
+    }
+
+    [Fact]
     public async Task should_never_dispatch_or_advance_a_paused_definition()
     {
         var (manager, provider) = _Create();

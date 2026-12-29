@@ -143,6 +143,231 @@ public static class JobsRecurringWorkflowScenarios
             (await store.ApplyCronRecoveryAsync(request with { Workflow = stale }, ct)).Should().BeNull();
             (await scheduler.GetWorkflowAsync(stale.Instance.Id, ct)).Should().BeNull();
         }
+
+        // A recovery that finds the previous workflow unfinished records a skip and starts nothing.
+        {
+            var cronJobId = await scheduler.ScheduleRecurringAsync(
+                _Workflow(Guid.NewGuid().ToString("N")),
+                _EveryYear,
+                new RecurringJobOptions { OnMissedRun = MissedRunPolicy.Coalesce, OnOverlap = CronOverlapPolicy.Skip },
+                ct
+            );
+            (await _RunNowAsync(services, cronJobId, ct)).Outcome.Should().Be(RecurringWorkflowRunNowOutcome.Started);
+            var definition = (await store.GetCronJobByIdAsync(cronJobId, ct))!;
+            var due = definition.NextDueAt;
+            var workflow = _Assemble(services, definition, _Now());
+
+            await store.ApplyCronRecoveryAsync(
+                new CronRecoveryRequest
+                {
+                    CronJobId = cronJobId,
+                    ObservedReconciledThrough = definition.ReconciledThrough,
+                    ObservedNextDueAt = due,
+                    ExpectedScheduleRevision = definition.ScheduleRevision,
+                    RecoveredThrough = due,
+                    NextDueAt = due.AddYears(1),
+                    EvaluationFingerprint = definition.EvaluationFingerprint!,
+                    BoundedProgressThrough = due,
+                    NextDueAfterBoundedProgress = due.AddYears(1),
+                    EvaluationSaturated = false,
+                    Policy = MissedRunPolicy.Coalesce,
+                    EarliestMissedAt = due,
+                    MissedInstants = [due],
+                    CoalescedOccurrenceId = services.GetRequiredService<IGuidGenerator>().Create(),
+                    AuditAt = _Now(),
+                    Workflow = workflow,
+                },
+                ct
+            );
+
+            (await scheduler.GetWorkflowAsync(workflow.Instance.Id, ct)).Should().BeNull();
+            (await _ReadOccurrencesAsync(store, cronJobId, ct))
+                .Should()
+                .ContainSingle(x => x.Status == JobStatus.Skipped);
+        }
+    }
+
+    /// <summary>
+    /// A paused definition resumes and an edited schedule is stored, neither leaving an ordinary occurrence behind, and
+    /// an edit a firing would ignore is refused. <paramref name="services" /> must run no job background services.
+    /// </summary>
+    public static async Task ScheduleControlScenarioAsync(IServiceProvider services, CancellationToken ct)
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
+        var manager = services.GetRequiredService<ICronJobManager>();
+        var cronJobId = await scheduler.ScheduleRecurringAsync(
+            _Workflow(Guid.NewGuid().ToString("N")),
+            _EveryYear,
+            cancellationToken: ct
+        );
+
+        (await scheduler.PauseCronAsync(cronJobId, ct)).Should().BeTrue();
+        (await scheduler.ResumeCronAsync(cronJobId, ct)).Should().BeTrue();
+        var resumed = (await store.GetCronJobByIdAsync(cronJobId, ct))!;
+        resumed.IsPaused.Should().BeFalse();
+
+        resumed.Expression = "0 0 0 1 6 *";
+        var updated = await manager.UpdateAsync(resumed, ct);
+
+        updated.IsSucceeded.Should().BeTrue();
+        updated.AffectedRows.Should().Be(1);
+        var stored = (await store.GetCronJobByIdAsync(cronJobId, ct))!;
+        stored.Expression.Should().Be("0 0 0 1 6 *");
+        stored.NextDueAt.Month.Should().Be(6);
+        (await _ReadOccurrencesAsync(store, cronJobId, ct)).Should().BeEmpty();
+
+        stored.Culture = "ar-EG";
+        (await manager.UpdateAsync(stored, ct)).IsSucceeded.Should().BeFalse();
+    }
+
+    /// <summary>
+    /// Under Skip, a workflow that failed compensation blocks the next start, a recovery over an unfinished workflow
+    /// records a skip, and a failed workflow cannot be retried beside a newer one. <paramref name="services" /> must
+    /// run the job background services.
+    /// </summary>
+    public static async Task OverlapStatesScenarioAsync(IServiceProvider services, CancellationToken ct)
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
+        var skip = new RecurringJobOptions { OnOverlap = CronOverlapPolicy.Skip };
+
+        // A retry is judged like a firing.
+        {
+            var key = Guid.NewGuid().ToString("N");
+            var gate = RecurringWorkflowTestModule.Gate(key);
+            gate.FailuresLeft = 1;
+            var builder = JobWorkflow.Start(new RecurringFirstArgs(key));
+            builder.Root.Then(new RecurringSecondArgs(key));
+            var cronJobId = await scheduler.ScheduleRecurringAsync(builder.Build(), _EveryYear, skip, ct);
+
+            var (_, failedId) = await _RunNowAsync(services, cronJobId, ct);
+            var failed = await _WaitForStatusAsync(scheduler, failedId, JobWorkflowStatus.Failed, ct);
+            var (outcome, newerId) = await _RunNowAsync(services, cronJobId, ct);
+            outcome.Should().Be(RecurringWorkflowRunNowOutcome.Started);
+            await gate.Entered.Task.WaitAsync(_WaitBudget, ct);
+            var repair = new JobWorkflowRepair
+            {
+                ExpectedRevision = failed.Revision,
+                Actor = "conformance",
+                Reason = "retry beside a newer run",
+            };
+
+            (await scheduler.RetryWorkflowAsync(failedId, repair, ct)).Should().BeFalse();
+
+            gate.Release.TrySetResult();
+            await _WaitForWorkflowAsync(scheduler, newerId, ct);
+            (await scheduler.RetryWorkflowAsync(failedId, repair, ct)).Should().BeTrue();
+            await _WaitForWorkflowAsync(scheduler, failedId, ct);
+        }
+
+        // A compensation that failed leaves the workflow unfinished until someone resolves it.
+        {
+            var key = Guid.NewGuid().ToString("N");
+            var gate = RecurringWorkflowTestModule.Gate(key);
+            gate.FailuresLeft = 1;
+            gate.FailCompensation = true;
+            var cronJobId = await scheduler.ScheduleRecurringAsync(_Workflow(key), _EveryYear, skip, ct);
+
+            var (_, workflowId) = await _RunNowAsync(services, cronJobId, ct);
+            await _WaitForStatusAsync(scheduler, workflowId, JobWorkflowStatus.CompensationFailed, ct);
+
+            (await store.HasUnfinishedRecurringWorkflowAsync(cronJobId, ct)).Should().BeTrue();
+            (await _RunNowAsync(services, cronJobId, ct)).Outcome.Should().Be(RecurringWorkflowRunNowOutcome.Overlap);
+            (await store.RemoveIdleCronJobAsync(cronJobId, ct)).Should().BeNull();
+        }
+
+        // A cancelled workflow is final, but a step still running keeps the definition in flight.
+        {
+            var key = Guid.NewGuid().ToString("N");
+            var gate = RecurringWorkflowTestModule.Gate(key);
+            gate.IgnoreCancellation = true;
+            var cronJobId = await scheduler.ScheduleRecurringAsync(_Workflow(key), _EveryYear, skip, ct);
+
+            var (_, workflowId) = await _RunNowAsync(services, cronJobId, ct);
+            await gate.Entered.Task.WaitAsync(_WaitBudget, ct);
+            (await scheduler.CancelWorkflowAsync(workflowId, ct)).Should().BeTrue();
+
+            (await store.HasUnfinishedRecurringWorkflowAsync(cronJobId, ct)).Should().BeTrue();
+            (await _RunNowAsync(services, cronJobId, ct)).Outcome.Should().Be(RecurringWorkflowRunNowOutcome.Overlap);
+
+            gate.Release.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// Concurrent starts of one definition that forbids overlap produce one workflow, and the overlap read never
+    /// deadlocks against the writes that finish the previous one. <paramref name="services" /> must run no job
+    /// background services.
+    /// </summary>
+    public static async Task ConcurrentStartsScenarioAsync(IServiceProvider services, CancellationToken ct)
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var cronJobId = await scheduler.ScheduleRecurringAsync(
+            _Workflow(Guid.NewGuid().ToString("N")),
+            _EveryYear,
+            new RecurringJobOptions { OnOverlap = CronOverlapPolicy.Skip },
+            ct
+        );
+        var running = Guid.Empty;
+
+        for (var round = 0; round < 5; round++)
+        {
+            var previous = running;
+            var cancel = previous == Guid.Empty ? Task.CompletedTask : scheduler.CancelWorkflowAsync(previous, ct);
+            var starts = Enumerable
+                .Range(0, 8)
+                .Select(_ => Task.Run(() => _RunNowAsync(services, cronJobId, ct), ct))
+                .ToArray();
+
+            await cancel;
+            var results = await Task.WhenAll(starts);
+            var started = results.Where(x => x.Outcome == RecurringWorkflowRunNowOutcome.Started).ToArray();
+
+            started.Length.Should().BeLessThanOrEqualTo(1);
+
+            if (started.Length == 0)
+            {
+                // Every start read the previous workflow before its cancellation committed.
+                var (outcome, workflowId) = await _RunNowAsync(services, cronJobId, ct);
+                outcome.Should().Be(RecurringWorkflowRunNowOutcome.Started);
+                running = workflowId;
+            }
+            else
+            {
+                running = started[0].WorkflowInstanceId;
+            }
+        }
+    }
+
+    /// <summary>Starts one workflow of <paramref name="definition" /> and leaves it unfinished.</summary>
+    public static async Task StartUnfinishedRunAsync(
+        IServiceProvider services,
+        CronJobEntity definition,
+        CancellationToken ct
+    )
+    {
+        (await _RunNowAsync(services, definition.Id, ct)).Outcome.Should().Be(RecurringWorkflowRunNowOutcome.Started);
+    }
+
+    /// <summary>
+    /// A declaration removed while its workflow runs is retired rather than deleted. <paramref name="services" /> must
+    /// declare no recurring workflow and use the store <paramref name="definition" /> was seeded into. Call
+    /// <see cref="StartUnfinishedRunAsync" /> before that host starts, because starting it may already seed.
+    /// </summary>
+    public static async Task AssertRetiredAsync(
+        IServiceProvider services,
+        CronJobEntity definition,
+        CancellationToken ct
+    )
+    {
+        await services.GetRequiredService<JobsSeeder>().SeedAsync(ct);
+
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
+        var retired = await store.GetCronJobByIdAsync(definition.Id, ct);
+        retired.Should().NotBeNull();
+        retired!.IsPaused.Should().BeTrue();
+        retired.InitIdentifier.Should().Contain(":retired:");
     }
 
     /// <summary>The key a code-seeded definition is declared under.</summary>
@@ -252,16 +477,28 @@ public static class JobsRecurringWorkflowScenarios
         return occurrences!;
     }
 
-    private static async Task _WaitForWorkflowAsync(IJobScheduler scheduler, Guid workflowId, CancellationToken ct)
+    private static Task _WaitForWorkflowAsync(IJobScheduler scheduler, Guid workflowId, CancellationToken ct)
+    {
+        return _WaitForStatusAsync(scheduler, workflowId, JobWorkflowStatus.Succeeded, ct);
+    }
+
+    private static async Task<JobWorkflowRun> _WaitForStatusAsync(
+        IJobScheduler scheduler,
+        Guid workflowId,
+        JobWorkflowStatus status,
+        CancellationToken ct
+    )
     {
         var run = await Eventually.UntilAsync(
             probeCt => scheduler.GetWorkflowAsync(workflowId, probeCt),
-            r => r is not null && r.Status != JobWorkflowStatus.Running,
+            r => r is not null && r.Status == status,
             timeout: _WaitBudget,
             interval: TimeSpan.FromMilliseconds(25),
             cancellationToken: ct
         );
-        run!.Status.Should().Be(JobWorkflowStatus.Succeeded);
+        run!.Status.Should().Be(status);
+
+        return run;
     }
 }
 
@@ -277,6 +514,13 @@ public sealed class RecurringWorkflowGate
     public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>How many more runs of the second step fail before it waits for <see cref="Release"/>.</summary>
+    public int FailuresLeft { get; set; }
+
+    public bool FailCompensation { get; set; }
+
+    public bool IgnoreCancellation { get; set; }
 }
 
 public sealed class RecurringWorkflowTestModule : IJobsModule
@@ -306,11 +550,29 @@ public sealed class RecurringWorkflowTestModule : IJobsModule
 
                     if (_Gates.TryGetValue(args.Key, out var gate))
                     {
+                        if (gate.FailuresLeft > 0)
+                        {
+                            gate.FailuresLeft--;
+                            throw new InvalidOperationException("The second step fails on request.");
+                        }
+
                         gate.Entered.TrySetResult();
-                        await gate.Release.Task.WaitAsync(ct).ConfigureAwait(false);
+                        await gate
+                            .Release.Task.WaitAsync(gate.IgnoreCancellation ? CancellationToken.None : ct)
+                            .ConfigureAwait(false);
                     }
                 }),
-                [Undo] = _Registration(typeof(UndoJob), static (_, _, _) => Task.CompletedTask),
+                [Undo] = _Registration(typeof(UndoJob), static async (_, context, ct) =>
+                {
+                    var args = (
+                        await JobsRequestProvider.GetRequestAsync<RecurringUndoArgs>(context, ct).ConfigureAwait(false)
+                    )!;
+
+                    if (_Gates.TryGetValue(args.Key, out var gate) && gate.FailCompensation)
+                    {
+                        throw new InvalidOperationException("The compensation fails on request.");
+                    }
+                }),
             }
         );
 

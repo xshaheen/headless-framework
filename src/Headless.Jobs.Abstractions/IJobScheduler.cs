@@ -284,6 +284,8 @@ public interface IJobScheduler
     /// <see cref="JobWorkflowStatus.Running"/>; <see langword="false"/> when missing, unauthorized by tenant scope,
     /// revision mismatch, wrong status or end reason, deadline elapsed, rollback jobs exist, or the selected reset
     /// set is empty or includes a success, cancellation, non-run-condition skip, or armed/consumed/closed wait.
+    /// <see langword="false"/> is also returned for a recurring workflow whose definition forbids overlap and has
+    /// other unfinished work.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="repair"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="repair"/> has blank, oversized, or invalid <c>Actor</c> or <c>Reason</c>.</exception>

@@ -52,7 +52,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                 occurrence.ScheduledAt = now;
                 occurrence.OnNodeDeath = definition.OnNodeDeath;
                 occurrence.SnapshotContract(definition);
-                _MarkWorkflowReceipt(occurrence, workflow, now);
+                workflow!.MarkReceipt(occurrence, now);
 
                 if (
                     !await JobsCronOccurrenceInsert
@@ -114,21 +114,6 @@ internal sealed partial class RelationalJobPersistenceProvider
         {
             throw new InvalidOperationException($"Workflow '{write.Instance.Id}' could not be stored.");
         }
-    }
-
-    // The receipt records a firing that already happened; no node ever claims it.
-    private static void _MarkWorkflowReceipt(
-        CronJobOccurrenceEntity occurrence,
-        RecurringWorkflowRun workflow,
-        DateTimeOffset at
-    )
-    {
-        occurrence.Status = JobStatus.Succeeded;
-        occurrence.ExecutedAt = at;
-        occurrence.UpdatedAt = at;
-        occurrence.CorrelationId = workflow.Root.CorrelationId;
-        occurrence.IsWorkflowOccurrence = true;
-        occurrence.WorkflowInstanceId = workflow.Instance.Id;
     }
 
     // Never READPAST: a row another transaction holds is unfinished until that transaction says otherwise, so the read

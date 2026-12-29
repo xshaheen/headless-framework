@@ -11,7 +11,8 @@ internal static class CronJobOccurrenceFactory
     /// inside its own transaction and calls this back with that exact persisted anchor, so the replacement occurrence
     /// is derived from the instant that was durably recorded rather than from a node-local guess. Returns
     /// <see langword="null" /> when the expression has no occurrence after the anchor, which the provider treats as
-    /// "no replacement".
+    /// "no replacement". A workflow definition gets an occurrence too, because the schedule position is read from it;
+    /// providers never insert it.
     /// </summary>
     public static Func<DateTimeOffset, CronJobOccurrenceEntity?> CreateStoreAnchored(
         CronJobEntity definition,
@@ -26,13 +27,6 @@ internal static class CronJobOccurrenceFactory
 
         return scheduleAnchor =>
         {
-            // A workflow definition owes nothing in advance: its firing starts a workflow, and an ordinary row here would
-            // run the root step alone.
-            if (definition.WorkflowTemplate is not null)
-            {
-                return null;
-            }
-
             var storeAnchoredNext = cronScheduleCache.GetNextOccurrenceOrDefault(
                 definition.Expression,
                 scheduleAnchor,

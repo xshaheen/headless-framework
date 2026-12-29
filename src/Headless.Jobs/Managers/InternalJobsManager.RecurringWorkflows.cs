@@ -36,8 +36,13 @@ internal sealed partial class InternalJobsManager
         }
         catch (JsonException exception)
         {
-            // A newer node wrote a format this one does not know. Leave the firing to a node that can read it.
-            logger.RecurringWorkflowTemplateUnreadable(exception, candidate.CronJobId, candidate.FunctionName);
+            // A newer node wrote a format this one does not know. Leave the firing to a node that can read it, and stop
+            // selecting it here: it stays due, so this node would otherwise wake for it again without a pause.
+            if (_nodeLocalSuppressions.Suppress(candidate.CronJobId, candidate.ScheduleRevision))
+            {
+                logger.RecurringWorkflowTemplateUnreadable(exception, candidate.CronJobId, candidate.FunctionName);
+            }
+
             return null;
         }
 

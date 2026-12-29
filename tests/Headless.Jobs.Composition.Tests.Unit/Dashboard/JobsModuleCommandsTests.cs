@@ -102,6 +102,39 @@ public sealed class JobsModuleCommandsTests : TestBase
     }
 
     [Fact]
+    public async Task should_start_a_recurring_workflow_and_guard_what_would_start_or_orphan_it_twice()
+    {
+        // given
+        await using var node = JobsModuleNode.Create(_time);
+        var cronJob = JobsModuleNode.CronJob();
+        cronJob.OnOverlap = CronOverlapPolicy.Skip;
+        cronJob.WorkflowTemplate = new RecurringWorkflowTemplate
+        {
+            Root = new RecurringWorkflowTemplateStep { Function = JobsModuleNode.Report, ContractVersion = "1" },
+        }.Serialize();
+        cronJob.WorkflowTemplateHash = "template";
+        await node.Store.InsertCronJobsAsync([cronJob], AbortToken);
+
+        // when
+        var started = await node.Module.ExecuteAsync(_Request("jobs.run-now", cronJob.Id), AbortToken);
+        var again = await node.Module.ExecuteAsync(_Request("jobs.run-now", cronJob.Id), AbortToken);
+        var deleted = await node.Module.ExecuteAsync(_Request("jobs.delete", cronJob.Id), AbortToken);
+        var receipt = (await node.Store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronJob.Id, AbortToken))
+            .Should()
+            .ContainSingle()
+            .Subject;
+        var requeued = await node.Module.ExecuteAsync(_Request("jobs.requeue", receipt.Id), AbortToken);
+
+        // then
+        started.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
+        receipt.WorkflowInstanceId.Should().NotBeNull();
+        again.Rows.Should().NotContain(row => row.Outcome == DashboardRowOutcome.Done);
+        deleted.Rows.Should().NotContain(row => row.Outcome == DashboardRowOutcome.Done);
+        requeued.Rows.Should().NotContain(row => row.Outcome == DashboardRowOutcome.Done);
+        (await node.Store.GetCronJobByIdAsync(cronJob.Id, AbortToken)).Should().NotBeNull();
+    }
+
+    [Fact]
     public async Task should_refuse_editing_the_schedule_of_a_cron_job_defined_in_code()
     {
         // given

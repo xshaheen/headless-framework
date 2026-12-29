@@ -63,7 +63,7 @@ import {
   useTopics,
   type StreamChange,
 } from '@headless/dashboard-sdk/stream'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode, useMemo } from 'react'
 import { fetchFunctions, fetchNodes } from './cron.ts'
 import { RunProgress } from './progress.tsx'
 import { workflowStatusMark, workflowsTopic, type WorkflowStatus } from './workflows.ts'
@@ -179,11 +179,31 @@ export function useRunsReread(queryKey: readonly unknown[], moves?: (change: Str
  * it, so no run change announces it.
  */
 export function useWorkflowsReread(queryKey: readonly unknown[], moves: (change: StreamChange) => boolean) {
+  const client = useQueryClient()
   const reread = useSettledRefetch(queryKey)
+  const keyText = JSON.stringify(queryKey)
+
+  // Answers cached with nothing watching them when this view opened: no change reached them, a final workflow sends
+  // nothing again, and its topic can stay live meanwhile. An answer another part of the page watches is current.
+  const unwatched = useMemo(
+    () =>
+      new Set(
+        client
+          .getQueryCache()
+          .findAll({ queryKey: JSON.parse(keyText) as unknown[] })
+          .filter((query) => query.state.data !== undefined && query.getObserversCount() === 0)
+          .map((query) => query.queryHash),
+      ),
+    [client, keyText],
+  )
 
   useTopics([workflowsTopic])
+  useEffect(() => {
+    void client.invalidateQueries({ predicate: (query) => unwatched.has(query.queryHash) }, { cancelRefetch: false })
+  }, [client, unwatched])
   useStreamEvent('change', (change) => {
-    if (change.topic === workflowsTopic && moves(change)) {
+    // A read in flight may not show the row yet, and may already hold its old status.
+    if (change.topic === workflowsTopic && (moves(change) || client.isFetching({ queryKey }) > 0)) {
       reread()
     }
   })

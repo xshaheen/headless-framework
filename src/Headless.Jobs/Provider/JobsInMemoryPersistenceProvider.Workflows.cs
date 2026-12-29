@@ -1265,12 +1265,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
             throw new InvalidOperationException($"Workflow '{workflow.Instance.Id}' could not be stored.");
         }
 
-        receipt.Status = JobStatus.Succeeded;
-        receipt.ExecutedAt = storeNow;
-        receipt.UpdatedAt = storeNow;
-        receipt.CorrelationId = workflow.Root.CorrelationId;
-        receipt.IsWorkflowOccurrence = true;
-        receipt.WorkflowInstanceId = workflow.Instance.Id;
+        workflow.MarkReceipt(receipt, storeNow);
     }
 
     private static JobWorkflowInstanceEntity _CloneWorkflowInstance(JobWorkflowInstanceEntity instance)

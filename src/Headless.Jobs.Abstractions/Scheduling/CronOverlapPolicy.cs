@@ -11,7 +11,8 @@ namespace Headless.Jobs;
 /// <see cref="JobStatus.InProgress"/>. That deliberately includes an idle occurrence waiting to re-run after its node
 /// died, and an in-progress one whose lease has lapsed but which the reclaim sweep has not yet resolved: both are
 /// still the same logical run, and a <see cref="NodeDeathPolicy.Retry"/> reclaim would start it again next to the new
-/// one.
+/// one. For a recurring workflow definition, a workflow it started also counts while it is running, compensating,
+/// or has failed compensation, or while any of its steps is unfinished.
 /// <para>
 /// Orthogonal to <see cref="MissedRunPolicy"/>, which decides how many runs a backlog produces, and to the function's
 /// <c>MaxConcurrency</c>, which throttles executions of one function on one node. The overlap policy is decided once,

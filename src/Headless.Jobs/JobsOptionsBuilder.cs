@@ -623,8 +623,8 @@ public sealed class JobsOptionsBuilder : IJobsOptionsSeeding
     /// Code wins on the expression, zone, and arguments: when any of them differs from the stored definition, including
     /// after an operator edit, the next seed restores it, together with the job's current contract version, and resets
     /// the definition's schedule position without replaying missed runs. The description, retries, node-death policy,
-    /// correlation and causation ids, and the job's missed-run and overlap policies are written only when the
-    /// definition is created, and the seed never writes pause state.
+    /// correlation and causation ids, and the missed-run and overlap policies (from the options, else the job) are
+    /// written only when the definition is created, and the seed never writes pause state.
     /// </para>
     /// <para>
     /// The request is serialized when the seed runs, with the host's request serialization settings, as

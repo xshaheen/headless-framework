@@ -30,10 +30,12 @@ internal partial class JobsManager
             || current.Retries != incoming.Retries
             || !(current.RetryDelays ?? []).AsSpan().SequenceEqual(incoming.RetryDelays ?? [])
             || current.OnNodeDeath != incoming.OnNodeDeath
+            || !string.Equals(current.Culture, incoming.Culture, StringComparison.Ordinal)
+            || !string.Equals(current.UICulture, incoming.UICulture, StringComparison.Ordinal)
         )
         {
             return new JobValidationException(
-                $"Recurring workflow definition '{current.Id}' takes its job, payload, and retry settings from its workflow; declare the workflow again to change them."
+                $"Recurring workflow definition '{current.Id}' takes its job, payload, culture, and retry settings from its workflow; declare the workflow again to change them."
             );
         }
 

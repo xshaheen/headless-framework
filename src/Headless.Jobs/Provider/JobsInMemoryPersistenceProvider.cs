@@ -5523,7 +5523,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             updated.FingerprintFailureCount = 0;
             updated.FingerprintRetryAfter = null;
 
-            if (!_DefersReplacementToMaterialization(cronJobId, updated.OnOverlap))
+            // A workflow definition owes no row in advance: an ordinary one would run the root step alone.
+            if (updated.WorkflowTemplate is null && !_DefersReplacementToMaterialization(cronJobId, updated.OnOverlap))
             {
                 var replacement = _CloneCronOccurrence(nextOccurrence);
                 replacement.CronJob = updated;
@@ -5686,6 +5687,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                     // Judged after the idle and queued rows above are retired, as in the relational provider.
                     if (
                         replacement is not null
+                        && definition.WorkflowTemplate is null
                         && !_DefersReplacementToMaterialization(definition.Id, definition.OnOverlap)
                     )
                     {

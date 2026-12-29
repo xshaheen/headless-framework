@@ -786,11 +786,12 @@ public partial interface IJobPersistenceProvider
     /// another job than its entry is restored to the entry's job, payload, and contract version.
     /// <para>
     /// For each owned row missing from the set, delete Idle and Queued occurrences first. If an InProgress occurrence
-    /// remains, preserve the definition, running occurrences, and terminal history. Retire the definition by setting
+    /// remains, or a workflow the definition started is unfinished, preserve the definition, running occurrences, and
+    /// terminal history. Retire the definition by setting
     /// IsPaused to true, refreshing UpdatedAt, and changing its marker to
     /// <c>headless.jobs.seed:{owner}:retired:{kind}:{name}</c> without changing its id. Otherwise delete the definition
     /// and all remaining occurrences. Retired markers retain the owner prefix, so a later seed deletes retired rows
-    /// once no occurrence is InProgress. Re-declaring an entry whose row carries that entry's retired marker restores
+    /// once no occurrence is InProgress and no workflow is unfinished. Re-declaring an entry whose row carries that entry's retired marker restores
     /// the live marker and unpauses it through the full restore path, even without schedule or payload drift. That
     /// restore also retires pending occurrences. It does not unpause a normal live seeded row.
     /// </para>

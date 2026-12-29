@@ -97,7 +97,7 @@ Claims decide whether a row is due on the store's clock, so the store also sets 
 
 ### Set per-call options
 
-`JobOptions` carries per-call values: `Description`, `Retries`, `RetryDelays`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `TenantId`, `Culture`, `UICulture`, `IsSystemJob`, `IdempotencyKey`, `IdempotencyTtl`, `MaxLateness`, and `DisableMaxLateness`. `RecurringJobOptions`, for recurring calls, carries `Description`, `Retries`, `RetryDelays`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `Culture`, `UICulture`, and a nullable IANA `TimeZoneId`. The scheduled time and the cron expression are method arguments, not options.
+`JobOptions` carries per-call values: `Description`, `Retries`, `RetryDelays`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `TenantId`, `Culture`, `UICulture`, `IsSystemJob`, `IdempotencyKey`, `IdempotencyTtl`, `MaxLateness`, and `DisableMaxLateness`. `RecurringJobOptions`, for recurring calls, carries `Description`, `Retries`, `RetryDelays`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `Culture`, `UICulture`, `OnOverlap`, `OnMissedRun`, `MissedRunGraceSeconds`, and a nullable IANA `TimeZoneId`. The scheduled time and the cron expression are method arguments, not options.
 
 - **Nullable fields inherit.** A null `Retries`, `RetryDelays`, or `OnNodeDeath` inherits the configured default. `Retries = 0` disables retries for that call.
 - **Retries override the policy for one call.** A call's `Retries` or `RetryDelays` overrides what the job's [failure policy](failures.md#failure-policy) would store for that run.
