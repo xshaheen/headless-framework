@@ -845,6 +845,381 @@ public sealed class ConfigurationSchemaGeneratorTests : IDisposable
         (errors.Count == 0).Should().Be(isValid);
     }
 
+    [Fact]
+    public void should_use_derived_property_default_when_hiding_base_property_with_new()
+    {
+        const string source = """
+            using Headless.ConfigurationSchema;
+
+            [assembly: ConfigurationSchema("Headless:Derived", typeof(Derived.DerivedOptions))]
+
+            namespace Derived;
+
+            public enum RunMode
+            {
+                Fast = 1,
+                Reliable = 2,
+            }
+
+            public class BaseOptions
+            {
+                public int Timeout { get; set; } = 15;
+                public int Mode { get; set; } = 1;
+                public int WriteOnlyShadowed { get; set; } = 7;
+            }
+
+            public sealed class DerivedOptions : BaseOptions
+            {
+                public new int Timeout { get; set; } = 30;
+                public new RunMode Mode { get; set; } = RunMode.Reliable;
+                public new int WriteOnlyShadowed { set { _ = value; } }
+            }
+            """;
+
+        var (dllPath, refs) = _CompileAssembly("DerivedShadowProvider", source);
+        var schemaJson = ConfigurationSchemaGenerator.Generate(dllPath, refs, refs);
+        schemaJson.Should().NotBeNullOrWhiteSpace();
+
+        using var doc = JsonDocument.Parse(schemaJson!);
+        var props = doc
+            .RootElement.GetProperty("properties")
+            .GetProperty("Headless")
+            .GetProperty("properties")
+            .GetProperty("Derived")
+            .GetProperty("properties");
+
+        props.GetProperty("Timeout").GetProperty("default").GetInt32().Should().Be(30);
+        props.GetProperty("Mode").GetProperty("default").GetString().Should().Be("Reliable");
+        props.TryGetProperty("WriteOnlyShadowed", out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_emit_non_string_keyed_dictionaries_as_objects_and_omit_unbindable_key_dictionaries()
+    {
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using Headless.ConfigurationSchema;
+
+            [assembly: ConfigurationSchema("Headless:Dicts", typeof(Dicts.DictOptions))]
+
+            namespace Dicts;
+
+            public enum TargetKind
+            {
+                Primary,
+                Secondary,
+            }
+
+            public sealed class EndpointSettings
+            {
+                public int Retries { get; set; } = 3;
+            }
+
+            public sealed class ComplexKey
+            {
+                public string Name { get; set; } = "";
+            }
+
+            public sealed class DictOptions
+            {
+                public Dictionary<int, string> ById { get; } = [];
+                public IDictionary<TargetKind, EndpointSettings> ByKind { get; } = new Dictionary<TargetKind, EndpointSettings>();
+                public IReadOnlyDictionary<Guid, int> ByGuid { get; set; } = new Dictionary<Guid, int>();
+                public Dictionary<ComplexKey, string> Unbindable { get; } = [];
+            }
+            """;
+
+        var (dllPath, refs) = _CompileAssembly("NonStringDictProvider", source);
+        var schemaJson = ConfigurationSchemaGenerator.Generate(dllPath, refs, refs);
+        schemaJson.Should().NotBeNullOrWhiteSpace();
+
+        using var doc = JsonDocument.Parse(schemaJson!);
+        var props = doc
+            .RootElement.GetProperty("properties")
+            .GetProperty("Headless")
+            .GetProperty("properties")
+            .GetProperty("Dicts")
+            .GetProperty("properties");
+
+        props.GetProperty("ById").GetProperty("type").GetString().Should().Be("object");
+        props
+            .GetProperty("ById")
+            .GetProperty("additionalProperties")
+            .GetProperty("type")
+            .GetString()
+            .Should()
+            .Be("string");
+        props.GetProperty("ByKind").GetProperty("type").GetString().Should().Be("object");
+        props
+            .GetProperty("ByKind")
+            .GetProperty("additionalProperties")
+            .GetProperty("type")
+            .GetString()
+            .Should()
+            .Be("object");
+        props.GetProperty("ByGuid").GetProperty("type").GetString().Should().Be("object");
+        props
+            .GetProperty("ByGuid")
+            .GetProperty("additionalProperties")
+            .GetProperty("type")
+            .GetString()
+            .Should()
+            .Be("integer");
+        props.TryGetProperty("Unbindable", out _).Should().BeFalse();
+
+        var schema = await JsonSchema.FromJsonAsync(schemaJson!, TestContext.Current.CancellationToken);
+        schema
+            .Validate(
+                """
+                {
+                  "Headless": {
+                    "Dicts": {
+                      "ById": { "1": "alpha" },
+                      "ByKind": { "Primary": { "Retries": 5 } },
+                      "ByGuid": { "00000000-0000-0000-0000-000000000000": 42 }
+                    }
+                  }
+                }
+                """
+            )
+            .Should()
+            .BeEmpty();
+
+        schema
+            .Validate(
+                """
+                {
+                  "Headless": {
+                    "Dicts": {
+                      "ById": [{ "Key": 1, "Value": "alpha" }]
+                    }
+                  }
+                }
+                """
+            )
+            .Should()
+            .NotBeEmpty();
+    }
+
+    [Fact]
+    public void should_omit_enum_defaults_that_do_not_match_visible_schema_members()
+    {
+        const string source = """
+            using System;
+            using System.ComponentModel;
+            using Headless.ConfigurationSchema;
+
+            [assembly: ConfigurationSchema("Headless:Enums", typeof(Enums.EnumOptions))]
+
+            namespace Enums;
+
+            public enum NonZeroMode
+            {
+                Fast = 1,
+                Reliable = 2,
+            }
+
+            [Flags]
+            public enum NonZeroFlags
+            {
+                Trace = 1,
+                Compress = 2,
+            }
+
+            public enum HiddenDefaultMode
+            {
+                [Obsolete("Legacy")]
+                Legacy = 0,
+                Active = 1,
+                [EditorBrowsable(EditorBrowsableState.Never)]
+                Secret = 2,
+            }
+
+            [Flags]
+            public enum HiddenFlagMode
+            {
+                Active = 1,
+                [Obsolete("Legacy")]
+                Legacy = 2,
+            }
+
+            public sealed class EnumOptions
+            {
+                public NonZeroMode UninitializedMode { get; set; }
+                public NonZeroMode ValidMode { get; set; } = NonZeroMode.Fast;
+                public NonZeroFlags UninitializedFlags { get; set; }
+                public NonZeroFlags ValidFlags { get; set; } = NonZeroFlags.Trace | NonZeroFlags.Compress;
+                public HiddenDefaultMode ObsoleteDefault { get; set; } = HiddenDefaultMode.Legacy;
+                public HiddenDefaultMode NonBrowsableDefault { get; set; } = HiddenDefaultMode.Secret;
+                public HiddenFlagMode MixedHiddenFlags { get; set; } = HiddenFlagMode.Active | HiddenFlagMode.Legacy;
+                public HiddenFlagMode VisibleFlags { get; set; } = HiddenFlagMode.Active;
+            }
+            """;
+
+        var (dllPath, refs) = _CompileAssembly("EnumDefaultProvider", source);
+        var schemaJson = ConfigurationSchemaGenerator.Generate(dllPath, refs, refs);
+        schemaJson.Should().NotBeNullOrWhiteSpace();
+
+        using var doc = JsonDocument.Parse(schemaJson!);
+        var props = doc
+            .RootElement.GetProperty("properties")
+            .GetProperty("Headless")
+            .GetProperty("properties")
+            .GetProperty("Enums")
+            .GetProperty("properties");
+
+        props.GetProperty("UninitializedMode").TryGetProperty("default", out _).Should().BeFalse();
+        props.GetProperty("ValidMode").GetProperty("default").GetString().Should().Be("Fast");
+        props.GetProperty("UninitializedFlags").TryGetProperty("default", out _).Should().BeFalse();
+        props.GetProperty("ValidFlags").GetProperty("default").GetString().Should().Be("Trace, Compress");
+        props.GetProperty("ObsoleteDefault").TryGetProperty("default", out _).Should().BeFalse();
+        props.GetProperty("NonBrowsableDefault").TryGetProperty("default", out _).Should().BeFalse();
+        props.GetProperty("MixedHiddenFlags").TryGetProperty("default", out _).Should().BeFalse();
+        props.GetProperty("VisibleFlags").GetProperty("default").GetString().Should().Be("Active");
+    }
+
+    [Fact]
+    public void should_omit_non_finite_floating_point_defaults_without_failing_generation()
+    {
+        const string source = """
+            using Headless.ConfigurationSchema;
+
+            [assembly: ConfigurationSchema("Headless:Floats", typeof(Floats.FloatOptions))]
+
+            namespace Floats;
+
+            public sealed class FloatOptions
+            {
+                public double PosInfDouble { get; set; } = double.PositiveInfinity;
+                public double NegInfDouble { get; set; } = double.NegativeInfinity;
+                public double NanDouble { get; set; } = double.NaN;
+                public double FiniteDouble { get; set; } = 2.5;
+                public float PosInfFloat { get; set; } = float.PositiveInfinity;
+                public float NegInfFloat { get; set; } = float.NegativeInfinity;
+                public float NanFloat { get; set; } = float.NaN;
+                public float FiniteFloat { get; set; } = 1.5f;
+            }
+            """;
+
+        var (dllPath, refs) = _CompileAssembly("NonFiniteFloatProvider", source);
+        var schemaJson = ConfigurationSchemaGenerator.Generate(dllPath, refs, refs);
+        schemaJson.Should().NotBeNullOrWhiteSpace();
+
+        using var doc = JsonDocument.Parse(schemaJson!);
+        var props = doc
+            .RootElement.GetProperty("properties")
+            .GetProperty("Headless")
+            .GetProperty("properties")
+            .GetProperty("Floats")
+            .GetProperty("properties");
+
+        props.GetProperty("PosInfDouble").TryGetProperty("default", out _).Should().BeFalse();
+        props.GetProperty("NegInfDouble").TryGetProperty("default", out _).Should().BeFalse();
+        props.GetProperty("NanDouble").TryGetProperty("default", out _).Should().BeFalse();
+        props.GetProperty("FiniteDouble").GetProperty("default").GetDouble().Should().Be(2.5);
+        props.GetProperty("PosInfFloat").TryGetProperty("default", out _).Should().BeFalse();
+        props.GetProperty("NegInfFloat").TryGetProperty("default", out _).Should().BeFalse();
+        props.GetProperty("NanFloat").TryGetProperty("default", out _).Should().BeFalse();
+        props.GetProperty("FiniteFloat").GetProperty("default").GetSingle().Should().Be(1.5f);
+    }
+
+    [Fact]
+    public async Task should_not_overwrite_definitions_for_duplicate_named_sections_or_closed_generics()
+    {
+        const string source = """
+            using Headless.ConfigurationSchema;
+
+            [assembly: ConfigurationSchema("Headless:First", typeof(Defs.SharedOptions), AllowNamedSections = true, ExclusionPaths = ["SecretA"])]
+            [assembly: ConfigurationSchema("Headless:Second Section", typeof(Defs.SharedOptions), AllowNamedSections = true, ExclusionPaths = ["SecretB"])]
+            [assembly: ConfigurationSchema("Headless:GenAlpha", typeof(Defs.GenericOptions<Defs.AlphaPayload>), AllowNamedSections = true)]
+            [assembly: ConfigurationSchema("Headless:GenBeta", typeof(Defs.GenericOptions<Defs.BetaPayload>), AllowNamedSections = true)]
+
+            namespace Defs;
+
+            public sealed class SharedOptions
+            {
+                public string? SecretA { get; set; }
+                public string? SecretB { get; set; }
+            }
+
+            public sealed class AlphaPayload
+            {
+                public string AlphaKey { get; set; } = "";
+            }
+
+            public sealed class BetaPayload
+            {
+                public int BetaCount { get; set; } = 1;
+            }
+
+            public sealed class GenericOptions<TPayload>
+            {
+                public TPayload? Payload { get; set; }
+            }
+            """;
+
+        var (dllPath, refs) = _CompileAssembly("DefinitionsCollisionProvider", source);
+        var schemaJson = ConfigurationSchemaGenerator.Generate(dllPath, refs, refs);
+        schemaJson.Should().NotBeNullOrWhiteSpace();
+
+        using var doc = JsonDocument.Parse(schemaJson!);
+        var headless = doc.RootElement.GetProperty("properties").GetProperty("Headless").GetProperty("properties");
+        var firstRef = headless
+            .GetProperty("First")
+            .GetProperty("additionalProperties")
+            .GetProperty("$ref")
+            .GetString();
+        var secondRef = headless
+            .GetProperty("Second Section")
+            .GetProperty("additionalProperties")
+            .GetProperty("$ref")
+            .GetString();
+        var alphaRef = headless
+            .GetProperty("GenAlpha")
+            .GetProperty("additionalProperties")
+            .GetProperty("$ref")
+            .GetString();
+        var betaRef = headless
+            .GetProperty("GenBeta")
+            .GetProperty("additionalProperties")
+            .GetProperty("$ref")
+            .GetString();
+
+        firstRef.Should().NotBe(secondRef);
+        alphaRef.Should().NotBe(betaRef);
+
+        var schema = await JsonSchema.FromJsonAsync(schemaJson!, TestContext.Current.CancellationToken);
+
+        schema.Validate("""{ "Headless": { "First": { "named": { "SecretB": "ok" } } } }""").Should().BeEmpty();
+        schema.Validate("""{ "Headless": { "First": { "named": { "SecretA": "bad" } } } }""").Should().NotBeEmpty();
+        schema
+            .Validate("""{ "Headless": { "Second Section": { "named": { "SecretA": "ok" } } } }""")
+            .Should()
+            .BeEmpty();
+        schema
+            .Validate("""{ "Headless": { "Second Section": { "named": { "SecretB": "bad" } } } }""")
+            .Should()
+            .NotBeEmpty();
+
+        schema
+            .Validate("""{ "Headless": { "GenAlpha": { "named": { "Payload": { "AlphaKey": "x" } } } } }""")
+            .Should()
+            .BeEmpty();
+        schema
+            .Validate("""{ "Headless": { "GenAlpha": { "named": { "Payload": { "BetaCount": 2 } } } } }""")
+            .Should()
+            .NotBeEmpty();
+        schema
+            .Validate("""{ "Headless": { "GenBeta": { "named": { "Payload": { "BetaCount": 2 } } } } }""")
+            .Should()
+            .BeEmpty();
+        schema
+            .Validate("""{ "Headless": { "GenBeta": { "named": { "Payload": { "AlphaKey": "x" } } } } }""")
+            .Should()
+            .NotBeEmpty();
+    }
+
     private (string DllPath, string[] ReferencePaths) _CompileAssembly(string assemblyName, string source)
     {
         var attributeSource = File.ReadAllText(RepositoryFiles.FullPath("eng/ConfigurationSchemaAttribute.cs"));
