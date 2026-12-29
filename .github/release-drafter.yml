@@ -1,31 +1,30 @@
 name-template: "$RESOLVED_VERSION"
 tag-template: "$RESOLVED_VERSION"
-change-template: "- $TITLE by @$AUTHOR (#$NUMBER)"
+change-template: "- $CHANGE_TITLE by @$CHANGE_AUTHOR ($CHANGE_REFERENCE)"
 no-changes-template: "- No changes"
 categories:
   - title: "🚀 Features"
-    labels:
-      - enhancement
+    when:
+      label: enhancement
   - title: "🐛 Fixes"
-    labels:
-      - bug
+    when:
+      label: bug
   - title: "📚 Documentation"
-    labels:
-      - documentation
+    when:
+      label: documentation
   - title: "🧰 Maintenance"
-    labels:
-      - maintenance
-version-resolver:
+    when:
+      label: maintenance
   # Before 1.0, SemVer reserves the major number: a breaking change bumps the minor version, so the
-  # `major` label resolves to a minor bump. Move `major` back under its own key when 1.0 ships.
-  minor:
-    labels:
-      - minor
-      - major
-  patch:
-    labels:
-      - patch
-  default: patch
+  # `major` label resolves to a minor bump. Move `major` to its own `semver-increment: major` entry when 1.0 ships.
+  - type: version-resolver
+    semver-increment: minor
+    when:
+      labels:
+        - minor
+        - major
+  - type: version-resolver
+    semver-increment: patch
 template: |
   $CHANGES
 
