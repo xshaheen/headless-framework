@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+using System.Data.Common;
 using System.Diagnostics;
 using Headless.Sql;
 using Headless.Sql.Sqlite;
@@ -172,6 +174,155 @@ public sealed class SqliteDialectTests : TestBase
         (await _ScalarAsync<long>("SELECT count(*) FROM sqlite_schema WHERE name = 'headless_fencing_leases'"))
             .Should()
             .Be(1);
+    }
+
+    [Fact]
+    public async Task should_detach_sqlite_yields_from_single_threaded_synchronization_context()
+    {
+        await _ExecuteAsync("CREATE TABLE sync_probe (id INTEGER PRIMARY KEY)");
+        var shortTimeoutConnectionString = _database.ConnectionString + ";Default Timeout=1";
+        await using var session = RelationalUnitOfWorkFixtureSupport.CreateSession();
+        using var syncContext = new _SingleThreadedSynchronizationContext();
+        Task? driverTask = null;
+
+        async Task RunOnSyncContextAsync()
+        {
+            try
+            {
+                SynchronizationContext.Current.Should().BeSameAs(syncContext);
+
+                // 1. OpenAutonomousAsync must detach onto the ThreadPool without posting back to syncContext.
+                var postsBeforeOpen = syncContext.PostCount;
+                await using (var openConn = new SqliteConnection(shortTimeoutConnectionString))
+                {
+                    var openTask = openConn.OpenAutonomousAsync(AbortToken);
+                    openTask.IsCompleted.Should().BeFalse();
+                    syncContext.PostCount.Should().Be(postsBeforeOpen);
+                    await openTask;
+                }
+
+                // 2. SqlAutonomousRead.RunAsync must execute on the ThreadPool, not on syncContext.
+                var postsBeforeRead = syncContext.PostCount;
+                SynchronizationContext? readCallbackContext = syncContext;
+                var readTask = SqlAutonomousRead
+                    .RunAsync(
+                        "sync-ctx-read",
+                        () => new SqliteConnection(shortTimeoutConnectionString),
+                        (conn, ct) =>
+                        {
+                            readCallbackContext = SynchronizationContext.Current;
+                            using var cmd = conn.CreateCommand();
+                            cmd.CommandText = "SELECT count(*) FROM sync_probe";
+                            return Task.FromResult(Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture));
+                        },
+                        TimeProvider.System,
+                        AbortToken
+                    )
+                    .AsTask();
+                readTask.IsCompleted.Should().BeFalse();
+                syncContext.PostCount.Should().Be(postsBeforeRead);
+                (await readTask).Should().Be(0);
+                readCallbackContext.Should().BeNull();
+
+                // 3. SqlAutonomousTransaction.RunAsync must detach onto the ThreadPool without blocking syncContext or retrying.
+                await using (var holder = await _OpenAsync())
+                await using (var holding = await holder.BeginTransactionAsync(AbortToken))
+                {
+                    var postsBeforeTx = syncContext.PostCount;
+                    var attempts = 0;
+                    SynchronizationContext? txCallbackContext = syncContext;
+                    var txTask = SqlAutonomousTransaction
+                        .RunAsync(
+                            "sync-ctx-write",
+                            () => new SqliteConnection(shortTimeoutConnectionString),
+                            async (conn, tx, ct) =>
+                            {
+                                Interlocked.Increment(ref attempts);
+                                txCallbackContext = SynchronizationContext.Current;
+                                await using var cmd = conn.CreateCommand();
+                                cmd.Transaction = tx;
+                                cmd.CommandText = "INSERT INTO sync_probe VALUES (1)";
+                                return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                            },
+                            TimeProvider.System,
+                            AbortToken
+                        )
+                        .AsTask();
+                    txTask.IsCompleted.Should().BeFalse();
+                    syncContext.PostCount.Should().Be(postsBeforeTx);
+
+                    // Yield on syncContext: if SqlAutonomousTransaction used Task.Yield(), its continuation would be
+                    // queued ahead of holding.CommitAsync() and block syncContext until SQLITE_BUSY.
+                    await Task.Yield();
+                    await holding.CommitAsync(AbortToken);
+                    (await txTask).Should().Be(1);
+                    attempts.Should().Be(1);
+                    txCallbackContext.Should().BeNull();
+                }
+
+                // 4. UnitOfWorkFactorySqliteExtensions.BeginAsync must not self-deadlock on syncContext either.
+                await using (var holder = await _OpenAsync())
+                await using (var holding = await holder.BeginTransactionAsync(AbortToken))
+                await using (var contending = new SqliteConnection(shortTimeoutConnectionString))
+                {
+                    var postsBeforeBegin = syncContext.PostCount;
+                    var beginTask = session.Factory.BeginAsync(contending, AbortToken).AsTask();
+                    beginTask.IsCompleted.Should().BeFalse();
+                    syncContext.PostCount.Should().Be(postsBeforeBegin);
+
+                    await Task.Yield();
+                    await holding.CommitAsync(AbortToken);
+                    await using var unit = await beginTask;
+                    await unit.CompleteAsync(AbortToken);
+                }
+            }
+            finally
+            {
+                syncContext.Complete();
+            }
+        }
+
+        syncContext.Post(_ => driverTask = RunOnSyncContextAsync(), state: null);
+        syncContext.RunUntilComplete();
+        await driverTask!;
+
+        (await _ScalarAsync<long>("SELECT count(*) FROM sync_probe")).Should().Be(1);
+    }
+
+    private sealed class _SingleThreadedSynchronizationContext : SynchronizationContext, IDisposable
+    {
+        private readonly BlockingCollection<(SendOrPostCallback Callback, object? State)> _queue = [];
+        private int _postCount;
+
+        public int PostCount => Volatile.Read(ref _postCount);
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            Interlocked.Increment(ref _postCount);
+            _queue.Add((d, state));
+        }
+
+        public void Complete() => _queue.CompleteAdding();
+
+        public void RunUntilComplete()
+        {
+            var previous = Current;
+            SetSynchronizationContext(this);
+
+            try
+            {
+                foreach (var (callback, state) in _queue.GetConsumingEnumerable())
+                {
+                    callback(state);
+                }
+            }
+            finally
+            {
+                SetSynchronizationContext(previous);
+            }
+        }
+
+        public void Dispose() => _queue.Dispose();
     }
 
     protected override async ValueTask DisposeAsyncCore()

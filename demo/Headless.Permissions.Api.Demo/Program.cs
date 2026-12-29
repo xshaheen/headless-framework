@@ -3,6 +3,7 @@
 using Demo.Models;
 using Headless.Caching;
 using Headless.Context;
+using Headless.DistributedLocks;
 using Headless.Hosting;
 using Headless.OpenApi;
 using Headless.Permissions;
@@ -15,7 +16,9 @@ var builder = WebApplication.CreateBuilder(args);
 // against a local PostgreSQL instance.
 const string connectionString = "Host=localhost;Database=Headless;Username=postgres;Password=postgres";
 
+builder.Services.AddHeadlessGuidGenerator();
 builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
+builder.Services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
 builder.Services.AddHeadlessPermissions(setup => setup.UsePostgreSql(connectionString));
 
 // Configure OpenAPI documentation
@@ -224,4 +227,4 @@ app.MapDelete(
     .Produces(StatusCodes.Status401Unauthorized)
     .Produces(StatusCodes.Status403Forbidden);
 
-await app.RunAsync();
+return await app.RunHeadlessAsync(args);

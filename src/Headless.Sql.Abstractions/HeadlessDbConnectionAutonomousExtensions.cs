@@ -30,9 +30,11 @@ internal static class HeadlessDbConnectionAutonomousExtensions
             )
             {
                 // Microsoft.Data.Sqlite executes OpenAsync, BEGIN IMMEDIATE, and commands synchronously on the caller's
-                // thread while waiting out another writer's busy timeout; yielding first returns a pending task instead
-                // of blocking or self-deadlocking an async flow that holds an open SQLite unit of work.
-                await Task.Yield();
+                // thread while waiting out another writer's busy timeout; ForceYielding (without
+                // ContinueOnCapturedContext) always detaches onto the ThreadPool instead of posting back onto a
+                // single-threaded SynchronizationContext, returning a pending task without blocking or self-deadlocking
+                // an async flow that holds an open SQLite unit of work.
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             }
 
             await AmbientTransaction

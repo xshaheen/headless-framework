@@ -175,12 +175,28 @@
           "Headless.Primitives": "[1.0.0, )"
         }
       },
+      "headless.distributedlocks": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.DistributedLocks.Abstractions": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
+          "Microsoft.Extensions.Telemetry.Abstractions": "[11.1.0, )",
+          "OpenTelemetry.Api": "[1.22.0, )",
+          "Polly.Core": "[8.9.1, )"
+        }
+      },
       "headless.distributedlocks.abstractions": {
         "type": "Project",
         "dependencies": {
           "Headless.Checks": "[1.0.0, )",
           "Headless.Primitives": "[1.0.0, )",
           "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
+        }
+      },
+      "headless.distributedlocks.inmemory": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.DistributedLocks": "[1.0.0, )"
         }
       },
       "headless.docs": {
