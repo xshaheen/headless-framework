@@ -8,6 +8,7 @@ using Headless.Messaging.Transport;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Tests.Consume;
 using Tests.Guarantees;
 using Tests.Simulation;
@@ -254,7 +255,13 @@ public sealed class ClaimCheckBatchTests : TestBase
         var descriptor = _Descriptor(host);
         var executor = host.GetRequiredService<BatchSubscribeExecutor>();
 
+        var policy = host.GetRequiredService<IOptions<MessagingOptions>>().Value.RetryPolicy;
+        var renewalInterval = policy.ResolveLeaseRenewalInterval();
+        var quarterGrace = TimeSpan.FromTicks(Math.Max(1, policy.InitialDispatchGrace.Ticks / 4));
+        var waitingTick = quarterGrace < renewalInterval ? quarterGrace : renewalInterval;
+
         // when: the batch runs and simulated time passes DispatchTimeout while the handler holds rows 1 and 3
+        var waitMark = host.Clock.WaitMark;
         var executing = executor
             .ExecuteAsync(
                 new ClosedConsumeBatch(descriptor, rows, TenantId: null, ConsumeBatchCompletion.Size),
@@ -262,7 +269,17 @@ public sealed class ClaimCheckBatchTests : TestBase
             )
             .AsTask();
         await host.WithinBoundAsync(entered.Task, AbortToken);
-        await host.RunForAsync(dispatchTimeout + TimeSpan.FromSeconds(10), AbortToken);
+        await host.WhenWaitArmedAsync(waitMark, due => due == waitingTick, AbortToken);
+
+        // Step one WaitingRows tick at a time and wait for the loop to re-arm after each pass so renewals land
+        // deterministically before the next retry pickup under CPU load.
+        var until = host.Clock.GetUtcNow() + dispatchTimeout + TimeSpan.FromSeconds(10);
+        while (host.Clock.GetUtcNow() < until)
+        {
+            var nextMark = host.Clock.WaitMark;
+            await host.RunForAsync(waitingTick, AbortToken);
+            await host.WhenWaitArmedAsync(nextMark, due => due == waitingTick, AbortToken);
+        }
 
         // then: row 2's lease was renewed and stays active past the original DispatchTimeout
         var duringHandler = await _RowsAsync(host);
