@@ -188,7 +188,7 @@ Every time job, cron definition, and occurrence carries `ChangedAt`, a marker th
 - Implement `GetLatestChangeMarkerAsync` and `ReadChangedRowsAsync`. `ReadChangesAsync(cursor, pageSize, overlapWindow)` is built on them. Their defaults throw `NotSupportedException`.
 - A pass reads markers after `PassAfter` through `PassThrough` in `(ChangedAt, Id)` order, and the next pass starts `overlapWindow` earlier, so a transaction that committed late is read on the next pass. Callers drop repeats by `(Id, Version)`. `GetChangeStartCursorAsync()` returns a cursor at the latest marker. `JobChangeCursor.ToString()` and `JobChangeCursor.TryParse` round-trip it.
 - Rows written through a unit of work are re-stamped after the commit, so the overlap window covers only the store's own short writes. A process that stops between the commit and the re-stamp leaves the row visible to a refetch but not to a change read.
-- EF backends other than PostgreSQL and SQL Server stamp `CURRENT_TIMESTAMP`. Treat their change reads as best effort.
+- PostgreSQL, SQL Server, and SQLite advance `ChangedAt` monotonically on every write (microseconds on PostgreSQL, 100-nanosecond ticks on SQL Server, milliseconds on SQLite). Other EF backends stamp `CURRENT_TIMESTAMP`, so treat their change reads as best effort.
 
 ## Dashboard reads
 

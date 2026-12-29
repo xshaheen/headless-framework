@@ -1,8 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Headless.Jobs.Infrastructure;
 
@@ -11,6 +14,68 @@ namespace Headless.Jobs.Infrastructure;
 /// </summary>
 internal static class JobsChangeMarker
 {
+    internal const string SqliteClockFormat = "%Y-%m-%d %H:%M:%f";
+    internal const string SqliteTickModifier = "+0.001 seconds";
+    internal const string SqliteNowRawSql = "strftime('%Y-%m-%d %H:%M:%f', 'now')";
+    internal const string SqliteNowSql = "rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'), '0'), '.')";
+    internal const string SqliteInsertDefaultSql = "(" + SqliteNowSql + ")";
+
+    // DbFunction translation runs after EF Core's type-mapping pass, so inner string functions carry their own mapping.
+    private static readonly StringTypeMapping _SqliteTextMapping = new("TEXT", DbType.String);
+
+    /// <summary>
+    /// Renders the canonical monotonic SQLite <c>ChangedAt</c> expression: the later of SQLite <c>'now'</c> and
+    /// <paramref name="columnSql"/> plus one millisecond, with trailing fractional zeros and a trailing decimal point
+    /// trimmed so lexicographical text order matches chronological order.
+    /// </summary>
+    internal static string SqliteNextSql(string columnSql) =>
+        $"rtrim(rtrim(max({SqliteNowRawSql}, strftime('{SqliteClockFormat}', {columnSql}, '{SqliteTickModifier}')), '0'), '.')";
+
+    /// <summary>
+    /// Builds the EF Core SQL expression equivalent of <see cref="SqliteNextSql"/> for <see cref="Next"/>.
+    /// </summary>
+    internal static SqlExpression TranslateSqliteNext(SqlExpression previous, RelationalTypeMapping? mapping)
+    {
+        var nowRaw = new SqlFragmentExpression(SqliteNowRawSql, typeof(string), _SqliteTextMapping);
+        var nextRaw = new SqlFunctionExpression(
+            "strftime",
+            [
+                new SqlFragmentExpression($"'{SqliteClockFormat}'", typeof(string), _SqliteTextMapping),
+                previous,
+                new SqlFragmentExpression($"'{SqliteTickModifier}'", typeof(string), _SqliteTextMapping),
+            ],
+            nullable: true,
+            argumentsPropagateNullability: [false, true, false],
+            typeof(string),
+            _SqliteTextMapping
+        );
+        var later = new SqlFunctionExpression(
+            "max",
+            [nowRaw, nextRaw],
+            nullable: true,
+            argumentsPropagateNullability: [true, true],
+            typeof(string),
+            _SqliteTextMapping
+        );
+        var trimmedZeros = new SqlFunctionExpression(
+            "rtrim",
+            [later, new SqlFragmentExpression("'0'", typeof(string), _SqliteTextMapping)],
+            nullable: true,
+            argumentsPropagateNullability: [true, false],
+            typeof(string),
+            _SqliteTextMapping
+        );
+
+        return new SqlFunctionExpression(
+            "rtrim",
+            [trimmedZeros, new SqlFragmentExpression("'.'", typeof(string), _SqliteTextMapping)],
+            nullable: true,
+            argumentsPropagateNullability: [true, false],
+            typeof(DateTimeOffset),
+            mapping
+        );
+    }
+
     /// <summary>
     /// The row's next change marker: the later of the database statement clock and <paramref name="previous"/> plus
     /// one tick of the column's precision. Translated by the database (see <c>JobsChangeMarkerModelConfiguration</c>);

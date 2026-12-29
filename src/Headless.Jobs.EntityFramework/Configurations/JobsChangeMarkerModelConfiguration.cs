@@ -43,6 +43,7 @@ internal static class JobsChangeMarkerModelConfiguration
         Other = 0,
         PostgreSql = 1,
         SqlServer = 2,
+        Sqlite = 3,
     }
 
     /// <summary>
@@ -102,6 +103,11 @@ internal static class JobsChangeMarkerModelConfiguration
 
     private static Store _StoreOf(RelationalTypeMapping? mapping)
     {
+        if (mapping?.Converter is JobsSqliteInstantConverter)
+        {
+            return Store.Sqlite;
+        }
+
         return mapping?.GetType().Assembly.GetName().Name switch
         {
             _NpgsqlAssembly => Store.PostgreSql,
@@ -189,6 +195,8 @@ internal static class JobsChangeMarkerModelConfiguration
                     clock
                 );
             }
+            case Store.Sqlite:
+                return JobsChangeMarker.TranslateSqliteNext(previous, mapping);
             default:
                 return new SqlFragmentExpression("CURRENT_TIMESTAMP", typeof(DateTimeOffset), mapping);
         }

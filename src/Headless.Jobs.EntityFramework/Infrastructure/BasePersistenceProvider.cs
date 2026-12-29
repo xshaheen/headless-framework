@@ -2365,7 +2365,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             {
                 // The lease keeps its offset in the text; the Jobs columns are stored without one.
                 const string sqliteLeaseNow = "(strftime('%Y-%m-%d %H:%M:%f', 'now') || '000+00:00')";
-                const string sqliteNow = "rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'), '0'), '.')";
+                const string sqliteNow = JobsChangeMarker.SqliteNowSql;
+                var sqliteNextChangedAt = JobsChangeMarker.SqliteNextSql(mapping.ChangedAt);
                 var liveGuard = excludeLiveLeases
                     ? $" AND NOT ({mapping.Lease.State} = {activeState} AND {mapping.Lease.ExpiresAt} > {sqliteLeaseNow})"
                     : string.Empty;
@@ -2378,7 +2379,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN {endedTakeoverCount} ELSE {mapping.Lease.TakeoverCount} END,
                         {skippedReason} = @reason,
                         {mapping.UpdatedAt} = {sqliteNow},
-                        {mapping.ChangedAt} = {sqliteNow}
+                        {mapping.ChangedAt} = {sqliteNextChangedAt}
                     WHERE {mapping.Id} IN ({idList})
                       AND {mapping.Status} = 'Idle'{liveGuard}{guardSql}
                     RETURNING {mapping.Id}

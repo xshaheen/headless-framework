@@ -21,6 +21,8 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
     private const string _Function = "billing.charge";
     private const string _CronFunction = "report.build";
 
+    protected TFixture Fixture => fixture;
+
     [Fact]
     public virtual Task the_run_list_pages_both_kinds_in_scheduled_time_order_with_no_repeat_or_gap() =>
         _RunAsync("reads-paging", async (store, _, ct) =>

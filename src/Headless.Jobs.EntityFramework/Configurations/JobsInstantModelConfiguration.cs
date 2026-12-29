@@ -28,6 +28,11 @@ internal static class JobsInstantModelConfiguration
                 if (property.GetValueConverter() is JobsInstantConverter)
                 {
                     property.SetValueConverter(converter);
+
+                    if (string.Equals(property.Name, nameof(BaseJobEntity.ChangedAt), StringComparison.Ordinal))
+                    {
+                        property.SetDefaultValueSql(JobsChangeMarker.SqliteInsertDefaultSql);
+                    }
                 }
             }
         }
