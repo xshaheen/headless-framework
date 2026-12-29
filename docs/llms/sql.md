@@ -128,7 +128,7 @@ Every raw PostgreSQL, SQL Server, and SQLite storage feature contributes its DDL
 
 How the runner applies steps:
 
-- It applies every missing step for one database in one pass, under one lock per database: `pg_try_advisory_lock` on PostgreSQL, `sp_getapplock` on SQL Server, and a leased row in `headless_schema_lock` on SQLite. Other replicas wait up to `LockTimeout`.
+- It applies every missing step for one database in one pass, under one lock per database: `pg_try_advisory_lock` on PostgreSQL, `sp_getapplock` on SQL Server, and a leased row in `headless_schema_lock` on SQLite. Other replicas wait up to `LockTimeout` and then fail with `SchemaRunnerException`. On SQLite the same bound covers another connection that holds a write transaction, and the driver's busy error is the inner exception.
 - It records each applied step with a SHA-256 checksum of its SQL in `headless_schema_history`, in the feature's schema. A recorded step never runs again. A warm start reads the history once per schema and takes no lock.
 - When something outside the lock creates the same schema or table first, such as your own EF Core migration, the runner re-runs the failed step once in a fresh transaction. A table a migration tool already created is fine, because every step is idempotent.
 - A custom `IResourceProvisioner` that must run after every schema step, as EF Core migrations do, returns the provisioners whose kind is `SchemaRunner.ResourceKind` from its `DependsOn`.
@@ -302,7 +302,7 @@ builder.Services.AddHeadlessSchemaContribution(sp =>
 | `ScriptBatchSeparator` | The line between batches in the exported script, such as `GO`, or `null` when the client runs one file as one script. |
 | `DatabaseIdentity(connection)` | A stable identity for the database an unopened connection targets. Two connection strings that reach one database must return the same value, because the lock and the single pass are keyed on it. |
 | `CreateStringParameter(name, value)` | A string command parameter. |
-| `TryAcquireLockSql` | A statement that tries once, without waiting, to take the session lock named by `@LockResource`, returning a scalar that is true or non-zero on success. The runner polls it. A blocking acquire would hold a snapshot open while it waits. |
+| `TryAcquireLockSql` | A statement that tries once, without waiting, to take the session lock named by `@LockResource`, returning a scalar that is true or non-zero on success. The runner polls it. A blocking acquire would hold a snapshot open while it waits. The runner caps the statement's command timeout at the time left of its lock timeout, at least one second. |
 | `ReleaseLockSql` | Releases the lock named by `@LockResource`. It must not throw when the lock is not held. |
 | `HistoryTableSql(schema)` | Idempotent DDL that creates the schema and its history table. |
 | `HistoryTableName(schema)` | The unquoted name the history table is stored under: `SchemaRunner.HistoryTableName` (`headless_schema_history`), or that name prefixed with the schema on a database without schemas. Test data resets keep the table by this name. |
@@ -311,6 +311,7 @@ builder.Services.AddHeadlessSchemaContribution(sp =>
 | `InsertHistorySql(schema)` | Records one step from `@Feature`, `@StepVersion`, `@Description`, and `@Checksum`, and does nothing when the row exists. |
 | `IsAlreadyCreatedRace(exception)` | `true` when another creator committed the same object first. The runner then re-runs the step once in a fresh transaction. |
 | `IsObjectNotFound(exception)` | `true` when the history table or its schema does not exist. |
+| `IsLockBusy(exception)` | `true` when `TryAcquireLockSql` failed because another connection holds the database. The runner polls again until its lock timeout and reports the last such exception inside the timeout. `false` when the statement never fails that way. |
 | `DeleteRowsSql(schema, table)` | Deletes every row of a declared table. |
 | `DropObjectSql(schema, schemaObject)` | Drops a declared object, doing nothing when it does not exist. |
 | `DeleteFeatureHistorySql(schema)` | Deletes every history row of the feature named by `@Feature`, so a later run applies its steps again. |

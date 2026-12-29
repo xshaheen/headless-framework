@@ -132,6 +132,16 @@ public sealed class PostgreSqlSchemaDialect : ISchemaDialect
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Never matches: <c>pg_try_advisory_lock</c> returns at once when the lock is held, so a held
+    /// lock is a false result, not an error.
+    /// </remarks>
+    public bool IsLockBusy(Exception exception)
+    {
+        return false;
+    }
+
+    /// <inheritdoc />
     public string DeleteRowsSql(string schema, string table)
     {
         return $"DELETE FROM \"{schema}\".\"{table}\";";

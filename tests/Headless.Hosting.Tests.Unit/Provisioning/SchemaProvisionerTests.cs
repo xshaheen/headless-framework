@@ -484,6 +484,8 @@ public sealed class SchemaProvisionerTests : TestBase, IDisposable
 
         public bool IsObjectNotFound(Exception exception) => inner.IsObjectNotFound(exception);
 
+        public bool IsLockBusy(Exception exception) => inner.IsLockBusy(exception);
+
         public string DeleteRowsSql(string schema, string table) => inner.DeleteRowsSql(schema, table);
 
         public string DropObjectSql(string schema, SchemaObject schemaObject) =>
@@ -518,6 +520,8 @@ public sealed class SchemaProvisionerTests : TestBase, IDisposable
         public bool IsAlreadyCreatedRace(Exception exception) => false;
 
         public bool IsObjectNotFound(Exception exception) => false;
+
+        public bool IsLockBusy(Exception exception) => false;
 
         public string DeleteRowsSql(string schema, string table) => throw new NotSupportedException();
 

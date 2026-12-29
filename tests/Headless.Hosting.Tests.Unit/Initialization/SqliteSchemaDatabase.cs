@@ -154,6 +154,8 @@ internal sealed class SqliteSchemaDatabase : IDisposable
         public bool IsObjectNotFound(Exception exception) =>
             exception is SqliteException && exception.Message.Contains("no such table", StringComparison.Ordinal);
 
+        public bool IsLockBusy(Exception exception) => false;
+
         public string DeleteRowsSql(string schema, string table) => $"DELETE FROM {table}";
 
         public string DropObjectSql(string schema, SchemaObject schemaObject) =>

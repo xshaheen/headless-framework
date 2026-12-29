@@ -199,6 +199,24 @@ public sealed class SqliteSchemaDialect : ISchemaDialect
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// <c>SQLITE_BUSY</c> or <c>SQLITE_LOCKED</c>, also when wrapped. <see cref="TryAcquireLockSql" /> writes, so another
+    /// connection's write transaction makes the driver wait and then report one of them.
+    /// </remarks>
+    public bool IsLockBusy(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqliteException { SqliteErrorCode: SqliteErrors.Busy or SqliteErrors.Locked })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <inheritdoc />
     /// <remarks>The table name carries the schema prefix, as the contribution declares it.</remarks>
     public string DeleteRowsSql(string schema, string table)
     {
