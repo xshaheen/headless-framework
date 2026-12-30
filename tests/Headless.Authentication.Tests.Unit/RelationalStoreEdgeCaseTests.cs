@@ -243,6 +243,65 @@ public sealed class RelationalStoreEdgeCaseTests : TestBase
         values[idleIndex].Should().Be($"CASE WHEN {idleExpr} < {absoluteExpr} THEN {idleExpr} ELSE {absoluteExpr} END");
     }
 
+    [Fact]
+    public async Task should_short_circuit_empty_and_batch_large_inputs_in_relational_get_active_ids()
+    {
+        var connectionsOpened = 0;
+        var listBatches = new List<IReadOnlyCollection<Guid>>();
+        var dialect = _CreateDialect(_ => []);
+        dialect
+            .CreateConnection(Arg.Any<string>())
+            .Returns(_ =>
+            {
+                connectionsOpened++;
+                return new FakeDbConnection(_ =>
+                {
+                    var lastBatch = listBatches[^1];
+                    return
+                    [
+                        [lastBatch.First()],
+                    ];
+                });
+            });
+        dialect
+            .When(d =>
+                d.AddListParameter(
+                    Arg.Any<DbCommand>(),
+                    Arg.Any<string>(),
+                    Arg.Any<SqlColumnType>(),
+                    Arg.Any<IReadOnlyCollection<Guid>>()
+                )
+            )
+            .Do(call => listBatches.Add(call.ArgAt<IReadOnlyCollection<Guid>>(3)));
+
+        var store = new RelationalSessionStore(
+            dialect,
+            new TestRelationalOptions(),
+            new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero)),
+            "Headless.Authentication.PostgreSql"
+        );
+
+        // Empty and all-Guid.Empty inputs must return immediately without opening a connection.
+        (await store.GetActiveIdsAsync([], AbortToken)).Should().BeEmpty();
+        (await store.GetActiveIdsAsync([Guid.Empty, Guid.Empty], AbortToken)).Should().BeEmpty();
+        connectionsOpened.Should().Be(0);
+
+        // Deduplicates inputs, skips Guid.Empty, and chunks > ActiveIdsBatchSize into bounded batches.
+        var distinctIds = Enumerable
+            .Range(0, RelationalSessionStore.ActiveIdsBatchSize + 2)
+            .Select(_ => Guid.NewGuid())
+            .ToArray();
+        var withDuplicates = distinctIds.Concat([distinctIds[0], Guid.Empty, distinctIds[^1]]).ToArray();
+
+        var active = await store.GetActiveIdsAsync(withDuplicates, AbortToken);
+
+        connectionsOpened.Should().Be(2);
+        listBatches.Should().HaveCount(2);
+        listBatches[0].Should().HaveCount(RelationalSessionStore.ActiveIdsBatchSize);
+        listBatches[1].Should().HaveCount(2);
+        active.Should().BeEquivalentTo([listBatches[0].First(), listBatches[1].First()]);
+    }
+
     private static ISqlDialect _CreateDialect(Func<string, IReadOnlyList<object?[]>> execute)
     {
         var dialect = Substitute.For<ISqlDialect>();
@@ -255,6 +314,9 @@ public sealed class RelationalStoreEdgeCaseTests : TestBase
             .Qualify(Arg.Any<string>(), Arg.Any<string>())
             .Returns(call => $"{call.ArgAt<string>(0)}.{call.ArgAt<string>(1)}");
         dialect.ReadWithoutHoldingLock(Arg.Any<string>()).Returns(call => call.Arg<string>());
+        dialect
+            .InList(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<SqlColumnType>())
+            .Returns(call => $"{call.ArgAt<string>(0)} IN (@{call.ArgAt<string>(1)})");
         dialect
             .ShiftByDuration(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>())
             .Returns(call => $"SHIFT({call.ArgAt<string>(0)}, @{call.ArgAt<string>(1)})");

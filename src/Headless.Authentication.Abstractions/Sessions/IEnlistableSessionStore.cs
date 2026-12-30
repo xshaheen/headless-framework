@@ -118,9 +118,11 @@ public interface IEnlistableSessionStore : ISessionStore
     );
 
     /// <summary>
-    /// Revokes a subject's active sessions, and their descendant impersonation sessions, inside the unit's transaction.
+    /// Revokes a subject's unrevoked sessions, and their unrevoked descendant impersonation sessions, inside the unit's
+    /// transaction. Returns the sessions that were active on the store clock when revoked, excluding already-revoked
+    /// and expired sessions.
     /// </summary>
-    Task<int> RevokeAllForSubjectEnlistedAsync(
+    Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectEnlistedAsync(
         IUnitOfWork unitOfWork,
         string subjectId,
         string? tenantId,

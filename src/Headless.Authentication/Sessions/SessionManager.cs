@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Frozen;
 using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.Sql;
@@ -378,6 +379,26 @@ internal sealed class SessionManager(
         return _store.IsActiveAsync(sessionId, cancellationToken);
     }
 
+    public Task<IReadOnlySet<Guid>> GetActiveIdsAsync(
+        IReadOnlyCollection<Guid> sessionIds,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(sessionIds);
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<IReadOnlySet<Guid>>(cancellationToken);
+        }
+
+        if (sessionIds.Count == 0)
+        {
+            return Task.FromResult<IReadOnlySet<Guid>>(FrozenSet<Guid>.Empty);
+        }
+
+        return _store.GetActiveIdsAsync(sessionIds, cancellationToken);
+    }
+
     public async Task<bool> RevokeAsync(
         Guid sessionId,
         SessionRevocationReason reason = SessionRevocationReason.UserSignOut,
@@ -408,7 +429,7 @@ internal sealed class SessionManager(
         return revoked;
     }
 
-    public Task<int> RevokeAllForSubjectAsync(
+    public async Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectAsync(
         string subjectId,
         string? tenantId = null,
         SessionRevocationReason reason = SessionRevocationReason.AdminRevoked,
@@ -421,16 +442,43 @@ internal sealed class SessionManager(
     {
         SessionRequests.ValidateRevokeAll(subjectId, tenantId, accountId, revocationDetail, revokedBySubjectId);
 
-        return _store.RevokeAllForSubjectAsync(
-            subjectId,
-            tenantId,
-            accountId,
-            reason,
-            revocationDetail,
-            revokedBySubjectId,
-            exceptSessionId,
-            cancellationToken
-        );
+        var revoked = await _store
+            .RevokeAllForSubjectAsync(
+                subjectId,
+                tenantId,
+                accountId,
+                reason,
+                revocationDetail,
+                revokedBySubjectId,
+                exceptSessionId,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (_lifecycleHooks.Count > 0)
+        {
+            foreach (var session in revoked)
+            {
+                var effectiveReason = session.RevocationReason ?? reason;
+                await SessionRequests
+                    .NotifyLifecycleHooksAsync(
+                        _lifecycleHooks,
+                        _logger,
+                        nameof(ISessionLifecycleHook.OnRevokedAsync),
+                        session.SessionId,
+                        hook =>
+                            hook.OnRevokedAsync(
+                                session.SessionId,
+                                effectiveReason,
+                                session.RevocationDetail,
+                                cancellationToken
+                            )
+                    )
+                    .ConfigureAwait(false);
+            }
+        }
+
+        return revoked;
     }
 
     public Task<IReadOnlyList<SessionRecord>> ListActiveForSubjectAsync(

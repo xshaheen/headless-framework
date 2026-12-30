@@ -181,10 +181,12 @@ public sealed class UnitOfWorkSessions
         );
     }
 
-    /// <summary>Revokes every active session of a subject inside the bound unit's transaction.</summary>
+    /// <summary>Revokes every unrevoked session of a subject inside the bound unit's transaction.</summary>
     /// <remarks>
     /// A session that another transaction creates after this call is not revoked. When a credential change is the reason,
     /// also reject the old security stamp in an <see cref="ISessionRefreshValidator" />.
+    /// <see cref="ISessionLifecycleHook.OnRevokedAsync" /> runs after the commit for each returned active session, in a
+    /// new service scope.
     /// </remarks>
     /// <param name="subjectId">The subject.</param>
     /// <param name="tenantId">The tenant to match, or <see langword="null" /> for every tenant.</param>
@@ -194,12 +196,15 @@ public sealed class UnitOfWorkSessions
     /// <param name="revocationDetail">Optional audit detail.</param>
     /// <param name="revokedBySubjectId">The subject who revoked them, for audit.</param>
     /// <param name="cancellationToken">Token used to cancel the database command.</param>
-    /// <returns>How many sessions were revoked, descendant impersonation sessions included.</returns>
+    /// <returns>
+    /// Every session that was active on the store clock when revoked, active descendant impersonation sessions
+    /// included, excluding already-revoked and expired sessions.
+    /// </returns>
     /// <exception cref="ArgumentException">An argument is invalid.</exception>
     /// <exception cref="InvalidOperationException">
     /// The unit is no longer active, or the configured store cannot write inside it.
     /// </exception>
-    public Task<int> RevokeAllForSubjectAsync(
+    public Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectAsync(
         string subjectId,
         string? tenantId = null,
         SessionRevocationReason reason = SessionRevocationReason.AdminRevoked,

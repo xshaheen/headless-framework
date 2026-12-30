@@ -7,6 +7,7 @@ using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
@@ -493,6 +494,157 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
 
             await unit.RollbackAsync();
         });
+    }
+
+    [Fact]
+    public async Task should_win_when_bulk_revocation_runs_after_idle_deadline_while_unit_rotation_is_uncommitted()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        await using var provider = _CreateProvider(services =>
+            services.Replace(ServiceDescriptor.Singleton<TimeProvider>(clock))
+        );
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+
+        var issued = await sessions.IssueAsync(
+            _MakeSession("idle-race-user") with
+            {
+                CustomIdleLifetime = TimeSpan.FromMinutes(10),
+                CustomAbsoluteLifetime = TimeSpan.FromHours(1),
+            },
+            AbortToken
+        );
+        var sessionId = issued.Session.SessionId;
+
+        // Advance near idle expiry and rotate inside an open unit (uncommitted).
+        clock.Advance(TimeSpan.FromMinutes(9));
+        await using var unit = await factory.BeginAsync(AbortToken);
+        var rotated = await unit.Sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+            cancellationToken: AbortToken
+        );
+        rotated.Succeeded.Should().BeTrue();
+
+        // Advance past the original committed idle deadline before outside bulk revocation runs.
+        clock.Advance(TimeSpan.FromMinutes(2));
+        _ = await sessions.RevokeAllForSubjectAsync(
+            "idle-race-user",
+            reason: SessionRevocationReason.SecurityStampChanged,
+            revocationDetail: "password_change",
+            cancellationToken: AbortToken
+        );
+
+        // Committing the rotation must NOT resurrect the revoked session.
+        await unit.CompleteAsync(AbortToken);
+
+        (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeFalse();
+        var stored = await sessions.GetAsync(sessionId, AbortToken);
+        stored!.IsRevoked.Should().BeTrue();
+        stored.RevocationReason.Should().Be(SessionRevocationReason.SecurityStampChanged);
+    }
+
+    [Fact]
+    public async Task should_revoke_session_rotated_by_another_writer_before_enlisted_bulk_revoke_commits()
+    {
+        await using var provider = _CreateProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+
+        var issued = await sessions.IssueAsync(_MakeSession("concurrent-write-user"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+
+        await using var unit = await factory.BeginAsync(AbortToken);
+        var revoked = await unit.Sessions.RevokeAllForSubjectAsync(
+            "concurrent-write-user",
+            reason: SessionRevocationReason.AdminRevoked,
+            revocationDetail: "locked",
+            cancellationToken: AbortToken
+        );
+        revoked.Should().ContainSingle().Which.SessionId.Should().Be(sessionId);
+
+        // Another writer rotates the session before this unit commits.
+        var rotated = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+            AbortToken
+        );
+        rotated.Succeeded.Should().BeTrue();
+
+        await unit.CompleteAsync(AbortToken);
+
+        (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeFalse();
+        var stored = await sessions.GetAsync(sessionId, AbortToken);
+        stored!.IsRevoked.Should().BeTrue();
+        stored.Generation.Should().Be(2);
+        stored.RevocationReason.Should().Be(SessionRevocationReason.AdminRevoked);
+        stored.RevocationDetail.Should().Be("locked");
+    }
+
+    [Fact]
+    public async Task should_isolate_throwing_lifecycle_hook_during_bulk_revocation()
+    {
+        var secondHookEvents = new List<(Guid SessionId, SessionRevocationReason Reason, string? Detail)>();
+        var firstHookCalls = 0;
+
+        await using var provider = _CreateProvider(services =>
+        {
+            services.AddSingleton<ISessionLifecycleHook>(
+                new DelegateLifecycleHook(
+                    (sessionId, _, _) =>
+                    {
+                        firstHookCalls++;
+                        if (firstHookCalls == 1)
+                        {
+                            throw new InvalidOperationException("first hook boom");
+                        }
+
+                        return Task.CompletedTask;
+                    }
+                )
+            );
+            services.AddSingleton<ISessionLifecycleHook>(
+                new DelegateLifecycleHook(
+                    (sessionId, reason, detail) =>
+                    {
+                        secondHookEvents.Add((sessionId, reason, detail));
+                        return Task.CompletedTask;
+                    }
+                )
+            );
+        });
+
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var s1 = await sessions.IssueAsync(_MakeSession("hook-isolation-user"), AbortToken);
+        var s2 = await sessions.IssueAsync(_MakeSession("hook-isolation-user"), AbortToken);
+
+        var revoked = await sessions.RevokeAllForSubjectAsync(
+            "hook-isolation-user",
+            reason: SessionRevocationReason.SecurityStampChanged,
+            revocationDetail: "password_reset",
+            cancellationToken: AbortToken
+        );
+
+        revoked.Select(static s => s.SessionId).Should().BeEquivalentTo([s1.Session.SessionId, s2.Session.SessionId]);
+        firstHookCalls.Should().Be(2);
+        secondHookEvents
+            .Should()
+            .BeEquivalentTo([
+                (s1.Session.SessionId, SessionRevocationReason.SecurityStampChanged, (string?)"password_reset"),
+                (s2.Session.SessionId, SessionRevocationReason.SecurityStampChanged, (string?)"password_reset"),
+            ]);
+    }
+
+    private sealed class DelegateLifecycleHook(Func<Guid, SessionRevocationReason, string?, Task> onRevoked)
+        : ISessionLifecycleHook
+    {
+        public Task OnRevokedAsync(
+            Guid sessionId,
+            SessionRevocationReason reason,
+            string? detail,
+            CancellationToken cancellationToken
+        ) => onRevoked(sessionId, reason, detail);
     }
 
     private Task _RunAsync(IServiceProvider provider, Func<IUnitOfWork, Task> operation) =>

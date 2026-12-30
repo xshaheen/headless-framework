@@ -53,6 +53,15 @@ public interface ISessionManager
     /// <summary>Checks whether a session (and its bound impersonator chain, if any) is active on the store clock.</summary>
     Task<bool> IsActiveAsync(Guid sessionId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Returns the subset of <paramref name="sessionIds"/> that are currently active (including active impersonator
+    /// ancestor chains) on the store clock. Returns an empty set immediately when <paramref name="sessionIds"/> is empty.
+    /// </summary>
+    Task<IReadOnlySet<Guid>> GetActiveIdsAsync(
+        IReadOnlyCollection<Guid> sessionIds,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Revokes one session chain (and cascades to all descendant impersonation sessions bound to it).</summary>
     Task<bool> RevokeAsync(
         Guid sessionId,
@@ -62,8 +71,13 @@ public interface ISessionManager
         CancellationToken cancellationToken = default
     );
 
-    /// <summary>Revokes all active sessions for a subject, optionally filtered by tenant/account and preserving one session.</summary>
-    Task<int> RevokeAllForSubjectAsync(
+    /// <summary>
+    /// Revokes all unrevoked sessions for a subject, optionally filtered by tenant/account and preserving one session,
+    /// cascading to unrevoked descendant impersonation sessions. Returns the sessions that were active on the store
+    /// clock when revoked (excluding already-revoked and expired sessions) and notifies
+    /// <see cref="ISessionLifecycleHook.OnRevokedAsync"/> for each returned session.
+    /// </summary>
+    Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectAsync(
         string subjectId,
         string? tenantId = null,
         SessionRevocationReason reason = SessionRevocationReason.AdminRevoked,
