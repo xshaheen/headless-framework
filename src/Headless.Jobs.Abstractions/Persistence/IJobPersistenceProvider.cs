@@ -1582,12 +1582,13 @@ public partial interface IJobPersistenceProvider
     /// <summary>
     /// Skips a claimed job that missed its maximum lateness before its first attempt. The store re-checks on its own
     /// clock, inside the settling transaction, that the row is still held under <paramref name="row"/>'s generation,
-    /// has never been attempted, carries no cancellation request, and is past the limit.
+    /// has never been attempted, carries no cancellation request, and is past the limit. A row that roots a workflow is
+    /// also left alone when that workflow has ended or its deadline has elapsed.
     /// </summary>
     /// <remarks>
     /// A row that roots a workflow finalizes the whole workflow as <see cref="JobWorkflowStatus.Skipped"/> with
     /// <see cref="JobWorkflowEndReason.MaxLateness"/>: every unfinished member is skipped, the completion row is
-    /// settled, and the workflow's open signal keys are closed. Any other row is settled as
+    /// settled, their leases are revoked, and the workflow's open signal keys are closed. Any other row is settled as
     /// <see cref="JobStatus.Skipped"/> alone, and the caller applies its children's run conditions.
     /// </remarks>
     /// <param name="row">The claimed job row fenced on its active generation.</param>

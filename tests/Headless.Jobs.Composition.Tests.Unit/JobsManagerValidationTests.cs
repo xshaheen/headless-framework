@@ -149,6 +149,21 @@ public sealed class JobsManagerValidationTests : TestBase
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(long.MaxValue)]
+    public async Task should_refuse_an_out_of_range_maximum_lateness_when_scheduling_keyed_work(long ticks)
+    {
+        var job = _TimeJob();
+        job.MaxLatenessTicks = ticks;
+
+        var schedule = () => TimeJobs.ScheduleKeyedAsync(new JobKey("k1"), job, cancellationToken: AbortToken);
+
+        await schedule.Should().ThrowAsync<ArgumentException>().WithMessage("*maximum lateness*");
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Theory]
     [InlineData("not a cron", null, "Cron expression 'not a cron' is invalid or has no future occurrence")]
     [InlineData("0 0 * * * *", "Nowhere/Unknown", "*Nowhere/Unknown*")]
     public async Task should_refuse_a_cron_schedule_that_can_never_fire(

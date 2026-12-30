@@ -246,6 +246,31 @@ public static class JobsMaxLatenessScenarios
             );
 
             (await store.RenewTimeJobLeaseAsync(row, holder, cancellationToken: ct)).LatenessExpired.Should().BeFalse();
+            (await store.SettleMaxLatenessExpiredJobAsync(row, [], ct)).Should().BeFalse();
+            (await JobsScenarioReads.ReadAsync(store, workflowId, ct))!.Status.Should().Be(JobStatus.InProgress);
+            (await scheduler.GetWorkflowAsync(workflowId, ct))!.Status.Should().Be(JobWorkflowStatus.Running);
+        }
+
+        // A descendant the caller does not name still loses its lease, or retention would wait for it to expire.
+        {
+            var builder = JobWorkflow
+                .Start(
+                    new LatenessArgs(Guid.NewGuid().ToString("N")),
+                    _Now().AddHours(-1),
+                    new JobOptions { Retries = 0 }
+                )
+                .MaxLateness(TimeSpan.FromMinutes(5));
+            builder.Root.Then(new LatenessArgs(Guid.NewGuid().ToString("N")));
+            var workflowId = await scheduler.EnqueueAsync(builder.Build(), ct);
+            var claimed = (await store.AcquireImmediateTimeJobsAsync([workflowId], ct)).Single();
+            var child = claimed.Children.Should().ContainSingle().Subject;
+            child.Lease.State.Should().Be(RowLeaseState.Active);
+            var row = JobsLeaseTables.TimeJob(claimed.Id, claimed.Lease.Generation);
+
+            (await store.SettleMaxLatenessExpiredJobAsync(row, [], ct)).Should().BeTrue();
+
+            var skipped = await _WaitForJobAsync(store, child.Id, JobStatus.Skipped, ct);
+            skipped.Lease.State.Should().Be(RowLeaseState.Revoked);
         }
     }
 

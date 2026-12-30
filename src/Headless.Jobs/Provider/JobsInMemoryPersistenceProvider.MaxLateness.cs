@@ -37,6 +37,19 @@ internal sealed partial class JobsInMemoryPersistenceProvider
                 return Task.FromResult(false);
             }
 
+            // An ended or deadline-expired workflow belongs to that ending: skipping only its root would strand it.
+            JobWorkflowInstanceEntity? instance = null;
+            if (
+                job.WorkflowId == job.Id
+                && _workflowInstances.TryGetValue(job.Id, out instance)
+                && (
+                    instance is not { Status: JobWorkflowStatus.Running, EndReason: null } || instance.DeadlineAt <= now
+                )
+            )
+            {
+                return Task.FromResult(false);
+            }
+
             var settled = RowLeaseRules.Settle(job.Lease, row.Generation, now);
             if (
                 !settled.Wrote
@@ -46,12 +59,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
                 return Task.FromResult(false);
             }
 
-            if (
-                job.WorkflowId == job.Id
-                && _workflowInstances.TryGetValue(job.Id, out var instance)
-                && instance.Status == JobWorkflowStatus.Running
-                && instance.EndReason is null
-            )
+            if (instance is not null)
             {
                 _SkipWorkflowLocked(instance, job.Id, leasedDescendants, now);
             }
@@ -104,11 +112,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider
 
             if (JobContract.IsWorkflowCompletionFunction(member.Function))
             {
-                _WriteSettledCompletionRowLocked(member, member.Lease, now);
+                _WriteSettledCompletionRowLocked(member, _Revoked(member.Lease), now);
                 continue;
             }
 
-            var lease = member.Lease;
+            // A live lease left on a settled row would hold back purge and erasure until it lapsed.
+            var lease = _Revoked(member.Lease);
             if (generations.TryGetValue(memberId, out var generation))
             {
                 var settled = RowLeaseRules.Settle(member.Lease, generation, now);

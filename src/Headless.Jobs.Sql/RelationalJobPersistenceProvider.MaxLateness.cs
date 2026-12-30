@@ -42,6 +42,12 @@ internal sealed partial class RelationalJobPersistenceProvider
             : [];
         var now = await _StoreNowAsync(session, cancellationToken).ConfigureAwait(false);
 
+        // An ended or deadline-expired workflow belongs to that ending: skipping only its root would strand it.
+        if (instance is not null && (!endsWorkflow || instance.DeadlineAt <= now))
+        {
+            return false;
+        }
+
         var table = Tables.TimeJobs;
         var condition =
             $"{table.Status} = {_Literal(JobStatus.InProgress)} AND {JobsClaimedWrite.NeverAttempted(Tables)}";
