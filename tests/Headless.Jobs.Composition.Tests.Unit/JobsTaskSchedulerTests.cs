@@ -622,7 +622,7 @@ public sealed class JobsTaskSchedulerTests : TestBase
     }
 
     [Fact]
-    public async Task a_frozen_pool_signals_no_room_for_a_refused_long_running_job()
+    public async Task room_that_frees_in_a_frozen_pool_is_signaled_once_the_pool_resumes()
     {
         await using var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
         var signals = 0;
@@ -637,6 +637,10 @@ public sealed class JobsTaskSchedulerTests : TestBase
         await _DrainAsync(scheduler);
 
         Volatile.Read(ref signals).Should().Be(0, "a frozen pool accepts no work");
+
+        // No admission is left to report the room, so the resume does.
+        scheduler.Resume();
+        Volatile.Read(ref signals).Should().Be(1);
     }
 
     [Fact]

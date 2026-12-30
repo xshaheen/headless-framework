@@ -1212,6 +1212,9 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         // A stop has cancelled its run by the time it returns. Cancelling here too covers a stop that failed before it
         // got there: an idle worker parked on that run would otherwise miss the end of the new one.
         ended?.Cancel();
+
+        // The backlog may have emptied while the pool was frozen, and then no later admission would signal it.
+        _SignalLongRunningRoom();
     }
 
     /// <summary>
