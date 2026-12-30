@@ -20,6 +20,7 @@ public sealed class JobsOptionsBuilder : IJobsOptionsSeeding
     private readonly JobsExecutionContext _tickerExecutionContext;
     private readonly List<string> _runOnly = [];
     private readonly List<RecurringJobDeclaration> _recurringJobDeclarations = [];
+    private readonly List<SchedulePolicy> _schedulePolicyDeclarations = [];
     private JobOptions _jobDefaults = new();
     private readonly Dictionary<Type, JobOptions> _jobOptionsByRequest = [];
     private FailurePolicyDefinition? _defaultFailurePolicy;
@@ -486,6 +487,7 @@ public sealed class JobsOptionsBuilder : IJobsOptionsSeeding
     bool IJobsOptionsSeeding.SeedDefinedCronJobs => SeedDefinedCronJobs;
     string IJobsOptionsSeeding.SeedOwner => SeedOwnerName;
     IReadOnlyList<RecurringJobDeclaration> IJobsOptionsSeeding.RecurringJobDeclarations => _recurringJobDeclarations;
+    IReadOnlyList<SchedulePolicy> IJobsOptionsSeeding.SchedulePolicyDeclarations => _schedulePolicyDeclarations;
     Func<IServiceProvider, Task>? IJobsOptionsSeeding.TimeSeederAction => TimeSeederAction;
     Func<IServiceProvider, Task>? IJobsOptionsSeeding.CronSeederAction => CronSeederAction;
 
@@ -714,6 +716,44 @@ public sealed class JobsOptionsBuilder : IJobsOptionsSeeding
     )
     {
         _recurringJobDeclarations.Add(RecurringJobDeclaration.ForWorkflow(key, workflow, cronExpression, options));
+        return this;
+    }
+
+    /// <summary>
+    /// Declares a schedule policy that the <c>seed</c> verb writes to the store before it reconciles cron jobs. A policy
+    /// this seed owner declared earlier and no longer declares is deleted.
+    /// </summary>
+    /// <param name="name">The unique policy name.</param>
+    /// <param name="configure">Describes the calendar.</param>
+    /// <returns>This builder for fluent chaining.</returns>
+    /// <exception cref="InvalidOperationException">The name was already declared.</exception>
+    public JobsOptionsBuilder SeedSchedulePolicy(string name, Action<SchedulePolicyBuilder> configure)
+    {
+        Argument.IsNotNull(configure);
+        var builder = new SchedulePolicyBuilder(name);
+        configure(builder);
+        var policy = builder.Build();
+
+        if (_schedulePolicyDeclarations.Exists(x => string.Equals(x.Name, policy.Name, StringComparison.Ordinal)))
+        {
+            throw new InvalidOperationException($"The schedule policy '{policy.Name}' is declared twice.");
+        }
+
+        _schedulePolicyDeclarations.Add(policy);
+
+        return this;
+    }
+
+    /// <summary>Registers a source of excluded dates that schedule policies name.</summary>
+    /// <typeparam name="TProvider">The provider, resolved when a policy is written.</typeparam>
+    /// <returns>This builder for fluent chaining.</returns>
+    public JobsOptionsBuilder AddScheduleDateProvider<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TProvider
+    >()
+        where TProvider : class, IScheduleDateProvider
+    {
+        Services.AddSingleton<IScheduleDateProvider, TProvider>();
+
         return this;
     }
 

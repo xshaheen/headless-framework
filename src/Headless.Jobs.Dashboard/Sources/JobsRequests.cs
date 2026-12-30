@@ -32,6 +32,12 @@ internal sealed record JobsTimeJobBody
 
     public RunCondition? RunCondition { get; init; }
 
+    /// <summary>The schedule policy the root's due time is judged against.</summary>
+    public string? SchedulePolicyName { get; init; }
+
+    /// <summary>What happens when the policy excludes the due time; a refusal when omitted.</summary>
+    public SchedulePolicyViolationAction ViolationAction { get; init; }
+
     public IReadOnlyList<JobsTimeJobBody>? Children { get; init; }
 
     /// <summary>The fields of the body that name no property. The validator refuses each one.</summary>
@@ -49,6 +55,8 @@ internal sealed class JobsTimeJobBodyValidator : AbstractValidator<JobsTimeJobBo
     public JobsTimeJobBodyValidator()
     {
         RuleFor(body => body.Function).NotEmpty().WithMessage("Choose a function.");
+        RuleFor(body => body.SchedulePolicyName).MaximumLength(200);
+        RuleFor(body => body.ViolationAction).IsInEnum();
         RuleFor(body => body.Retries).JobsRetries();
         RuleForEach(body => body.RetryDelaySeconds).JobsRetryDelay();
         RuleFor(body => body.Request).JobsRequest();
@@ -82,6 +90,8 @@ internal sealed record JobsCronJobBody
 
     public double[]? RetryDelaySeconds { get; init; }
 
+    public string? SchedulePolicyName { get; init; }
+
     /// <summary>The fields of the body that name no property. The validator refuses each one.</summary>
     [JsonExtensionData]
     public IDictionary<string, JsonElement>? UnknownFields { get; set; }
@@ -97,6 +107,7 @@ internal sealed class JobsCronJobBodyValidator : AbstractValidator<JobsCronJobBo
     {
         RuleFor(body => body.Function).NotEmpty().WithMessage("Choose a function.");
         RuleFor(body => body.Expression).NotEmpty().WithMessage("Enter a cron expression.");
+        RuleFor(body => body.SchedulePolicyName).MaximumLength(200);
         RuleFor(body => body.Retries).JobsRetries();
         RuleForEach(body => body.RetryDelaySeconds).JobsRetryDelay();
         RuleFor(body => body.Request).JobsRequest();

@@ -474,7 +474,8 @@ internal sealed partial class RelationalJobPersistenceProvider
             now
         );
         instance.Revision = 1;
-        instance.EndReason = null;
+        // A workflow its schedule policy skipped is stored already ended, with the reason the manager gave it.
+        instance.EndReason = instance.Status == JobWorkflowStatus.Skipped ? instance.EndReason : null;
         instance.CurrentCompensationRound = 0;
 
         if (!JobContract.IsReservedWorkflowFunction(root.Function))
@@ -486,7 +487,7 @@ internal sealed partial class RelationalJobPersistenceProvider
         var (replaced, reservedKeys) = await _ReserveWorkflowSignalKeysAsync(
                 session,
                 instance.Id,
-                write.Waits,
+                instance.Status == JobWorkflowStatus.Skipped ? [] : write.Waits,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -514,7 +515,8 @@ internal sealed partial class RelationalJobPersistenceProvider
                     WorkflowId = instance.Id,
                     Revision = 1,
                     Kind = JobWorkflowEventKind.Enqueued,
-                    Status = JobWorkflowStatus.Running,
+                    Status = instance.Status,
+                    EndReason = instance.EndReason,
                     OccurredAt = now,
                 },
                 cancellationToken

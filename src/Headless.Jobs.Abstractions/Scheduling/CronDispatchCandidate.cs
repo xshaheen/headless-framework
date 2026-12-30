@@ -69,6 +69,12 @@ public sealed record CronDispatchCandidate
     /// candidate pages stay small.
     /// </summary>
     public bool IsWorkflow { get; init; }
+
+    /// <summary>Gets the schedule policy that filters the definition's fire instants.</summary>
+    public string? SchedulePolicyName { get; init; }
+
+    /// <summary>Gets the policy version <see cref="NextDueAt"/> was projected with.</summary>
+    public long SchedulePolicyVersion { get; init; }
 }
 
 /// <summary>

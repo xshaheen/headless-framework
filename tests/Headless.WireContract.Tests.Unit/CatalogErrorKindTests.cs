@@ -120,6 +120,7 @@ public sealed class CatalogErrorKindTests : TestBase
             "g:not_trimmed",
             "g:only_decimals",
             "g:only_numbers",
+            "g:schedule_policy_rejected",
             "g:translation_max_length",
             "g:translation_min_length",
             "g:unique_elements",
@@ -148,6 +149,7 @@ public sealed class CatalogErrorKindTests : TestBase
         [typeof(NotFoundError)] =
         [
             "auth:login_not_found",
+            "g:schedule_policy_not_found",
             "g:tabular_import_not_found",
             "g:tenant_resolution_failed",
             "g:tenant_unknown",
@@ -198,6 +200,7 @@ public sealed class CatalogErrorKindTests : TestBase
             "g:permission_some_disabled",
             "g:permission_some_not_defined",
             "g:permission_version_mismatch",
+            "g:schedule_policy_in_use",
             "g:setting_decryption_failed",
             "g:setting_not_defined",
             "g:setting_provider_not_allowed",

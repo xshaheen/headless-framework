@@ -193,6 +193,8 @@ internal sealed partial class RelationalJobPersistenceProvider
 
                     cron.WorkflowTemplate = entry.WorkflowTemplate?.ToArray();
                     cron.WorkflowTemplateHash = entry.WorkflowTemplateHash;
+                    cron.SchedulePolicyName = entry.SchedulePolicyName;
+                    cron.SchedulePolicyVersion = 0;
                 }
 
                 cron.ScheduleRevision++;
@@ -359,6 +361,7 @@ internal sealed partial class RelationalJobPersistenceProvider
             EvaluationFingerprint = entry.EvaluationFingerprint,
             WorkflowTemplate = entry.WorkflowTemplate?.ToArray(),
             WorkflowTemplateHash = entry.WorkflowTemplateHash,
+            SchedulePolicyName = entry.SchedulePolicyName,
         };
     }
 
@@ -436,7 +439,8 @@ internal sealed partial class RelationalJobPersistenceProvider
         var sql = $"""
             SELECT {table.Id}, {table.Expression}, {table.Function}, {table.ContractVersion}, {table.CorrelationId},
                    {table.CausationId}, {table.Culture}, {table.UICulture}, {table.TimeZoneId}, {table.IsPaused},
-                   {table.ScheduleRevision}, {table.CreatedAt}, {table.UpdatedAt}, {table.RetryDelays}, {table.Retries}
+                   {table.ScheduleRevision}, {table.CreatedAt}, {table.UpdatedAt}, {table.RetryDelays}, {table.Retries},
+                   {table.SchedulePolicyName}, {table.SchedulePolicyVersion}
             FROM {table.Sql}
             """;
 
@@ -468,6 +472,8 @@ internal sealed partial class RelationalJobPersistenceProvider
                                 UpdatedAt = row.Instant(),
                                 RetryDelays = JobsStoreJson.DeserializeDelays(row.NullableString()),
                                 Retries = row.Int32(),
+                                SchedulePolicyName = row.NullableString(),
+                                SchedulePolicyVersion = row.Int64(),
                             };
                         },
                         ct
@@ -778,6 +784,11 @@ internal sealed partial class RelationalJobPersistenceProvider
             ? string.Empty
             : $"RETURNING {table.ReconciledThrough}, {table.NextDueAt}, {_CronNowColumn()}";
 
+        if (advance.SchedulePolicyVersion is not null)
+        {
+            set += $", {table.SchedulePolicyVersion} = @policyVersion";
+        }
+
         await using var command = session.Command(
             $"""
             UPDATE {table.Sql}
@@ -798,6 +809,11 @@ internal sealed partial class RelationalJobPersistenceProvider
         if (advance.EvaluationFingerprint is { } fingerprint)
         {
             command.Text("fingerprint", fingerprint);
+        }
+
+        if (advance.SchedulePolicyVersion is { } policyVersion)
+        {
+            command.Int64("policyVersion", policyVersion);
         }
 
         var rows = await command
@@ -1575,7 +1591,12 @@ internal sealed partial class RelationalJobPersistenceProvider
 
             var scheduleChanged =
                 !string.Equals(current.Expression, update.Definition.Expression, StringComparison.Ordinal)
-                || !string.Equals(current.TimeZoneId, update.Definition.TimeZoneId, StringComparison.Ordinal);
+                || !string.Equals(current.TimeZoneId, update.Definition.TimeZoneId, StringComparison.Ordinal)
+                || !string.Equals(
+                    current.SchedulePolicyName,
+                    update.Definition.SchedulePolicyName,
+                    StringComparison.Ordinal
+                );
             var recoveryChanged =
                 current.OnMissedRun != update.Definition.OnMissedRun
                 || current.MissedRunGraceSeconds != update.Definition.MissedRunGraceSeconds;
@@ -1635,7 +1656,8 @@ internal sealed partial class RelationalJobPersistenceProvider
                         {table.ScheduleRevision} = @revision, {table.EvaluationFingerprint} = @fingerprint,
                         {table.FingerprintFailureCount} = @failureCount, {table.FingerprintRetryAfter} = @retryAfter,
                         {table.ReconciledThrough} = @reconciledThrough, {table.NextDueAt} = @nextDueAt,
-                        {table.UpdatedAt} = @updatedAt,
+                        {table.UpdatedAt} = @updatedAt, {table.SchedulePolicyName} = @policyName,
+                        {table.SchedulePolicyVersion} = @policyVersion,
                         {table.ChangedAt} = {Dialect.NextChangeMarker(table.ChangedAt)}
                     WHERE {table.Id} = @id
                     """
@@ -2291,7 +2313,7 @@ internal sealed partial class RelationalJobPersistenceProvider
         return $"{table.Id}, {table.Function}, {table.Expression}, {table.TimeZoneId}, {table.ScheduleRevision}, "
             + $"{table.ReconciledThrough}, {table.NextDueAt}, {table.Retries}, {table.RetryDelays}, "
             + $"{table.OnNodeDeath}, {table.MissedRunGraceSeconds}, {table.OnMissedRun}, {table.EvaluationFingerprint}, "
-            + table.WorkflowTemplateHash;
+            + $"{table.WorkflowTemplateHash}, {table.SchedulePolicyName}, {table.SchedulePolicyVersion}";
     }
 
     private (CronDispatchCandidate Candidate, DateTimeOffset StoreNow) _CronReadCandidate(
@@ -2314,6 +2336,8 @@ internal sealed partial class RelationalJobPersistenceProvider
         var onMissedRun = row.Enum<MissedRunPolicy>();
         var fingerprint = row.NullableString();
         var workflowHash = row.NullableString();
+        var policyName = row.NullableString();
+        var policyVersion = row.Int64();
         var failureCount = withFailureState ? row.Int32() : 0;
         var retryAfter = withFailureState ? row.NullableInstant() : null;
 
@@ -2333,6 +2357,8 @@ internal sealed partial class RelationalJobPersistenceProvider
             OnMissedRun = onMissedRun,
             EvaluationFingerprint = fingerprint,
             IsWorkflow = workflowHash is not null,
+            SchedulePolicyName = policyName,
+            SchedulePolicyVersion = policyVersion,
             FingerprintFailureCount = failureCount,
             FingerprintRetryAfter = retryAfter,
         };
@@ -2455,7 +2481,9 @@ internal sealed partial class RelationalJobPersistenceProvider
             .Instant("retryAfter", job.FingerprintRetryAfter)
             .Instant("reconciledThrough", job.ReconciledThrough)
             .Instant("nextDueAt", job.NextDueAt)
-            .Instant("updatedAt", job.UpdatedAt);
+            .Instant("updatedAt", job.UpdatedAt)
+            .Text("policyName", job.SchedulePolicyName)
+            .Int64("policyVersion", job.SchedulePolicyVersion);
     }
 
     // Writes every column a caller's entity carries. Correlation and causation are fixed at creation, and only seeding
@@ -2487,6 +2515,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                 {table.EvaluationFingerprint} = @fingerprint, {table.FingerprintFailureCount} = @failureCount,
                 {table.FingerprintRetryAfter} = @retryAfter, {table.ReconciledThrough} = @reconciledThrough,
                 {table.NextDueAt} = @nextDueAt, {table.CreatedAt} = @createdAt, {table.UpdatedAt} = @updatedAt,
+                {table.SchedulePolicyName} = @policyName, {table.SchedulePolicyVersion} = @policyVersion,
                 {table.ChangedAt} = {Dialect.NextChangeMarker(table.ChangedAt)}
             WHERE {table.Id} = @id
             """

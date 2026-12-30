@@ -107,10 +107,23 @@ internal sealed class JobsChangeSource(
 
         var nowUtc = cronJobs is { Count: > 0 } ? _timeProvider.GetUtcNow() : default;
         var changes = new List<DashboardChange>(page.Changes.Count);
+        var calendars = cronJobs is { Count: > 0 } ? _reader.CreateScheduleCalendars() : null;
 
         foreach (var change in page.Changes)
         {
-            changes.Add(_Project(change, timeJobs, occurrences, cronJobs, workflows, nowUtc));
+            changes.Add(
+                await _ProjectAsync(
+                        change,
+                        timeJobs,
+                        occurrences,
+                        cronJobs,
+                        workflows,
+                        calendars,
+                        nowUtc,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+            );
         }
 
         return new DashboardChangeBatch
@@ -124,13 +137,15 @@ internal sealed class JobsChangeSource(
     }
 
     // A change read cannot tell whether a row entered or left a Needs-you state, so every read change refreshes it.
-    private DashboardChange _Project(
+    private async Task<DashboardChange> _ProjectAsync(
         JobChange change,
         IReadOnlyDictionary<Guid, JobRunSummary>? timeJobs,
         IReadOnlyDictionary<Guid, JobRunSummary>? occurrences,
         IReadOnlyDictionary<Guid, CronJobEntity>? cronJobs,
         Dictionary<Guid, JobWorkflowRun>? workflows,
-        DateTimeOffset nowUtc
+        ScheduleCalendars? calendars,
+        DateTimeOffset nowUtc,
+        CancellationToken cancellationToken
     )
     {
         if (change.Kind == JobChangeKind.Workflow)
@@ -149,7 +164,17 @@ internal sealed class JobsChangeSource(
         {
             if (cronJobs is not null && cronJobs.TryGetValue(change.Id, out var cronJob))
             {
-                var preview = _reader.Preview(cronJob.Expression, cronJob.TimeZoneId, nowUtc, count: 1);
+                var preview = await _reader
+                    .PreviewAsync(
+                        cronJob.Expression,
+                        cronJob.TimeZoneId,
+                        nowUtc,
+                        count: 1,
+                        calendars!,
+                        cronJob.SchedulePolicyName,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
 
                 return JobsViews.Change(_moduleId, cronJob, preview);
             }

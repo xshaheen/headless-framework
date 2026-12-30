@@ -149,7 +149,15 @@ public sealed class JobsChangeSourceTests : TestBase
             );
 
         reader
-            .Preview(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), 1)
+            .PreviewAsync(
+                Arg.Any<string>(),
+                Arg.Any<string?>(),
+                Arg.Any<DateTimeOffset>(),
+                1,
+                Arg.Any<ScheduleCalendars>(),
+                Arg.Any<string?>(),
+                AbortToken
+            )
             .Returns(new CronSchedulePreview([], "Every minute", ValidationMessage: null));
 
         var source = new JobsChangeSource("jobs", reader, _time, pageSize: 50, overlapWindow: TimeSpan.FromSeconds(5));

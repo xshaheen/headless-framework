@@ -35,6 +35,7 @@ internal sealed class JobsRelationalTables
         SignalQuotaBuckets = new(dialect, schema);
         CompensationDescriptors = new(dialect, schema);
         WorkflowEvents = new(dialect, schema);
+        SchedulePolicies = new(dialect, schema);
         TimeJobLeases = _LeaseTable(dialect, schema, TimeJobs.TableName, commandTimeoutSeconds);
         CronOccurrenceLeases = _LeaseTable(dialect, schema, CronJobOccurrences.TableName, commandTimeoutSeconds);
     }
@@ -75,6 +76,8 @@ internal sealed class JobsRelationalTables
 
     public JobWorkflowEventsTable WorkflowEvents { get; }
 
+    public SchedulePoliciesTable SchedulePolicies { get; }
+
     /// <summary>The boolean literal for true: only PostgreSQL has one.</summary>
     public string True => Engine is JobsSqlEngine.PostgreSql ? "TRUE" : "1";
 
@@ -99,6 +102,7 @@ internal sealed class JobsRelationalTables
             SignalQuotaBuckets,
             CompensationDescriptors,
             WorkflowEvents,
+            SchedulePolicies,
         ];
 
     private static FencedRowTable<Guid> _LeaseTable(
@@ -308,6 +312,8 @@ internal sealed class TimeJobsTable : JobsTable, IJobsLeasedTable
         CompensationOrdinal = Column(nameof(CompensationOrdinal));
         CompensationRound = Column(nameof(CompensationRound));
         CompensationAttemptTimeoutTicks = Column(nameof(CompensationAttemptTimeoutTicks));
+        RequestedScheduledAt = Column(nameof(RequestedScheduledAt));
+        SchedulePolicyName = Column(nameof(SchedulePolicyName));
 
         ParentForeignKey = Constraint("FK", "TimeJobs", "ParentId");
         ParentIdIndex = Index("ParentId");
@@ -404,6 +410,10 @@ internal sealed class TimeJobsTable : JobsTable, IJobsLeasedTable
     public string CompensationRound { get; }
     public string CompensationAttemptTimeoutTicks { get; }
 
+    public string RequestedScheduledAt { get; }
+
+    public string SchedulePolicyName { get; }
+
     public string ParentForeignKey { get; }
     public string ParentIdIndex { get; }
     public string ScheduledAtIndex { get; }
@@ -466,6 +476,8 @@ internal sealed class CronJobsTable : JobsTable
         OnNodeDeath = Column(nameof(OnNodeDeath));
         WorkflowTemplate = Column(nameof(WorkflowTemplate));
         WorkflowTemplateHash = Column(nameof(WorkflowTemplateHash));
+        SchedulePolicyName = Column(nameof(SchedulePolicyName));
+        SchedulePolicyVersion = Column(nameof(SchedulePolicyVersion));
 
         NextDueIndex = Index("IsPaused", "NextDueAt");
         EvaluationFingerprintIndex = Index("EvaluationFingerprint");
@@ -506,6 +518,8 @@ internal sealed class CronJobsTable : JobsTable
     public string OnNodeDeath { get; }
     public string WorkflowTemplate { get; }
     public string WorkflowTemplateHash { get; }
+    public string SchedulePolicyName { get; }
+    public string SchedulePolicyVersion { get; }
 
     public string NextDueIndex { get; }
     public string EvaluationFingerprintIndex { get; }
@@ -936,4 +950,25 @@ internal sealed class JobWorkflowEventsTable : JobsTable
     public string Reason { get; }
     public string Diagnostics { get; }
     public string OccurredAt { get; }
+}
+
+internal sealed class SchedulePoliciesTable : JobsTable
+{
+    public SchedulePoliciesTable(ISqlDialect dialect, string schema)
+        : base(dialect, schema, "SchedulePolicies")
+    {
+        Name = Column(nameof(Name));
+        Version = Column(nameof(Version));
+        SeedOwner = Column(nameof(SeedOwner));
+        Definition = Column(nameof(Definition));
+        CreatedAt = Column(nameof(CreatedAt));
+        UpdatedAt = Column(nameof(UpdatedAt));
+    }
+
+    public string Name { get; }
+    public string Version { get; }
+    public string SeedOwner { get; }
+    public string Definition { get; }
+    public string CreatedAt { get; }
+    public string UpdatedAt { get; }
 }

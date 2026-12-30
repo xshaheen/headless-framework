@@ -53,6 +53,7 @@ internal sealed partial class JobsManager
                 throw new JobValidationException($"Cannot find a registered job with identity {entity.Function}");
             }
 
+            await _AdmitAsync(entity, delay: null, coordinated, keyed: true, cancellationToken).ConfigureAwait(false);
             JobIntentFingerprint.Normalize(entity);
             if (coordinated is { } context)
             {

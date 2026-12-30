@@ -303,6 +303,7 @@ public static class SetupJobs
             provider.GetRequiredService<JobsManager>()
         ));
         // The seed compiles recurring workflows through the same scheduler a runtime call uses.
+        services.AddSingleton<SchedulePolicyWriter>();
         services.AddSingleton<JobScheduler>();
         services.AddSingleton<IJobScheduler>(provider => provider.GetRequiredService<JobScheduler>());
         services.AddSingleton<IJobInspector, JobInspector>();

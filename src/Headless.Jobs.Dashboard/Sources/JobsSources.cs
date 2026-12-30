@@ -207,6 +207,7 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
         var now = _timeProvider.GetUtcNow();
         var cronJobs = await _reader.GetCronJobsAsync(cancellationToken).ConfigureAwait(false);
         var tracks = new List<DashboardScheduleTrack>();
+        var calendars = _reader.CreateScheduleCalendars();
 
         foreach (
             var function in cronJobs
@@ -246,7 +247,17 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
 
             foreach (var cronJob in function.Where(static c => !c.IsPaused))
             {
-                var preview = _reader.Preview(cronJob.Expression, cronJob.TimeZoneId, now, StripFiresPerCronJob);
+                var preview = await _reader
+                    .PreviewAsync(
+                        cronJob.Expression,
+                        cronJob.TimeZoneId,
+                        now,
+                        StripFiresPerCronJob,
+                        calendars,
+                        cronJob.SchedulePolicyName,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
 
                 foreach (var fire in preview.NextFires.Where(fire => fire <= now + _StripReach))
                 {

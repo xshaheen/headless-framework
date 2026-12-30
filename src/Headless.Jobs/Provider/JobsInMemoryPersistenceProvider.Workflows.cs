@@ -159,7 +159,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider
                 root.EligibleAt = _ComputeEligibleAt(root, now);
             }
 
-            var replacedExpired = _ValidateAndReserveWorkflowSignalsLocked(instance.Id, root, flattened, now);
+            // A workflow stored already ended never waits, so it holds no signal key another workflow could need.
+            var replacedExpired =
+                instance.Status == JobWorkflowStatus.Skipped
+                    ? []
+                    : _ValidateAndReserveWorkflowSignalsLocked(instance.Id, root, flattened, now);
 
             var storedInstance = _CloneWorkflowInstance(instance);
             storedInstance.Revision = 1;
@@ -195,8 +199,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider
                 storedInstance.Id,
                 revision: 1,
                 JobWorkflowEventKind.Enqueued,
-                JobWorkflowStatus.Running,
-                endReason: null,
+                storedInstance.Status,
+                storedInstance.EndReason,
                 now
             );
 

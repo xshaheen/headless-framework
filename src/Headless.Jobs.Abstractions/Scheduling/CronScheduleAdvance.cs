@@ -61,6 +61,11 @@ public sealed record CronScheduleAdvance
     /// <see langword="false"/>.
     /// </remarks>
     public bool RequireProjectionDue { get; init; }
+
+    /// <summary>
+    /// Gets the policy version that produced <see cref="NextDueAt"/>, or <see langword="null"/> to keep the stored one.
+    /// </summary>
+    public long? SchedulePolicyVersion { get; init; }
 }
 
 /// <summary>Committed schedule position read back after a successful advance, plus the store's own clock.</summary>

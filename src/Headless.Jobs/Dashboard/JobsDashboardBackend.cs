@@ -372,6 +372,67 @@ internal sealed class JobsDashboardBackend(IServiceProvider services) : IJobsDas
         return Cron.Preview(expression, timeZoneId, fromUtc, count);
     }
 
+    public async Task<IReadOnlyList<JobsDashboardSchedulePolicy>> GetSchedulePoliciesAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        var snapshot = await Store.GetSchedulePoliciesAsync(cancellationToken).ConfigureAwait(false);
+        var cronJobs = await Store.GetCronJobsAsync(predicate: null, cancellationToken).ConfigureAwait(false);
+
+        return
+        [
+            .. snapshot
+                .Policies.OrderBy(static policy => policy.Name, StringComparer.Ordinal)
+                .Select(policy => new JobsDashboardSchedulePolicy(
+                    policy,
+                    [
+                        .. cronJobs
+                            .Where(x => string.Equals(x.SchedulePolicyName, policy.Name, StringComparison.Ordinal))
+                            .OrderBy(static x => x.Function, StringComparer.Ordinal)
+                            .ThenBy(static x => x.Id),
+                    ],
+                    SchedulePolicyPlanner.ReferencingPolicies(snapshot.Policies, policy.Name)
+                )),
+        ];
+    }
+
+    public async Task<bool> DeleteSchedulePolicyAsync(string name, CancellationToken cancellationToken)
+    {
+        return await _services
+            .GetRequiredService<SchedulePolicyWriter>()
+            .DeleteAsync(name, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public ScheduleCalendars CreateScheduleCalendars()
+    {
+        return new ScheduleCalendars(_services.GetRequiredService<IJobPersistenceProvider>());
+    }
+
+    public async Task<CronSchedulePreview> PreviewAsync(
+        string expression,
+        string? timeZoneId,
+        DateTimeOffset fromUtc,
+        int count,
+        ScheduleCalendars calendars,
+        string? schedulePolicyName,
+        CancellationToken cancellationToken
+    )
+    {
+        ScheduleCalendar? calendar;
+
+        try
+        {
+            calendar = await calendars.GetAsync(schedulePolicyName, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is JobSchedulePolicyNotFoundException or ArgumentException)
+        {
+            return CronSchedulePreview.Invalid(exception.Message);
+        }
+
+        return Cron.Preview(expression, timeZoneId, fromUtc, count, calendar);
+    }
+
     public async Task<IReadOnlyList<JobsDashboardNode>> GetNodesAsync(CancellationToken cancellationToken)
     {
         var membership = _services.GetService<INodeMembership>();
@@ -925,6 +986,7 @@ internal sealed class JobsDashboardBackend(IServiceProvider services) : IJobsDas
         Guid id,
         string expression,
         string? timeZoneId,
+        string? schedulePolicyName,
         CancellationToken cancellationToken
     )
     {
@@ -937,6 +999,7 @@ internal sealed class JobsDashboardBackend(IServiceProvider services) : IJobsDas
 
         cronJob.Expression = expression;
         cronJob.TimeZoneId = string.IsNullOrWhiteSpace(timeZoneId) ? null : timeZoneId;
+        cronJob.SchedulePolicyName = string.IsNullOrWhiteSpace(schedulePolicyName) ? null : schedulePolicyName;
 
         var result = await _services
             .GetRequiredService<ICronJobManager>()
@@ -968,6 +1031,7 @@ internal sealed class JobsDashboardBackend(IServiceProvider services) : IJobsDas
             Function = _RegisteredFunction(draft.Function),
             Expression = draft.Expression,
             TimeZoneId = string.IsNullOrWhiteSpace(draft.TimeZoneId) ? null : draft.TimeZoneId,
+            SchedulePolicyName = draft.SchedulePolicyName,
             Request = _Request(draft.Function, draft.RequestJson),
             Description = draft.Description,
             Retries = draft.Retries,
@@ -1029,6 +1093,9 @@ internal sealed class JobsDashboardBackend(IServiceProvider services) : IJobsDas
             Retries = draft.Retries,
             RetryDelays = draft.RetryDelays,
             RunCondition = path.Length == 0 ? null : draft.RunCondition,
+            // The policy judges the root's due time; a chain step runs when its parent finishes.
+            SchedulePolicyName = path.Length == 0 ? draft.SchedulePolicyName : null,
+            SchedulePolicyViolationAction = draft.ViolationAction,
         };
 
         var index = 0;

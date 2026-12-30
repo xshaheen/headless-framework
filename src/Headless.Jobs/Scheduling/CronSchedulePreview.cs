@@ -14,8 +14,24 @@ internal sealed record CronSchedulePreview(
     string? ValidationMessage
 )
 {
+    /// <summary>
+    /// Gets the instants the schedule policy excludes, one per blackout, earliest first; empty without a policy.
+    /// </summary>
+    public IReadOnlyList<CronSkippedFire> Skipped { get; init; } = [];
+
+    /// <summary>
+    /// Gets why the schedule policy excludes the instant the preview starts from, or <see langword="null"/> when it
+    /// admits it or there is no policy.
+    /// </summary>
+    public string? ExcludedNowReason { get; init; }
+
     /// <summary>Gets a value indicating whether the expression and zone can be scheduled.</summary>
     public bool IsValid => ValidationMessage is null;
 
     public static CronSchedulePreview Invalid(string message, string? reading = null) => new([], reading, message);
 }
+
+/// <summary>A fire instant a schedule policy excludes.</summary>
+/// <param name="At">The excluded instant (UTC).</param>
+/// <param name="Reason">Why the policy excludes it.</param>
+internal sealed record CronSkippedFire(DateTimeOffset At, string Reason);

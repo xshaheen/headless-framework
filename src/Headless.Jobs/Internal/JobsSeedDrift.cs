@@ -38,12 +38,13 @@ internal static class JobsSeedDrift
     }
 
     /// <summary>
-    /// Whether the stored expression or time zone of <paramref name="stored"/> differs from <paramref name="entry"/>'s.
+    /// Whether the stored expression, time zone, or schedule policy of <paramref name="stored"/> differs from <paramref name="entry"/>'s.
     /// </summary>
     public static bool ScheduleDiffers(CronJobEntity stored, in CronSeedDefinition entry)
     {
         return !string.Equals(stored.Expression, entry.Expression, StringComparison.Ordinal)
-            || !string.Equals(stored.TimeZoneId, entry.TimeZoneId, StringComparison.Ordinal);
+            || !string.Equals(stored.TimeZoneId, entry.TimeZoneId, StringComparison.Ordinal)
+            || !string.Equals(stored.SchedulePolicyName, entry.SchedulePolicyName, StringComparison.Ordinal);
     }
 
     /// <summary>

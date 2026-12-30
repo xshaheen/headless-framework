@@ -79,8 +79,13 @@ internal interface IJobsDashboardWriter
         Guid id,
         string expression,
         string? timeZoneId,
+        string? schedulePolicyName,
         CancellationToken cancellationToken
     );
+
+    /// <summary>Deletes a schedule policy, returning <see langword="false"/> when no policy has the name.</summary>
+    /// <exception cref="JobSchedulePolicyInUseException">A cron definition or a policy references it.</exception>
+    Task<bool> DeleteSchedulePolicyAsync(string name, CancellationToken cancellationToken);
 
     /// <summary>Adds a time job, or a chain when the draft has children.</summary>
     /// <returns>The root's id.</returns>
@@ -133,6 +138,11 @@ internal sealed record JobsDashboardTimeJobDraft
     /// <summary>When a chain step runs after its parent; ignored on the root.</summary>
     public RunCondition? RunCondition { get; init; }
 
+    /// <summary>The schedule policy the root's due time is judged against.</summary>
+    public string? SchedulePolicyName { get; init; }
+
+    public SchedulePolicyViolationAction ViolationAction { get; init; }
+
     public IReadOnlyList<JobsDashboardTimeJobDraft> Children { get; init; } = [];
 }
 
@@ -144,6 +154,8 @@ internal sealed record JobsDashboardCronJobDraft
     public required string Expression { get; init; }
 
     public string? TimeZoneId { get; init; }
+
+    public string? SchedulePolicyName { get; init; }
 
     public string? RequestJson { get; init; }
 
@@ -175,4 +187,11 @@ internal sealed record JobsDashboardWorkflowStart(
     RecurringWorkflowRunNowOutcome Outcome,
     Guid OccurrenceId = default,
     Guid WorkflowInstanceId = default
+);
+
+/// <summary>A schedule policy and what references it, so the dashboard can say why it cannot be deleted.</summary>
+internal sealed record JobsDashboardSchedulePolicy(
+    SchedulePolicy Policy,
+    IReadOnlyList<CronJobEntity> CronJobs,
+    IReadOnlyList<string> ReferencingPolicyNames
 );

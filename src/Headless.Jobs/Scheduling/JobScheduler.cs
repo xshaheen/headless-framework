@@ -45,7 +45,8 @@ internal sealed partial class JobScheduler : IJobScheduler
         SchedulerOptionsBuilder? schedulerOptions = null,
         IWorkflowTimeJobManager? workflowTimeJobManager = null,
         IJobPersistenceProvider? persistenceProvider = null,
-        ICurrentTenant? currentTenant = null
+        ICurrentTenant? currentTenant = null,
+        SchedulePolicyWriter? schedulePolicyWriter = null
     )
         : this(
             timeJobManager,
@@ -71,7 +72,8 @@ internal sealed partial class JobScheduler : IJobScheduler
             persistenceProvider,
             currentTenant,
             name => functionRegistry.Functions.GetValueOrDefault(name),
-            schedulerOptions
+            schedulerOptions,
+            schedulePolicyWriter
         ) { }
 
     internal JobScheduler(
@@ -97,9 +99,11 @@ internal sealed partial class JobScheduler : IJobScheduler
         IJobPersistenceProvider? persistenceProvider = null,
         ICurrentTenant? currentTenant = null,
         Func<string, JobFunctionRegistration?>? registrationByName = null,
-        SchedulerOptionsBuilder? creationDefaults = null
+        SchedulerOptionsBuilder? creationDefaults = null,
+        SchedulePolicyWriter? schedulePolicyWriter = null
     )
     {
+        PolicyWriter = schedulePolicyWriter;
         _registrationByName = registrationByName ?? (static _ => null);
         _creationDefaults = creationDefaults ?? new SchedulerOptionsBuilder();
         _persistenceProvider = persistenceProvider;
@@ -295,6 +299,13 @@ internal sealed partial class JobScheduler : IJobScheduler
         {
             root.MaxLatenessTicks = maxLateness.Ticks;
         }
+
+        if (chain.SchedulePolicyName is { } schedulePolicyName)
+        {
+            root.SchedulePolicyName = schedulePolicyName;
+            root.SchedulePolicyViolationAction = chain.SchedulePolicyViolationAction;
+        }
+
         var persisted = _workflowTimeJobManager is { } workflowManager
             ? await workflowManager
                 .AddWorkflowAsync(
@@ -623,6 +634,8 @@ internal sealed partial class JobScheduler : IJobScheduler
             UICulture = resolved.UICulture,
             IsSystemJob = resolved.IsSystemJob,
             MaxLatenessTicks = resolved.MaxLateness?.Ticks,
+            SchedulePolicyName = resolved.SchedulePolicyName,
+            SchedulePolicyViolationAction = resolved.SchedulePolicyViolationAction,
         };
 
         // A delayed job keeps ScheduledAt unset and hands its delay to the manager, so the store adds it to its own
@@ -679,6 +692,7 @@ internal sealed partial class JobScheduler : IJobScheduler
             Expression = cronExpression,
             Description = options?.Description,
             TimeZoneId = options?.TimeZoneId,
+            SchedulePolicyName = options?.SchedulePolicyName,
             Culture = options?.Culture,
             UICulture = options?.UICulture,
             Retries = policy.Retries ?? 0,
@@ -758,6 +772,8 @@ internal sealed partial class JobScheduler : IJobScheduler
                 Culture = options.Culture,
                 UICulture = options.UICulture,
                 IsSystemJob = options.IsSystemJob,
+                SchedulePolicyName = options.SchedulePolicyName,
+                SchedulePolicyViolationAction = options.SchedulePolicyViolationAction,
                 RunCondition = runCondition,
                 StepName = node.StepName,
                 ResultName = node.ResultName,

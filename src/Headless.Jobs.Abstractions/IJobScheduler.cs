@@ -297,6 +297,35 @@ public interface IJobScheduler
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>
+    /// Creates or replaces a schedule policy and, in the same transaction, moves the next run of every cron definition
+    /// that follows it to an instant the new calendar admits.
+    /// </summary>
+    /// <param name="policy">The policy. Its version and seed owner are ignored.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The stored policy, with the version the store gave it.</returns>
+    /// <remarks>
+    /// Date providers the policy names are asked here, never while a job is scheduled. Policies are shared by every
+    /// tenant. A policy declared in code is overwritten by the next seed.
+    /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// The policy is invalid, admits no instant, or references itself through another policy.
+    /// </exception>
+    /// <exception cref="JobSchedulePolicyNotFoundException">A referenced policy does not exist.</exception>
+    Task<SchedulePolicy> UpsertSchedulePolicyAsync(
+        SchedulePolicy policy,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>Deletes a schedule policy nothing follows.</summary>
+    /// <param name="name">The policy name.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns><see langword="false"/> when no policy has the name.</returns>
+    /// <exception cref="JobSchedulePolicyInUseException">
+    /// A cron definition, paused ones included, or another policy references it.
+    /// </exception>
+    Task<bool> DeleteSchedulePolicyAsync(string name, CancellationToken cancellationToken = default);
+
     /// <summary>Durably pauses one cron definition and prevents pending occurrences from starting.</summary>
     /// <param name="cronJobId">The cron-definition identifier.</param>
     /// <param name="cancellationToken">Cancels the durable pause operation.</param>

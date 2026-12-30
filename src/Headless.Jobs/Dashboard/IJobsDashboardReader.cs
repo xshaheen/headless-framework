@@ -165,6 +165,26 @@ internal interface IJobsDashboardReader
     /// <summary>Previews a stored or draft schedule in the zone the scheduler would use for it.</summary>
     CronSchedulePreview Preview(string expression, string? timeZoneId, DateTimeOffset fromUtc, int count);
 
+    /// <summary>Returns every schedule policy with what references it, ordered by name.</summary>
+    Task<IReadOnlyList<JobsDashboardSchedulePolicy>> GetSchedulePoliciesAsync(CancellationToken cancellationToken);
+
+    /// <summary>The policy calendars of one request, which reads the stored policies at most once.</summary>
+    ScheduleCalendars CreateScheduleCalendars();
+
+    /// <summary>
+    /// Previews a schedule under a schedule policy, excluded instants included. A policy that is missing or cannot be
+    /// read on this host yields an invalid preview.
+    /// </summary>
+    Task<CronSchedulePreview> PreviewAsync(
+        string expression,
+        string? timeZoneId,
+        DateTimeOffset fromUtc,
+        int count,
+        ScheduleCalendars calendars,
+        string? schedulePolicyName,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>
     /// Returns the live nodes and the functions each one's run filter claims. Without node membership this host is
     /// the only node.

@@ -728,6 +728,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider
             WaitArmedAt = job.WaitArmedAt,
             BusinessKey = job.BusinessKey,
             CancelRequested = job.CancelRequested,
+            SchedulePolicyName = job.SchedulePolicyName,
+            RequestedScheduledAt = job.RequestedScheduledAt,
             CompensationForStepId = job.CompensationForStepId,
             CompensationOrdinal = job.CompensationOrdinal,
             CompensationRound = job.CompensationRound,

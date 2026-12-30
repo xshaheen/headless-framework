@@ -12,6 +12,8 @@ internal static class JobsViews
 
     /// <summary>A cron job definition.</summary>
     public const string CronJobKind = "cron-job";
+
+    public const string SchedulePolicyKind = "schedule-policy";
     public const string NodeKind = "node";
 
     /// <summary>A registered function, identified by its name.</summary>
@@ -133,7 +135,17 @@ internal static class JobsViews
                 return null;
             }
 
-            var preview = reader.Preview(cronJob.Expression, cronJob.TimeZoneId, timeProvider.GetUtcNow(), count: 1);
+            var preview = await reader
+                .PreviewAsync(
+                    cronJob.Expression,
+                    cronJob.TimeZoneId,
+                    timeProvider.GetUtcNow(),
+                    count: 1,
+                    reader.CreateScheduleCalendars(),
+                    cronJob.SchedulePolicyName,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
 
             return Change(moduleId, cronJob, preview);
         }
@@ -286,6 +298,8 @@ internal sealed record JobsRunView(
     int? CompensationRound,
     string? BusinessKey,
     bool CancelRequested,
+    string? SchedulePolicyName,
+    DateTimeOffset? RequestedScheduledAt,
     string Version
 )
 {
@@ -346,6 +360,8 @@ internal sealed record JobsRunView(
             run.CompensationRound,
             run.BusinessKey,
             run.CancelRequested,
+            run.SchedulePolicyName,
+            run.RequestedScheduledAt,
             run.ChangedAt.UtcTicks.ToString(CultureInfo.InvariantCulture)
         );
     }
@@ -450,6 +466,8 @@ internal sealed record JobsCronJobView(
     bool StartsWorkflow,
     CronOverlapPolicy OnOverlap,
     int Retries,
+    string? SchedulePolicyName,
+    string? PolicyExclusion,
     DateTimeOffset NextDueAt,
     string? ValidationMessage,
     IReadOnlyList<DateTimeOffset>? NextFires,
@@ -477,6 +495,8 @@ internal sealed record JobsCronJobView(
             cronJob.WorkflowTemplate is not null,
             cronJob.OnOverlap,
             cronJob.Retries,
+            cronJob.SchedulePolicyName,
+            preview?.ExcludedNowReason,
             cronJob.NextDueAt,
             preview?.ValidationMessage,
             nextFires,
@@ -507,8 +527,56 @@ internal sealed record JobsSchedulePreview(
     string TimeZoneId,
     string? Reading,
     IReadOnlyList<DateTimeOffset> NextFires,
-    string? ValidationMessage
+    string? ValidationMessage,
+    IReadOnlyList<CronSkippedFire> Skipped
 );
+
+internal sealed record JobsSchedulePolicyList(IReadOnlyList<JobsSchedulePolicyView> Items);
+
+/// <summary>A schedule policy with what references it.</summary>
+internal sealed record JobsSchedulePolicyView(
+    string Name,
+    string? Description,
+    string TimeZoneId,
+    IReadOnlyList<DayOfWeek> AllowedDaysOfWeek,
+    IReadOnlyList<ScheduleTimeWindow> TimeWindows,
+    IReadOnlyList<DateOnly> ExcludedDates,
+    IReadOnlyList<ScheduleAnnualDate> ExcludedAnnualDates,
+    IReadOnlyList<string> DateProviderNames,
+    IReadOnlyList<DateOnly> ProvidedExcludedDates,
+    IReadOnlyList<string> RequiredPolicyNames,
+    IReadOnlyList<string> ExcludedPolicyNames,
+    long Version,
+    bool DefinedInCode,
+    IReadOnlyList<JobsSchedulePolicyCronJob> CronJobs,
+    IReadOnlyList<string> ReferencingPolicyNames
+)
+{
+    public static JobsSchedulePolicyView From(JobsDashboardSchedulePolicy info)
+    {
+        var policy = info.Policy;
+
+        return new JobsSchedulePolicyView(
+            policy.Name,
+            policy.Description,
+            policy.TimeZoneId,
+            policy.AllowedDaysOfWeek,
+            policy.TimeWindows,
+            policy.ExcludedDates,
+            policy.ExcludedAnnualDates,
+            policy.DateProviderNames,
+            policy.ProvidedExcludedDates,
+            policy.RequiredPolicyNames,
+            policy.ExcludedPolicyNames,
+            policy.Version,
+            policy.SeedOwner is not null,
+            [.. info.CronJobs.Select(static x => new JobsSchedulePolicyCronJob(x.Id, x.Function))],
+            info.ReferencingPolicyNames
+        );
+    }
+}
+
+internal sealed record JobsSchedulePolicyCronJob(Guid Id, string Function);
 
 /// <summary>A registered function with what runs it and how its runs went in the last 24 hours.</summary>
 internal sealed record JobsFunctionView(
@@ -743,6 +811,15 @@ internal sealed record JobsWorkflowDetailView(
     IReadOnlyList<string> AvailableActions
 )
 {
+    /// <summary>Gets the schedule policy the workflow was admitted under.</summary>
+    public string? SchedulePolicyName { get; init; }
+
+    /// <summary>Gets when the root was due.</summary>
+    public DateTimeOffset? ScheduledAt { get; init; }
+
+    /// <summary>Gets the instant the caller asked for, which the policy may have moved.</summary>
+    public DateTimeOffset? RequestedScheduledAt { get; init; }
+
     public static JobsWorkflowDetailView From(JobWorkflowRun run)
     {
         var actions = new List<string>(5);
@@ -912,6 +989,8 @@ internal sealed record JobsCreated(Guid Id);
 [JsonSerializable(typeof(JobsCronJobView))]
 [JsonSerializable(typeof(JobsCronJobList))]
 [JsonSerializable(typeof(JobsSchedulePreview))]
+[JsonSerializable(typeof(JobsSchedulePolicyView))]
+[JsonSerializable(typeof(JobsSchedulePolicyList))]
 [JsonSerializable(typeof(JobsFunctionView))]
 [JsonSerializable(typeof(JobsFunctionList))]
 [JsonSerializable(typeof(JobsNodeList))]

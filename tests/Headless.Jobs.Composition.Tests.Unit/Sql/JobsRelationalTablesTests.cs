@@ -32,6 +32,7 @@ public sealed class JobsRelationalTablesTests : TestBase
         "JobSignalQuotaBuckets",
         "JobCompensationDescriptors",
         "JobWorkflowEvents",
+        "SchedulePolicies",
     ];
 
     [Fact]

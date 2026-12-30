@@ -1,0 +1,184 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+namespace Headless.Jobs;
+
+/// <summary>
+/// Decides what a policy change writes, from the state a store read inside its transaction. Pure, so every provider
+/// shares one set of rules.
+/// </summary>
+internal static class SchedulePolicyPlanner
+{
+    /// <summary>
+    /// Inserts or replaces <paramref name="policies"/> together, keeping each existing seed owner unless
+    /// <paramref name="seedOwner"/> claims them.
+    /// </summary>
+    public static SchedulePolicyChange Upsert(
+        SchedulePolicyState state,
+        IReadOnlyList<SchedulePolicy> policies,
+        string? seedOwner,
+        CronScheduleCache cron
+    )
+    {
+        var stored = state.Policies.ToDictionary(x => x.Name, StringComparer.Ordinal);
+        var next = new Dictionary<string, SchedulePolicy>(stored, StringComparer.Ordinal);
+        var written = new HashSet<string>(StringComparer.Ordinal);
+        var recalculated = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var policy in policies)
+        {
+            var candidate = SchedulePolicyValidator.Normalize(policy);
+            var existing = stored.GetValueOrDefault(candidate.Name);
+            var owner = seedOwner ?? existing?.SeedOwner;
+            var changed = existing is null || !SchedulePolicyValidator.HasSameContent(existing, candidate);
+
+            if (!changed && string.Equals(existing!.SeedOwner, owner, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            next[candidate.Name] = candidate with { SeedOwner = owner, Version = existing?.Version ?? 0 };
+            written.Add(candidate.Name);
+
+            if (changed)
+            {
+                recalculated.Add(candidate.Name);
+            }
+        }
+
+        // A policy's effective calendar changes when anything it references changes.
+        bool added;
+
+        do
+        {
+            added = false;
+
+            foreach (var policy in next.Values)
+            {
+                if (
+                    !recalculated.Contains(policy.Name)
+                    && policy.RequiredPolicyNames.Concat(policy.ExcludedPolicyNames).Any(recalculated.Contains)
+                )
+                {
+                    added = recalculated.Add(policy.Name);
+                }
+            }
+        } while (added);
+
+        foreach (var name in recalculated)
+        {
+            next[name] = next[name] with { Version = next[name].Version + 1 };
+            written.Add(name);
+        }
+
+        var calendars = new Dictionary<string, ScheduleCalendar>(StringComparer.Ordinal);
+
+        foreach (var name in recalculated)
+        {
+            var calendar = ScheduleCalendar.Compile(name, next);
+
+            if (calendar.NextAdmitted(state.StoreNow) is null)
+            {
+                throw new ArgumentException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Schedule policy '{name}' admits no instant in the next {ScheduleCalendar.Horizon.Days} days."
+                    ),
+                    nameof(policies)
+                );
+            }
+
+            calendars[name] = calendar;
+        }
+
+        var reprojections = new List<CronScheduleReprojection>();
+
+        foreach (var job in state.CronJobs)
+        {
+            // A definition without a position is positioned by the dispatcher under the new calendar.
+            if (
+                job.SchedulePolicyName is null
+                || job.NextDueAt == default
+                || !calendars.TryGetValue(job.SchedulePolicyName, out var calendar)
+                || !cron.TryComputeEvaluationFingerprint(job.TimeZoneId, out var fingerprint, calendar)
+            )
+            {
+                continue;
+            }
+
+            var nextDue = cron.GetNextOccurrenceOrDefault(
+                job.Expression,
+                job.ReconciledThrough,
+                job.TimeZoneId,
+                calendar
+            );
+
+            reprojections.Add(
+                new CronScheduleReprojection(job.Id, nextDue ?? DateTimeOffset.MaxValue, fingerprint, calendar.Version)
+            );
+        }
+
+        return new SchedulePolicyChange
+        {
+            Upserts = [.. written.Order(StringComparer.Ordinal).Select(x => next[x])],
+            Reprojections = reprojections,
+        };
+    }
+
+    /// <summary>Deletes <paramref name="name"/> when nothing references it.</summary>
+    /// <exception cref="JobSchedulePolicyInUseException">A cron definition or a policy references it.</exception>
+    public static SchedulePolicyChange Delete(SchedulePolicyState state, string name)
+    {
+        if (!state.Policies.Any(x => string.Equals(x.Name, name, StringComparison.Ordinal)))
+        {
+            return new SchedulePolicyChange();
+        }
+
+        var cronCount = state.CronJobs.Count(x => string.Equals(x.SchedulePolicyName, name, StringComparison.Ordinal));
+        var policyNames = ReferencingPolicies(state.Policies, name);
+
+        return cronCount == 0 && policyNames.Length == 0
+            ? new SchedulePolicyChange { Deletes = [name] }
+            : throw new JobSchedulePolicyInUseException(name, cronCount, policyNames);
+    }
+
+    /// <summary>
+    /// Deletes several policies together, so ones that reference only each other can all go.
+    /// </summary>
+    /// <exception cref="JobSchedulePolicyInUseException">
+    /// A cron definition, or a policy that stays, references one of them.
+    /// </exception>
+    public static SchedulePolicyChange Retire(SchedulePolicyState state, IReadOnlyList<string> names)
+    {
+        var retiring = names.ToHashSet(StringComparer.Ordinal);
+        var staying = state.Policies.Where(x => !retiring.Contains(x.Name)).ToArray();
+
+        foreach (var name in names)
+        {
+            var cronCount = state.CronJobs.Count(x =>
+                string.Equals(x.SchedulePolicyName, name, StringComparison.Ordinal)
+            );
+            var policyNames = ReferencingPolicies(staying, name);
+
+            if (cronCount != 0 || policyNames.Length != 0)
+            {
+                throw new JobSchedulePolicyInUseException(name, cronCount, policyNames);
+            }
+        }
+
+        return new SchedulePolicyChange { Deletes = [.. names] };
+    }
+
+    public static string[] ReferencingPolicies(IEnumerable<SchedulePolicy> policies, string name)
+    {
+        return
+        [
+            .. policies
+                .Where(x =>
+                    x.RequiredPolicyNames.Contains(name, StringComparer.Ordinal)
+                    || x.ExcludedPolicyNames.Contains(name, StringComparer.Ordinal)
+                )
+                .Select(x => x.Name)
+                .Order(StringComparer.Ordinal),
+        ];
+    }
+}

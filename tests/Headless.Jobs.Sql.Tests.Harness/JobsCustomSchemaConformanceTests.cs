@@ -27,6 +27,7 @@ public abstract class JobsCustomSchemaConformanceTests<TFixture>(TFixture fixtur
     private const string _JobSignalQuotaBucketsTable = "JobSignalQuotaBuckets";
     private const string _JobCompensationDescriptorsTable = "JobCompensationDescriptors";
     private const string _JobWorkflowEventsTable = "JobWorkflowEvents";
+    private const string _SchedulePoliciesTable = "SchedulePolicies";
 
     [Fact]
     public virtual async Task configured_schema_holds_every_jobs_table_including_the_reservation_table()
@@ -77,6 +78,9 @@ public abstract class JobsCustomSchemaConformanceTests<TFixture>(TFixture fixtur
             (await fixture.TableExistsAsync(_Schema, _JobWorkflowEventsTable, ct))
                 .Should()
                 .BeTrue("the workflow events table follows the same option as every other Jobs table");
+            (await fixture.TableExistsAsync(_Schema, _SchedulePoliciesTable, ct))
+                .Should()
+                .BeTrue("the schedule policies table follows the same option as every other Jobs table");
 
             (await fixture.TableExistsAsync(_DefaultSchema, _TimeJobsTable, ct))
                 .Should()
@@ -104,6 +108,9 @@ public abstract class JobsCustomSchemaConformanceTests<TFixture>(TFixture fixtur
             (await fixture.TableExistsAsync(_DefaultSchema, _JobWorkflowEventsTable, ct))
                 .Should()
                 .BeFalse("a workflow events table in the default schema is the exact split this option prevents");
+            (await fixture.TableExistsAsync(_DefaultSchema, _SchedulePoliciesTable, ct))
+                .Should()
+                .BeFalse("a schedule policies table in the default schema is the exact split this option prevents");
 
             // Existence alone would also pass if the runtime wrote nowhere, so assert the rows landed in the moved
             // tables: one job per enqueue, and one reservation where the store takes an idempotency key.

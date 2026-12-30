@@ -40,7 +40,8 @@ internal static class SqliteJobsSchemaContribution
             _SignalKeys(tables),
             _SignalQuotaBuckets(tables),
             _CompensationDescriptors(tables),
-            _WorkflowEvents(tables)
+            _WorkflowEvents(tables),
+            _SchedulePolicies(tables)
         );
 
         return new SchemaContribution(
@@ -49,11 +50,12 @@ internal static class SqliteJobsSchemaContribution
             createConnection: () => providerOptions.CreateConnection(dialect),
             schema: schema,
             steps: [new SchemaStep(TablesStepVersion, "Create the job, workflow, and signal tables.", sql)],
-            // Cron definitions declared in code are written at host start, so a reset must not delete them.
-            hostStateTables: [stored(tables.CronJobs)],
+            // Cron definitions and schedule policies declared in code are written by a deploy step, so a reset keeps them.
+            hostStateTables: [stored(tables.CronJobs), stored(tables.SchedulePolicies)],
             // Parents come first: purge and delete walk this list backwards.
             objects:
             [
+                SchemaObject.Table(stored(tables.SchedulePolicies)),
                 SchemaObject.Table(stored(tables.CronJobs)),
                 SchemaObject.Table(stored(tables.CronJobOccurrences)),
                 SchemaObject.Table(stored(tables.TimeJobs)),
@@ -146,6 +148,8 @@ internal static class SqliteJobsSchemaContribution
                 {t.CompensationOrdinal} INTEGER NULL,
                 {t.CompensationRound} INTEGER NULL,
                 {t.CompensationAttemptTimeoutTicks} INTEGER NULL,
+                {t.RequestedScheduledAt} TEXT NULL,
+                {t.SchedulePolicyName} TEXT NULL,
                 CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY ({t.Id}),
                 CONSTRAINT {t.Identifier(t.KeyedMetadataCheck)} CHECK (
                     ({t.BusinessKey} IS NULL AND {t.IntentFingerprint} IS NULL AND {t.FingerprintAlgorithm} IS NULL
@@ -267,6 +271,8 @@ internal static class SqliteJobsSchemaContribution
                 {t.OnNodeDeath} TEXT NOT NULL,
                 {t.WorkflowTemplate} BLOB NULL,
                 {t.WorkflowTemplateHash} TEXT NULL,
+                {t.SchedulePolicyName} TEXT NULL,
+                {t.SchedulePolicyVersion} INTEGER NOT NULL DEFAULT 0,
                 CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY ({t.Id})
             );
 
@@ -589,6 +595,23 @@ internal static class SqliteJobsSchemaContribution
                 {t.Diagnostics} TEXT NULL,
                 {t.OccurredAt} TEXT NOT NULL,
                 CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY ({t.WorkflowId}, {t.Revision})
+            );
+            """;
+    }
+
+    private static string _SchedulePolicies(JobsRelationalTables tables)
+    {
+        var t = tables.SchedulePolicies;
+
+        return $"""
+            CREATE TABLE IF NOT EXISTS {t.Sql} (
+                {t.Name} TEXT NOT NULL,
+                {t.Version} INTEGER NOT NULL,
+                {t.SeedOwner} TEXT NULL,
+                {t.Definition} TEXT NOT NULL,
+                {t.CreatedAt} TEXT NOT NULL,
+                {t.UpdatedAt} TEXT NOT NULL,
+                CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY ({t.Name})
             );
             """;
     }

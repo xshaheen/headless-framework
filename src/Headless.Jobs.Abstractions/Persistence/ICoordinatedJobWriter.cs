@@ -147,6 +147,12 @@ internal interface ICoordinatedJobWriter
     /// </summary>
     Task InvalidateCronExpressionsCacheAsync();
 
+    // Read on the unit's connection: a second connection could block behind the unit's own write lock.
+    Task<SchedulePolicySnapshot> ReadSchedulePoliciesAsync(
+        IRelationalUnitOfWorkResource relationalResource,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>
     /// Re-stamps the change marker of rows a coordinated write wrote, after the caller's transaction committed, so a
     /// change read that already passed their original stamp still sees them. Runs autonomously, one statement per

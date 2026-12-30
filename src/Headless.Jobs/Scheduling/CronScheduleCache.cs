@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using Headless.Checks;
 using NCrontab;
@@ -108,6 +110,54 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
         return _GetNextOccurrenceOrDefault(parsed, expression, timeZone, after, cacheCadenceVerdict: true);
     }
 
+    // A calendar with a short window against a dense expression skips once per blackout, so this covers years of daily
+    // blackouts and still ends the walk for a calendar the expression never lands in.
+    private const int _MaxPolicySkips = 1000;
+
+    /// <summary>
+    /// The earliest instant strictly after <paramref name="after"/> at which <paramref name="expression"/> fires and
+    /// <paramref name="calendar"/> admits, or <see langword="null"/> when none comes within the calendar's horizon.
+    /// </summary>
+    public DateTimeOffset? GetNextOccurrenceOrDefault(
+        string expression,
+        DateTimeOffset after,
+        string? timeZoneId,
+        ScheduleCalendar? calendar
+    )
+    {
+        if (calendar is null)
+        {
+            return GetNextOccurrenceOrDefault(expression, after, timeZoneId);
+        }
+
+        var cursor = after;
+        var limit = after.UtcDateTime.SafeAdd(ScheduleCalendar.Horizon);
+
+        for (var skips = 0; skips <= _MaxPolicySkips; skips++)
+        {
+            if (GetNextOccurrenceOrDefault(expression, cursor, timeZoneId) is not { } tick)
+            {
+                return null;
+            }
+
+            if (calendar.IsAdmitted(tick))
+            {
+                return tick;
+            }
+
+            if (calendar.NextAdmitted(tick) is not { } open || open.UtcDateTime > limit)
+            {
+                return null;
+            }
+
+            // Jumping to the reopening makes one blackout cost one skip however many ticks it holds.
+            var beforeOpen = open.AddTicks(-1);
+            cursor = beforeOpen > tick ? beforeOpen : tick;
+        }
+
+        return null;
+    }
+
     private DateTimeOffset? _GetNextOccurrenceOrDefault(
         CrontabSchedule parsed,
         string expression,
@@ -150,7 +200,13 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
     /// <see cref="GetNextOccurrenceOrDefault(string, DateTimeOffset, string?)"/> without inserting transient draft
     /// expressions into the schedule or cadence caches.
     /// </remarks>
-    public CronSchedulePreview Preview(string expression, string? timeZoneId, DateTimeOffset fromUtc, int count)
+    public CronSchedulePreview Preview(
+        string expression,
+        string? timeZoneId,
+        DateTimeOffset fromUtc,
+        int count,
+        ScheduleCalendar? calendar = null
+    )
     {
         Argument.IsNotNull(expression);
         Argument.IsPositive(count);
@@ -182,20 +238,64 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
         }
 
         var fires = new List<DateTimeOffset>(count);
+        var skipped = new List<CronSkippedFire>();
         var cursor = fromUtc;
+        var limit = fromUtc.UtcDateTime.SafeAdd(ScheduleCalendar.Horizon);
+        var skips = 0;
 
         while (
             fires.Count < count
+            && skips <= _MaxPolicySkips
             && _GetNextOccurrenceOrDefault(parsed, normalized, timeZone, cursor, cacheCadenceVerdict: false) is { } next
         )
         {
-            fires.Add(next);
             cursor = next;
+
+            if (calendar?.ExclusionReason(next) is not { } reason)
+            {
+                fires.Add(next);
+
+                continue;
+            }
+
+            skips++;
+
+            // One entry per blackout: the walk jumps to the reopening, past the other instants the blackout holds.
+            if (skipped.Count < count)
+            {
+                skipped.Add(new CronSkippedFire(next, reason));
+            }
+
+            if (calendar.NextAdmitted(next) is not { } open || open.UtcDateTime > limit)
+            {
+                break;
+            }
+
+            if (open.AddTicks(-1) is var beforeOpen && beforeOpen > cursor)
+            {
+                cursor = beforeOpen;
+            }
         }
 
-        return fires.Count == 0
-            ? CronSchedulePreview.Invalid("The expression never fires again.", reading)
-            : new CronSchedulePreview(fires, reading, ValidationMessage: null);
+        if (fires.Count != 0)
+        {
+            return new CronSchedulePreview(fires, reading, ValidationMessage: null)
+            {
+                Skipped = skipped,
+                ExcludedNowReason = calendar?.ExclusionReason(fromUtc),
+            };
+        }
+
+        var message =
+            skipped.Count == 0
+                ? "The expression never fires again."
+                : "The schedule policy admits none of the instants the expression fires at.";
+
+        return CronSchedulePreview.Invalid(message, reading) with
+        {
+            Skipped = skipped,
+            ExcludedNowReason = calendar?.ExclusionReason(fromUtc),
+        };
     }
 
     private static bool _OffsetUnchangedAround(TimeZoneInfo timeZone, DateTime utc, TimeSpan offset)
@@ -428,7 +528,8 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
         DateTimeOffset reconciledThrough,
         DateTimeOffset storeNow,
         int graceSeconds,
-        int evaluationCeiling = JobsRecoveryDefaults.EvaluationCeiling
+        int evaluationCeiling = JobsRecoveryDefaults.EvaluationCeiling,
+        ScheduleCalendar? calendar = null
     )
     {
         var ceiling = evaluationCeiling > 0 ? evaluationCeiling : JobsRecoveryDefaults.EvaluationCeiling;
@@ -454,7 +555,7 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
 
         while (true)
         {
-            var next = GetNextOccurrenceOrDefault(expression, cursor, timeZoneId);
+            var next = GetNextOccurrenceOrDefault(expression, cursor, timeZoneId, calendar);
 
             if (next is null || next.Value > storeNow)
             {
@@ -478,7 +579,7 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
             {
                 // Ceiling reached rather than exhausted: probe once past the last pending instant so saturation and the
                 // caller's projection share the single evaluation.
-                nextAfterPending = GetNextOccurrenceOrDefault(expression, cursor, timeZoneId);
+                nextAfterPending = GetNextOccurrenceOrDefault(expression, cursor, timeZoneId, calendar);
 
                 break;
             }
@@ -518,9 +619,9 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
     /// zone actually applied — including the scheduler-wide fallback when the definition names none — rather than the
     /// identifier stored on the row.
     /// </remarks>
-    public string ComputeEvaluationFingerprint(string? timeZoneId)
+    public string ComputeEvaluationFingerprint(string? timeZoneId, ScheduleCalendar? calendar = null)
     {
-        return _Fingerprint(CronTimeZoneResolver.Resolve(timeZoneId, TimeZoneInfo));
+        return _Fingerprint(CronTimeZoneResolver.Resolve(timeZoneId, TimeZoneInfo), calendar);
     }
 
     /// <summary>
@@ -543,7 +644,11 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
     /// <see cref="ComputeEvaluationFingerprint"/> for a zone this host may not have: returns <see langword="false"/>
     /// instead of throwing when <paramref name="timeZoneId"/> does not resolve here.
     /// </summary>
-    public bool TryComputeEvaluationFingerprint(string? timeZoneId, [NotNullWhen(true)] out string? fingerprint)
+    public bool TryComputeEvaluationFingerprint(
+        string? timeZoneId,
+        [NotNullWhen(true)] out string? fingerprint,
+        ScheduleCalendar? calendar = null
+    )
     {
         if (!CronTimeZoneResolver.TryResolve(timeZoneId, TimeZoneInfo, out var timeZone))
         {
@@ -552,9 +657,25 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
             return false;
         }
 
-        fingerprint = _Fingerprint(timeZone);
+        fingerprint = _Fingerprint(timeZone, calendar);
 
         return true;
+    }
+
+    // A definition whose policy reads no zone but its own keeps the plain zone fingerprint, so attaching such a policy
+    // rebases nothing by itself.
+    private string _Fingerprint(TimeZoneInfo timeZone, ScheduleCalendar? calendar)
+    {
+        var own = _Fingerprint(timeZone);
+        var others = calendar
+            ?.Zones.Where(zone => !string.Equals(zone.Id, timeZone.Id, StringComparison.Ordinal))
+            .OrderBy(static zone => zone.Id, StringComparer.Ordinal)
+            .Select(_Fingerprint)
+            .ToArray();
+
+        return others is null or []
+            ? own
+            : Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(own + string.Concat(others))));
     }
 
     private string _Fingerprint(TimeZoneInfo timeZone)

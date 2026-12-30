@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using Headless.Jobs.Internal;
 
 namespace Headless.Jobs;
@@ -13,6 +14,8 @@ namespace Headless.Jobs;
 /// </summary>
 internal static class JobsRules
 {
+    public const string SchedulePolicyGone = "This schedule policy no longer exists.";
+
     public const string RunGone = "This run no longer exists";
     public const string CronJobGone = "This cron job no longer exists";
     public const string NotRequeueable = "Only a failed, cancelled, or skipped run can be requeued";
@@ -298,6 +301,26 @@ internal static class JobsRules
         }
 
         return cronJob.WorkflowTemplate is null ? RunningCronDelete : UnfinishedWorkflowCronDelete;
+    }
+
+    public static string? DeleteSchedulePolicy(JobsDashboardSchedulePolicy policy)
+    {
+        if (policy.Policy.SeedOwner is not null)
+        {
+            return DefinedInCode;
+        }
+
+        if (policy.CronJobs.Count != 0)
+        {
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"Referenced by {policy.CronJobs.Count} cron job(s). Remove the policy from them first."
+            );
+        }
+
+        return policy.ReferencingPolicyNames.Count == 0
+            ? null
+            : $"Referenced by the policies {string.Join(", ", policy.ReferencingPolicyNames)}.";
     }
 
     // JobRunSummary carries no generation flag: a keyed run in the run list is assumed current, and the store's own

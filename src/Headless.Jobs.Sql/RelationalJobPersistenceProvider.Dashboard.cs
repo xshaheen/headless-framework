@@ -781,7 +781,8 @@ internal sealed partial class RelationalJobPersistenceProvider
                     r.{t.Culture}, r.{t.UICulture}, r.{t.Description}, r.{t.ParentId}, r.{t.WorkflowId}, r.{t.JoinId},
                     r.{t.JoinPolicy}, r.{t.DecisionPath}, r.{t.SelectedDecisionPath}, r.{t.SignalName},
                     r.{t.SignalOccurrence}, r.{t.WaitTimeoutTicks}, r.{t.WaitArmedAt}, r.{t.CompensationForStepId},
-                    r.{t.CompensationOrdinal}, r.{t.CompensationRound}, r.{t.BusinessKey}, r.{t.CancelRequested}
+                    r.{t.CompensationOrdinal}, r.{t.CompensationRound}, r.{t.BusinessKey}, r.{t.CancelRequested},
+                    r.{t.SchedulePolicyName}, r.{t.RequestedScheduledAt}
                 FROM {_DashboardSource(t, "r", withoutWaiting)}
                 """;
         }
@@ -834,6 +835,8 @@ internal sealed partial class RelationalJobPersistenceProvider
             CompensationRound = row.NullableInt32(),
             BusinessKey = row.NullableString(),
             CancelRequested = row.Boolean(),
+            SchedulePolicyName = row.NullableString(),
+            RequestedScheduledAt = row.NullableInstant(),
         };
     }
 

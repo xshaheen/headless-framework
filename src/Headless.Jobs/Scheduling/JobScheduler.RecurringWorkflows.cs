@@ -42,6 +42,7 @@ internal sealed partial class JobScheduler
             Expression = cronExpression,
             Description = options?.Description,
             TimeZoneId = options?.TimeZoneId,
+            SchedulePolicyName = options?.SchedulePolicyName,
             Culture = root.Culture,
             UICulture = root.UICulture,
             Retries = root.Retries,
@@ -126,6 +127,11 @@ internal sealed partial class JobScheduler
             errors.Add(
                 "A recurring workflow takes retries, retry delays, and node-death policy from each step's own options, not from the recurring options."
             );
+        }
+
+        if (workflow.SchedulePolicyName is not null || workflow.Root.Options?.SchedulePolicyName is not null)
+        {
+            errors.Add("A recurring workflow takes its schedule policy from the recurring options.");
         }
 
         var pending = new Stack<JobWorkflowNode>();

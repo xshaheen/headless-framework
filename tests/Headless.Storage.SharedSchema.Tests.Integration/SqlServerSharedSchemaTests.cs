@@ -53,6 +53,7 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
                 "JobSignalQuotaBuckets",
                 "JobValues",
                 "JobWorkflowEvents",
+                "SchedulePolicies",
                 "TimeJobAttempts",
                 "TimeJobIdempotencyReservations",
                 "TimeJobs",

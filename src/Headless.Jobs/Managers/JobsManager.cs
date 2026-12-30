@@ -298,6 +298,9 @@ internal partial class JobsManager(
             _EnsureValidRetries(entity);
             _EnsureValidJoinGroups(entity);
 
+            delay = await _AdmitAsync(entity, delay, coordinated, keyed: false, cancellationToken)
+                .ConfigureAwait(false);
+
             var dueTimes = new RelativeDueTimes();
             _ResolveRootDueTime(entity, delay ?? TimeSpan.Zero, dueTimes);
 
@@ -655,16 +658,21 @@ internal partial class JobsManager(
         // persisted with, and the wake armed from it, both come back from the store-anchored seed below (#817). A
         // node-clock projection kept alive alongside the persisted one is a second source of truth that disagrees with
         // the row under clock skew.
-        _EnsureCronExpressionHasFutureOccurrence(entity, now);
+        var calendar = await _CalendarsFor(coordinated)
+            .GetAsync(entity.SchedulePolicyName, cancellationToken)
+            .ConfigureAwait(false);
+        _EnsureCronExpressionHasFutureOccurrence(entity, now, calendar);
 
         entity.FingerprintFailureCount = 0;
         entity.FingerprintRetryAfter = null;
+        entity.SchedulePolicyVersion = calendar?.Version ?? 0;
+        var seeder = _CronPositionSeeder(new Dictionary<Guid, ScheduleCalendar?> { [entity.Id] = calendar });
 
         if (coordinated is { } context)
         {
             _PrepareCoordinatedWrite(context);
             var coordinatedSeed = await context
-                .Writer.WriteCronJobsAsync([entity], _SeedCronSchedulePosition, context.Relational, cancellationToken)
+                .Writer.WriteCronJobsAsync([entity], seeder, context.Relational, cancellationToken)
                 .ConfigureAwait(false);
 
             // Cron has no immediate-dispatch branch: scheduler restart, cache invalidation, and notify all go to the
@@ -686,7 +694,7 @@ internal partial class JobsManager(
         }
 
         var seed = await persistenceProvider
-            .InsertCronJobsAsync([entity], _SeedCronSchedulePosition, cancellationToken)
+            .InsertCronJobsAsync([entity], seeder, cancellationToken)
             .ConfigureAwait(false);
 
         _jobsHostScheduler.RestartIfNeeded(seed.EarliestNextDueAt);
@@ -706,25 +714,44 @@ internal partial class JobsManager(
     /// (<c>InternalJobsManager._InitializeSchedulePositionAsync</c>) — same watermark rule, same projection, same
     /// fingerprint — only anchored at creation instead of at first sight.
     /// </remarks>
-    private CronSchedulePositionSeed _SeedCronSchedulePosition(CronJobEntity definition, DateTimeOffset storeNow)
+    private CronSchedulePositionSeeder _CronPositionSeeder(IReadOnlyDictionary<Guid, ScheduleCalendar?> calendars)
     {
-        var nextOccurrence = _cronScheduleCache.GetNextOccurrenceOrDefault(
-            definition.Expression,
-            storeNow,
-            definition.TimeZoneId
-        );
-
-        return new CronSchedulePositionSeed
+        return (definition, storeNow) =>
         {
-            ReconciledThrough = storeNow,
-            // DateTimeOffset.MaxValue is the "no further occurrence" projection the advance path already uses; validation
-            // above rejects an expression that has none at creation time.
-            NextDueAt = nextOccurrence ?? DateTimeOffset.MaxValue,
-            EvaluationFingerprint = _cronScheduleCache.ComputeEvaluationFingerprint(definition.TimeZoneId),
+            var calendar = calendars.GetValueOrDefault(definition.Id);
+            var nextOccurrence = _cronScheduleCache.GetNextOccurrenceOrDefault(
+                definition.Expression,
+                storeNow,
+                definition.TimeZoneId,
+                calendar
+            );
+
+            return new CronSchedulePositionSeed
+            {
+                ReconciledThrough = storeNow,
+                // DateTimeOffset.MaxValue is the "no further occurrence" projection the advance path already uses;
+                // validation above rejects an expression that has none at creation time.
+                NextDueAt = nextOccurrence ?? DateTimeOffset.MaxValue,
+                EvaluationFingerprint = _cronScheduleCache.ComputeEvaluationFingerprint(
+                    definition.TimeZoneId,
+                    calendar
+                ),
+            };
         };
     }
 
-    private void _EnsureCronExpressionHasFutureOccurrence(CronJobEntity entity, DateTimeOffset validationAnchor)
+    private ScheduleCalendars _CalendarsFor(CoordinatedJobContext? coordinated)
+    {
+        return coordinated is { } context
+            ? new ScheduleCalendars(token => context.Writer.ReadSchedulePoliciesAsync(context.Relational, token))
+            : new ScheduleCalendars(persistenceProvider);
+    }
+
+    private void _EnsureCronExpressionHasFutureOccurrence(
+        CronJobEntity entity,
+        DateTimeOffset validationAnchor,
+        ScheduleCalendar? calendar
+    )
     {
         DateTimeOffset? nextOccurrence;
 
@@ -733,7 +760,8 @@ internal partial class JobsManager(
             nextOccurrence = _cronScheduleCache.GetNextOccurrenceOrDefault(
                 entity.Expression,
                 validationAnchor,
-                entity.TimeZoneId
+                entity.TimeZoneId,
+                calendar
             );
         }
         catch (ArgumentException exception)
@@ -767,6 +795,7 @@ internal partial class JobsManager(
         try
         {
             _EnsureAcyclicTimeJobTree(timeJob);
+            await _AdmitEditAsync(timeJob, cancellationToken).ConfigureAwait(false);
 
             // The store stamps UpdatedAt from its own clock: it is the token a claim compares, so the node clock never
             // sets it.
@@ -854,10 +883,23 @@ internal partial class JobsManager(
         }
 
         var now = timeProvider.GetUtcNow();
+        ScheduleCalendar? calendar;
         DateTimeOffset? nextOccurrence;
         try
         {
-            nextOccurrence = _cronScheduleCache.GetNextOccurrenceOrDefault(cronJob.Expression, now, cronJob.TimeZoneId);
+            calendar = await _CalendarsFor(coordinated: null)
+                .GetAsync(cronJob.SchedulePolicyName, cancellationToken)
+                .ConfigureAwait(false);
+            nextOccurrence = _cronScheduleCache.GetNextOccurrenceOrDefault(
+                cronJob.Expression,
+                now,
+                cronJob.TimeZoneId,
+                calendar
+            );
+        }
+        catch (JobSchedulePolicyNotFoundException exception)
+        {
+            return new JobResult<CronJobEntity>(exception);
         }
         catch (ArgumentException exception)
         {
@@ -873,7 +915,8 @@ internal partial class JobsManager(
             );
         }
 
-        cronJob.EvaluationFingerprint = _cronScheduleCache.ComputeEvaluationFingerprint(cronJob.TimeZoneId);
+        cronJob.EvaluationFingerprint = _cronScheduleCache.ComputeEvaluationFingerprint(cronJob.TimeZoneId, calendar);
+        cronJob.SchedulePolicyVersion = calendar?.Version ?? 0;
         cronJob.FingerprintFailureCount = 0;
         cronJob.FingerprintRetryAfter = null;
 
@@ -894,7 +937,8 @@ internal partial class JobsManager(
 
             var scheduleChanged =
                 !string.Equals(current.Expression, cronJob.Expression, StringComparison.Ordinal)
-                || !string.Equals(current.TimeZoneId, cronJob.TimeZoneId, StringComparison.Ordinal);
+                || !string.Equals(current.TimeZoneId, cronJob.TimeZoneId, StringComparison.Ordinal)
+                || !string.Equals(current.SchedulePolicyName, cronJob.SchedulePolicyName, StringComparison.Ordinal);
             Func<DateTimeOffset, CronJobOccurrenceEntity?>? nextOccurrenceFactory = null;
 
             if (scheduleChanged && !current.IsPaused)
@@ -903,7 +947,8 @@ internal partial class JobsManager(
                     cronJob,
                     _cronScheduleCache,
                     now,
-                    guidGenerator
+                    guidGenerator,
+                    calendar
                 );
             }
 
@@ -1535,6 +1580,17 @@ internal partial class JobsManager(
                     continue;
                 }
 
+                try
+                {
+                    await _AdmitAsync(entity, delay: null, coordinated, keyed: false, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (JobSchedulePolicyRejectedException ex)
+                {
+                    (errors ??= []).Add(ex.Message);
+                    continue;
+                }
+
                 // A batch root without a due time runs now.
                 _ResolveRootDueTime(entity, TimeSpan.Zero, dueTimes);
 
@@ -1607,6 +1663,9 @@ internal partial class JobsManager(
         List<string>? errors = null;
         var now = timeProvider.GetUtcNow();
 
+        var calendarsForBatch = _CalendarsFor(coordinated);
+        Dictionary<Guid, ScheduleCalendar?> entityCalendars = [];
+
         foreach (var entity in entities)
         {
             _StampJob(entity, now, assignId: true);
@@ -1663,9 +1722,13 @@ internal partial class JobsManager(
 
             // Validation only — the persisted projection comes from the store-anchored seed below, exactly as on the
             // single-add path.
+            var calendar = await calendarsForBatch
+                .GetAsync(entity.SchedulePolicyName, cancellationToken)
+                .ConfigureAwait(false);
+
             try
             {
-                _EnsureCronExpressionHasFutureOccurrence(entity, now);
+                _EnsureCronExpressionHasFutureOccurrence(entity, now, calendar);
             }
             catch (JobValidationException exception)
             {
@@ -1675,6 +1738,8 @@ internal partial class JobsManager(
 
             entity.FingerprintFailureCount = 0;
             entity.FingerprintRetryAfter = null;
+            entity.SchedulePolicyVersion = calendar?.Version ?? 0;
+            entityCalendars[entity.Id] = calendar;
             validEntities.Add(entity);
         }
 
@@ -1690,7 +1755,7 @@ internal partial class JobsManager(
             var coordinatedSeed = await context
                 .Writer.WriteCronJobsAsync(
                     [.. validEntities],
-                    _SeedCronSchedulePosition,
+                    _CronPositionSeeder(entityCalendars),
                     context.Relational,
                     cancellationToken
                 )
@@ -1713,7 +1778,7 @@ internal partial class JobsManager(
         }
 
         var seed = await persistenceProvider
-            .InsertCronJobsAsync([.. validEntities], _SeedCronSchedulePosition, cancellationToken)
+            .InsertCronJobsAsync([.. validEntities], _CronPositionSeeder(entityCalendars), cancellationToken)
             .ConfigureAwait(false);
 
         if (validEntities.Count != 0)
@@ -2000,6 +2065,8 @@ internal partial class JobsManager(
                     _RejectReservedWorkflowFieldsOnTree(child);
                 }
 
+                await _AdmitEditAsync(timeJob, cancellationToken).ConfigureAwait(false);
+
                 // The store stamps UpdatedAt from its own clock, as on the single-job path.
                 _StoreScheduledTimesInUtc(timeJob);
                 _EnsureValidRetries(timeJob);
@@ -2073,6 +2140,9 @@ internal partial class JobsManager(
         var needsRestart = false;
         var now = timeProvider.GetUtcNow();
 
+        var updateCalendars = _CalendarsFor(coordinated: null);
+        Dictionary<Guid, ScheduleCalendar?> updateEntityCalendars = [];
+
         foreach (var cronJob in cronJobs)
         {
             if (cronJob is null)
@@ -2112,14 +2182,24 @@ internal partial class JobsManager(
                 continue;
             }
 
+            ScheduleCalendar? calendar;
             DateTimeOffset? nextOccurrence;
             try
             {
+                calendar = await updateCalendars
+                    .GetAsync(cronJob.SchedulePolicyName, cancellationToken)
+                    .ConfigureAwait(false);
                 nextOccurrence = _cronScheduleCache.GetNextOccurrenceOrDefault(
                     cronJob.Expression,
                     now,
-                    cronJob.TimeZoneId
+                    cronJob.TimeZoneId,
+                    calendar
                 );
+            }
+            catch (JobSchedulePolicyNotFoundException exception)
+            {
+                errors.Add(new JobValidationException(exception.Message));
+                continue;
             }
             catch (ArgumentException exception)
             {
@@ -2137,7 +2217,12 @@ internal partial class JobsManager(
                 continue;
             }
 
-            cronJob.EvaluationFingerprint = _cronScheduleCache.ComputeEvaluationFingerprint(cronJob.TimeZoneId);
+            cronJob.EvaluationFingerprint = _cronScheduleCache.ComputeEvaluationFingerprint(
+                cronJob.TimeZoneId,
+                calendar
+            );
+            cronJob.SchedulePolicyVersion = calendar?.Version ?? 0;
+            updateEntityCalendars[cronJob.Id] = calendar;
             cronJob.FingerprintFailureCount = 0;
             cronJob.FingerprintRetryAfter = null;
 
@@ -2173,7 +2258,8 @@ internal partial class JobsManager(
 
                 var scheduleChanged =
                     !string.Equals(current.Expression, cronJob.Expression, StringComparison.Ordinal)
-                    || !string.Equals(current.TimeZoneId, cronJob.TimeZoneId, StringComparison.Ordinal);
+                    || !string.Equals(current.TimeZoneId, cronJob.TimeZoneId, StringComparison.Ordinal)
+                    || !string.Equals(current.SchedulePolicyName, cronJob.SchedulePolicyName, StringComparison.Ordinal);
                 Func<DateTimeOffset, CronJobOccurrenceEntity?>? nextOccurrenceFactory = null;
 
                 if (scheduleChanged && !current.IsPaused)
@@ -2182,7 +2268,8 @@ internal partial class JobsManager(
                         cronJob,
                         _cronScheduleCache,
                         now,
-                        guidGenerator
+                        guidGenerator,
+                        updateEntityCalendars[cronJob.Id]
                     );
                 }
 

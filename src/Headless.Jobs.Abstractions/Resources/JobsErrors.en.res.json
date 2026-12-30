@@ -1,0 +1,16 @@
+{
+  "name": "Jobs",
+  "namespace": "Headless.Jobs",
+  "prefix": "g",
+  "errors": {
+    "validation": {
+      "schedule_policy_rejected": "This schedule is not allowed by the schedule policy."
+    },
+    "conflict": {
+      "schedule_policy_in_use": "The schedule policy is in use and cannot be deleted."
+    },
+    "not_found": {
+      "schedule_policy_not_found": "The schedule policy was not found."
+    }
+  }
+}

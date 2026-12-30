@@ -32,6 +32,7 @@ internal sealed class JobsCommands(
 {
     public const string ExpressionArgument = "expression";
     public const string TimeZoneArgument = "timeZoneId";
+    public const string SchedulePolicyArgument = "schedulePolicyName";
     public const string ScheduledAtArgument = "scheduledAt";
     public const string RequestArgument = "request";
     public const string RetriesArgument = "retries";
@@ -79,6 +80,8 @@ internal sealed class JobsCommands(
     public string ForceDeleteId => _moduleId + ".force-delete";
 
     public string DeleteCronId => _moduleId + ".delete-cron";
+
+    public string DeleteSchedulePolicyId => _moduleId + ".delete-schedule-policy";
 
     public string StopSchedulerId => _moduleId + ".stop-scheduler";
 
@@ -160,6 +163,13 @@ internal sealed class JobsCommands(
                         Kind = DashboardArgumentKind.Text,
                         MaxLength = 100,
                     },
+                    new()
+                    {
+                        Name = SchedulePolicyArgument,
+                        Label = "Schedule policy",
+                        Kind = DashboardArgumentKind.Text,
+                        MaxLength = 200,
+                    },
                 ],
             },
             // Every argument is optional: one the operator leaves out keeps its stored value. The due time has no
@@ -235,6 +245,14 @@ internal sealed class JobsCommands(
                 Id = DeleteCronId,
                 Label = "Delete",
                 ObjectKind = JobsViews.CronJobKind,
+                Confirmation = DashboardConfirmation.Confirm,
+                RequiresReason = true,
+            },
+            new()
+            {
+                Id = DeleteSchedulePolicyId,
+                Label = "Delete",
+                ObjectKind = JobsViews.SchedulePolicyKind,
                 Confirmation = DashboardConfirmation.Confirm,
                 RequiresReason = true,
             },
@@ -376,6 +394,11 @@ internal sealed class JobsCommands(
                 answers.Add(_Answer(target, ResumeId, resume));
                 answers.Add(_Answer(target, EditCronId, edit));
                 answers.Add(_Answer(target, DeleteCronId, delete));
+            }
+            else if (string.Equals(target.Kind, JobsViews.SchedulePolicyKind, StringComparison.Ordinal))
+            {
+                var refusal = await _SchedulePolicyRefusalAsync(target.Id, cancellationToken).ConfigureAwait(false);
+                answers.Add(_Answer(target, DeleteSchedulePolicyId, refusal));
             }
             else if (string.Equals(target.Kind, JobsViews.NodeKind, StringComparison.Ordinal))
             {
@@ -665,6 +688,7 @@ internal sealed class JobsCommands(
                 _OnCronJobAsync(id, (cronJob, token) => _EditCronAsync(request, cronJob, id, token), cancellationToken),
             [DeleteCronId] = (_, id, cancellationToken) =>
                 _OnCronJobAsync(id, (cronJob, token) => _DeleteCronJobAsync(cronJob, id, token), cancellationToken),
+            [DeleteSchedulePolicyId] = (_, id, cancellationToken) => _DeleteSchedulePolicyAsync(id, cancellationToken),
             [ResumeCompensationId] = (request, id, cancellationToken) =>
                 _ApplyWorkflowRepairAsync(
                     request,
@@ -948,7 +972,23 @@ internal sealed class JobsCommands(
         var expression = _Text(request.Arguments, ExpressionArgument) ?? string.Empty;
         var rawZone = _Text(request.Arguments, TimeZoneArgument);
         var zone = string.IsNullOrWhiteSpace(rawZone) ? null : rawZone;
-        var preview = _reader.Preview(expression, zone, _timeProvider.GetUtcNow(), count: 1);
+        // A call that does not name the argument keeps the stored policy; an empty value removes it.
+        var rawPolicy = _Text(request.Arguments, SchedulePolicyArgument);
+        var policyName =
+            !request.Arguments.ContainsKey(SchedulePolicyArgument) ? cronJob.SchedulePolicyName
+            : string.IsNullOrWhiteSpace(rawPolicy) ? null
+            : rawPolicy;
+        var preview = await _reader
+            .PreviewAsync(
+                expression,
+                zone,
+                _timeProvider.GetUtcNow(),
+                count: 1,
+                _reader.CreateScheduleCalendars(),
+                policyName,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         if (!preview.IsValid)
         {
@@ -957,7 +997,7 @@ internal sealed class JobsCommands(
 
         if (
             await _writer
-                .UpdateCronScheduleAsync(cronJob.Id, expression, zone, cancellationToken)
+                .UpdateCronScheduleAsync(cronJob.Id, expression, zone, policyName, cancellationToken)
                 .ConfigureAwait(false) is
             { } error
         )
@@ -1253,6 +1293,37 @@ internal sealed class JobsCommands(
             },
             false
         );
+    }
+
+    private async Task<string?> _SchedulePolicyRefusalAsync(string name, CancellationToken cancellationToken)
+    {
+        var policies = await _reader.GetSchedulePoliciesAsync(cancellationToken).ConfigureAwait(false);
+        var policy = policies.FirstOrDefault(x => string.Equals(x.Policy.Name, name, StringComparison.Ordinal));
+
+        return policy is null ? JobsRules.SchedulePolicyGone : JobsRules.DeleteSchedulePolicy(policy);
+    }
+
+    private async Task<(DashboardRowResult Row, bool Refused)> _DeleteSchedulePolicyAsync(
+        string name,
+        CancellationToken cancellationToken
+    )
+    {
+        if (await _SchedulePolicyRefusalAsync(name, cancellationToken).ConfigureAwait(false) is { } refusal)
+        {
+            return (_Skipped(name, refusal), true);
+        }
+
+        try
+        {
+            return await _writer.DeleteSchedulePolicyAsync(name, cancellationToken).ConfigureAwait(false)
+                ? (_Done(name), false)
+                : (_Skipped(name, JobsRules.SchedulePolicyGone), true);
+        }
+        catch (JobSchedulePolicyInUseException exception)
+        {
+            // Something started referencing it between the check and the store's own check.
+            return (_Skipped(name, exception.Message), true);
+        }
     }
 
     // Unlike the requeue read, membership here does not depend on the run's status: a finished or running step is
