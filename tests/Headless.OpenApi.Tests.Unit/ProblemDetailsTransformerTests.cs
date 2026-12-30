@@ -1,15 +1,22 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Headless.Api;
 using Headless.Context;
 using Headless.OpenApi;
+using Headless.Primitives;
+using Headless.Serializer;
 using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Tests;
 
@@ -406,6 +413,196 @@ public sealed class ProblemDetailsTransformerTests : TestBase
         counts[typeof(BadRequestProblemDetails)].Should().Be(2);
         counts[typeof(HeadlessProblemDetails)].Should().Be(2);
     }
+
+    [Fact]
+    public async Task should_conform_runtime_problem_responses_to_openapi_schemas_when_build_info_is_null()
+    {
+        // given - a host whose entry assembly has no commit hash or file version
+        var buildInfo = Substitute.For<IBuildInformationAccessor>();
+        buildInfo.GetVersion().Returns((string?)null);
+        buildInfo.GetCommitNumber().Returns((string?)null);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+        builder.Services.ConfigureHttpJsonOptions(options =>
+            JsonConstants.ConfigureWebJsonOptions(options.SerializerOptions)
+        );
+        builder
+            .Services.AddControllers()
+            .AddJsonOptions(options => JsonConstants.ConfigureWebJsonOptions(options.JsonSerializerOptions))
+            .ConfigureApplicationPartManager(manager =>
+                manager.FeatureProviders.Add(
+                    new SingleControllerFeatureProvider(typeof(NullBuildInfoProblemController))
+                )
+            );
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(buildInfo);
+        builder.Services.AddHeadlessProblemDetails();
+        builder.Services.AddHeadlessOpenApi();
+
+        await using var app = builder.Build();
+        app.UseExceptionHandler();
+        app.UseStatusCodePages();
+        app.UseRouting();
+
+        app.MapControllers();
+        app.MapGet("/conflict", () =>
+                ((Result)new ConflictError("order:closed", "The order is already closed.")).ToHttpResult()
+            )
+            .AllowAnonymous();
+        app.MapGet("/not-found", () =>
+                ((Result)new NotFoundError("order:not_found", "The order was not found.")).ToHttpResult()
+            )
+            .AllowAnonymous();
+        app.MapPost("/validated", () =>
+                TypedResults.ValidationProblem(
+                    new Dictionary<string, string[]>(StringComparer.Ordinal)
+                    {
+                        ["name"] = ["The name field is required."],
+                    }
+                )
+            )
+            .AllowAnonymous();
+        app.MapOpenApi().AllowAnonymous();
+
+        await app.StartAsync(AbortToken);
+
+        try
+        {
+            using var client = app.GetTestClient();
+
+            using var documentResponse = await client.GetAsync("/openapi/v1.json", AbortToken);
+            documentResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var document = JsonNode.Parse(await documentResponse.Content.ReadAsStringAsync(AbortToken))!;
+            document.ShouldBeValidOpenApi("problem details nullability");
+
+            // when / then - each runtime error body with null build/commit info conforms to its emitted schema
+            (string Path, HttpMethod Method, HttpStatusCode Status, string ExpectedSchema)[] cases =
+            [
+                ("/conflict", HttpMethod.Get, HttpStatusCode.Conflict, "ConflictProblemDetails"),
+                ("/mvc/null-build-info/conflict", HttpMethod.Get, HttpStatusCode.Conflict, "ConflictProblemDetails"),
+                ("/not-found", HttpMethod.Get, HttpStatusCode.NotFound, "EntityNotFoundProblemDetails"),
+                ("/validated", HttpMethod.Post, HttpStatusCode.BadRequest, "BadRequestValidationProblemDetails"),
+            ];
+
+            foreach (var (path, method, status, expectedSchema) in cases)
+            {
+                using var request = new HttpRequestMessage(method, path);
+                using var response = await client.SendAsync(request, AbortToken);
+                response.StatusCode.Should().Be(status, path);
+
+                var body = JsonNode.Parse(await response.Content.ReadAsStringAsync(AbortToken))!.AsObject();
+                body.ContainsKey("buildNumber").Should().BeTrue(path);
+                body["buildNumber"].Should().BeNull(path);
+                body.ContainsKey("commitNumber").Should().BeTrue(path);
+                body["commitNumber"].Should().BeNull(path);
+                ((string?)body["traceId"]).Should().NotBeNullOrWhiteSpace(path);
+
+                var statusCode = ((int)status).ToString(CultureInfo.InvariantCulture);
+                var responseSchemaRef = (string?)
+                    document.Operation(path, method.Method.ToLowerInvariant())["responses"]![statusCode]!["content"]![
+                        "application/problem+json"
+                    ]!["schema"]!["$ref"];
+                responseSchemaRef.Should().Be($"#/components/schemas/{expectedSchema}", path);
+
+                _AssertConformsToSchema(document, document.Schema(expectedSchema), body, path);
+            }
+
+            foreach (var schemaName in new[] { "HeadlessProblemDetails", "BadRequestValidationProblemDetails" })
+            {
+                var schema = document.Schema(schemaName);
+                schema.Required().Should().Contain(["traceId", "buildNumber", "commitNumber", "timestamp"]);
+                schema["properties"]!["traceId"]!.Types().Should().Equal("string");
+                schema["properties"]!["buildNumber"]!.Types().Should().BeEquivalentTo(["null", "string"]);
+                schema["properties"]!["commitNumber"]!.Types().Should().BeEquivalentTo(["null", "string"]);
+            }
+        }
+        finally
+        {
+            await app.StopAsync(AbortToken);
+        }
+    }
+
+    private static void _AssertConformsToSchema(JsonNode document, JsonNode schema, JsonNode? value, string path)
+    {
+        if (schema["$ref"] is JsonValue reference && reference.GetValue<string>() is var pointer)
+        {
+            var targetName = pointer["#/components/schemas/".Length..];
+            _AssertConformsToSchema(document, document.Schema(targetName), value, path);
+            return;
+        }
+
+        if (value is null)
+        {
+            schema.Types().Should().Contain("null", $"{path} serialized null but schema is {schema.ToJsonString()}");
+            return;
+        }
+
+        var allowedTypes = schema.Types();
+
+        switch (value)
+        {
+            case JsonObject obj:
+                allowedTypes.Should().Contain("object", $"{path} must allow object");
+
+                foreach (var required in schema.Required())
+                {
+                    obj.ContainsKey(required).Should().BeTrue($"{path} is missing required property '{required}'");
+                }
+
+                var properties = schema["properties"]?.AsObject();
+                var additionalProperties = schema["additionalProperties"];
+
+                foreach (var (key, memberValue) in obj)
+                {
+                    if (properties is not null && properties.TryGetPropertyValue(key, out var propertySchema))
+                    {
+                        _AssertConformsToSchema(document, propertySchema!, memberValue, $"{path}.{key}");
+                    }
+                    else if (additionalProperties is JsonObject additionalSchema)
+                    {
+                        _AssertConformsToSchema(document, additionalSchema, memberValue, $"{path}.{key}");
+                    }
+                    else
+                    {
+                        (properties?.Select(x => x.Key) ?? [])
+                            .Should()
+                            .Contain(key, $"{path}.{key} is not declared in schema {schema.ToJsonString()}");
+                    }
+                }
+
+                break;
+
+            case JsonArray array:
+                allowedTypes.Should().Contain("array", $"{path} must allow array");
+                var itemSchema = schema["items"]!;
+
+                for (var i = 0; i < array.Count; i++)
+                {
+                    _AssertConformsToSchema(document, itemSchema, array[i], $"{path}[{i}]");
+                }
+
+                break;
+
+            case JsonValue scalar:
+                var kind = scalar.GetValueKind();
+                var expectedType = kind switch
+                {
+                    JsonValueKind.String => "string",
+                    JsonValueKind.Number => allowedTypes.Contains("integer", StringComparer.Ordinal)
+                        ? "integer"
+                        : "number",
+                    JsonValueKind.True or JsonValueKind.False => "boolean",
+                    _ => kind.ToString(),
+                };
+                allowedTypes
+                    .Should()
+                    .Contain(expectedType, $"{path} has kind {kind} but schema is {schema.ToJsonString()}");
+                break;
+        }
+    }
 }
 
 /// <summary>A problem body an endpoint writes itself, which the document must not replace.</summary>
@@ -414,4 +611,18 @@ public sealed class SeatTakenProblem
     public required string Type { get; init; }
 
     public required string Seat { get; init; }
+}
+
+[NonController]
+[ApiController]
+[Route("mvc/null-build-info")]
+public sealed class NullBuildInfoProblemController(IProblemDetailsCreator problemDetailsCreator) : ControllerBase
+{
+    [HttpGet("conflict")]
+    [AllowAnonymous]
+    public ApiActionResult GetConflict() =>
+        ((Result)new ConflictError("order:closed", "The order is already closed.")).ToActionResult(
+            this,
+            problemDetailsCreator
+        );
 }

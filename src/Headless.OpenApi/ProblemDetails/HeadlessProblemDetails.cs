@@ -29,11 +29,16 @@ public class HeadlessProblemDetails
     /// <summary>The distributed trace identifier for correlating this error across services.</summary>
     public required string TraceId { get; init; }
 
-    /// <summary>The application build version at the time the error occurred.</summary>
-    public required string BuildNumber { get; init; }
+    /// <summary>
+    /// The application build version at the time the error occurred, or <see langword="null"/> when unavailable.
+    /// </summary>
+    public required string? BuildNumber { get; init; }
 
-    /// <summary>The source-control commit hash at the time the error occurred.</summary>
-    public required string CommitNumber { get; init; }
+    /// <summary>
+    /// The source-control commit hash at the time the error occurred, or <see langword="null"/> when unavailable
+    /// (for example when the assembly informational version carries no <c>+commit</c> metadata).
+    /// </summary>
+    public required string? CommitNumber { get; init; }
 
     /// <summary>The UTC timestamp at which the error response was produced.</summary>
     public required DateTimeOffset Timestamp { get; init; }
