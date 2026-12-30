@@ -13,6 +13,7 @@ import {
   Skeleton,
   Text,
   Timestamp,
+  Banner,
 } from '@headless/dashboard-sdk/components'
 import { listKey, useDashboardKeysetList, useDashboardObject } from '@headless/dashboard-sdk/data'
 import { DeleteIcon, PauseIcon, PlayIcon, RecurringIcon, ResumeIcon } from '@headless/dashboard-sdk/icons'
@@ -155,6 +156,7 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
   const { editCron } = useJobsCommands()
   const zone = useCronZone(cronJob)
   const [draft, setDraft] = useState<{ field: 'expression' | 'timeZoneId'; value: string } | null>(null)
+  const policy = cronJob.schedulePolicyName ?? ''
   const [seen, setSeen] = useState({
     id: cronJob.id,
     expression: cronJob.expression,
@@ -171,8 +173,8 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
   const typed = useSettled(draft ? `${draftExpression}\n${draftZone}` : '')
   const [typedExpression = '', typedZone = ''] = typed.split('\n')
   const preview = useQuery({
-    queryKey: ['jobs', 'cron-preview', typedExpression, typedZone],
-    queryFn: () => fetchPreview(api, typedExpression, typedZone),
+    queryKey: ['jobs', 'cron-preview', typedExpression, typedZone, policy],
+    queryFn: () => fetchPreview(api, typedExpression, typedZone, policy),
     enabled: typedExpression.trim() !== '',
     staleTime: 0,
   })
@@ -182,13 +184,29 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
       ? (editCron?.disabledReason ?? viewOnlyReason)
       : null
 
+  async function commitPolicy(schedulePolicyName: string) {
+    const latest = await fetchCronJob(api, cronJob.id)
+    const [row] = await createCommandsApi(api, module.id).run(`${module.id}.edit-cron`, {
+      ids: [cronJob.id],
+      arguments: {
+        expression: latest.expression,
+        ...(latest.timeZoneId ? { timeZoneId: latest.timeZoneId } : {}),
+        schedulePolicyName,
+      },
+    })
+
+    if (row && row.outcome !== 'done') {
+      throw new Error(row.reason ?? 'The server did not change the schedule.')
+    }
+  }
+
   async function commit(field: 'expression' | 'timeZoneId', value: string) {
     // `jobs.edit-cron` sends both fields, and the rendered cron job can lag behind a prior edit or another operator's
     // change; read the server's current schedule first so the untouched field keeps its latest value.
     const latest = await fetchCronJob(api, cronJob.id)
     const expression = field === 'expression' ? value : latest.expression
     const timeZoneId = field === 'timeZoneId' ? value : latest.timeZoneId
-    const checked = await fetchPreview(api, expression, timeZoneId)
+    const checked = await fetchPreview(api, expression, timeZoneId, latest.schedulePolicyName)
 
     if (checked.validationMessage) {
       throw new Error(checked.validationMessage)
@@ -224,6 +242,16 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
               </li>
             ))}
           </ol>
+          {shown.skipped?.length ? (
+            <ol aria-label="Skipped by the schedule policy">
+              {shown.skipped.map((skip) => (
+                <li key={skip.at}>
+                  <Mono>{previewZone ? format.zonedTime(skip.at, previewZone) : format.exactTime(skip.at)}</Mono>{' '}
+                  {skip.reason}
+                </li>
+              ))}
+            </ol>
+          ) : null}
         </span>
       )
     ) : undefined
@@ -259,6 +287,9 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
             <GridField label="Time zone">
               {cronJob.timeZoneId || `${zone ?? 'Scheduler zone'} (scheduler zone)`}
             </GridField>
+            <GridField label="Schedule policy" span={2}>
+              <PolicyLink name={cronJob.schedulePolicyName} />
+            </GridField>
           </>
         ) : (
           <>
@@ -279,6 +310,12 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
                 onDraftChange: (timeZoneId) => setDraft({ field: 'timeZoneId', value: timeZoneId }),
                 onCommit: (timeZoneId) => commit('timeZoneId', timeZoneId),
               }}
+            />
+            <GridField
+              label="Schedule policy"
+              span={2}
+              action={cronJob.schedulePolicyName ? <PolicyLink name={cronJob.schedulePolicyName} /> : undefined}
+              edit={{ value: policy, onCommit: commitPolicy }}
             />
           </>
         )}
@@ -513,6 +550,16 @@ function CronOccurrences({ cronJob }: { cronJob: CronJob }) {
 }
 
 /** `read` is the cron job's own read, the only one that carries its next fires. */
+function PolicyLink({ name }: { name: string | undefined }) {
+  return name ? (
+    <Link to={`/jobs/schedule-policies/${encodeURIComponent(name)}`}>
+      <Mono>{name}</Mono>
+    </Link>
+  ) : (
+    'None'
+  )
+}
+
 export function CronPanel({
   cronJob,
   read,
@@ -543,6 +590,11 @@ export function CronPanel({
           label: 'Schedule',
           content: (
             <>
+              {cronJob.policyExclusion ? (
+                <Banner tone="warn">
+                  {`Outside its schedule policy now: ${cronJob.policyExclusion}. Run now still fires immediately, as an operator override.`}
+                </Banner>
+              ) : null}
               <div>
                 <CronFields key={cronJob.id} cronJob={cronJob} />
               </div>

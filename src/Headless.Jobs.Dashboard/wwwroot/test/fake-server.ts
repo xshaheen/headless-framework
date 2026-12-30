@@ -3,7 +3,7 @@ import { DashboardApiError, type ApiRequest } from '@headless/dashboard-sdk/data
 import { renderModule, type RenderModuleOptions } from '@headless/dashboard-sdk/testing'
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
-import type { CronJob, JobFunction, JobNode } from '../src/cron.ts'
+import type { CronJob, JobFunction, JobNode, SchedulePolicy } from '../src/cron.ts'
 import { addDays, type DailyBucket } from '../src/insight.tsx'
 import jobs from '../src/module.ts'
 import type { Attempt, Run, UnmatchedSignalReply } from '../src/runs.ts'
@@ -193,6 +193,15 @@ export const commands: CommandDefinition[] = [
       },
     },
   },
+  {
+    ...base,
+    id: 'jobs.delete-schedule-policy',
+    label: 'Delete',
+    objectKind: 'schedule-policy',
+    confirmation: 'confirm',
+    requiresReason: true,
+    supportsFilter: false,
+  },
   // The run commands below carry the argument schema the shell projects from the module's declaration.
   {
     ...base,
@@ -324,6 +333,7 @@ export interface FakeServer {
   unmatchedSignals?: (Omit<UnmatchedSignalReply, 'id'> & { id?: string })[]
   /** The counts of one day for `GET jobs/series/daily`, `null` for a day the store could not read; zeros by default. */
   daily?: (date: string) => Partial<NonNullable<DailyBucket['counts']>> | null
+  schedulePolicies?: SchedulePolicy[]
   extra?: (request: ApiRequest) => unknown
 }
 
@@ -339,6 +349,7 @@ export function server({
   nodes = [],
   unmatchedSignals = [],
   daily,
+  schedulePolicies = [],
   extra,
 }: FakeServer) {
   return (request: ApiRequest) => {
@@ -499,6 +510,22 @@ export function server({
       }
     }
 
+    if (request.method === 'GET' && request.path === 'jobs/schedule-policies') {
+      return { items: [...schedulePolicies] }
+    }
+
+    const policy = /^jobs\/schedule-policies\/(.+)$/.exec(request.path)
+
+    if (request.method === 'GET' && policy) {
+      const found = schedulePolicies.find((candidate) => candidate.name === decodeURIComponent(policy[1]!))
+
+      if (!found) {
+        throw new DashboardApiError(404, 'Not found')
+      }
+
+      return found
+    }
+
     if (request.path === 'jobs/commands') {
       return { commands }
     }
@@ -531,6 +558,21 @@ export function server({
 
                   return { id: command.id, allowed: !reason, disabledReason: reason }
                 }),
+            }
+          }),
+        }
+      }
+
+      if (query.kind === 'schedule-policy') {
+        return {
+          objects: ids.map((id) => {
+            const found = schedulePolicies.find((candidate) => candidate.name === id)
+            const reason = found?.definedInCode ? 'Defined in code.' : undefined
+
+            return {
+              kind: query.kind,
+              id,
+              commands: [{ id: 'jobs.delete-schedule-policy', allowed: !reason, disabledReason: reason }],
             }
           }),
         }

@@ -82,6 +82,8 @@ public static class SandboxScenarios
         ["cron-no-overlap-failing"] =
             "Cron definition every 10 s under the skip overlap policy whose occurrences run 15 s, then fail: skipped and failed occurrences.",
         ["cron-paused"] = "Cron definition every 5 minutes, paused as soon as it is created.",
+        ["schedule-policy"] =
+            "A weekday calendar, a recurring job under it, and a time job asked for a Saturday and moved to Monday.",
         ["cancel-stubborn"] =
             "Time job that reports progress for 5 minutes and ignores its cancellation token: Cancel requests a stop it never honors.",
         ["cancelled-before-start"] =
@@ -195,6 +197,7 @@ public static class SandboxScenarios
             "cron-workflow" => [_Id(await _AddRecurringWorkflowAsync(jobs, cancellationToken))],
             "cron-no-overlap-failing" => [_Id(await _AddNoOverlapFailingCronAsync(cronJobs, cancellationToken))],
             "cron-paused" => [_Id(await _AddPausedCronAsync(jobs, cancellationToken))],
+            "schedule-policy" => await _AddSchedulePolicyAsync(jobs, services.Clock, cancellationToken),
             "cancel-stubborn" => [_Id(await jobs.EnqueueAsync<StubbornJob>(_NoRetries, cancellationToken))],
             "cancelled-before-start" => [_Id(await _ScheduleThenCancelAsync(jobs, cancellationToken))],
             "failing-timeout" => [_Id(await jobs.EnqueueAsync<TimesOutJob>(_NoRetries, cancellationToken))],
@@ -533,6 +536,49 @@ public static class SandboxScenarios
         );
 
         return definition.Id;
+    }
+
+    private static async Task<IReadOnlyList<string>> _AddSchedulePolicyAsync(
+        IJobScheduler jobs,
+        TimeProvider clock,
+        CancellationToken cancellationToken
+    )
+    {
+        const string policy = "sandbox-weekdays";
+
+        await jobs.UpsertSchedulePolicyAsync(
+            new SchedulePolicyBuilder(policy)
+                .Describe("Working days only")
+                .AllowWeekdays(
+                    DayOfWeek.Monday,
+                    DayOfWeek.Tuesday,
+                    DayOfWeek.Wednesday,
+                    DayOfWeek.Thursday,
+                    DayOfWeek.Friday
+                )
+                .Build(),
+            cancellationToken
+        );
+
+        var cronJob = await jobs.ScheduleRecurringAsync<QuietJob>(
+            "0 0 9 * * *",
+            new RecurringJobOptions { SchedulePolicyName = policy },
+            cancellationToken
+        );
+
+        var today = clock.GetUtcNow();
+        var saturday = today.AddDays((((int)DayOfWeek.Saturday - (int)today.DayOfWeek + 7) % 7) + 7);
+        var moved = await jobs.ScheduleAsync<QuietJob>(
+            saturday,
+            new JobOptions
+            {
+                SchedulePolicyName = policy,
+                SchedulePolicyViolationAction = SchedulePolicyViolationAction.MoveForward,
+            },
+            cancellationToken
+        );
+
+        return [policy, _Id(cronJob), _Id(moved)];
     }
 
     private static async Task<Guid> _AddPausedCronAsync(IJobScheduler jobs, CancellationToken cancellationToken)

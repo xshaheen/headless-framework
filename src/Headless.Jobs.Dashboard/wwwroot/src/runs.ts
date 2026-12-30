@@ -63,6 +63,10 @@ export interface Run {
   contractVersion?: string
   status: RunStatus
   scheduledAt?: string
+  /** The schedule policy the run was admitted under. */
+  schedulePolicyName?: string
+  /** The instant the caller asked for, which the policy may have moved. */
+  requestedScheduledAt?: string
   createdAt: string
   executedAt?: string
   elapsedMilliseconds: number
@@ -729,6 +733,7 @@ export function useJobsCommands() {
     forceDelete: find('force-delete'),
     stopScheduler: find('stop-scheduler'),
     startScheduler: find('start-scheduler'),
+    deleteSchedulePolicy: find('delete-schedule-policy'),
   }
 }
 

@@ -38,6 +38,10 @@ export interface CronJob {
   startsWorkflow: boolean
   onOverlap: 'Allow' | 'Skip'
   retries: number
+  /** The schedule policy that filters the cron job's fire instants. */
+  schedulePolicyName?: string
+  /** Why that policy excludes the present instant; absent when it admits it. */
+  policyExclusion?: string
   nextDueAt: string
   validationMessage?: string
   /**
@@ -59,6 +63,37 @@ export interface SchedulePreview {
   reading?: string
   nextFires: string[]
   validationMessage?: string
+  /** The instants a schedule policy excludes, one per blackout. */
+  skipped?: { at: string; reason: string }[]
+}
+
+/** A named business calendar and what references it. */
+export interface SchedulePolicy {
+  name: string
+  description?: string
+  timeZoneId: string
+  /** Empty allows every weekday. */
+  allowedDaysOfWeek: string[]
+  /** Empty allows the whole day. */
+  timeWindows: { start: string; end: string }[]
+  excludedDates: string[]
+  excludedAnnualDates: { month: number; day: number }[]
+  dateProviderNames: string[]
+  providedExcludedDates: string[]
+  requiredPolicyNames: string[]
+  excludedPolicyNames: string[]
+  version: number
+  definedInCode: boolean
+  cronJobs: { id: string; function: string }[]
+  referencingPolicyNames: string[]
+}
+
+export async function fetchSchedulePolicies(api: DashboardApi) {
+  return (await api.request<{ items: SchedulePolicy[] }>({ method: 'GET', path: 'jobs/schedule-policies' })).items
+}
+
+export function fetchSchedulePolicy(api: DashboardApi, name: string) {
+  return api.request<SchedulePolicy>({ method: 'GET', path: `jobs/schedule-policies/${encodeURIComponent(name)}` })
 }
 
 /** A registered function, what runs it, and how its runs went in the last 24 hours. */
@@ -194,11 +229,16 @@ export function fetchCronJob(api: DashboardApi, id: string) {
   })
 }
 
-export function fetchPreview(api: DashboardApi, expression: string, timeZoneId: string) {
+export function fetchPreview(api: DashboardApi, expression: string, timeZoneId: string, schedulePolicy = '') {
   return api.request<SchedulePreview>({
     method: 'GET',
     path: 'jobs/cron-preview',
-    query: { expression, count: '5', ...(timeZoneId ? { timeZoneId } : {}) },
+    query: {
+      expression,
+      count: '5',
+      ...(timeZoneId ? { timeZoneId } : {}),
+      ...(schedulePolicy ? { schedulePolicy } : {}),
+    },
   })
 }
 

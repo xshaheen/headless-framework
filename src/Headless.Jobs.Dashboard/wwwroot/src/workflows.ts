@@ -19,7 +19,7 @@ export const workflowStatuses = [
 
 export type WorkflowStatus = (typeof workflowStatuses)[number]
 
-export type WorkflowEndReason = 'Failure' | 'Cancellation' | 'Deadline' | 'MaxLateness'
+export type WorkflowEndReason = 'Failure' | 'Cancellation' | 'Deadline' | 'MaxLateness' | 'SchedulePolicy'
 
 export type CompensationDescriptorState = 'Pending' | 'Scheduled' | 'Completed' | 'Skipped' | 'Resolved'
 
@@ -93,6 +93,11 @@ export interface WorkflowDetail {
   hasMoreFailedCompensations: boolean
   waivedCompensations: WaivedCompensation[]
   availableActions: WorkflowAction[]
+  schedulePolicyName?: string
+  /** When the root was due. */
+  scheduledAt?: string
+  /** The instant the caller asked for, which the schedule policy may have moved. */
+  requestedScheduledAt?: string
 }
 
 export interface WorkflowCompensationItem {
