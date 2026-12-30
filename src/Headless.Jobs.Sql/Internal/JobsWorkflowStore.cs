@@ -17,8 +17,8 @@ internal static class JobsWorkflowStore
     )
     {
         var table = session.Tables.WorkflowInstances;
-        // HOLDLOCK keeps the range too, so an instance that does not exist yet cannot appear behind the lock.
-        var hint = session.Tables.IsSqlServer ? " WITH (UPDLOCK, HOLDLOCK, ROWLOCK)" : string.Empty;
+        // A row lock only: a range lock would block, and deadlock, writers of neighbouring instances.
+        var hint = session.Tables.IsSqlServer ? " WITH (UPDLOCK, ROWLOCK)" : string.Empty;
         var lockClause = session.Tables.IsPostgreSql ? " FOR UPDATE" : string.Empty;
 
         await using var command = session.Command(

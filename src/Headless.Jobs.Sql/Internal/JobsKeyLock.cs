@@ -67,6 +67,25 @@ internal static class JobsKeyLock
     }
 
     /// <summary>
+    /// Locks one cron instant, which may have no row yet, so only its first writers wait on each other. A range lock
+    /// on the index would also block writers of neighbouring instants and deadlock them.
+    /// </summary>
+    internal static Task AcquireCronInstantAsync(
+        JobsSession session,
+        Guid cronJobId,
+        DateTimeOffset scheduledAt,
+        CancellationToken cancellationToken
+    )
+    {
+        var identity = string.Create(
+            CultureInfo.InvariantCulture,
+            $"jobs:instant:{cronJobId:D}:{scheduledAt.UtcTicks}"
+        );
+
+        return _AcquireAsync(session, [identity], DefaultLockTimeout, cancellationToken);
+    }
+
+    /// <summary>
     /// Locks the cluster-concurrency slot of each function, in the order given. Every caller passes the functions in
     /// ordinal order and takes these locks before any row lock, so two claims never wait on each other in a cycle.
     /// </summary>

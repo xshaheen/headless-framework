@@ -116,7 +116,7 @@ internal sealed class JobsSqlRunner(RelationalJobsStorage storage)
                     try
                     {
                         await using var connection = storage.CreateConnection();
-                        await connection.OpenAsync(token).ConfigureAwait(false);
+                        await SqlCancellation.ObserveAsync(connection.OpenAsync(token), token).ConfigureAwait(false);
                         attempt.MarkConnectionOpened();
 
                         return await body(Session(connection, transaction: null), token).ConfigureAwait(false);

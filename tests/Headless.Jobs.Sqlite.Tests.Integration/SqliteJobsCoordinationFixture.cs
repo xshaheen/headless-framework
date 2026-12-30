@@ -127,7 +127,10 @@ public sealed class SqliteJobsCoordinationFixture
         builder.UseSqlite(ConnectionString);
     }
 
-    public DbConnection CreateConnection() => new SqliteConnection(ConnectionString);
+    // Unpooled: a pooled connection can hold a schema read before a table was created, and SQLite then answers "no such
+    // table" at once, without waiting, when a writer is committing and the schema cannot be read again.
+    public DbConnection CreateConnection() =>
+        new SqliteConnection(new SqliteConnectionStringBuilder(ConnectionString) { Pooling = false }.ToString());
 
     public DbConnection CreateOtherDatabaseConnection() => new SqliteConnection(_other.ConnectionString);
 

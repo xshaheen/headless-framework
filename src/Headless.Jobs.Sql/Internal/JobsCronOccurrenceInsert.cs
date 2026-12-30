@@ -12,7 +12,7 @@ namespace Headless.Jobs.Internal;
 internal static class JobsCronOccurrenceInsert
 {
     /// <summary>Inserts <paramref name="occurrence" /> and returns whether it went in.</summary>
-    /// <param name="session">The session; SQL Server needs a transaction on it to keep the instant locked.</param>
+    /// <param name="session">The session; SQL Server needs a transaction on it to lock the instant.</param>
     /// <param name="occurrence">The row to write.</param>
     /// <param name="rejectAccountedInstant">
     /// Whether any row that accounts for the instant keeps the insert out, finished rows included. Otherwise only a
@@ -90,14 +90,24 @@ internal static class JobsCronOccurrenceInsert
             : $"{table.CronJobId} = @JobsInstantCronJobId AND {table.ScheduledAt} = @JobsInstantScheduledAt AND {taken}";
         var select = string.Join(", ", values);
 
-        // SQL Server has no conflict clause, so it keeps the instant's key range locked while it checks. The others
-        // absorb a concurrent winner's row through the unique index on live instants.
+        // SQL Server has no conflict clause, so writers of one instant take turns on a key lock and then check it. The
+        // others absorb a concurrent winner's row through the unique index on live instants.
+        if (tables.IsSqlServer && taken is not null)
+        {
+            await JobsKeyLock
+                .AcquireCronInstantAsync(session, occurrence.CronJobId, occurrence.ScheduledAt, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        // Without a guard nothing is read, and the engine cannot plan a seek for a predicate that is never true.
+        var lockHint = taken is null ? string.Empty : " WITH (UPDLOCK, ROWLOCK, REPEATABLEREAD, FORCESEEK)";
+
         var sql = tables.IsSqlServer
             ? $"""
                 INSERT INTO {table.Sql} ({table.ColumnList})
                 OUTPUT inserted.{table.Id}
                 SELECT {select}
-                WHERE NOT EXISTS (SELECT 1 FROM {table.Sql} WITH (UPDLOCK, HOLDLOCK, ROWLOCK) WHERE {instant})
+                WHERE NOT EXISTS (SELECT 1 FROM {table.Sql}{lockHint} WHERE {instant})
                 """
             : $"""
                 INSERT INTO {table.Sql} ({table.ColumnList})

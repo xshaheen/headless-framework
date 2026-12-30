@@ -376,6 +376,104 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
         );
     }
 
+    [Fact]
+    public virtual Task a_failed_coordinated_keyed_or_idempotent_write_leaves_the_caller_entity_unmutated()
+    {
+        var table = new JobsRelationalTables(fixture.Dialect, HeadlessStorageDefaults.Schema).TimeJobs;
+        // The insert is sent after the store has stamped the row it writes, and failing it before it reaches the server
+        // leaves nothing behind, so the same unit can retry with the same entity.
+        var fault = new JobsCommandFault(
+            command => command.CommandText.Contains($"INSERT INTO {table.Sql} (", StringComparison.Ordinal),
+            static () => new InjectedFailureException()
+        );
+
+        return _WithHostAsync(
+            async host =>
+            {
+                var writer = (ICoordinatedJobWriter)host.Persistence;
+                var keyed = new TimeJobEntity
+                {
+                    Function = JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName,
+                    ScheduledAt = _Due,
+                    Request = [1, 2, 3],
+                };
+                var child = new TimeJobEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Function = JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName,
+                    RunCondition = RunCondition.OnSuccess,
+                };
+                var idempotent = new TimeJobEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Function = JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName,
+                    Request = [4, 5, 6],
+                    Children = [child],
+                };
+                TimeJobDueTimeSeeder seeder = (row, storeNow) =>
+                    row.Id == idempotent.Id ? storeNow.AddMinutes(5) : null;
+
+                await fixture.RunCoordinatedTransactionAsync(
+                    host.Services,
+                    async (_, unitOfWork, _, _, ct) =>
+                    {
+                        var resource = (IRelationalUnitOfWorkResource)unitOfWork.Resource!;
+                        Task<KeyedJobWriteResult> WriteKeyedAsync() =>
+                            writer.WriteKeyedTimeJobAsync(
+                                new JobKey("caller-entity"),
+                                keyed,
+                                expectedGeneration: null,
+                                resource,
+                                ct
+                            );
+                        Task<JobIdempotencyEnqueueResult> WriteIdempotentAsync() =>
+                            writer.WriteIdempotentTimeJobAsync(
+                                idempotent,
+                                "caller-entity",
+                                TimeSpan.FromMinutes(10),
+                                seeder,
+                                resource,
+                                ct
+                            );
+
+                        fault.Arm();
+                        var keyedFailure = WriteKeyedAsync;
+                        await keyedFailure.Should().ThrowAsync<InjectedFailureException>();
+
+                        keyed.Id.Should().Be(Guid.Empty);
+                        keyed.BusinessKey.Should().BeNull();
+                        keyed.IntentFingerprint.Should().BeNull();
+                        keyed.FingerprintAlgorithm.Should().BeNull();
+                        keyed.Generation.Should().BeNull();
+                        keyed.IsCurrentGeneration.Should().BeNull();
+
+                        (await WriteKeyedAsync()).Result.Disposition.Should().Be(JobScheduleDisposition.Created);
+                        keyed.BusinessKey.Should().Be("caller-entity");
+                        keyed.Generation.Should().Be(1);
+                        keyed.IsCurrentGeneration.Should().BeTrue();
+
+                        fault.Arm();
+                        var idempotentFailure = WriteIdempotentAsync;
+                        await idempotentFailure.Should().ThrowAsync<InjectedFailureException>();
+
+                        idempotent.ScheduledAt.Should().BeNull();
+                        child.Parent.Should().BeNull();
+                        child.ParentId.Should().BeNull();
+                        child.ScheduledAt.Should().BeNull();
+
+                        (await WriteIdempotentAsync()).Created.Should().BeTrue();
+                        idempotent.ScheduledAt.Should().NotBeNull();
+                        child.ParentId.Should().Be(idempotent.Id);
+                    },
+                    AbortToken
+                );
+
+                await _AssertRowCountsAsync(probeRows: 0, timeJobs: 3);
+            },
+            fault
+        );
+    }
+
     private async Task _WithHostAsync(
         Func<StartedJobsHost, Task> body,
         JobsCommandInterceptor? interceptor = null,

@@ -204,8 +204,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     [InlineData(false)]
     public virtual async Task idempotent_chain_insert_replays_fault_without_corrupting_children(bool preAssignedRootId)
     {
-        var saves = new ArmedSaves();
-        var fault = _FailFirstArmedSave(saves);
+        var fault = new FirstInsertFault();
         await using var host = await _CreateRetryHostAsync(fault);
         var root = _RetryCandidate();
         if (!preAssignedRootId)
@@ -218,7 +217,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         child.RunCondition = RunCondition.OnSuccess;
         child.ScheduledAt = null;
         root.Children.Add(child);
-        saves.Armed = true;
+        fault.Armed = true;
 
         var result = await _RetryStore(host)
             .AddIdempotentTimeJobAsync(
@@ -235,7 +234,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         root.ScheduledAt.Should().NotBeNull();
         child.ScheduledAt.Should().NotBeNull();
         child.Parent.Should().BeNull("caller children must not retain a reference to an internal attempt clone");
-        saves.Contexts.Should().HaveCount(2, "each attempt inserts through its own context");
+        fault.Inserts.Should().BeGreaterThan(1, "the failed attempt's insert is sent again");
 
         await using var context = await _CreateRetryContextAsync(host);
         var stored = await context.Set<TimeJobEntity>().ToListAsync(AbortToken);

@@ -864,6 +864,16 @@
           "Headless.Sql.Abstractions": "[1.0.0, )"
         }
       },
+      "headless.coordination.sqlite": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Coordination.Sql": "[1.0.0, )",
+          "Headless.Extensions": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
+          "Headless.Sql.Sqlite": "[1.0.0, )",
+          "Microsoft.Data.Sqlite": "[11.0.1, )"
+        }
+      },
       "headless.coordination.sqlserver": {
         "type": "Project",
         "dependencies": {

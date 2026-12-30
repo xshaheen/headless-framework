@@ -1034,100 +1034,119 @@ internal sealed partial class RelationalJobPersistenceProvider
 
         var table = Tables.CronJobOccurrences;
         var window = CronRecoveryPlanner.GetInspectionWindow(request);
-        CronOccurrenceInstantView[] inWindow;
-
-        await using (
-            var query = session.Command(
-                $"""
-                SELECT {_CronInstantColumns()} FROM {table.Sql}
-                WHERE {table.CronJobId} = @cronJobId AND {table.ScheduledAt} > @from AND {table.ScheduledAt} <= @through
-                """
-            )
-        )
-        {
-            var rows = await query
-                .Guid("cronJobId", cronJobId)
-                .Instant("from", window.StartExclusive)
-                .Instant("through", window.EndInclusive)
-                .ReadAsync(_CronReadInstantView, cancellationToken)
-                .ConfigureAwait(false);
-            inWindow = [.. rows];
-        }
-
-        var plan = CronRecoveryPlanner.CreatePlan(request, inWindow);
+        CronRecoveryPlan plan;
         CronJobOccurrenceEntity? coalescedRun = null;
         var preservedId = Guid.Empty;
+        var maxPlanAttempts = Math.Max(1, request.MissedInstants.Count + 1);
 
-        foreach (var step in plan.RunSteps)
+        for (var planAttempt = 1; ; planAttempt++)
         {
-            if (step.Kind is CronRecoveryRunStepKind.Create)
+            CronOccurrenceInstantView[] inWindow;
+
+            await using (
+                var query = session.Command(
+                    $"""
+                    SELECT {_CronInstantColumns()} FROM {table.Sql}
+                    WHERE {table.CronJobId} = @cronJobId AND {table.ScheduledAt} > @from AND {table.ScheduledAt} <= @through
+                    """
+                )
+            )
             {
-                var run = new CronJobOccurrenceEntity
+                var rows = await query
+                    .Guid("cronJobId", cronJobId)
+                    .Instant("from", window.StartExclusive)
+                    .Instant("through", window.EndInclusive)
+                    .ReadAsync(_CronReadInstantView, cancellationToken)
+                    .ConfigureAwait(false);
+                inWindow = [.. rows];
+            }
+
+            plan = CronRecoveryPlanner.CreatePlan(request, inWindow);
+            var createRefused = false;
+
+            foreach (var step in plan.RunSteps)
+            {
+                if (step.Kind is CronRecoveryRunStepKind.Create)
                 {
-                    Id = step.OccurrenceId,
-                    CronJobId = cronJobId,
-                    Status = JobStatus.Idle,
-                    ScheduledAt = step.ScheduledAt,
-                    RecoveredFrom = step.ScheduledAt,
-                    OnNodeDeath = request.OnNodeDeath,
-                    CreatedAt = request.AuditAt,
-                    UpdatedAt = request.AuditAt,
-                };
-                var definition = await _CronReadByIdAsync(session, cronJobId, cancellationToken).ConfigureAwait(false)
-                    ?? throw new InvalidOperationException("The recovered cron definition no longer exists.");
-                run.SnapshotContract(definition);
+                    var run = new CronJobOccurrenceEntity
+                    {
+                        Id = step.OccurrenceId,
+                        CronJobId = cronJobId,
+                        Status = JobStatus.Idle,
+                        ScheduledAt = step.ScheduledAt,
+                        RecoveredFrom = step.ScheduledAt,
+                        OnNodeDeath = request.OnNodeDeath,
+                        CreatedAt = request.AuditAt,
+                        UpdatedAt = request.AuditAt,
+                    };
+                    var definition = await _CronReadByIdAsync(session, cronJobId, cancellationToken)
+                        .ConfigureAwait(false)
+                        ?? throw new InvalidOperationException("The recovered cron definition no longer exists.");
+                    run.SnapshotContract(definition);
+
+                    if (
+                        await JobsCronOccurrenceInsert
+                            .TryInsertAsync(
+                                session,
+                                run,
+                                rejectAccountedInstant: false,
+                                stampDatabaseTimes: false,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false)
+                    )
+                    {
+                        coalescedRun = run;
+                        preservedId = run.Id;
+                    }
+                    else
+                    {
+                        createRefused = true;
+                    }
+
+                    break;
+                }
+
+                var set = JobsRowSet
+                    .For(Tables, table)
+                    .Expression(table.Status, _Literal(JobStatus.Idle))
+                    .EndLease(table, RowLeaseState.Revoked)
+                    .Value(table.RecoveredFrom, (command, name) => command.Instant(name, step.ScheduledAt))
+                    .Value(table.UpdatedAt, (command, name) => command.Instant(name, request.AuditAt));
+
+                await using var repurpose = session.Command(
+                    $"UPDATE {table.Sql} SET {set.Assignments()} WHERE {table.Id} = @id AND {table.Status} IN ({_Literal(JobStatus.Idle)}, {_Literal(JobStatus.Queued)})"
+                );
+                set.Bind(repurpose);
 
                 if (
-                    !await JobsCronOccurrenceInsert
-                        .TryInsertAsync(
-                            session,
-                            run,
-                            rejectAccountedInstant: false,
-                            stampDatabaseTimes: false,
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false)
+                    await repurpose.Guid("id", step.OccurrenceId).ExecuteAsync(cancellationToken).ConfigureAwait(false)
+                    == 0
                 )
                 {
                     continue;
                 }
 
-                coalescedRun = run;
-                preservedId = run.Id;
+                preservedId = step.OccurrenceId;
+                var repurposed = await _CronReadOccurrencesAsync(
+                        session,
+                        $"WHERE o.{table.Id} = @id",
+                        command => command.Guid("id", step.OccurrenceId),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                coalescedRun = repurposed[0];
 
                 break;
             }
 
-            var set = JobsRowSet
-                .For(Tables, table)
-                .Expression(table.Status, _Literal(JobStatus.Idle))
-                .EndLease(table, RowLeaseState.Revoked)
-                .Value(table.RecoveredFrom, (command, name) => command.Instant(name, step.ScheduledAt))
-                .Value(table.UpdatedAt, (command, name) => command.Instant(name, request.AuditAt));
-
-            await using var repurpose = session.Command(
-                $"UPDATE {table.Sql} SET {set.Assignments()} WHERE {table.Id} = @id AND {table.Status} IN ({_Literal(JobStatus.Idle)}, {_Literal(JobStatus.Queued)})"
-            );
-            set.Bind(repurpose);
-
-            if (
-                await repurpose.Guid("id", step.OccurrenceId).ExecuteAsync(cancellationToken).ConfigureAwait(false) == 0
-            )
+            // A run-now or an occurrence insert can commit a row at the planned instant after the unlocked window read.
+            // Create is the plan's last step, so only a fresh plan can repurpose that row or move to a later instant;
+            // retiring the backlog on this one would leave the recovery without a run.
+            if (!createRefused || planAttempt >= maxPlanAttempts)
             {
-                continue;
+                break;
             }
-
-            preservedId = step.OccurrenceId;
-            var repurposed = await _CronReadOccurrencesAsync(
-                    session,
-                    $"WHERE o.{table.Id} = @id",
-                    command => command.Guid("id", step.OccurrenceId),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            coalescedRun = repurposed[0];
-
-            break;
         }
 
         var resolution = coalescedRun is null ? plan.WhenNoRunEstablished : plan.WhenRunEstablished;

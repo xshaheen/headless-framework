@@ -23,29 +23,52 @@ internal sealed partial class RelationalJobPersistenceProvider
         var rules = new FinishedJobRetentionRules(request, storeNow);
         var timeJobs = 0;
         var chains = 0;
+        var scannedRoots = 0;
         var occurrences = 0;
+        var passStarted = timeProvider.GetTimestamp();
+
+        // The pass stops on its scan or time budget only after it did some work, so a slow store still makes progress.
+        bool outOfTime(bool hasWorkDone) =>
+            hasWorkDone
+            && timeProvider.GetElapsedTime(passStarted) >= JobValueLimits.DefaultFinishedJobPurgePassTimeBudget;
 
         foreach (var (status, cutoff) in rules.TimeJobCutoffs)
         {
-            var (purgedRows, purgedChains) = await _PurgeFinishedChainsAsync(
+            if (chains >= rules.MaxPerPass || scannedRoots >= rules.MaxScannedRoots || outOfTime(scannedRoots > 0))
+            {
+                break;
+            }
+
+            var alreadyScanned = scannedRoots;
+            var (purgedRows, purgedChains, scanned) = await _PurgeFinishedChainsAsync(
                     status,
                     cutoff,
                     rules,
                     rules.MaxPerPass - chains,
+                    rules.MaxScannedRoots - alreadyScanned,
+                    inPass => outOfTime(alreadyScanned + inPass > 0),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
             timeJobs += purgedRows;
             chains += purgedChains;
+            scannedRoots += scanned;
         }
 
         foreach (var (status, cutoff) in rules.OccurrenceCutoffs)
         {
+            if (occurrences >= rules.MaxPerPass || outOfTime(scannedRoots > 0 || occurrences > 0))
+            {
+                break;
+            }
+
+            var alreadyPurged = occurrences;
             occurrences += await _PurgeFinishedOccurrencesAsync(
                     status,
                     cutoff,
                     rules.MaxBatchSize,
-                    rules.MaxPerPass - occurrences,
+                    rules.MaxPerPass - alreadyPurged,
+                    inPass => outOfTime(scannedRoots > 0 || alreadyPurged + inPass > 0),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -55,22 +78,27 @@ internal sealed partial class RelationalJobPersistenceProvider
     }
 
     // Pages past chains it cannot delete yet, so a long run of them at the old end never hides the expired ones behind.
-    // The whole pass keeps one position, so it reads that run once however many batches it deletes.
-    private async Task<(int Rows, int Chains)> _PurgeFinishedChainsAsync(
+    // The whole pass keeps one position, so it reads that run once however many batches it deletes, and caps both the
+    // roots it scans and its duration, so a blocked history cannot hold back the work behind the purge.
+    private async Task<(int Rows, int Chains, int Scanned)> _PurgeFinishedChainsAsync(
         JobStatus status,
         DateTimeOffset cutoff,
         FinishedJobRetentionRules rules,
         int maxChains,
+        int maxScannedRoots,
+        Func<int, bool> outOfTime,
         CancellationToken cancellationToken
     )
     {
         var rows = 0;
         var chains = 0;
+        var scanned = 0;
         FinishedRoot? after = null;
 
-        while (chains < maxChains)
+        while (chains < maxChains && scanned < maxScannedRoots && !outOfTime(scanned))
         {
-            var roots = await _ReadExpiredRootsAsync(status, cutoff, after, rules.MaxBatchSize, cancellationToken)
+            var pageSize = Math.Min(rules.MaxBatchSize, maxScannedRoots - scanned);
+            var roots = await _ReadExpiredRootsAsync(status, cutoff, after, pageSize, cancellationToken)
                 .ConfigureAwait(false);
 
             if (roots.Count == 0)
@@ -78,6 +106,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                 break;
             }
 
+            scanned += roots.Count;
             Guid[] rootIds = [.. roots.Select(static root => root.Id)];
             var remaining = maxChains - chains;
             var (purgedRows, purgedChains) = await _DeleteTreeWithConflictRetryAsync(
@@ -89,7 +118,7 @@ internal sealed partial class RelationalJobPersistenceProvider
             rows += purgedRows;
             chains += purgedChains;
 
-            if (roots.Count < rules.MaxBatchSize)
+            if (roots.Count < pageSize)
             {
                 break;
             }
@@ -97,7 +126,7 @@ internal sealed partial class RelationalJobPersistenceProvider
             after = roots[^1];
         }
 
-        return (rows, chains);
+        return (rows, chains, scanned);
     }
 
     // Leaves the children to the chain walk: SQL Server cannot estimate a check for them here, and falls back to
@@ -330,12 +359,13 @@ internal sealed partial class RelationalJobPersistenceProvider
         DateTimeOffset cutoff,
         int maxBatchSize,
         int maxOccurrences,
+        Func<int, bool> outOfTime,
         CancellationToken cancellationToken
     )
     {
         var purged = 0;
 
-        while (purged < maxOccurrences)
+        while (purged < maxOccurrences && !outOfTime(purged))
         {
             var batchSize = Math.Min(maxBatchSize, maxOccurrences - purged);
             var deleted = await _runner

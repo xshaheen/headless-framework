@@ -246,7 +246,7 @@ internal sealed partial class RelationalJobPersistenceProvider
 
         if (deadOwner is null)
         {
-            await _SettleStrandedUntimedChildrenAsync(session, deferredSkipped).ConfigureAwait(false);
+            await SettleStrandedUntimedChildrenAsync(session, deferredSkipped).ConfigureAwait(false);
 
             // Stranded waits lock their subtrees before completion rows move, which keeps the lock order.
             var strandedWaits = await _PrepareStrandedWorkflowWaitsAsync(session, CancellationToken.None)

@@ -134,7 +134,12 @@ internal sealed class JobsCommand(DbCommand command, ISqlDialect dialect) : IAsy
 
         var rows = new List<T>();
 
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        // A cancelled row fetch surfaces the driver's own error, as a cancelled execute does.
+        while (
+            await SqlCancellation
+                .ObserveAsync(reader.ReadAsync(cancellationToken), cancellationToken)
+                .ConfigureAwait(false)
+        )
         {
             rows.Add(read(reader));
         }
@@ -148,7 +153,11 @@ internal sealed class JobsCommand(DbCommand command, ISqlDialect dialect) : IAsy
             .ObserveAsync(DbCommand.ExecuteReaderAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
 
-        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? read(reader) : default;
+        return await SqlCancellation
+            .ObserveAsync(reader.ReadAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false)
+            ? read(reader)
+            : default;
     }
 
     public async Task<bool> AnyAsync(CancellationToken cancellationToken)
@@ -157,7 +166,9 @@ internal sealed class JobsCommand(DbCommand command, ISqlDialect dialect) : IAsy
             .ObserveAsync(DbCommand.ExecuteReaderAsync(cancellationToken), cancellationToken)
             .ConfigureAwait(false);
 
-        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+        return await SqlCancellation
+            .ObserveAsync(reader.ReadAsync(cancellationToken), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public ValueTask DisposeAsync()

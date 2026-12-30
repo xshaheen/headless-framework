@@ -196,7 +196,7 @@ internal sealed partial class RelationalJobPersistenceProvider
         {
             if (!visited.Add(current))
             {
-                continue;
+                throw _ReusedChainInstance();
             }
 
             if (JobContract.IsWorkflowCompletionFunction(current.Function))
@@ -220,6 +220,10 @@ internal sealed partial class RelationalJobPersistenceProvider
             }
         }
     }
+
+    // The flattening walk would write a cycle as rows that are each other's parent, which no claim can ever release.
+    private static JobValidationException _ReusedChainInstance() =>
+        new("A time-job chain cannot contain cycles or reuse one child instance.");
 
     // Every row of the graphs, each parent before its children, with missing keys assigned and parent links filled the
     // way the navigation properties describe them.
@@ -364,24 +368,28 @@ internal sealed partial class RelationalJobPersistenceProvider
 
         // Noted before the graph walk assigns keys: a row that arrives without one is new and is inserted.
         var unkeyed = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
-        var pending = new Stack<TimeJobEntity>(jobs);
-        var seen = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
-
-        while (pending.TryPop(out var current))
+        foreach (var root in jobs)
         {
-            if (!seen.Add(current))
-            {
-                continue;
-            }
+            var pending = new Stack<TimeJobEntity>();
+            var seen = new HashSet<TimeJobEntity>(ReferenceEqualityComparer.Instance);
+            pending.Push(root);
 
-            if (current.Id == Guid.Empty)
+            while (pending.TryPop(out var current))
             {
-                unkeyed.Add(current);
-            }
+                if (!seen.Add(current))
+                {
+                    throw _ReusedChainInstance();
+                }
 
-            foreach (var child in current.Children)
-            {
-                pending.Push(child);
+                if (current.Id == Guid.Empty)
+                {
+                    unkeyed.Add(current);
+                }
+
+                foreach (var child in current.Children)
+                {
+                    pending.Push(child);
+                }
             }
         }
 

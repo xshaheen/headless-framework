@@ -2,6 +2,7 @@
 
 using System.Data.Common;
 using Headless.Hosting;
+using Headless.Sql;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Jobs;
@@ -30,12 +31,16 @@ internal static class JobsStorageHealthCheck
 
                 try
                 {
-                    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+                    await SqlCancellation
+                        .ObserveAsync(connection.OpenAsync(cancellationToken), cancellationToken)
+                        .ConfigureAwait(false);
 
                     // A pooled connection opens without contacting the server, so only a round trip proves it is there.
                     await using var ping = connection.CreateCommand();
                     ping.CommandText = "SELECT 1";
-                    await ping.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+                    await SqlCancellation
+                        .ObserveAsync(ping.ExecuteScalarAsync(cancellationToken), cancellationToken)
+                        .ConfigureAwait(false);
                 }
                 catch (DbException exception)
                 {

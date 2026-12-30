@@ -58,16 +58,26 @@ internal sealed partial class RelationalJobPersistenceProvider
             )
             .ConfigureAwait(false);
 
-        // A hit replaces the pre-stamped id with the reservation's job id; a creation also carries back the due time the
-        // store resolved.
-        job.Id = result.JobId;
+        _CopyPersistedIdempotentState(job, persisted, result);
+
+        return result;
+    }
+
+    // A hit replaces the pre-stamped id with the reservation's job id; a creation also carries back what the store
+    // resolved for the chain it wrote.
+    private static void _CopyPersistedIdempotentState(
+        TimeJobEntity target,
+        TimeJobEntity persisted,
+        JobIdempotencyEnqueueResult result
+    )
+    {
+        target.Id = result.JobId;
 
         if (result.Created)
         {
-            job.ScheduledAt = persisted.ScheduledAt;
+            target.ScheduledAt = persisted.ScheduledAt;
+            target.CopyPersistedChildrenFrom(persisted);
         }
-
-        return result;
     }
 
     public async Task<int> DeleteExpiredIdempotencyReservationsAsync(CancellationToken cancellationToken = default)
@@ -155,15 +165,18 @@ internal sealed partial class RelationalJobPersistenceProvider
         ValidateContext(relationalResource, CoordinatedContextValidation.Idempotency);
         var session = _runner.Session(relationalResource.Connection, relationalResource.Transaction);
 
+        // A failed write must leave the caller's entity as it was.
+        var candidate = job.Clone();
         var result = await _IdempotencyEnqueueAsync(
                 session,
-                job,
+                candidate,
                 idempotencyKey,
                 idempotencyTtl,
                 seeder,
                 cancellationToken
             )
             .ConfigureAwait(false);
+        _CopyPersistedIdempotentState(job, candidate, result);
 
         return result with
         {
@@ -181,6 +194,7 @@ internal sealed partial class RelationalJobPersistenceProvider
         CancellationToken cancellationToken
     )
     {
+        JobIntentFingerprint.RejectOrdinaryMutation(job);
         _RejectCallerWorkflowMetadata(job);
         var scopeKey = JobContract.CanonicalScopeKey(job.TenantId);
         await JobsKeyLock
@@ -225,10 +239,7 @@ internal sealed partial class RelationalJobPersistenceProvider
             return new JobIdempotencyEnqueueResult(reservation.JobId, Created: false);
         }
 
-        if (job.Id == Guid.Empty)
-        {
-            job.Id = guidGenerator.Create();
-        }
+        var (rows, hasParentReferences) = _PrepareOrdinaryInsert([job]);
 
         // The statement clock that decided expiry also anchors a relative due time, so the due time cannot predate the
         // reservation.
@@ -237,9 +248,14 @@ internal sealed partial class RelationalJobPersistenceProvider
             TimeJobDueTimeSeeding.Apply([job], seeder, now);
         }
 
-        // The job goes first: a rejected job then leaves no reservation pointing at it, also in a caller's transaction
+        if (hasParentReferences)
+        {
+            await _GuardParentReferencesAsync(session, rows, added: rows, cancellationToken).ConfigureAwait(false);
+        }
+
+        // The jobs go first: a rejected job then leaves no reservation pointing at it, also in a caller's transaction
         // that survives a failed statement.
-        await session.InsertTimeJobsAsync([job], cancellationToken).ConfigureAwait(false);
+        await session.InsertTimeJobsAsync(rows, cancellationToken).ConfigureAwait(false);
 
         if (reservation is not null)
         {

@@ -46,6 +46,15 @@ internal sealed class JobsRowSet(ISqlDialect dialect, string changedAtColumn)
         return dialect.InList(column, name, SqlColumnType.Guid);
     }
 
+    /// <summary>Reserves a parameter for one id and returns the equality that uses it.</summary>
+    public string IsId(string column, Guid id)
+    {
+        var name = _NextName();
+        _bindings.Add(command => command.Guid(name, id));
+
+        return $"{column} = @{name}";
+    }
+
     public JobsRowSet Expression(string column, string sql)
     {
         _assigned.Add(column);

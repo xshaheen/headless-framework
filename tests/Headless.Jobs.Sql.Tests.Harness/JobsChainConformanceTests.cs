@@ -77,6 +77,34 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         (await fixture.CountTimeJobsAsync(ct)).Should().Be(5);
     }
 
+    // A direct store write can hand over a tree no builder would produce. Saving a cycle would store rows that wait on
+    // each other forever.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public virtual async Task a_tree_that_cycles_or_reuses_a_child_instance_is_refused(bool cycle)
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("chain-cycle", ct);
+
+        var root = _NewRawNode("root", FixedInstants.FarFuture);
+        var child = _AddRawChild(root, "child", RunCondition.OnSuccess);
+
+        if (cycle)
+        {
+            child.Children.Add(root);
+        }
+        else
+        {
+            root.Children.Add(child);
+        }
+
+        var add = async () => await host.Persistence.AddTimeJobsAsync([root], ct);
+
+        await add.Should().ThrowAsync<JobValidationException>();
+        (await fixture.CountTimeJobsAsync(ct)).Should().Be(0);
+    }
+
     // The Parent/Children FK is DeleteBehavior.NoAction on every relational provider, so deleting a chain root has to
     // remove the subtree explicitly — nothing cascades. Four levels, because the previous implementation reached two.
     // Built as a raw time-job tree (workflows are frozen and cannot be deleted while running).

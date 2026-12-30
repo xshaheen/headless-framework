@@ -161,7 +161,6 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
         var ct = AbortToken;
         await using var host = await fixture.StartCoordinatedEnqueueHostAsync("idem-guards", cancellationToken: ct);
         var store = host.Persistence;
-        var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
 
         var keyed = new TimeJobEntity
         {
@@ -189,11 +188,8 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
             Function = JobContract.WorkflowCompletionFunction,
             ScheduledAt = new DateTimeOffset(2035, 1, 1, 1, 0, 0, TimeSpan.Zero),
         };
-        await using (var prep = await dbFactory.CreateDbContextAsync(ct))
-        {
-            prep.Entry(wfRoot).Property(x => x.WorkflowId).CurrentValue = wfRoot.Id;
-            prep.Entry(wfCompletion).Property(x => x.WorkflowId).CurrentValue = wfRoot.Id;
-        }
+        wfRoot.WorkflowId = wfRoot.Id;
+        wfCompletion.WorkflowId = wfRoot.Id;
 
         await store.AddWorkflowAsync(
             new JobWorkflowInstanceEntity
@@ -236,16 +232,12 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
             Id = Guid.NewGuid(),
             Function = storedKeyed.Function,
             ScheduledAt = storedKeyed.ScheduledAt,
+            BusinessKey = "rogue-business-key",
+            IntentFingerprint = storedKeyed.IntentFingerprint,
+            FingerprintAlgorithm = storedKeyed.FingerprintAlgorithm,
+            Generation = 1L,
+            IsCurrentGeneration = true,
         };
-        await using (var prep = await dbFactory.CreateDbContextAsync(ct))
-        {
-            prep.Entry(rogueKeyed).Property(x => x.BusinessKey).CurrentValue = "rogue-business-key";
-            prep.Entry(rogueKeyed).Property(x => x.IntentFingerprint).CurrentValue = storedKeyed.IntentFingerprint;
-            prep.Entry(rogueKeyed).Property(x => x.FingerprintAlgorithm).CurrentValue =
-                storedKeyed.FingerprintAlgorithm;
-            prep.Entry(rogueKeyed).Property(x => x.Generation).CurrentValue = 1L;
-            prep.Entry(rogueKeyed).Property(x => x.IsCurrentGeneration).CurrentValue = true;
-        }
 
         var keyedMetaAct = () =>
             fixture.RunCoordinatedTransactionAsync(
@@ -270,11 +262,8 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
                 Id = Guid.NewGuid(),
                 Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
                 RunCondition = RunCondition.OnSuccess,
+                ParentId = parentId,
             };
-            await using (var prep = await dbFactory.CreateDbContextAsync(ct))
-            {
-                prep.Entry(autonomousChild).Property(x => x.ParentId).CurrentValue = parentId;
-            }
 
             var autoAct = () =>
                 store.AddIdempotentTimeJobAsync(autonomousChild, $"auto-attach-{label}", _Ttl, seeder: null, ct);
@@ -287,11 +276,8 @@ public abstract class JobsIdempotentEnqueueConformanceTests<TFixture>(TFixture f
                 Id = Guid.NewGuid(),
                 Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
                 RunCondition = RunCondition.OnSuccess,
+                ParentId = parentId,
             };
-            await using (var prep = await dbFactory.CreateDbContextAsync(ct))
-            {
-                prep.Entry(uowChild).Property(x => x.ParentId).CurrentValue = parentId;
-            }
 
             var uowAct = () =>
                 fixture.RunCoordinatedTransactionAsync(

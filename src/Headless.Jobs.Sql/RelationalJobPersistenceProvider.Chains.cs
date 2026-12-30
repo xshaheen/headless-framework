@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.SqlTypes;
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Internal;
@@ -27,6 +28,11 @@ internal sealed partial class RelationalJobPersistenceProvider
 
     /// <summary>Test seam: runs between the reading of mismatched children and the statement that skips them.</summary>
     internal Func<Task>? OnBeforeReconcileMismatchSkipAsync { get; set; }
+
+    /// <summary>
+    /// Test seam: runs after the stranded-child search and before that sweep locks or writes a row.
+    /// </summary>
+    internal Func<Task>? OnBeforeSettleStrandedUntimedChildrenAsync { get; set; }
 
     // What an UPDATE that skips rows re-judges, so a commit between the candidate read and the write cannot discard a
     // row that no longer qualifies.
@@ -212,60 +218,172 @@ internal sealed partial class RelationalJobPersistenceProvider
     // terminal write lands, the executor stops renewing waiting children's leases, so a failed skip write or a refused
     // child start can strand one Idle while its owner stays alive. A child holding a live lease is left to its owner,
     // and a never-claimed row (such as a node below the maximum chain depth) is never promoted.
-    private async Task _SettleStrandedUntimedChildrenAsync(JobsSession session, List<Guid> deferredSkipped)
+    //
+    // The sweep already holds the rows its earlier statements wrote, so on SQL Server a statement that waits for
+    // another transaction's row deadlocks. Every read here skips locked rows and leaves them to the next sweep, and
+    // only the rows read are written.
+    internal async Task SettleStrandedUntimedChildrenAsync(JobsSession session, List<Guid> deferredSkipped)
     {
         var table = Tables.TimeJobs;
-        var idleState = _LeaseStateLiteral(RowLeaseState.Idle);
         var stranded =
             $"{table.Status} = {_Literal(JobStatus.Idle)} AND {table.ScheduledAt} IS NULL"
             + $" AND {table.ParentId} IS NOT NULL AND {table.Function} <> '{JobContract.WorkflowWaitFunction}'"
-            + $" AND {table.LeaseState} <> {idleState} AND {AcquirePredicateSql.NotLive(table)}"
-            + $" AND {_ParentIs(JobsTerminalStatuses.All)}";
-        var storeNow = await _StoreNowAsync(session, CancellationToken.None).ConfigureAwait(false);
-        var release = JobsRowSet.For(Tables, table);
-        release.Now(table.ScheduledAt);
-        release.Expression(
-            table.EligibleAt,
-            $"CASE WHEN {table.WorkflowId} IS NOT NULL AND {table.Function} <> '{JobContract.WorkflowCompletionFunction}'"
-                + $" AND {table.Function} <> '{JobContract.WorkflowWaitFunction}'"
-                + $" THEN COALESCE({table.EligibleAt}, {release.Parameter((command, name) => command.Instant(name, storeNow))})"
-                + $" ELSE {table.EligibleAt} END"
-        );
-        release.EndLease(table, RowLeaseState.Abandoned).Now(table.UpdatedAt);
+            + $" AND {table.LeaseState} <> {_LeaseStateLiteral(RowLeaseState.Idle)} AND {AcquirePredicateSql.NotLive(table)}";
+        List<(Guid Id, Guid ParentId, RunCondition? RunCondition)> candidates;
 
         await using (
-            var update = session.Command(
-                $"""
-                UPDATE {table.Sql}
-                SET {release.Assignments()}
-                WHERE {stranded} AND {table.RunCondition} IN ({_GatedRunConditions})
-                """
+            var search = session.Command(
+                $"SELECT {table.Id}, {table.ParentId}, {table.RunCondition} FROM {table.Sql} "
+                    + $"{JobsSqlHints.SkipLocked(Tables)} WHERE {stranded}"
             )
         )
         {
-            release.Bind(update);
-            await update.ExecuteAsync(CancellationToken.None).ConfigureAwait(false);
+            candidates = await search
+                .ReadAsync(
+                    static reader =>
+                    {
+                        var row = new JobsRowReader(reader);
+
+                        return (row.Guid(), row.Guid(), row.NullableEnum<RunCondition>());
+                    },
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
         }
 
-        var ungated = await _ReadIdsAsync(
-                session,
-                $"{stranded} AND ({table.RunCondition} IS NULL OR {table.RunCondition} = {_Literal(RunCondition.InProgress)})",
-                bind: null,
-                CancellationToken.None
-            )
-            .ConfigureAwait(false);
-        var skipped = await _SkipIdleRowsAsync(
-                session,
-                ungated,
-                ChainRunConditionRules.RunConditionMismatchReason,
-                RowLeaseState.Abandoned,
-                excludeLiveLeases: true,
-                SkipGuard.StrandedUntimedUngated,
-                CancellationToken.None
-            )
-            .ConfigureAwait(false);
+        if (candidates.Count == 0)
+        {
+            return;
+        }
 
-        if (skipped.Length == 0)
+        HashSet<Guid> terminalParents = [];
+
+        foreach (var parents in candidates.Select(static row => row.ParentId).Distinct().Chunk(_IdChunkSize))
+        {
+            await using var lookup = session.Command(
+                $"SELECT {table.Id} FROM {table.Sql} {JobsSqlHints.SkipLocked(Tables, table.PrimaryKey)} "
+                    + $"WHERE {Dialect.InList(table.Id, "parentIds", SqlColumnType.Guid)} "
+                    + $"AND {table.Status} IN ({JobsTerminalStatuses.All})"
+            );
+            terminalParents.UnionWith(
+                await lookup
+                    .Ids("parentIds", parents)
+                    .ReadAsync(static reader => reader.GetGuid(0), CancellationToken.None)
+                    .ConfigureAwait(false)
+            );
+        }
+
+        var settleable = candidates.Where(row => terminalParents.Contains(row.ParentId)).ToList();
+
+        if (settleable.Count == 0)
+        {
+            return;
+        }
+
+        // Writers take the rows in primary key order, which SQL Server sorts unlike .NET.
+        settleable = Tables.IsSqlServer
+            ? [.. settleable.OrderBy(static row => new SqlGuid(row.Id))]
+            : [.. settleable.OrderBy(static row => row.Id)];
+
+        if (OnBeforeSettleStrandedUntimedChildrenAsync is { } beforeSettle)
+        {
+            await beforeSettle().ConfigureAwait(false);
+        }
+
+        if (Tables.IsSqlServer)
+        {
+            // The searches lock nothing, so another node's sweep can return the same rows. Lock them before the writes,
+            // skipping the ones it holds, so no write below waits for it. The lock is exclusive from the start: a
+            // reader holding a shared lock on a row would otherwise block the upgrade while it waits for a row this
+            // sweep already wrote.
+            HashSet<Guid> locked = [];
+
+            foreach (var ids in settleable.Select(static row => row.Id).Chunk(_IdChunkSize))
+            {
+                await using var claim = session.Command(
+                    $"SELECT {table.Id} FROM {table.Sql} "
+                        + $"WITH (INDEX({table.PrimaryKey}), FORCESEEK, XLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK) "
+                        + $"WHERE {Dialect.InList(table.Id, "ids", SqlColumnType.Guid)}"
+                );
+                locked.UnionWith(
+                    await claim
+                        .Ids("ids", ids)
+                        .ReadAsync(static reader => reader.GetGuid(0), CancellationToken.None)
+                        .ConfigureAwait(false)
+                );
+            }
+
+            settleable = [.. settleable.Where(row => locked.Contains(row.Id))];
+        }
+
+        // SQL Server reads a small table from end to end for a list of ids, and waits on every row another transaction
+        // holds. One id per statement is always a seek.
+        var idsPerStatement = Tables.IsSqlServer ? 1 : _IdChunkSize;
+        Guid[] gated =
+        [
+            .. settleable
+                .Where(static row => row.RunCondition is not (null or RunCondition.InProgress))
+                .Select(static row => row.Id),
+        ];
+        Guid[] ungated =
+        [
+            .. settleable
+                .Where(static row => row.RunCondition is null or RunCondition.InProgress)
+                .Select(static row => row.Id),
+        ];
+
+        if (gated.Length > 0)
+        {
+            var storeNow = await _StoreNowAsync(session, CancellationToken.None).ConfigureAwait(false);
+
+            foreach (var ids in gated.Chunk(idsPerStatement))
+            {
+                var release = JobsRowSet.For(Tables, table);
+                release.Now(table.ScheduledAt);
+                release.Expression(
+                    table.EligibleAt,
+                    $"CASE WHEN {table.WorkflowId} IS NOT NULL"
+                        + $" AND {table.Function} <> '{JobContract.WorkflowCompletionFunction}'"
+                        + $" AND {table.Function} <> '{JobContract.WorkflowWaitFunction}'"
+                        + $" THEN COALESCE({table.EligibleAt}, {release.Parameter((command, name) => command.Instant(name, storeNow))})"
+                        + $" ELSE {table.EligibleAt} END"
+                );
+                release.EndLease(table, RowLeaseState.Abandoned).Now(table.UpdatedAt);
+
+                // The write judges the row and its parent again, so a workflow retry that committed after the search
+                // keeps its child untimed.
+                await using var update = session.Command(
+                    $"""
+                    UPDATE {table.Sql}
+                    SET {release.Assignments()}
+                    WHERE {_IdsFilter(release, ids)} AND {stranded} AND {table.RunCondition} IN ({_GatedRunConditions})
+                        AND {_ParentIs(JobsTerminalStatuses.All, SkippingParentLockHint)}
+                    """
+                );
+                release.Bind(update);
+                await update.ExecuteAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+
+        List<Guid> skipped = [];
+
+        foreach (var ids in ungated.Chunk(idsPerStatement))
+        {
+            skipped.AddRange(
+                await _SkipIdleRowsAsync(
+                        session,
+                        ids,
+                        ChainRunConditionRules.RunConditionMismatchReason,
+                        RowLeaseState.Abandoned,
+                        excludeLiveLeases: true,
+                        SkipGuard.StrandedUntimedUngated,
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false)
+            );
+        }
+
+        if (skipped.Count == 0)
         {
             return;
         }
@@ -273,11 +391,12 @@ internal sealed partial class RelationalJobPersistenceProvider
         var collected = new List<Guid>(skipped);
         await _CascadeSkipSubtreeAsync(
                 session,
-                skipped,
+                [.. skipped],
                 _AncestorSkippedReason,
                 excludeUngatedTimed: false,
                 collected,
-                CancellationToken.None
+                CancellationToken.None,
+                idsPerStatement
             )
             .ConfigureAwait(false);
         deferredSkipped.AddRange(collected);
@@ -330,7 +449,8 @@ internal sealed partial class RelationalJobPersistenceProvider
         string reason,
         bool excludeUngatedTimed,
         List<Guid> collected,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        int idsPerSkip = _IdChunkSize
     )
     {
         var table = Tables.TimeJobs;
@@ -349,7 +469,9 @@ internal sealed partial class RelationalJobPersistenceProvider
                             session,
                             $"{Dialect.InList(table.ParentId, "parentIds", SqlColumnType.Guid)} AND {table.Status} = {_Literal(JobStatus.Idle)}{filter}",
                             command => command.Ids("parentIds", parents),
-                            cancellationToken
+                            cancellationToken,
+                            // A scan for children waits on every row another transaction holds.
+                            JobsSqlHints.Seek(Tables, table.ParentIdIndex)
                         )
                         .ConfigureAwait(false)
                 );
@@ -360,18 +482,27 @@ internal sealed partial class RelationalJobPersistenceProvider
                 break;
             }
 
-            frontier = await _SkipIdleRowsAsync(
-                    session,
-                    [.. children],
-                    reason,
-                    RowLeaseState.Revoked,
-                    excludeLiveLeases: false,
-                    excludeUngatedTimed
-                        ? SkipGuard.SkippedParentGatedOrUntimedDescendant
-                        : SkipGuard.SkippedParentDescendant,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            List<Guid> moved = [with(children.Count)];
+
+            foreach (var ids in children.Chunk(idsPerSkip))
+            {
+                moved.AddRange(
+                    await _SkipIdleRowsAsync(
+                            session,
+                            ids,
+                            reason,
+                            RowLeaseState.Revoked,
+                            excludeLiveLeases: false,
+                            excludeUngatedTimed
+                                ? SkipGuard.SkippedParentGatedOrUntimedDescendant
+                                : SkipGuard.SkippedParentDescendant,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                );
+            }
+
+            frontier = [.. moved];
             skipped += frontier.Length;
             collected.AddRange(frontier);
         }
@@ -402,7 +533,7 @@ internal sealed partial class RelationalJobPersistenceProvider
             SkipGuard.StrandedUntimedUngated => $" AND {table.ScheduledAt} IS NULL AND {table.ParentId} IS NOT NULL"
                 + $" AND {table.LeaseState} <> {_LeaseStateLiteral(RowLeaseState.Idle)}"
                 + $" AND ({table.RunCondition} IS NULL OR {table.RunCondition} = {_Literal(RunCondition.InProgress)})"
-                + $" AND {_ParentIs(JobsTerminalStatuses.All, ParentLockHint)}",
+                + $" AND {_ParentIs(JobsTerminalStatuses.All, SkippingParentLockHint)}",
             SkipGuard.SkippedParentDescendant =>
                 $" AND {table.ParentId} IS NOT NULL AND {_ParentIs(_Literal(JobStatus.Skipped), ParentLockHint)}",
             SkipGuard.SkippedParentGatedOrUntimedDescendant => $" AND {table.ParentId} IS NOT NULL AND {GatedOrUntimed}"
@@ -429,7 +560,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                 UPDATE {table.Sql}
                 SET {set.Assignments()}
                 {output}
-                WHERE {set.InIds(table.Id, chunk)} AND {table.Status} = {_Literal(JobStatus.Idle)}{live}{guarded}
+                WHERE {_IdsFilter(set, chunk)} AND {table.Status} = {_Literal(JobStatus.Idle)}{live}{guarded}
                 {returning}
                 """
             );
@@ -440,6 +571,14 @@ internal sealed partial class RelationalJobPersistenceProvider
         }
 
         return [.. moved];
+    }
+
+    // One id is compared for equality, which SQL Server seeks; a list of one can still be read by a scan.
+    private string _IdsFilter(JobsRowSet set, Guid[] ids)
+    {
+        return Tables.IsSqlServer && ids.Length == 1
+            ? set.IsId(Tables.TimeJobs.Id, ids[0])
+            : set.InIds(Tables.TimeJobs.Id, ids);
     }
 
     // Brings a future-dated completion row forward inside the caller's cancel transaction, so a crash before the
@@ -578,7 +717,20 @@ internal sealed partial class RelationalJobPersistenceProvider
             : $"{table.ParentId} = @parentId";
         var candidates = $"{ReconcileCandidates} AND {restriction}";
         var gate = TimedChildGateSql.Build(Tables, string.Empty);
+
+        // Every completion holds exclusive locks on the rows and index entries it has just written. A SQL Server read
+        // that walks the table or an index ordered by status or due time waits on another completion's entries while
+        // that one waits on these, so each read below names the index that keeps it to its own rows. The all-parents
+        // search has no parent to seek by, and the updates cannot take a hint on their target.
+        var parentsById = JobsSqlHints.Seek(Tables, table.PrimaryKey);
+        var childSeek = parentId is null ? string.Empty : JobsSqlHints.Seek(Tables, table.ParentIdIndex);
+        var childRestriction = parentId is null
+            ? $"({table.WorkflowId} IS NULL OR NOT ({_ParentIs(_Literal(JobStatus.Skipped), parentsById)}))"
+            : restriction;
+        var childCandidates = $"{ReconcileCandidates} AND {childRestriction}";
+        var gateById = TimedChildGateSql.Build(Tables, parentsById);
         var joinGate = JoinGroupGateSql.Build(Tables, string.Empty);
+        var joinGateByJoin = JoinGroupGateSql.Build(Tables, JobsSqlHints.Seek(Tables, table.JoinIdIndex));
 
         void bindParent(JobsCommand command)
         {
@@ -593,16 +745,18 @@ internal sealed partial class RelationalJobPersistenceProvider
         // release statements judge the parent again.
         var mismatched = await _ReadMismatchedAsync(
                 session,
-                $"{candidates} AND {_ParentRunConditionMismatched(string.Empty)}",
+                $"{childCandidates} AND {_ParentRunConditionMismatched(parentsById)}",
                 bindParent,
-                cancellationToken
+                cancellationToken,
+                childSeek
             )
             .ConfigureAwait(false);
         List<(Guid Id, string Function, DateTimeOffset? ScheduledAt)> matching;
 
         await using (
             var query = session.Command(
-                $"SELECT {table.Id}, {table.Function}, {table.ScheduledAt} FROM {table.Sql} WHERE {candidates} {gate}"
+                $"SELECT {table.Id}, {table.Function}, {table.ScheduledAt} FROM {table.Sql} {childSeek} "
+                    + $"WHERE {childCandidates} {gateById}"
             )
         )
         {
@@ -707,17 +861,45 @@ internal sealed partial class RelationalJobPersistenceProvider
             await update.ExecuteAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        // The children this pass may release, read by primary key a chunk at a time. The same reads by the update's
+        // filter would let SQL Server walk the due-time index into the entries of other parents' children.
+        var ownChildren = parentId is null ? $"{table.JoinId} IS NULL" : $"{table.ParentId} = @parentId";
+        var releasableById =
+            $"{ReconcileCandidates} AND {ownChildren} AND {table.ScheduledAt} IS NOT NULL {gateById} {joinGateByJoin}";
+
+        async Task<List<(Guid Id, DateTimeOffset Due)>> readMatchingDueAsync(string condition)
+        {
+            var rows = new List<(Guid Id, DateTimeOffset Due)>(matchingIds.Length);
+
+            foreach (var ids in matchingIds.Chunk(_IdChunkSize))
+            {
+                rows.AddRange(
+                    await _ReadDueAsync(
+                            session,
+                            $"{condition} AND {Dialect.InList(table.Id, "matching", SqlColumnType.Guid)}",
+                            command =>
+                            {
+                                bindParent(command);
+                                command.Ids("matching", ids);
+                            },
+                            cancellationToken,
+                            parentsById
+                        )
+                        .ConfigureAwait(false)
+                );
+            }
+
+            return rows;
+        }
+
         // A future-dated workflow member keeps its ScheduledAt and takes it as EligibleAt, so dispatch grace counts
         // from when it actually became claimable.
-        var future = await _ReadDueAsync(
-                session,
+        var future = await readMatchingDueAsync(
                 $"""
-                {releasable} AND {table.WorkflowId} IS NOT NULL AND {table.EligibleAt} IS NULL
+                {releasableById} AND {table.WorkflowId} IS NOT NULL AND {table.EligibleAt} IS NULL
                     AND {table.Function} <> '{JobContract.WorkflowWaitFunction}'
                     AND {table.Function} <> '{JobContract.WorkflowCompletionFunction}'
-                """,
-                bindReleasable,
-                cancellationToken
+                """
             )
             .ConfigureAwait(false);
 
@@ -730,18 +912,14 @@ internal sealed partial class RelationalJobPersistenceProvider
         // their ScheduledAt.
         if (parentId is null)
         {
-            var strandedBranches = await _ReadDueAsync(
-                    session,
+            var strandedBranches = await readMatchingDueAsync(
                     $"""
-                    {candidates} AND {Dialect.InList(table.Id, "matching", SqlColumnType.Guid)}
-                        AND {table.JoinId} IS NOT NULL AND {table.WorkflowId} IS NOT NULL
+                    {ReconcileCandidates} AND {table.JoinId} IS NOT NULL AND {table.WorkflowId} IS NOT NULL
                         AND {table.EligibleAt} IS NULL AND {table.ScheduledAt} IS NOT NULL
                         AND {table.Function} <> '{JobContract.WorkflowWaitFunction}'
                         AND {table.Function} <> '{JobContract.WorkflowCompletionFunction}'
-                        {joinGate}
-                    """,
-                    bindReleasable,
-                    cancellationToken
+                        {joinGateByJoin}
+                    """
                 )
                 .ConfigureAwait(false);
 
@@ -783,16 +961,12 @@ internal sealed partial class RelationalJobPersistenceProvider
                 .ConfigureAwait(false);
         }
 
-        DateTimeOffset? earliest;
+        // The minimum is taken here: ORDER BY or MIN would let SQL Server answer from the due-time index.
+        DateTimeOffset? earliest = null;
 
-        await using (
-            var query = session.Command($"SELECT MIN({table.ScheduledAt}) FROM {table.Sql} WHERE {releasable}")
-        )
+        foreach (var (_, due) in await readMatchingDueAsync(releasableById).ConfigureAwait(false))
         {
-            bindReleasable(query);
-            earliest = await query
-                .ReadFirstAsync(static reader => new JobsRowReader(reader).NullableInstant(), cancellationToken)
-                .ConfigureAwait(false);
+            earliest = _Earlier(earliest, due);
         }
 
         earliest = _Earlier(earliest, armedWake);
@@ -895,7 +1069,9 @@ internal sealed partial class RelationalJobPersistenceProvider
                 session,
                 $"{table.ParentId} = @parentId AND {table.Function} = '{JobContract.WorkflowWaitFunction}' AND {table.Status} = {_Literal(JobStatus.Succeeded)}",
                 command => command.Guid("parentId", parentId),
-                cancellationToken
+                cancellationToken,
+                // A finishing parent runs these inside its transaction, so they seek its own children only.
+                JobsSqlHints.Seek(Tables, table.ParentIdIndex)
             )
             .ConfigureAwait(false);
         DateTimeOffset? earliest = null;
@@ -906,7 +1082,7 @@ internal sealed partial class RelationalJobPersistenceProvider
             await using var command = session.Command(
                 $"""
                 SELECT {table.Id}, {table.Function}, {table.Status}, {table.ScheduledAt}
-                FROM {table.Sql}
+                FROM {table.Sql} {JobsSqlHints.Seek(Tables, table.ParentIdIndex)}
                 WHERE {Dialect.InList(table.ParentId, "parentIds", SqlColumnType.Guid)}
                 """
             );
@@ -1255,8 +1431,6 @@ internal sealed partial class RelationalJobPersistenceProvider
             return total;
         }
 
-        await _OnPrunedRowsSkippedAsync(session, collected, closeSignalKeys: true, cancellationToken)
-            .ConfigureAwait(false);
         var completionGate = WorkflowCompletionGateSql.Build(Tables, string.Empty);
 
         foreach (var chunk in workflows.Chunk(_IdChunkSize))
@@ -1278,6 +1452,10 @@ internal sealed partial class RelationalJobPersistenceProvider
             await update.ExecuteAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        // Signal keys come last in the lock order, after the completion rows.
+        await _OnPrunedRowsSkippedAsync(session, collected, closeSignalKeys: true, cancellationToken)
+            .ConfigureAwait(false);
+
         return total;
     }
 
@@ -1293,7 +1471,16 @@ internal sealed partial class RelationalJobPersistenceProvider
         + $" AND {Tables.TimeJobs.RunCondition} <> {_Literal(RunCondition.InProgress)}))";
 
     // SQL Server reads the parent with a lock under snapshot isolation too, so a guard never trusts an older version.
-    private string ParentLockHint => Tables.IsSqlServer ? "WITH (READCOMMITTEDLOCK)" : string.Empty;
+    // The seek keeps that lookup from scanning into rows other transactions hold.
+    private string ParentLockHint =>
+        Tables.IsSqlServer ? $"WITH (INDEX({Tables.TimeJobs.PrimaryKey}), FORCESEEK, READCOMMITTEDLOCK)" : string.Empty;
+
+    // The stranded sweep holds the child while it checks, so it skips a locked parent and leaves the child to the next
+    // pass rather than waiting for it.
+    private string SkippingParentLockHint =>
+        Tables.IsSqlServer
+            ? $"WITH (INDEX({Tables.TimeJobs.PrimaryKey}), FORCESEEK, READPAST, ROWLOCK, READCOMMITTEDLOCK)"
+            : string.Empty;
 
     // The parent's columns are renamed, so the unqualified outer references can only bind to the child row.
     private string _ParentIs(string statuses, string hint = "")
@@ -1365,11 +1552,12 @@ internal sealed partial class RelationalJobPersistenceProvider
         JobsSession session,
         string condition,
         Action<JobsCommand>? bind,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        string tableHint = ""
     )
     {
         var table = Tables.TimeJobs;
-        await using var command = session.Command($"SELECT {table.Id} FROM {table.Sql} WHERE {condition}");
+        await using var command = session.Command($"SELECT {table.Id} FROM {table.Sql} {tableHint} WHERE {condition}");
         var ids = await command
             .Bind(bind)
             .ReadAsync(static reader => reader.GetGuid(0), cancellationToken)
@@ -1382,12 +1570,13 @@ internal sealed partial class RelationalJobPersistenceProvider
         JobsSession session,
         string condition,
         Action<JobsCommand> bind,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        string tableHint = ""
     )
     {
         var table = Tables.TimeJobs;
         await using var command = session.Command(
-            $"SELECT {table.Id}, {table.ScheduledAt} FROM {table.Sql} WHERE {condition}"
+            $"SELECT {table.Id}, {table.ScheduledAt} FROM {table.Sql} {tableHint} WHERE {condition}"
         );
 
         return await command
@@ -1408,12 +1597,13 @@ internal sealed partial class RelationalJobPersistenceProvider
         JobsSession session,
         string condition,
         Action<JobsCommand> bind,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        string tableHint = ""
     )
     {
         var table = Tables.TimeJobs;
         await using var command = session.Command(
-            $"SELECT {table.Id}, {table.RunCondition} FROM {table.Sql} WHERE {condition}"
+            $"SELECT {table.Id}, {table.RunCondition} FROM {table.Sql} {tableHint} WHERE {condition}"
         );
 
         return await command

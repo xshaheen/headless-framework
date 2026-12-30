@@ -1,9 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using System.Globalization;
 using Headless;
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Jobs.Internal;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -489,61 +491,73 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
         CancellationToken ct
     )
     {
-        var dbFactory = services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var storage = services.GetRequiredService<RelationalJobsStorage>();
+        var instances = storage.Tables.WorkflowInstances;
+        var jobs = storage.Tables.TimeJobs;
+        await using var connection = storage.CreateConnection();
+        await connection.OpenAsync(ct);
+        try
+        {
+            // Read uncommitted, so a lock held by the transaction under suspicion cannot block this read.
+            await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadUncommitted, ct);
+            var session = new JobsSession(connection, transaction, storage.Tables, commandTimeoutSeconds: 5);
+            var instance = await _DescribeRowAsync(
+                session,
+                $"SELECT {instances.Status}, {instances.Revision}, {instances.DeadlineAt} FROM {instances.Sql} WHERE {instances.Id} = @id",
+                workflowId,
+                ["status", "revision", "deadlineAt"],
+                ct
+            );
+            var completion = await _DescribeRowAsync(
+                session,
+                $"SELECT {jobs.Status}, {jobs.LeaseState}, {jobs.LeaseHolder}, {jobs.RetryCount}, {jobs.ScheduledAt}, {jobs.UpdatedAt} "
+                    + $"FROM {jobs.Sql} WHERE {jobs.WorkflowId} = @id AND {jobs.Function} = '{JobContract.WorkflowCompletionFunction}'",
+                workflowId,
+                ["status", "leaseState", "holder", "retries", "scheduledAt", "updatedAt"],
+                ct
+            );
 
-        return await db
-            .Database.CreateExecutionStrategy()
-            .ExecuteAsync(async () =>
-            {
-                await db.Database.OpenConnectionAsync(ct);
-                try
-                {
-                    // Read uncommitted, so a lock held by the transaction under suspicion cannot block this read.
-                    await using var transaction = await db.Database.BeginTransactionAsync(
-                        IsolationLevel.ReadUncommitted,
-                        ct
-                    );
-                    var instance = await db.Set<JobWorkflowInstanceEntity>()
-                        .AsNoTracking()
-                        .Where(x => x.Id == workflowId)
-                        .Select(x => new
-                        {
-                            x.Status,
-                            x.Revision,
-                            x.DeadlineAt,
-                        })
-                        .FirstOrDefaultAsync(ct);
-                    var completion = await db.Set<TimeJobEntity>()
-                        .AsNoTracking()
-                        .Where(x => x.WorkflowId == workflowId && x.Function == JobContract.WorkflowCompletionFunction)
-                        .Select(x => new
-                        {
-                            x.Status,
-                            LeaseState = x.Lease.State,
-                            x.Lease.Holder,
-                            x.RetryCount,
-                            x.ScheduledAt,
-                            x.UpdatedAt,
-                        })
-                        .FirstOrDefaultAsync(ct);
-
-                    return $"instance=(status={instance?.Status}, revision={instance?.Revision}, deadlineAt={instance?.DeadlineAt:O}) "
-                        + $"completion=(status={completion?.Status}, leaseState={completion?.LeaseState}, holder={completion?.Holder}, "
-                        + $"retries={completion?.RetryCount}, scheduledAt={completion?.ScheduledAt:O}, updatedAt={completion?.UpdatedAt:O})";
-                }
-                finally
-                {
-                    // SQL Server keeps a session's isolation level when the pool reuses the connection, so put it back.
-                    // A failed or cancelled read must not skip this.
-                    await using var restore = await db.Database.BeginTransactionAsync(
-                        IsolationLevel.ReadCommitted,
-                        CancellationToken.None
-                    );
-                    await restore.CommitAsync(CancellationToken.None);
-                }
-            });
+            return $"instance=({instance}) completion=({completion})";
+        }
+        finally
+        {
+            // SQL Server keeps a session's isolation level when the pool reuses the connection, so put it back.
+            // A failed or cancelled read must not skip this.
+            await using var restore = await connection.BeginTransactionAsync(
+                IsolationLevel.ReadCommitted,
+                CancellationToken.None
+            );
+            await restore.CommitAsync(CancellationToken.None);
+        }
     }
+
+    private static async Task<string> _DescribeRowAsync(
+        JobsSession session,
+        string sql,
+        Guid workflowId,
+        string[] labels,
+        CancellationToken ct
+    )
+    {
+        await using var command = session.Command(sql);
+        var row = await command
+            .Guid("id", workflowId)
+            .ReadFirstAsync(
+                reader =>
+                    string.Join(", ", labels.Select((label, index) => $"{label}={_Describe(reader.GetValue(index))}")),
+                ct
+            );
+
+        return row ?? "no row";
+    }
+
+    private static string? _Describe(object value) =>
+        value switch
+        {
+            DateTime instant => instant.ToString("O", CultureInfo.InvariantCulture),
+            DateTimeOffset instant => instant.ToString("O", CultureInfo.InvariantCulture),
+            _ => Convert.ToString(value, CultureInfo.InvariantCulture),
+        };
 
     [Fact]
     public virtual async Task timed_out_workflow_wait_reports_the_instance_and_completion_job_rows()

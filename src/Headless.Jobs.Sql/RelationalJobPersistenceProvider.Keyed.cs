@@ -42,25 +42,36 @@ internal sealed partial class RelationalJobPersistenceProvider
             )
             .ConfigureAwait(false);
 
-        // Only a write that stored this intent is visible on the caller's entity.
-        if (writeResult.Result.Disposition is JobScheduleDisposition.Created or JobScheduleDisposition.Replaced)
-        {
-            job.ScheduledAt = persisted.ScheduledAt;
-            job.Request = persisted.Request;
-            job.RetryDelays = persisted.RetryDelays;
-            job.Id = persisted.Id;
-            job.BusinessKey = persisted.BusinessKey;
-            job.IntentFingerprint = persisted.IntentFingerprint;
-            job.FingerprintAlgorithm = persisted.FingerprintAlgorithm;
-            job.Generation = persisted.Generation;
-            job.IsCurrentGeneration = persisted.IsCurrentGeneration;
-            job.Status = persisted.Status;
-            job.Lease = persisted.Lease;
-            job.CreatedAt = persisted.CreatedAt;
-            job.UpdatedAt = persisted.UpdatedAt;
-        }
+        _CopyPersistedKeyedState(job, persisted, writeResult.Result.Disposition);
 
         return writeResult.Result;
+    }
+
+    // Only a write that stored this intent is visible on the caller's entity.
+    private static void _CopyPersistedKeyedState(
+        TimeJobEntity target,
+        TimeJobEntity persisted,
+        JobScheduleDisposition disposition
+    )
+    {
+        if (disposition is not (JobScheduleDisposition.Created or JobScheduleDisposition.Replaced))
+        {
+            return;
+        }
+
+        target.ScheduledAt = persisted.ScheduledAt;
+        target.Request = persisted.Request;
+        target.RetryDelays = persisted.RetryDelays;
+        target.Id = persisted.Id;
+        target.BusinessKey = persisted.BusinessKey;
+        target.IntentFingerprint = persisted.IntentFingerprint;
+        target.FingerprintAlgorithm = persisted.FingerprintAlgorithm;
+        target.Generation = persisted.Generation;
+        target.IsCurrentGeneration = persisted.IsCurrentGeneration;
+        target.Status = persisted.Status;
+        target.Lease = persisted.Lease;
+        target.CreatedAt = persisted.CreatedAt;
+        target.UpdatedAt = persisted.UpdatedAt;
     }
 
     public Task<JobScheduleResult> CancelKeyedTimeJobAsync(
@@ -88,8 +99,12 @@ internal sealed partial class RelationalJobPersistenceProvider
         ValidateContext(relationalResource, CoordinatedContextValidation.Keyed);
         var session = _runner.Session(relationalResource.Connection, relationalResource.Transaction);
 
-        var write = await _KeyedScheduleAsync(session, key, job, expectedGeneration, cancellationToken)
+        Argument.IsNotNull(job);
+        // A failed or refused write must leave the caller's entity as it was.
+        var candidate = job.Clone();
+        var write = await _KeyedScheduleAsync(session, key, candidate, expectedGeneration, cancellationToken)
             .ConfigureAwait(false);
+        _CopyPersistedKeyedState(job, candidate, write.Result.Disposition);
 
         return write with
         {

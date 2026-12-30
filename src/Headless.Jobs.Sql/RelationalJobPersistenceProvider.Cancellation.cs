@@ -232,11 +232,12 @@ internal sealed partial class RelationalJobPersistenceProvider
             await _PreLockCancellationSubtreeAsync(session, members, cancellationToken).ConfigureAwait(false);
         }
 
-        // The rows that may end here. The update re-judges each under its row lock, so one a concurrent claim takes in
-        // between keeps its new status and is filtered out again below.
-        var waitingIds = await _ReadIdsAsync(
+        // Every live member without a request may end Cancelled here: an idle one ends at once, and a claimed one that
+        // is released to idle before its update ends under it too. The update judges each under its row lock, and the
+        // read after it reports only the members that ended.
+        var candidateIds = await _ReadIdsAsync(
                 session,
-                $"{group} AND {table.Status} = {_Literal(JobStatus.Idle)} AND {table.CancelRequested} = {Tables.False}",
+                $"{group} AND {table.Status} IN ({live}) AND {table.CancelRequested} = {Tables.False}",
                 bindJoin,
                 cancellationToken
             )
@@ -269,7 +270,7 @@ internal sealed partial class RelationalJobPersistenceProvider
 
         List<Guid> cancelled = [];
 
-        foreach (var chunk in waitingIds.Chunk(_IdChunkSize))
+        foreach (var chunk in candidateIds.Chunk(_IdChunkSize))
         {
             cancelled.AddRange(
                 await _ReadIdsAsync(

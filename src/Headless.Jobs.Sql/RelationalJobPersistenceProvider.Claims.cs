@@ -3,6 +3,7 @@
 using System.Data.SqlTypes;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Headless.Fencing;
 using Headless.Jobs.Internal;
 using Headless.Sql;
 using Microsoft.Extensions.Logging;
@@ -558,8 +559,11 @@ internal sealed partial class RelationalJobPersistenceProvider
             assignments += $", {table.AttemptStartedAt} = {SqlDialectTokens.Now}";
         }
 
+        // A row can end or move into the future between the candidate read and this write without changing its version
+        // token, so the grant repeats the status and due-time checks.
         var condition =
-            $"{AcquirePredicateSql.NotIncompatibleBackedOff(table.IncompatibleBackoffUntil)} {WorkflowDeadlineGateSql.Build(Tables)}";
+            $"{table.Status} IN ({_Literal(JobStatus.Idle)}, {_Literal(JobStatus.Queued)}) AND {_ClaimDuePredicate()} "
+            + $"AND {AcquirePredicateSql.NotIncompatibleBackedOff(table.IncompatibleBackoffUntil)} {WorkflowDeadlineGateSql.Build(Tables)}";
         var granted = await _ClaimGrantByTokenAsync(
                 "jobs.grant-immediate-time-jobs",
                 table,
@@ -1003,7 +1007,7 @@ internal sealed partial class RelationalJobPersistenceProvider
     )
     {
         var definitions = Tables.CronJobs;
-        var hint = Tables.IsSqlServer ? "WITH (UPDLOCK, HOLDLOCK, ROWLOCK)" : string.Empty;
+        var hint = Tables.IsSqlServer ? "WITH (UPDLOCK, ROWLOCK)" : string.Empty;
         var rowLock = Tables.IsPostgreSql ? "FOR UPDATE" : string.Empty;
 
         await using var command = session.Command(
@@ -1165,7 +1169,8 @@ internal sealed partial class RelationalJobPersistenceProvider
                 table,
                 table.UpdatedAt,
                 candidates,
-                condition: null,
+                // A row can finish between the candidate read and this write without changing its version token.
+                condition: $"{table.Status} IN ({_Literal(JobStatus.Idle)}, {_Literal(JobStatus.Queued)})",
                 $"{table.Status} = {_Literal(status)}, {table.UpdatedAt} = {SqlDialectTokens.Now}",
                 owner,
                 cancellationToken
@@ -1180,7 +1185,7 @@ internal sealed partial class RelationalJobPersistenceProvider
         var grantedIds = granted.Select(static x => x.Id).ToList();
 
         // The grant is durable, so the caller's cancellation is ignored: a caller that gets the rows can hand them back.
-        return await _runner
+        var acquired = await _runner
             .ReadAsync(
                 "jobs.load-immediate-cron-occurrences",
                 async (session, ct) =>
@@ -1188,6 +1193,25 @@ internal sealed partial class RelationalJobPersistenceProvider
                 CancellationToken.None
             )
             .ConfigureAwait(false);
+
+        // Another claim by this node can take a newer generation before the load. Each caller keeps the lease it was
+        // granted, so its run is fenced off by that newer claim instead of sharing it.
+        var grantsById = granted.ToDictionary(static x => x.Id);
+
+        foreach (var occurrence in acquired)
+        {
+            var grant = grantsById[occurrence.Id];
+            occurrence.Lease = occurrence.Lease with
+            {
+                Generation = grant.Generation,
+                State = RowLeaseState.Active,
+                ExpiresAt = grant.ExpiresAt,
+                Holder = owner,
+                TakeoverCount = grant.TakeoverCount,
+            };
+        }
+
+        return acquired;
     }
 
     // Each occurrence with its definition, restricted to rows this node's lease holds.
