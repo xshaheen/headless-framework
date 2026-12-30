@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Mime;
 using FluentValidation.Results;
@@ -18,6 +19,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 
 #pragma warning disable MA0025 // Implement the functionality instead of throwing NotImplementedException
 namespace Tests;
@@ -142,6 +144,38 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         // then
         response.Headers.RetryAfter.Should().BeNull();
         await _AssertDefaultCodeAsync(response, 503, "g:unavailable");
+    }
+
+    // The level is Debug, so a host that keeps the default levels gets no entry for a client's failure.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_log_why_a_request_was_refused_on_minimal_api_and_mvc(bool useMvc)
+    {
+        // given
+        using var logs = new CapturingLoggerProvider();
+        void configure(IServiceCollection services)
+        {
+            // the category the guide tells an application to turn up
+            services.AddLogging(logging =>
+                logging.AddFilter("Headless.Api.HeadlessApiExceptionHandler", LogLevel.Debug).AddProvider(logs)
+            );
+        }
+
+        await using var app = useMvc
+            ? await _CreateMvcAppAsync(configure)
+            : await _CreateAppAsync(configure, endpoint: () => throw MessageOnlyException("conflict"));
+        using var client = _CreateClient(app);
+
+        // when
+        using var response = await client.GetAsync(useMvc ? "/mvc/throw-message-only/conflict" : "/throw", AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        logs.Entries.Should()
+            .ContainSingle(e => e.EventId.Id == 5017)
+            .Which.Should()
+            .Match<LogEntry>(e => e.Level == LogLevel.Debug && e.Exception is ConflictException);
     }
 
     [Fact]
@@ -586,7 +620,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         return app;
     }
 
-    private async Task<WebApplication> _CreateMvcAppAsync()
+    private async Task<WebApplication> _CreateMvcAppAsync(Action<IServiceCollection>? configure = null)
     {
         var builder = WebApplication.CreateBuilder(
             new WebApplicationOptions { EnvironmentName = EnvironmentNames.Test }
@@ -599,6 +633,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         builder.Services.TryAddSingleton<IBuildInformationAccessor, BuildInformationAccessor>();
         builder.Services.AddHeadlessProblemDetails();
         builder.Services.AddControllers().AddApplicationPart(typeof(TenancyThrowingController).Assembly);
+        configure?.Invoke(builder.Services);
 
         var app = builder.Build();
         app.UseExceptionHandler();
@@ -641,6 +676,42 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
     private static HttpClient _CreateClient(WebApplication app)
     {
         return new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+    }
+
+    private sealed record LogEntry(LogLevel Level, EventId EventId, Exception? Exception);
+
+    private sealed class CapturingLoggerProvider : ILoggerProvider, ILogger
+    {
+        public ConcurrentQueue<LogEntry> Entries { get; } = new();
+
+        public ILogger CreateLogger(string categoryName)
+        {
+            return this;
+        }
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull
+        {
+            return null;
+        }
+
+        public bool IsEnabled(LogLevel logLevel)
+        {
+            return true;
+        }
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            Entries.Enqueue(new LogEntry(logLevel, eventId, exception));
+        }
+
+        public void Dispose() { }
     }
 
     private sealed class CatchAllHandler : IExceptionHandler

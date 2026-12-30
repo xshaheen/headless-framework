@@ -69,6 +69,9 @@ internal sealed partial class HeadlessApiExceptionHandler(
         int? retryAfterSeconds = null;
         var noStore = false;
 
+        // Whether a case below wrote a more specific entry. A case that forgets to set it is logged twice, never lost.
+        var logged = false;
+
         try
         {
             switch (exception)
@@ -102,7 +105,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // Every failure that carries an Error, whatever its type: the error alone decides the response, so a
                 // thrown failure and a returned one look alike.
                 case IHasError failure:
-                    _LogError(httpContext, exception, failure.Error);
+                    logged = _LogError(httpContext, exception, failure.Error);
                     problemDetails = ErrorProblemDetails.Create(
                         failure.Error,
                         problemDetailsCreator,
@@ -141,6 +144,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // the more common real-world risk.
                 case not null when _IsDbUpdateConcurrencyException(exception):
                     _LogDbConcurrencyException(logger, exception);
+                    logged = true;
 
                     // A request that sent an If-Match tag guarded the write with a precondition, so a stale tag is that
                     // precondition evaluating to false: 412, as RFC 9110 says. Without one it is a plain conflict.
@@ -165,6 +169,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // value itself ("The duplicate key value is (...)"), which is often an email or phone number.
                 case not null when _IsUniqueConstraintViolation(exception, out var dbException):
                     _LogUniqueConstraintViolation(logger, dbException.GetType().Name, dbException.SqlState);
+                    logged = true;
                     problemDetails = problemDetailsCreator.Conflict(error: GeneralErrors.UniqueViolation());
                     statusCode = StatusCodes.Status409Conflict;
                     break;
@@ -176,6 +181,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // recovers. The 408 that ASP.NET Core's request-timeout middleware writes is not an exception.
                 case TimeoutException:
                     _LogRequestTimeoutException(logger, exception);
+                    logged = true;
                     problemDetails = problemDetailsCreator.ServiceUnavailable();
                     statusCode = StatusCodes.Status503ServiceUnavailable;
                     break;
@@ -199,6 +205,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     // the body keeps exception text out. ASP.NET Core records nothing for an exception an
                     // IExceptionHandler handled, so without this the reason is lost.
                     _LogBadHttpRequest(logger, badRequest, statusCode);
+                    logged = true;
                     problemDetails =
                         statusCode == StatusCodes.Status400BadRequest
                             ? problemDetailsCreator.BadRequest()
@@ -210,6 +217,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // InvalidDataException or IOException the application throws, or a dropped connection, stays its own.
                 case not null when FormLimitExceeded.Is(exception):
                     _LogBadHttpRequest(logger, exception, StatusCodes.Status413PayloadTooLarge);
+                    logged = true;
                     statusCode = StatusCodes.Status413PayloadTooLarge;
                     problemDetails = _CreateNormalized(statusCode);
                     break;
@@ -218,6 +226,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // Minimal API endpoint already gives when it binds that body, instead of the host's 500.
                 case InvalidDataException malformedForm when MalformedForm.Is(malformedForm, httpContext.Request):
                     _LogBadHttpRequest(logger, malformedForm, StatusCodes.Status400BadRequest);
+                    logged = true;
                     statusCode = StatusCodes.Status400BadRequest;
                     problemDetails = problemDetailsCreator.BadRequest();
                     break;
@@ -240,6 +249,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // application's own, wrapping the driver's.
                 case not null when _IsTransactionConflict(exception):
                     _LogDbConcurrencyException(logger, exception);
+                    logged = true;
                     problemDetails = problemDetailsCreator.Conflict(error: GeneralErrors.ConcurrencyFailure());
                     statusCode = StatusCodes.Status409Conflict;
                     break;
@@ -248,6 +258,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // answer of that case here. It follows the application's mappings for the same reason as above.
                 case not null when RelationalFaults.IsClientTimeout(exception):
                     _LogRequestTimeoutException(logger, exception);
+                    logged = true;
                     problemDetails = problemDetailsCreator.ServiceUnavailable();
                     statusCode = StatusCodes.Status503ServiceUnavailable;
                     break;
@@ -273,6 +284,18 @@ internal sealed partial class HeadlessApiExceptionHandler(
         {
             _LogResponseAlreadyStarted(logger, exception.GetType().Name);
             return false;
+        }
+
+        // ASP.NET Core records nothing for an exception an IExceptionHandler answered, so its cause and message are lost
+        // unless they are logged here. A client's failure is routine; a server's is not.
+        if (!logged)
+        {
+            _LogAnsweredException(
+                logger,
+                statusCode >= StatusCodes.Status500InternalServerError ? LogLevel.Warning : LogLevel.Debug,
+                exception,
+                statusCode
+            );
         }
 
         httpContext.Response.StatusCode = statusCode;
@@ -356,7 +379,8 @@ internal sealed partial class HeadlessApiExceptionHandler(
         return problemDetails;
     }
 
-    private void _LogError(HttpContext httpContext, Exception exception, Error error)
+    // Returns whether the failure has an entry of its own.
+    private bool _LogError(HttpContext httpContext, Exception exception, Error error)
     {
         switch (exception)
         {
@@ -368,14 +392,16 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     _LogTenantResolutionMiddlewareMissing(logger, _LoggablePath(httpContext));
                 }
 
-                break;
+                return true;
             case CrossTenantWriteException:
                 _LogCrossTenantWriteException(logger, exception);
-                break;
+                return true;
             // The body says only that the service is busy or down, so the reason has to reach the log.
             case not null when error is UnavailableError:
                 _LogUnavailable(logger, exception);
-                break;
+                return true;
+            default:
+                return false;
         }
     }
 
@@ -556,6 +582,18 @@ internal sealed partial class HeadlessApiExceptionHandler(
         Message = "The request was answered with 503 because something it needs is busy or unavailable"
     )]
     private static partial void _LogUnavailable(ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 5017,
+        EventName = "AnsweredException",
+        Message = "An exception was answered with {StatusCode}"
+    )]
+    private static partial void _LogAnsweredException(
+        ILogger logger,
+        LogLevel level,
+        Exception exception,
+        int statusCode
+    );
 
     [LoggerMessage(
         EventId = 5004,
