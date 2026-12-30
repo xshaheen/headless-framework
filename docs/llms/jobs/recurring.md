@@ -134,10 +134,9 @@ var recurringId = await scheduler.ScheduleRecurringAsync(
 A cron definition can start a whole [job workflow](scheduling.md#typed-job-workflows) on each fire instead of one job. Declare it at startup, keyed like `SeedRecurringJob`, or create it at run time:
 
 ```csharp
-var nightly = JobWorkflow
-    .Create("billing.nightly-close", new CloseLedger())
-    .OnSuccess(new SendStatements())
-    .Build();
+var workflow = JobWorkflow.Named("nightly-close").Start(new CloseLedger("eu"));
+workflow.Root.Then(new SendStatements("eu")); // runs when CloseLedger succeeds
+var nightly = workflow.Build();
 
 builder.Services.AddHeadlessJobs(options =>
     options.SeedRecurringWorkflow(

@@ -58,6 +58,10 @@ namespace DocsPrelude
 
     public sealed record InvoiceRequest(string InvoiceId);
 
+    public sealed record CloseLedger(string Region);
+
+    public sealed record SendStatements(string Region);
+
     public sealed record CreateInvoice(string InvoiceId);
 
     public sealed class CleanupJob : IJob
