@@ -73,6 +73,7 @@ short cadences (progress writes every 500 ms, a 30 s lease, a 5 s fallback poll)
 | `cron-workflow` | A recurring workflow every 30 s under the skip overlap policy, running two steps per firing | A cron occurrence and run that link to their workflow and show its live status, and Run now refused while one runs |
 | `cron-no-overlap-failing` | A cron job every 10 s under the skip overlap policy whose occurrences run 15 s, then fail | Skipped and failed occurrences, and Run now refused while one runs |
 | `cron-paused` | A cron job every 5 minutes, paused once created | Resume, and Run now refused while paused |
+| `schedule-policy` | A weekday calendar, a cron job under it, and a job asked for a Saturday and moved to Monday | Schedule policies, skipped fires, Requested due, delete refused while referenced |
 | `cancel-stubborn` | A time job that reports progress for 5 minutes and ignores its cancellation token | Cancel on a running job that never stops: the run reads `Cancelling…` until it ends |
 | `cancelled-before-start` | A time job scheduled an hour ahead and cancelled at once | A Cancelled run that never started |
 | `failing-timeout` | A `sandbox.times-out` job that fails at once with a `TimeoutException`, with no retries | A second exception type on the Failed list, beside `InvalidOperationException` |
