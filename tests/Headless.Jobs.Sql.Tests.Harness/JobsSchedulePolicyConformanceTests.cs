@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
-using Headless.Jobs.Infrastructure;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -57,10 +56,7 @@ public abstract class JobsSchedulePolicyConformanceTests<TFixture>(TFixture fixt
     {
         var ct = AbortToken;
         await fixture.ResetDatabaseAsync(ct);
-        await using var host = new StartedJobsHost(
-            fixture.BuildCoordinatedEnqueueHost("policy-unit"),
-            started: false
-        );
+        await using var host = new StartedJobsHost(fixture.BuildCoordinatedEnqueueHost("policy-unit"), started: false);
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host.Host, ct);
         await host.Host.StartAsync(ct);
         host.MarkStarted();
