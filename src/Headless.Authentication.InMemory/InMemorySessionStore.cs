@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Frozen;
 using System.Runtime.InteropServices;
 using Headless.Authentication.Internal;
 using Headless.Checks;
@@ -107,6 +108,40 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         }
     }
 
+    public Task<IReadOnlySet<Guid>> GetActiveIdsAsync(
+        IReadOnlyCollection<Guid> sessionIds,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(sessionIds);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (sessionIds.Count == 0)
+        {
+            return Task.FromResult<IReadOnlySet<Guid>>(FrozenSet<Guid>.Empty);
+        }
+
+        lock (_gate)
+        {
+            var now = _timeProvider.GetUtcNow();
+            var active = new HashSet<Guid>();
+
+            foreach (var sessionId in sessionIds)
+            {
+                if (
+                    sessionId != Guid.Empty
+                    && !active.Contains(sessionId)
+                    && _IsChainActiveLocked(_committed, sessionId, now)
+                )
+                {
+                    active.Add(sessionId);
+                }
+            }
+
+            return Task.FromResult<IReadOnlySet<Guid>>(active);
+        }
+    }
+
     public Task<SessionRecord?> RecordFactorProofsAsync(
         Guid sessionId,
         IReadOnlyList<AuthenticationMethodProof> proofs,
@@ -160,19 +195,20 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
 
         lock (_gate)
         {
-            var count = _RevokeWithDescendantsLocked(
+            var (revoked, _) = _RevokeWithDescendantsLocked(
                 _committed,
                 sessionId,
                 reason,
                 revocationDetail,
                 revokedBySubjectId,
-                _timeProvider.GetUtcNow()
+                _timeProvider.GetUtcNow(),
+                filterReturnedToActive: false
             );
-            return Task.FromResult(count > 0);
+            return Task.FromResult(revoked.Count > 0);
         }
     }
 
-    public Task<int> RevokeAllForSubjectAsync(
+    public Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectAsync(
         string subjectId,
         string? tenantId,
         string? accountId,
@@ -187,18 +223,17 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
 
         lock (_gate)
         {
-            return Task.FromResult(
-                _RevokeAllLocked(
-                    _committed,
-                    subjectId,
-                    tenantId,
-                    accountId,
-                    reason,
-                    revocationDetail,
-                    revokedBySubjectId,
-                    exceptSessionId
-                )
+            var (liveRevoked, _) = _RevokeAllLocked(
+                _committed,
+                subjectId,
+                tenantId,
+                accountId,
+                reason,
+                revocationDetail,
+                revokedBySubjectId,
+                exceptSessionId
             );
+            return Task.FromResult<IReadOnlyList<SessionRecord>>(liveRevoked);
         }
     }
 
@@ -473,13 +508,14 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
                     reason,
                     revocationDetail,
                     revokedBySubjectId,
-                    _timeProvider.GetUtcNow()
-                ) > 0,
+                    _timeProvider.GetUtcNow(),
+                    filterReturnedToActive: false
+                ).Revoked.Count > 0,
             cancellationToken
         );
     }
 
-    public Task<int> RevokeAllForSubjectEnlistedAsync(
+    public Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectEnlistedAsync(
         IUnitOfWork unitOfWork,
         string subjectId,
         string? tenantId,
@@ -491,10 +527,11 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         CancellationToken cancellationToken
     )
     {
-        return _RunEnlisted(
+        return _RunEnlisted<IReadOnlyList<SessionRecord>>(
             unitOfWork,
             rows =>
-                _RevokeAllLocked(
+            {
+                var (liveRevoked, anyWritten) = _RevokeAllLocked(
                     rows,
                     subjectId,
                     tenantId,
@@ -503,7 +540,15 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
                     revocationDetail,
                     revokedBySubjectId,
                     exceptSessionId
-                ),
+                );
+
+                if (anyWritten)
+                {
+                    Headless.Authentication.Internal.UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+                }
+
+                return liveRevoked;
+            },
             cancellationToken
         );
     }
@@ -853,7 +898,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         };
     }
 
-    private int _RevokeAllLocked(
+    private (List<SessionRecord> LiveRevoked, bool AnyWritten) _RevokeAllLocked(
         IRowView<SessionStoreRecord> rows,
         string subjectId,
         string? tenantId,
@@ -899,13 +944,16 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
             matching.Add(s.SessionId);
         }
 
+        // Revoke every unrevoked match (even if its idle deadline passed) so an outside revoke still wins over a
+        // unit's uncommitted rotation, then return only sessions that were active on the store clock.
         return _RevokeWithDescendantsLocked(
             rows,
             CollectionsMarshal.AsSpan(matching),
             reason,
             revocationDetail,
             revokedBySubjectId,
-            now
+            now,
+            filterReturnedToActive: true
         );
     }
 
@@ -938,42 +986,100 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         return !session.IsRevoked && session.IdleExpiresAt > now && session.AbsoluteExpiresAt > now;
     }
 
-    private static int _RevokeWithDescendantsLocked(
+    private static (List<SessionRecord> Revoked, bool AnyWritten) _RevokeWithDescendantsLocked(
         IRowView<SessionStoreRecord> rows,
         Guid rootSessionId,
         SessionRevocationReason reason,
         string? revocationDetail,
         string? revokedBySubjectId,
-        DateTimeOffset now
-    ) => _RevokeWithDescendantsLocked(rows, [rootSessionId], reason, revocationDetail, revokedBySubjectId, now);
+        DateTimeOffset now,
+        bool filterReturnedToActive = false
+    ) =>
+        _RevokeWithDescendantsLocked(
+            rows,
+            [rootSessionId],
+            reason,
+            revocationDetail,
+            revokedBySubjectId,
+            now,
+            filterReturnedToActive
+        );
 
-    private static int _RevokeWithDescendantsLocked(
+    private static (List<SessionRecord> Revoked, bool AnyWritten) _RevokeWithDescendantsLocked(
         IRowView<SessionStoreRecord> rows,
         ReadOnlySpan<Guid> rootSessionIds,
         SessionRevocationReason reason,
         string? revocationDetail,
         string? revokedBySubjectId,
-        DateTimeOffset now
+        DateTimeOffset now,
+        bool filterReturnedToActive
     )
     {
-        var revoked = 0;
-        var queue = new Queue<(Guid Id, bool IsRoot)>();
+        HashSet<Guid>? liveIds = null;
+
+        if (filterReturnedToActive)
+        {
+            liveIds = [];
+            var probe = new Queue<(Guid Id, int Depth)>();
+
+            foreach (var rootId in rootSessionIds)
+            {
+                if (_IsChainActiveLocked(rows, rootId, now) && liveIds.Add(rootId))
+                {
+                    probe.Enqueue((rootId, 0));
+                }
+            }
+
+            while (probe.Count > 0)
+            {
+                var (currentId, depth) = probe.Dequeue();
+
+                if (depth >= SessionFieldLimits.MaxActorChainDepth)
+                {
+                    continue;
+                }
+
+                foreach (var candidate in rows.Rows)
+                {
+                    if (
+                        candidate.Session.Impersonation?.ImpersonatorSessionId == currentId
+                        && _IsSingleRowActiveLocked(candidate.Session, now)
+                        && liveIds.Add(candidate.Session.SessionId)
+                    )
+                    {
+                        probe.Enqueue((candidate.Session.SessionId, depth + 1));
+                    }
+                }
+            }
+        }
+
+        var revoked = new List<SessionRecord>();
+        var anyWritten = false;
+        var queue = new Queue<(Guid Id, bool IsRoot, int Depth)>();
 
         // Revoke directly matching roots first so a matching descendant keeps the requested reason and detail
         // instead of being overwritten by ParentSessionRevoked from an ancestor root.
         foreach (var rootId in rootSessionIds)
         {
-            if (_TryRevokeRowLocked(rows, rootId, reason, revocationDetail, isRoot: true, revokedBySubjectId, now))
+            if (
+                _TryRevokeRowLocked(rows, rootId, reason, revocationDetail, isRoot: true, revokedBySubjectId, now) is
+                { } rootRecord
+            )
             {
-                revoked++;
+                anyWritten = true;
+
+                if (liveIds is null || liveIds.Contains(rootRecord.SessionId))
+                {
+                    revoked.Add(rootRecord);
+                }
             }
 
-            queue.Enqueue((rootId, IsRoot: true));
+            queue.Enqueue((rootId, IsRoot: true, Depth: 0));
         }
 
         while (queue.Count > 0)
         {
-            var (currentId, isRoot) = queue.Dequeue();
+            var (currentId, isRoot, depth) = queue.Dequeue();
 
             if (
                 !isRoot
@@ -986,24 +1092,35 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
                     revokedBySubjectId,
                     now
                 )
+                    is { } descendantRecord
             )
             {
-                revoked++;
+                anyWritten = true;
+
+                if (liveIds is null || liveIds.Contains(descendantRecord.SessionId))
+                {
+                    revoked.Add(descendantRecord);
+                }
+            }
+
+            if (depth >= SessionFieldLimits.MaxActorChainDepth)
+            {
+                continue;
             }
 
             foreach (var candidate in rows.Rows)
             {
                 if (!candidate.Session.IsRevoked && candidate.Session.Impersonation?.ImpersonatorSessionId == currentId)
                 {
-                    queue.Enqueue((candidate.Session.SessionId, IsRoot: false));
+                    queue.Enqueue((candidate.Session.SessionId, IsRoot: false, Depth: depth + 1));
                 }
             }
         }
 
-        return revoked;
+        return (revoked, anyWritten);
     }
 
-    private static bool _TryRevokeRowLocked(
+    private static SessionRecord? _TryRevokeRowLocked(
         IRowView<SessionStoreRecord> rows,
         Guid sessionId,
         SessionRevocationReason reason,
@@ -1015,7 +1132,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
     {
         if (rows.Find(sessionId) is not { Session.IsRevoked: false })
         {
-            return false;
+            return null;
         }
 
         rows.Write(
@@ -1036,7 +1153,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
                     : null
         );
 
-        return true;
+        return rows.Find(sessionId)?.Session;
     }
 
     private void _EvictIfAtCapacityLocked(DateTimeOffset now)

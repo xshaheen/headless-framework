@@ -277,7 +277,7 @@ internal sealed class UnitOfWorkSessionsFeature(
         return revoked;
     }
 
-    public async Task<int> RevokeAllForSubjectAsync(
+    public async Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectAsync(
         IUnitOfWork unitOfWork,
         string subjectId,
         string? tenantId,
@@ -293,7 +293,7 @@ internal sealed class UnitOfWorkSessionsFeature(
         SessionRequests.ValidateRevokeAll(subjectId, tenantId, accountId, revocationDetail, revokedBySubjectId);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var revokedCount = await _Enlist(unitOfWork)
+        var revoked = await _Enlist(unitOfWork)
             .RevokeAllForSubjectEnlistedAsync(
                 unitOfWork,
                 subjectId,
@@ -307,12 +307,13 @@ internal sealed class UnitOfWorkSessionsFeature(
             )
             .ConfigureAwait(false);
 
-        if (revokedCount > 0)
+        if (revoked.Count > 0)
         {
             UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+            unitOfWork.OnCompleted(() => _NotifyBulkRevokedAsync(revoked, reason));
         }
 
-        return revokedCount;
+        return revoked;
     }
 
     private static UnitOfWorkSessionRefreshResult _Refuse(
@@ -486,6 +487,40 @@ internal sealed class UnitOfWorkSessionsFeature(
                 notify
             )
             .ConfigureAwait(false);
+    }
+
+    private async ValueTask _NotifyBulkRevokedAsync(
+        IReadOnlyList<SessionRecord> revoked,
+        SessionRevocationReason fallbackReason
+    )
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var hooks = scope.ServiceProvider.GetServices<ISessionLifecycleHook>().ToArray();
+
+        if (hooks.Length == 0)
+        {
+            return;
+        }
+
+        foreach (var session in revoked)
+        {
+            var effectiveReason = session.RevocationReason ?? fallbackReason;
+            await SessionRequests
+                .NotifyLifecycleHooksAsync(
+                    hooks,
+                    logger,
+                    nameof(ISessionLifecycleHook.OnRevokedAsync),
+                    session.SessionId,
+                    hook =>
+                        hook.OnRevokedAsync(
+                            session.SessionId,
+                            effectiveReason,
+                            session.RevocationDetail,
+                            CancellationToken.None
+                        )
+                )
+                .ConfigureAwait(false);
+        }
     }
 
     private IEnlistableSessionStore _Enlist(IUnitOfWork unitOfWork)

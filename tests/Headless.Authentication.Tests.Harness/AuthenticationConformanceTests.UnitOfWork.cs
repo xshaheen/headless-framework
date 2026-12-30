@@ -788,15 +788,17 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
 
         await _RunAsync(host, async unit =>
         {
-            (await _RevokeAllAsync(unit)).Should().Be(1);
+            (await _RevokeAllAsync(unit)).Should().ContainSingle().Which.SessionId.Should().Be(other);
             await unit.RollbackAsync();
         });
 
         (await sessions.IsActiveAsync(other, AbortToken)).Should().BeTrue();
 
+        IReadOnlyList<SessionRecord> committedRevoked = null!;
         await _RunAsync(host, async unit =>
         {
-            (await _RevokeAllAsync(unit)).Should().Be(1);
+            committedRevoked = await _RevokeAllAsync(unit);
+            committedRevoked.Should().ContainSingle().Which.SessionId.Should().Be(other);
         });
 
         (await sessions.IsActiveAsync(kept, AbortToken)).Should().BeTrue();
@@ -806,8 +808,12 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         revoked.RevocationReason.Should().Be(SessionRevocationReason.AdminRevoked);
         revoked.RevocationDetail.Should().Be("suspended");
         revoked.RevokedBySubjectId.Should().Be("admin-1");
+        committedRevoked[0].RevokedAt.Should().Be(revoked.RevokedAt);
+        committedRevoked[0].RevocationReason.Should().Be(SessionRevocationReason.AdminRevoked);
+        committedRevoked[0].RevocationDetail.Should().Be("suspended");
+        committedRevoked[0].RevokedBySubjectId.Should().Be("admin-1");
 
-        Task<int> _RevokeAllAsync(IUnitOfWork unit) =>
+        Task<IReadOnlyList<SessionRecord>> _RevokeAllAsync(IUnitOfWork unit) =>
             unit.Sessions.RevokeAllForSubjectAsync(
                 "multi-user",
                 exceptSessionId: kept,
@@ -815,6 +821,244 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
                 revokedBySubjectId: "admin-1",
                 cancellationToken: AbortToken
             );
+    }
+
+    [Fact]
+    public async Task should_return_revoked_records_skip_expired_and_fire_hooks_only_after_commit_on_enlisted_bulk_revocation()
+    {
+        var log = new HookLog();
+        await using var host = await CreateHostAsync(
+            configureSessions: s =>
+            {
+                s.StandardIdleLifetime = TimeSpan.FromMinutes(10);
+                s.StandardAbsoluteLifetime = TimeSpan.FromMinutes(30);
+            },
+            configureExtra: auth => auth.AddLifecycleHook<LoggingLifecycleHook>(),
+            configureServices: services => services.AddSingleton(log)
+        );
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var impersonation = services.ServiceProvider.GetRequiredService<IImpersonationManager>();
+        var now = host.TimeProvider.GetUtcNow();
+
+        var expired = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("uow-bulk", "t1", now) with { AccountId = "acc-1", AccountType = "member" },
+                CustomIdleLifetime = TimeSpan.FromMinutes(5),
+                CustomAbsoluteLifetime = TimeSpan.FromMinutes(60),
+            },
+            AbortToken
+        );
+
+        await host.AdvanceAsync(TimeSpan.FromMinutes(15), AbortToken);
+        var later = host.TimeProvider.GetUtcNow();
+
+        var alreadyRevoked = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("uow-bulk", "t1", later) with { AccountId = "acc-1", AccountType = "member" },
+            },
+            AbortToken
+        );
+        await sessions.RevokeAsync(alreadyRevoked.Session.SessionId, cancellationToken: AbortToken);
+
+        var primary = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("uow-bulk", "t1", later) with { AccountId = "acc-1", AccountType = "member" },
+            },
+            AbortToken
+        );
+        var kept = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("uow-bulk", "t1", later) with { AccountId = "acc-1", AccountType = "member" },
+            },
+            AbortToken
+        );
+        var otherAccount = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("uow-bulk", "t1", later) with { AccountId = "acc-2", AccountType = "member" },
+            },
+            AbortToken
+        );
+        var child = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = primary.Session.SessionId,
+                    TargetSubject = _MakeSubject("uow-child-target", "t2", later) with
+                    {
+                        AccountId = "acc-child",
+                        AccountType = "customer",
+                    },
+                    Reason = "Support impersonation",
+                },
+                AbortToken
+            )
+        ).Session!;
+
+        log.Entries.Clear();
+        log.RevokedEvents.Clear();
+
+        // Rollback returns the matching rows inside the unit, leaves them active, and fires no hooks.
+        await _RunAsync(host, async unit =>
+        {
+            var rolledBack = await unit.Sessions.RevokeAllForSubjectAsync(
+                subjectId: "uow-bulk",
+                tenantId: "t1",
+                reason: SessionRevocationReason.SecurityStampChanged,
+                exceptSessionId: kept.Session.SessionId,
+                accountId: "acc-1",
+                revocationDetail: "password_change",
+                revokedBySubjectId: "uow-bulk",
+                cancellationToken: AbortToken
+            );
+
+            rolledBack
+                .Select(static s => s.SessionId)
+                .Should()
+                .BeEquivalentTo([primary.Session.SessionId, child.Session.SessionId]);
+            log.RevokedEvents.Should().BeEmpty();
+            await unit.RollbackAsync();
+        });
+
+        log.RevokedEvents.Should().BeEmpty();
+        (await sessions.IsActiveAsync(primary.Session.SessionId, AbortToken)).Should().BeTrue();
+        (await sessions.IsActiveAsync(child.Session.SessionId, AbortToken)).Should().BeTrue();
+
+        // Commit returns the exact records, skips expired/already-revoked, and notifies hooks only after commit.
+        IReadOnlyList<SessionRecord> committed = null!;
+        await _RunAsync(host, async unit =>
+        {
+            committed = await unit.Sessions.RevokeAllForSubjectAsync(
+                subjectId: "uow-bulk",
+                tenantId: "t1",
+                reason: SessionRevocationReason.SecurityStampChanged,
+                exceptSessionId: kept.Session.SessionId,
+                accountId: "acc-1",
+                revocationDetail: "password_change",
+                revokedBySubjectId: "uow-bulk",
+                cancellationToken: AbortToken
+            );
+
+            // A repeat inside the same unit sees nothing left to revoke.
+            (
+                await unit.Sessions.RevokeAllForSubjectAsync(
+                    subjectId: "uow-bulk",
+                    tenantId: "t1",
+                    reason: SessionRevocationReason.SecurityStampChanged,
+                    exceptSessionId: kept.Session.SessionId,
+                    accountId: "acc-1",
+                    revocationDetail: "password_change",
+                    revokedBySubjectId: "uow-bulk",
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .BeEmpty();
+
+            // Hooks must not fire before commit.
+            log.RevokedEvents.Should().BeEmpty();
+        });
+
+        committed.Should().HaveCount(2);
+        var byId = committed.ToDictionary(static s => s.SessionId);
+        var primaryRevoked = byId[primary.Session.SessionId];
+        primaryRevoked.SubjectId.Should().Be("uow-bulk");
+        primaryRevoked.TenantId.Should().Be("t1");
+        primaryRevoked.AccountId.Should().Be("acc-1");
+        primaryRevoked.AccountType.Should().Be("member");
+        primaryRevoked.RevocationReason.Should().Be(SessionRevocationReason.SecurityStampChanged);
+        primaryRevoked.RevocationDetail.Should().Be("password_change");
+        primaryRevoked.RevokedBySubjectId.Should().Be("uow-bulk");
+        primaryRevoked.RevokedAt.Should().NotBeNull();
+
+        var childRevoked = byId[child.Session.SessionId];
+        childRevoked.SubjectId.Should().Be("uow-child-target");
+        childRevoked.TenantId.Should().Be("t2");
+        childRevoked.AccountId.Should().Be("acc-child");
+        childRevoked.AccountType.Should().Be("customer");
+        childRevoked.RevocationReason.Should().Be(SessionRevocationReason.ParentSessionRevoked);
+        childRevoked.RevocationDetail.Should().BeNull();
+        childRevoked.RevokedBySubjectId.Should().Be("uow-bulk");
+        childRevoked.RevokedAt.Should().NotBeNull();
+
+        byId.Keys.Should().NotContain([expired.Session.SessionId, alreadyRevoked.Session.SessionId]);
+        (await sessions.IsActiveAsync(kept.Session.SessionId, AbortToken)).Should().BeTrue();
+        (await sessions.IsActiveAsync(otherAccount.Session.SessionId, AbortToken)).Should().BeTrue();
+        (await sessions.IsActiveAsync(primary.Session.SessionId, AbortToken)).Should().BeFalse();
+        (await sessions.IsActiveAsync(child.Session.SessionId, AbortToken)).Should().BeFalse();
+
+        log.RevokedEvents.Should()
+            .BeEquivalentTo([
+                (primary.Session.SessionId, SessionRevocationReason.SecurityStampChanged, (string?)"password_change"),
+                (child.Session.SessionId, SessionRevocationReason.ParentSessionRevoked, (string?)null),
+            ]);
+    }
+
+    [Fact]
+    public async Task should_revoke_a_session_whose_rotation_is_uncommitted_during_outside_bulk_revocation()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "race-rotate-user"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+        var refreshRequest = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+
+        await using var unitScope = await _BeginAsync(host);
+        var rotated = await unitScope.Unit.Sessions.RefreshAsync(refreshRequest, cancellationToken: AbortToken);
+        rotated.Succeeded.Should().BeTrue();
+
+        var outsideRevoke = sessions.RevokeAllForSubjectAsync(
+            "race-rotate-user",
+            reason: SessionRevocationReason.SecurityStampChanged,
+            revocationDetail: "password_change",
+            cancellationToken: AbortToken
+        );
+
+        await unitScope.CommitAsync(AbortToken);
+        var revoked = await outsideRevoke;
+
+        revoked.Should().ContainSingle().Which.SessionId.Should().Be(sessionId);
+        (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeFalse();
+        var stored = await sessions.GetAsync(sessionId, AbortToken);
+        stored!.IsRevoked.Should().BeTrue();
+        stored.RevocationReason.Should().Be(SessionRevocationReason.SecurityStampChanged);
+    }
+
+    [Fact]
+    public async Task should_return_revoked_record_and_fire_hook_when_session_created_and_bulk_revoked_in_same_unit()
+    {
+        var log = new HookLog();
+        await using var host = await CreateHostAsync(
+            configureExtra: auth => auth.AddLifecycleHook<LoggingLifecycleHook>(),
+            configureServices: services => services.AddSingleton(log)
+        );
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+
+        Guid issuedId = Guid.Empty;
+        IReadOnlyList<SessionRecord> revoked = null!;
+        await _RunAsync(host, async unit =>
+        {
+            var issued = await unit.Sessions.IssueAsync(_MakeSession(host, "same-unit-bulk"), AbortToken);
+            issuedId = issued.Session.SessionId;
+            revoked = await unit.Sessions.RevokeAllForSubjectAsync(
+                "same-unit-bulk",
+                reason: SessionRevocationReason.AdminRevoked,
+                revocationDetail: "immediate_revoke",
+                cancellationToken: AbortToken
+            );
+            log.RevokedEvents.Should().BeEmpty();
+        });
+
+        revoked.Should().ContainSingle().Which.SessionId.Should().Be(issuedId);
+        (await sessions.IsActiveAsync(issuedId, AbortToken)).Should().BeFalse();
+        log.RevokedEvents.Should().Equal((issuedId, SessionRevocationReason.AdminRevoked, (string?)"immediate_revoke"));
     }
 
     [Fact]
@@ -915,7 +1159,11 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
                 },
                 AbortToken
             );
-            (await unit.Sessions.RevokeAllForSubjectAsync("same-2", cancellationToken: AbortToken)).Should().Be(1);
+            (await unit.Sessions.RevokeAllForSubjectAsync("same-2", cancellationToken: AbortToken))
+                .Should()
+                .ContainSingle()
+                .Which.SessionId.Should()
+                .Be(revoked);
         });
 
         (await sessions.GetActiveAsync(scoped, AbortToken))!.AccountId.Should().Be("account-9");
@@ -955,9 +1203,14 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
                 AbortToken
             );
             (await sessions.IsActiveAsync(child.Session!.Session.SessionId, AbortToken)).Should().BeTrue();
+            (await sessions.GetActiveIdsAsync([first, child.Session!.Session.SessionId], AbortToken))
+                .Should()
+                .BeEquivalentTo([first, child.Session!.Session.SessionId]);
             (await sessions.GetActiveAsync(first, AbortToken)).Should().NotBeNull();
             (await sessions.RevokeAsync(first, cancellationToken: AbortToken)).Should().BeTrue();
-            (await sessions.RevokeAllForSubjectAsync("free-user", cancellationToken: AbortToken)).Should().Be(1);
+            (await sessions.RevokeAllForSubjectAsync("free-user", cancellationToken: AbortToken))
+                .Should()
+                .ContainSingle();
 
             await unit.RollbackAsync();
         });
@@ -1659,6 +1912,7 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
     private sealed class HookLog
     {
         public List<string> Entries { get; } = [];
+        public List<(Guid SessionId, SessionRevocationReason Reason, string? Detail)> RevokedEvents { get; } = [];
 
         public bool Refuse { get; set; }
 
@@ -1709,6 +1963,7 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         )
         {
             log.Entries.Add($"revoked {sessionId}");
+            log.RevokedEvents.Add((sessionId, reason, detail));
             return Task.CompletedTask;
         }
     }

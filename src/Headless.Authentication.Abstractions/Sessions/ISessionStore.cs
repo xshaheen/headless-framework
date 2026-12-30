@@ -138,6 +138,16 @@ public interface ISessionStore
     /// </summary>
     Task<bool> IsActiveAsync(Guid sessionId, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Returns the subset of <paramref name="sessionIds"/> that are currently active (not revoked and within idle and
+    /// absolute deadlines on the store clock, with every ancestor administrator chain active for impersonation
+    /// sessions). Returns an empty set immediately when <paramref name="sessionIds"/> is empty.
+    /// </summary>
+    Task<IReadOnlySet<Guid>> GetActiveIdsAsync(
+        IReadOnlyCollection<Guid> sessionIds,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>Merges newly proved factor timestamps into an active session row and returns the updated record.</summary>
     Task<SessionRecord?> RecordFactorProofsAsync(
         Guid sessionId,
@@ -170,11 +180,12 @@ public interface ISessionStore
     );
 
     /// <summary>
-    /// Revokes all active sessions for a subject (and optional tenant / account id), optionally preserving one session
-    /// identifier, and cascades revocation with <see cref="SessionRevocationReason.ParentSessionRevoked"/> to bound
-    /// descendant impersonation sessions.
+    /// Revokes all unrevoked sessions for a subject (and optional tenant / account id), optionally preserving one
+    /// session identifier, and cascades revocation with <see cref="SessionRevocationReason.ParentSessionRevoked"/> to
+    /// unrevoked bound descendant impersonation sessions. Returns the sessions that were active on the store clock when
+    /// revoked, excluding already-revoked and expired sessions.
     /// </summary>
-    Task<int> RevokeAllForSubjectAsync(
+    Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectAsync(
         string subjectId,
         string? tenantId,
         string? accountId,

@@ -182,7 +182,14 @@ public sealed class SqlServerAuthenticationConformanceTests(SqlServerAuthenticat
             (challengeStore.PurgeRevokedSql, TimeSpan.Zero, $"IX_{host.ChallengesTable}_RevokedAt"),
         };
 
-        await using (var xmlOn = new SqlCommand("SET STATISTICS XML ON;", connection))
+        // Prior tests using Serializable transactions can leave a pooled SQL Server connection at Serializable,
+        // where READPAST in the retention DELETE statements is rejected; reset to READ COMMITTED explicitly.
+        await using (
+            var xmlOn = new SqlCommand(
+                "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET STATISTICS XML ON;",
+                connection
+            )
+        )
         {
             await xmlOn.ExecuteNonQueryAsync(AbortToken);
         }

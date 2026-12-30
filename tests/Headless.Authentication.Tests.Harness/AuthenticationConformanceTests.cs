@@ -809,14 +809,14 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
         var active = await sessions.ListActiveForSubjectAsync("multi-user", "t1", cancellationToken: AbortToken);
         active.Should().HaveCount(2);
 
-        var revokedCount = await sessions.RevokeAllForSubjectAsync(
+        var revoked = await sessions.RevokeAllForSubjectAsync(
             "multi-user",
             "t1",
             SessionRevocationReason.AdminRevoked,
             exceptSessionId: s1.Session.SessionId,
             cancellationToken: AbortToken
         );
-        revokedCount.Should().Be(1);
+        revoked.Should().ContainSingle().Which.SessionId.Should().Be(s2.Session.SessionId);
         (await sessions.IsActiveAsync(s1.Session.SessionId, AbortToken)).Should().BeTrue();
         (await sessions.IsActiveAsync(s2.Session.SessionId, AbortToken)).Should().BeFalse();
 
@@ -887,7 +887,7 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
             )
         ).Session!;
 
-        var revokedCount = await sessions.RevokeAllForSubjectAsync(
+        var revoked = await sessions.RevokeAllForSubjectAsync(
             "same-subject",
             "t1",
             SessionRevocationReason.AdminRevoked,
@@ -896,12 +896,30 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
             cancellationToken: AbortToken
         );
 
-        revokedCount.Should().Be(5);
+        revoked.Should().HaveCount(5);
+        revoked
+            .Select(static s => s.SessionId)
+            .Should()
+            .BeEquivalentTo([
+                root.Session.SessionId,
+                selfChild.Session.SessionId,
+                hop1.Session.SessionId,
+                hop2.Session.SessionId,
+                hop3.Session.SessionId,
+            ]);
+
+        var revokedById = revoked.ToDictionary(static s => s.SessionId);
 
         foreach (
             var matchingId in new[] { root.Session.SessionId, selfChild.Session.SessionId, hop2.Session.SessionId }
         )
         {
+            var returned = revokedById[matchingId];
+            returned.IsRevoked.Should().BeTrue();
+            returned.RevocationReason.Should().Be(SessionRevocationReason.AdminRevoked);
+            returned.RevocationDetail.Should().Be("Account compromised");
+            returned.RevokedBySubjectId.Should().Be("sec-ops");
+
             var row = await sessions.GetAsync(matchingId, AbortToken);
             row.Should().NotBeNull();
             row!.IsRevoked.Should().BeTrue();
@@ -912,6 +930,12 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
 
         foreach (var cascadedId in new[] { hop1.Session.SessionId, hop3.Session.SessionId })
         {
+            var returned = revokedById[cascadedId];
+            returned.IsRevoked.Should().BeTrue();
+            returned.RevocationReason.Should().Be(SessionRevocationReason.ParentSessionRevoked);
+            returned.RevocationDetail.Should().BeNull();
+            returned.RevokedBySubjectId.Should().Be("sec-ops");
+
             var row = await sessions.GetAsync(cascadedId, AbortToken);
             row.Should().NotBeNull();
             row!.IsRevoked.Should().BeTrue();
@@ -947,13 +971,328 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
             cancellationToken: AbortToken
         );
 
-        revokedExcept.Should().Be(2);
+        revokedExcept.Should().HaveCount(2);
+        var revokedExceptById = revokedExcept.ToDictionary(static s => s.SessionId);
+        revokedExceptById[root2.Session.SessionId].RevocationReason.Should().Be(SessionRevocationReason.AdminRevoked);
+        revokedExceptById[root2.Session.SessionId].RevocationDetail.Should().Be("Parent revoked");
+        revokedExceptById[child2.Session.SessionId]
+            .RevocationReason.Should()
+            .Be(SessionRevocationReason.ParentSessionRevoked);
+        revokedExceptById[child2.Session.SessionId].RevocationDetail.Should().BeNull();
+
         var root2Row = await sessions.GetAsync(root2.Session.SessionId, AbortToken);
         root2Row!.RevocationReason.Should().Be(SessionRevocationReason.AdminRevoked);
         root2Row.RevocationDetail.Should().Be("Parent revoked");
         var child2Row = await sessions.GetAsync(child2.Session.SessionId, AbortToken);
         child2Row!.RevocationReason.Should().Be(SessionRevocationReason.ParentSessionRevoked);
         child2Row.RevocationDetail.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_return_only_active_session_ids_in_batch_get_active_ids()
+    {
+        await using var host = await CreateHostAsync(configureSessions: s =>
+        {
+            s.StandardIdleLifetime = TimeSpan.FromMinutes(10);
+            s.StandardAbsoluteLifetime = TimeSpan.FromMinutes(30);
+        });
+        await using var scope = host.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var store = host.Services.GetRequiredService<ISessionStore>();
+        var impersonation = scope.ServiceProvider.GetRequiredService<IImpersonationManager>();
+        var now = host.TimeProvider.GetUtcNow();
+
+        // Empty input returns empty immediately on both manager and store.
+        (await sessions.GetActiveIdsAsync([], AbortToken)).Should().BeEmpty();
+        (await store.GetActiveIdsAsync([], AbortToken)).Should().BeEmpty();
+
+        // Sessions that will become idle-expired and absolute-expired after advancing 15 minutes.
+        var idleExpired = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("batch-idle", "t1", now),
+                CustomIdleLifetime = TimeSpan.FromMinutes(5),
+                CustomAbsoluteLifetime = TimeSpan.FromMinutes(60),
+            },
+            AbortToken
+        );
+        var absoluteExpired = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("batch-abs", "t1", now),
+                CustomIdleLifetime = TimeSpan.FromMinutes(10),
+                CustomAbsoluteLifetime = TimeSpan.FromMinutes(10),
+            },
+            AbortToken
+        );
+        var expiredAdmin = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("batch-expired-admin", "t1", now),
+                CustomIdleLifetime = TimeSpan.FromMinutes(5),
+                CustomAbsoluteLifetime = TimeSpan.FromMinutes(60),
+            },
+            AbortToken
+        );
+        var orphanedImpersonation = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = expiredAdmin.Session.SessionId,
+                    TargetSubject = _MakeSubject("batch-orphan-target", "t1", now),
+                    Reason = "Parent expires before child",
+                    Duration = TimeSpan.FromMinutes(30),
+                },
+                AbortToken
+            )
+        ).Session!;
+
+        await host.AdvanceAsync(TimeSpan.FromMinutes(15), AbortToken);
+
+        // Fresh active sessions (direct + active impersonation) and one explicitly revoked session.
+        var later = host.TimeProvider.GetUtcNow();
+        var active1 = await sessions.IssueAsync(
+            new SessionIssueRequest { Subject = _MakeSubject("batch-active-1", "t1", later) },
+            AbortToken
+        );
+        var active2 = await sessions.IssueAsync(
+            new SessionIssueRequest { Subject = _MakeSubject("batch-active-2", "t1", later) },
+            AbortToken
+        );
+        var activeImpersonation = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = active1.Session.SessionId,
+                    TargetSubject = _MakeSubject("batch-imp-target", "t1", later),
+                    Reason = "Active impersonation",
+                },
+                AbortToken
+            )
+        ).Session!;
+        var revoked = await sessions.IssueAsync(
+            new SessionIssueRequest { Subject = _MakeSubject("batch-revoked", "t1", later) },
+            AbortToken
+        );
+        (await sessions.RevokeAsync(revoked.Session.SessionId, cancellationToken: AbortToken)).Should().BeTrue();
+
+        var unknownId = Guid.NewGuid();
+        Guid[] candidates =
+        [
+            active1.Session.SessionId,
+            active1.Session.SessionId, // duplicate
+            active2.Session.SessionId,
+            activeImpersonation.Session.SessionId,
+            revoked.Session.SessionId,
+            idleExpired.Session.SessionId,
+            absoluteExpired.Session.SessionId,
+            expiredAdmin.Session.SessionId,
+            orphanedImpersonation.Session.SessionId,
+            unknownId,
+            Guid.Empty,
+        ];
+
+        var activeFromManager = await sessions.GetActiveIdsAsync(candidates, AbortToken);
+        var activeFromStore = await store.GetActiveIdsAsync(candidates, AbortToken);
+
+        Guid[] expected = [active1.Session.SessionId, active2.Session.SessionId, activeImpersonation.Session.SessionId];
+        activeFromManager.Should().BeEquivalentTo(expected);
+        activeFromStore.Should().BeEquivalentTo(expected);
+    }
+
+    [Fact]
+    public async Task should_return_exact_revoked_records_skip_expired_and_fire_hooks_on_bulk_revocation()
+    {
+        await using var host = await CreateHostAsync(
+            configureSessions: s =>
+            {
+                s.StandardIdleLifetime = TimeSpan.FromMinutes(10);
+                s.StandardAbsoluteLifetime = TimeSpan.FromMinutes(30);
+            },
+            configureExtra: auth => auth.AddLifecycleHook<RecordingLifecycleHook>()
+        );
+        await using var scope = host.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var impersonation = scope.ServiceProvider.GetRequiredService<IImpersonationManager>();
+        var hook = (RecordingLifecycleHook)scope.ServiceProvider.GetServices<ISessionLifecycleHook>().Single();
+        var now = host.TimeProvider.GetUtcNow();
+
+        // Issue sessions that will expire before bulk revocation.
+        var idleExpired = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("bulk-user", "t1", now) with { AccountId = "acc-1", AccountType = "member" },
+                CustomIdleLifetime = TimeSpan.FromMinutes(5),
+                CustomAbsoluteLifetime = TimeSpan.FromMinutes(60),
+            },
+            AbortToken
+        );
+        var absExpired = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("bulk-user", "t1", now) with { AccountId = "acc-1", AccountType = "member" },
+                CustomIdleLifetime = TimeSpan.FromMinutes(10),
+                CustomAbsoluteLifetime = TimeSpan.FromMinutes(10),
+            },
+            AbortToken
+        );
+        var expiredAdmin = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("bulk-expired-admin", "t1", now),
+                CustomIdleLifetime = TimeSpan.FromMinutes(5),
+                CustomAbsoluteLifetime = TimeSpan.FromMinutes(60),
+            },
+            AbortToken
+        );
+        var expiredParentImp = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = expiredAdmin.Session.SessionId,
+                    TargetSubject = _MakeSubject("bulk-user", "t1", now) with
+                    {
+                        AccountId = "acc-1",
+                        AccountType = "member",
+                    },
+                    Reason = "Parent expires before child",
+                    Duration = TimeSpan.FromMinutes(30),
+                },
+                AbortToken
+            )
+        ).Session!;
+
+        await host.AdvanceAsync(TimeSpan.FromMinutes(15), AbortToken);
+        var later = host.TimeProvider.GetUtcNow();
+
+        // Already-revoked session should not be returned again.
+        var alreadyRevoked = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("bulk-user", "t1", later) with { AccountId = "acc-1", AccountType = "member" },
+            },
+            AbortToken
+        );
+        await sessions.RevokeAsync(
+            alreadyRevoked.Session.SessionId,
+            SessionRevocationReason.UserSignOut,
+            cancellationToken: AbortToken
+        );
+
+        // Active sessions across tenants/accounts + excluded session + cascaded impersonation child.
+        var matching1 = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("bulk-user", "t1", later) with { AccountId = "acc-1", AccountType = "member" },
+            },
+            AbortToken
+        );
+        var matching2 = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("bulk-user", "t1", later) with { AccountId = "acc-1", AccountType = "member" },
+            },
+            AbortToken
+        );
+        var kept = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("bulk-user", "t1", later) with { AccountId = "acc-1", AccountType = "member" },
+            },
+            AbortToken
+        );
+        var otherAccount = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("bulk-user", "t1", later) with { AccountId = "acc-2", AccountType = "member" },
+            },
+            AbortToken
+        );
+        var otherTenant = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("bulk-user", "t2", later) with { AccountId = "acc-1", AccountType = "member" },
+            },
+            AbortToken
+        );
+        var childImp = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = matching1.Session.SessionId,
+                    TargetSubject = _MakeSubject("impersonated-target", "t2", later) with
+                    {
+                        AccountId = "acc-target",
+                        AccountType = "customer",
+                    },
+                    Reason = "Support impersonation",
+                },
+                AbortToken
+            )
+        ).Session!;
+
+        hook.RevokedEvents.Clear();
+
+        var revoked = await sessions.RevokeAllForSubjectAsync(
+            subjectId: "bulk-user",
+            tenantId: "t1",
+            reason: SessionRevocationReason.SecurityStampChanged,
+            exceptSessionId: kept.Session.SessionId,
+            accountId: "acc-1",
+            revocationDetail: "password_change",
+            revokedBySubjectId: "bulk-user",
+            cancellationToken: AbortToken
+        );
+
+        revoked.Should().HaveCount(3);
+        var byId = revoked.ToDictionary(static s => s.SessionId);
+        byId.Keys.Should()
+            .BeEquivalentTo([matching1.Session.SessionId, matching2.Session.SessionId, childImp.Session.SessionId]);
+
+        foreach (var rootId in new[] { matching1.Session.SessionId, matching2.Session.SessionId })
+        {
+            var r = byId[rootId];
+            r.SubjectId.Should().Be("bulk-user");
+            r.TenantId.Should().Be("t1");
+            r.AccountId.Should().Be("acc-1");
+            r.AccountType.Should().Be("member");
+            r.RevocationReason.Should().Be(SessionRevocationReason.SecurityStampChanged);
+            r.RevocationDetail.Should().Be("password_change");
+            r.RevokedBySubjectId.Should().Be("bulk-user");
+            r.RevokedAt.Should().NotBeNull();
+        }
+
+        var childRevoked = byId[childImp.Session.SessionId];
+        childRevoked.SubjectId.Should().Be("impersonated-target");
+        childRevoked.TenantId.Should().Be("t2");
+        childRevoked.AccountId.Should().Be("acc-target");
+        childRevoked.AccountType.Should().Be("customer");
+        childRevoked.RevocationReason.Should().Be(SessionRevocationReason.ParentSessionRevoked);
+        childRevoked.RevocationDetail.Should().BeNull();
+        childRevoked.RevokedBySubjectId.Should().Be("bulk-user");
+        childRevoked.RevokedAt.Should().NotBeNull();
+
+        // Already-revoked and expired sessions must not be returned or notified.
+        byId.Keys.Should()
+            .NotContain([
+                alreadyRevoked.Session.SessionId,
+                idleExpired.Session.SessionId,
+                absExpired.Session.SessionId,
+                expiredParentImp.Session.SessionId,
+            ]);
+
+        // Non-matching / excluded sessions stay active.
+        (await sessions.IsActiveAsync(kept.Session.SessionId, AbortToken)).Should().BeTrue();
+        (await sessions.IsActiveAsync(otherAccount.Session.SessionId, AbortToken)).Should().BeTrue();
+        (await sessions.IsActiveAsync(otherTenant.Session.SessionId, AbortToken)).Should().BeTrue();
+
+        // Lifecycle hook fired for each revoked session with its effective reason and detail.
+        hook.RevokedEvents.Should()
+            .BeEquivalentTo([
+                (matching1.Session.SessionId, SessionRevocationReason.SecurityStampChanged, (string?)"password_change"),
+                (matching2.Session.SessionId, SessionRevocationReason.SecurityStampChanged, (string?)"password_change"),
+                (childImp.Session.SessionId, SessionRevocationReason.ParentSessionRevoked, (string?)null),
+            ]);
     }
 
     [Fact]
@@ -1817,6 +2156,7 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
         public List<Guid> RotatedIds { get; } = [];
         public List<Guid> ReuseDetectedIds { get; } = [];
         public List<Guid> RevokedIds { get; } = [];
+        public List<(Guid SessionId, SessionRevocationReason Reason, string? Detail)> RevokedEvents { get; } = [];
 
         public Task OnIssuedAsync(SessionRecord session, CancellationToken cancellationToken)
         {
@@ -1844,6 +2184,7 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
         )
         {
             RevokedIds.Add(sessionId);
+            RevokedEvents.Add((sessionId, reason, detail));
             return Task.CompletedTask;
         }
     }
