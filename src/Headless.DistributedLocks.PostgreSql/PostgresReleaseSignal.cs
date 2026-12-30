@@ -33,6 +33,9 @@ namespace Headless.DistributedLocks.PostgreSql;
 internal sealed class PostgresReleaseSignal : IReleaseSignal, IAsyncDisposable
 {
     private const string _Channel = "headless_distributed_locks_release";
+
+    // Bounds each listener wait when keepalive is off, so the driver never reads the socket without a timeout.
+    private static readonly TimeSpan _IdleWaitTimeout = TimeSpan.FromSeconds(30);
     private readonly PollingReleaseSignal _local;
     private readonly ILogger<PostgresReleaseSignal> _logger;
     private readonly PostgresLockDataSource _dataSource;
@@ -170,16 +173,23 @@ internal sealed class PostgresReleaseSignal : IReleaseSignal, IAsyncDisposable
                 backoff.Reset();
                 consecutiveFailures = 0;
 
+                // Npgsql sends its keepalive probe from inside a wait only when the wait outlasts the Keepalive interval,
+                // so a bound at or below it would leave a silently dead listener undetected. Ending just after the probe
+                // also limits how long a cancellation the driver drops between its own reads can delay disposal.
+                var keepAlive = new NpgsqlConnectionStringBuilder(connection.ConnectionString).KeepAlive;
+                var waitTimeout = keepAlive > 0 ? TimeSpan.FromSeconds(keepAlive + 1) : _IdleWaitTimeout;
+
                 while (!cancellationToken.IsCancellationRequested)
                 {
-                    await connection.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    await connection.WaitForServerMessageAsync(waitTimeout, cancellationToken).ConfigureAwait(false);
                 }
 
                 connection.Notification -= onNotification;
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (Exception) when (cancellationToken.IsCancellationRequested)
             {
-                throw;
+                // Disposal interrupted the listener; whatever that surfaced is not a connection to reconnect.
+                return;
             }
             catch (Exception exception)
             {
