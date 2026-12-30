@@ -26,7 +26,7 @@ namespace Headless.Primitives;
 /// <para>
 /// An error is immutable, so one instance is safe to share; change a copy with <see langword="with"/>. Two errors are
 /// equal when their kind, <see cref="Code"/>, <see cref="Message"/>, and the kind's own members are; <see cref="Params"/>
-/// does not count, because the message was built from it.
+/// is ignored by equality.
 /// </para>
 /// </remarks>
 public closed record Error
@@ -80,8 +80,9 @@ public closed record Error
     }
 
     /// <summary>
-    /// The values the message was built from, or <see langword="null"/> when there are none. A problem response writes
-    /// them as <c>"params"</c>, so a client can build its own message.
+    /// Structured parameters sent alongside the error (values captured from the message or attached as wire-only
+    /// metadata), or <see langword="null"/> when there are none. A problem response writes them as <c>"params"</c>, so
+    /// a client can build its own message or act on structured fields.
     /// </summary>
     /// <remarks>
     /// The error keeps a read-only copy. Keys are stored camelCase (<c>MinLength</c> becomes <c>minLength</c>) and
@@ -341,10 +342,10 @@ public closed record Error
 /// </example>
 public abstract record CustomError : Error
 {
-    /// <summary>Initializes the error with its code, its message, and the values the message was built from.</summary>
+    /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
     /// <param name="message">What went wrong. The response shows it to the client.</param>
-    /// <param name="parameters">The values the message was built from, which the response writes as <c>"params"</c>.</param>
+    /// <param name="parameters">Structured parameters for the error, which the response writes as <c>"params"</c>.</param>
     protected CustomError(string code, string message, params ReadOnlySpan<(string Key, object? Value)> parameters)
         : base(code, message, parameters) { }
 }
@@ -359,10 +360,10 @@ public abstract record CustomError : Error
 /// </remarks>
 public sealed record InvalidRequestError : Error
 {
-    /// <summary>Initializes the error with its code, its message, and the values the message was built from.</summary>
+    /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
     /// <param name="message">The human-readable message. The response shows it to the client.</param>
-    /// <param name="parameters">The values the message was built from, which the response writes as <c>"params"</c>.</param>
+    /// <param name="parameters">Structured parameters for the error, which the response writes as <c>"params"</c>.</param>
     public InvalidRequestError(string code, string message, params ReadOnlySpan<(string Key, object? Value)> parameters)
         : base(code, message, parameters) { }
 
@@ -382,10 +383,10 @@ public sealed record InvalidRequestError : Error
 /// </remarks>
 public sealed record NotFoundError : Error
 {
-    /// <summary>Initializes the error with its code, its message, and the values the message was built from.</summary>
+    /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
     /// <param name="message">The human-readable message. The response shows it to the client.</param>
-    /// <param name="parameters">The values the message was built from, which the response writes as <c>"params"</c>.</param>
+    /// <param name="parameters">Structured parameters for the error, which the response writes as <c>"params"</c>.</param>
     public NotFoundError(string code, string message, params ReadOnlySpan<(string Key, object? Value)> parameters)
         : base(code, message, parameters) { }
 
@@ -399,10 +400,10 @@ public sealed record NotFoundError : Error
 /// <summary>The caller is not signed in. Maps to HTTP 401.</summary>
 public sealed record UnauthenticatedError : Error
 {
-    /// <summary>Initializes the error with its code, its message, and the values the message was built from.</summary>
+    /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
     /// <param name="message">The human-readable message. The response shows it to the client.</param>
-    /// <param name="parameters">The values the message was built from, which the response writes as <c>"params"</c>.</param>
+    /// <param name="parameters">Structured parameters for the error, which the response writes as <c>"params"</c>.</param>
     public UnauthenticatedError(
         string code,
         string message,
@@ -423,10 +424,10 @@ public sealed record UnauthenticatedError : Error
 /// </remarks>
 public sealed record ForbiddenError : Error
 {
-    /// <summary>Initializes the error with its code, its message, and the values the message was built from.</summary>
+    /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
     /// <param name="message">The human-readable message. The response shows it to the client.</param>
-    /// <param name="parameters">The values the message was built from, which the response writes as <c>"params"</c>.</param>
+    /// <param name="parameters">Structured parameters for the error, which the response writes as <c>"params"</c>.</param>
     public ForbiddenError(string code, string message, params ReadOnlySpan<(string Key, object? Value)> parameters)
         : base(code, message, parameters) { }
 
@@ -443,10 +444,10 @@ public sealed record ForbiddenError : Error
 /// </summary>
 public sealed record ConflictError : Error
 {
-    /// <summary>Initializes the error with its code, its message, and the values the message was built from.</summary>
+    /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
     /// <param name="message">The human-readable message. The response shows it to the client.</param>
-    /// <param name="parameters">The values the message was built from, which the response writes as <c>"params"</c>.</param>
+    /// <param name="parameters">Structured parameters for the error, which the response writes as <c>"params"</c>.</param>
     public ConflictError(string code, string message, params ReadOnlySpan<(string Key, object? Value)> parameters)
         : base(code, message, parameters) { }
 
@@ -463,10 +464,10 @@ public sealed record ConflictError : Error
 /// </summary>
 public sealed record PreconditionFailedError : Error
 {
-    /// <summary>Initializes the error with its code, its message, and the values the message was built from.</summary>
+    /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
     /// <param name="message">The human-readable message. The response shows it to the client.</param>
-    /// <param name="parameters">The values the message was built from, which the response writes as <c>"params"</c>.</param>
+    /// <param name="parameters">Structured parameters for the error, which the response writes as <c>"params"</c>.</param>
     public PreconditionFailedError(
         string code,
         string message,
@@ -493,7 +494,7 @@ public sealed record RateLimitedError : Error
     /// <param name="code">The machine-readable code, which names the budget that ran out.</param>
     /// <param name="message">The human-readable message. The response shows it to the client.</param>
     /// <param name="retryAfter">How long the caller must wait before the budget reopens.</param>
-    /// <param name="parameters">The values the message was built from, which the response writes as <c>"params"</c>.</param>
+    /// <param name="parameters">Structured parameters for the error, which the response writes as <c>"params"</c>.</param>
     public RateLimitedError(
         string code,
         string message,
@@ -537,10 +538,10 @@ public sealed record RateLimitedError : Error
 /// </summary>
 public sealed record UnavailableError : Error
 {
-    /// <summary>Initializes the error with its code, its message, and the values the message was built from.</summary>
+    /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
     /// <param name="message">The human-readable message. The response shows it to the client.</param>
-    /// <param name="parameters">The values the message was built from, which the response writes as <c>"params"</c>.</param>
+    /// <param name="parameters">Structured parameters for the error, which the response writes as <c>"params"</c>.</param>
     public UnavailableError(string code, string message, params ReadOnlySpan<(string Key, object? Value)> parameters)
         : base(code, message, parameters) { }
 
@@ -565,10 +566,10 @@ public sealed record UnavailableError : Error
 /// </remarks>
 public sealed record ValidationError : Error
 {
-    /// <summary>Initializes one broken rule with its code, its message, and the values the message was built from.</summary>
+    /// <summary>Initializes one broken rule with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
     /// <param name="message">The human-readable message. The response shows it to the client.</param>
-    /// <param name="parameters">The values the message was built from, which the response writes as <c>"params"</c>.</param>
+    /// <param name="parameters">Structured parameters for the error, which the response writes as <c>"params"</c>.</param>
     public ValidationError(string code, string message, params ReadOnlySpan<(string Key, object? Value)> parameters)
         : base(code, message, parameters) { }
 

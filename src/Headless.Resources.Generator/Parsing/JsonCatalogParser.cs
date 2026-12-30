@@ -11,6 +11,7 @@ namespace Headless.Resources.Generator.Parsing;
 internal enum JsonNodeKind
 {
     Object,
+    Array,
     String,
     Other,
 }
@@ -19,13 +20,15 @@ internal sealed class JsonNode(
     JsonNodeKind kind,
     LocationInfo location,
     string? stringValue = null,
-    List<JsonProperty>? properties = null
+    List<JsonProperty>? properties = null,
+    List<JsonNode>? elements = null
 )
 {
     public JsonNodeKind Kind { get; } = kind;
     public LocationInfo Location { get; } = location;
     public string? StringValue { get; } = stringValue;
     public List<JsonProperty>? Properties { get; } = properties;
+    public List<JsonNode>? Elements { get; } = elements;
 }
 
 internal sealed class JsonProperty(string name, LocationInfo nameLocation, JsonNode value)
@@ -117,7 +120,7 @@ internal sealed class JsonCatalogParser
         {
             '{' => _TryParseObject(out node, out error, out errorLocation),
             '"' => _TryParseStringNode(out node, out error, out errorLocation),
-            '[' => _TrySkipArray(out node, out error, out errorLocation),
+            '[' => _TryParseArray(out node, out error, out errorLocation),
             't' => _TryParseLiteral("true", out node, out error, out errorLocation),
             'f' => _TryParseLiteral("false", out node, out error, out errorLocation),
             'n' => _TryParseLiteral("null", out node, out error, out errorLocation),
@@ -463,7 +466,7 @@ internal sealed class JsonCatalogParser
         return true;
     }
 
-    private bool _TrySkipArray(out JsonNode? node, out string? error, out LocationInfo? errorLocation)
+    private bool _TryParseArray(out JsonNode? node, out string? error, out LocationInfo? errorLocation)
     {
         if (_depth >= _MaxDepth)
         {
@@ -479,7 +482,7 @@ internal sealed class JsonCatalogParser
         _depth++;
         try
         {
-            return _TrySkipArrayCore(out node, out error, out errorLocation);
+            return _TryParseArrayCore(out node, out error, out errorLocation);
         }
         finally
         {
@@ -487,16 +490,18 @@ internal sealed class JsonCatalogParser
         }
     }
 
-    private bool _TrySkipArrayCore(out JsonNode? node, out string? error, out LocationInfo? errorLocation)
+    private bool _TryParseArrayCore(out JsonNode? node, out string? error, out LocationInfo? errorLocation)
     {
         var start = _pos;
         _pos++; // '['
         _SkipWhitespace();
 
+        var elements = new List<JsonNode>();
+
         if (_pos < _text.Length && _text[_pos] == ']')
         {
             _pos++;
-            node = new JsonNode(JsonNodeKind.Other, _CreateLocation(start, _pos));
+            node = new JsonNode(JsonNodeKind.Array, _CreateLocation(start, _pos), elements: elements);
             error = null;
             errorLocation = null;
             return true;
@@ -504,12 +509,13 @@ internal sealed class JsonCatalogParser
 
         while (true)
         {
-            if (!_TryParseValue(out _, out error, out errorLocation))
+            if (!_TryParseValue(out var element, out error, out errorLocation))
             {
                 node = null;
                 return false;
             }
 
+            elements.Add(element!);
             _SkipWhitespace();
 
             if (_pos >= _text.Length)
@@ -532,7 +538,7 @@ internal sealed class JsonCatalogParser
             if (_text[_pos] == ']')
             {
                 _pos++;
-                node = new JsonNode(JsonNodeKind.Other, _CreateLocation(start, _pos));
+                node = new JsonNode(JsonNodeKind.Array, _CreateLocation(start, _pos), elements: elements);
                 error = null;
                 errorLocation = null;
                 return true;

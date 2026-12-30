@@ -241,6 +241,18 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor InvalidParamsEntry = new(
+        "HRESX019",
+        _Resource("InvalidParamsEntryTitle"),
+        _Resource("InvalidParamsEntryMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("InvalidParamsEntryMessage"),
+        helpLinkUri: _HelpLinkBase + "hresx019",
+        customTags: _CustomTags
+    );
+
     public static readonly DiagnosticDescriptor RawErrorCodeLiteral = new(
         "HRESX100",
         _Resource("RawErrorCodeLiteralTitle"),

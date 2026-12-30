@@ -37,7 +37,11 @@ public sealed class IncrementalCachingTests : TestBase
           "errors": {
             "conflict": {
               "already_cancelled": "Order is already cancelled.",
-              "limit": "Limit {@max} exceeded."
+              "limit": "Limit {@max} exceeded.",
+              "duplicate_reference": "Duplicate reference.",
+              "@duplicate_reference": {
+                "params": ["existingOrderId"]
+              }
             }
           },
           "messages": {
@@ -53,7 +57,8 @@ public sealed class IncrementalCachingTests : TestBase
         {
           "errors": {
             "already_cancelled": "الطلب ملغى بالفعل.",
-            "limit": "تم تجاوز الحد {@max}."
+            "limit": "تم تجاوز الحد {@max}.",
+            "duplicate_reference": "مرجع مكرر."
           },
           "messages": {
             "cancelled": "تم إلغاء الطلب."

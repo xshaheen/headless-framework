@@ -285,9 +285,34 @@ internal static class CatalogEmitter
                 continue;
             }
 
-            // Can localize parameterized errors when every parameter is captured via {@param} (available in error.Params).
+            // Can localize parameterized errors when every template parameter is captured via {@param} (available in error.Params).
+            // Wire-only params never appear in the localized message, so pass default(object?) without requiring them in error.Params.
             if (entry.Parameters.All(p => p.IsParam))
             {
+                var hasFormattedParameters = entry.Parameters.Any(p => !p.IsWireOnly);
+
+                if (!hasFormattedParameters)
+                {
+                    var wireArgs = new List<string>(entry.Parameters.Count + 2);
+                    for (var i = 0; i < entry.Parameters.Count; i++)
+                    {
+                        wireArgs.Add("default(object?)");
+                    }
+
+                    if (_RequiresWait(entry))
+                    {
+                        wireArgs.Add("default(global::System.TimeSpan)");
+                    }
+
+                    wireArgs.Add("uiCulture");
+                    sb.AppendLine($"case {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)}:");
+                    sb.AppendIndentation()
+                        .ContinueLine(
+                            $"return {typeExprPrefix}.{entry.MemberName}({string.Join(", ", wireArgs)}).Message;"
+                        );
+                    continue;
+                }
+
                 sb.AppendLine($"case {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)}:");
                 sb.OpenBracket();
                 sb.AppendLine("if (error.Params is null)");
@@ -298,8 +323,14 @@ internal static class CatalogEmitter
                 var args = new List<string>();
                 for (var i = 0; i < entry.Parameters.Count; i++)
                 {
-                    var idx = i.ToString(CultureInfo.InvariantCulture);
                     var p = entry.Parameters[i];
+                    if (p.IsWireOnly)
+                    {
+                        args.Add("default(object?)");
+                        continue;
+                    }
+
+                    var idx = i.ToString(CultureInfo.InvariantCulture);
                     var varName = $"__p{idx}";
                     sb.AppendLine(
                         $"if (!error.Params.TryGetValue({SymbolDisplay.FormatLiteral(p.Name, quote: true)}, out var {varName}))"
@@ -571,8 +602,10 @@ internal static class CatalogEmitter
             waitArgument = $", {waitParamName}";
         }
 
+        var hasFormattedParameters = entry.Parameters.Any(p => !p.IsWireOnly);
+
         paramDeclList.Add($"global::System.Globalization.CultureInfo? {uiCultureParamName} = null");
-        if (entry.Parameters.Count > 0)
+        if (hasFormattedParameters)
         {
             paramDeclList.Add($"global::System.Globalization.CultureInfo? {formatCultureParamName} = null");
         }
@@ -594,7 +627,7 @@ internal static class CatalogEmitter
             );
         }
 
-        if (entry.Parameters.Count > 0)
+        if (hasFormattedParameters)
         {
             sb.AppendLine(
                 $"var __fmt = {formatCultureParamName} ?? global::System.Globalization.CultureInfo.CurrentCulture;"

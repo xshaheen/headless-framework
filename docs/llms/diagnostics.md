@@ -4036,6 +4036,44 @@ The kind is not part of the wire code or the generated member, so adding it chan
 
 **Suppress:** never. Move the entries of the kind up one level.
 
+## HRESX019
+
+**Error.** An `@<key>` metadata block is invalid: `@<key>` is supported only beside its matching sibling entry inside an error kind in the neutral catalog's `errors` section, must be a JSON object with a non-empty `params` array of valid identifier strings without `@`, and cannot duplicate or collide case-insensitively with another `params` entry, a template placeholder, or a `$plural` parameter. Translation files omit `@<key>` blocks.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{
+  "errors": {
+    "conflict": {
+      "duplicate_reference": "An order with this reference already exists.",
+      "@duplicate_reference": {
+        "params": ["@existingOrderId"]
+      }
+    }
+  }
+}
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{
+  "errors": {
+    "conflict": {
+      "duplicate_reference": "An order with this reference already exists.",
+      "@duplicate_reference": {
+        "params": ["existingOrderId"]
+      }
+    }
+  }
+}
+```
+
+**Suppress:** never. An entry whose own metadata is invalid gets no method. An orphan, misplaced, or translation metadata block is ignored, and its entry is still generated.
+
 ## HRESX100
 
 **Warning.** An error gets its code from a string literal: in an `Error` factory such as `Error.Conflict(code, message)`, in the constructor of an error type, in the base call of your own `CustomError`, or in a `Code` set by an initializer or `with`. A code typed by hand has no translation and can drift from the codes clients know.
