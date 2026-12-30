@@ -16,6 +16,12 @@ internal interface ITabularImportStore
         CancellationToken cancellationToken = default
     );
 
+    ValueTask<bool> DeleteStagedRunAsync(
+        TabularImportRunKey key,
+        BlobLocation expectedBlob,
+        CancellationToken cancellationToken = default
+    );
+
     ValueTask<TabularImportStoredRun?> GetWithOptionsAsync(
         TabularImportRunKey key,
         CancellationToken cancellationToken = default
@@ -81,6 +87,7 @@ internal interface ITabularImportStore
     ValueTask<TabularImportRun> CompleteConfirmAsync(
         TabularImportRunKey key,
         long leaseGeneration,
+        Func<IUnitOfWork, TabularImportRun, CancellationToken, ValueTask>? onCompleting = null,
         CancellationToken cancellationToken = default
     );
 
@@ -224,7 +231,7 @@ internal sealed record TabularConfirmLeaseAcquisition(
     DateTimeOffset? LeaseExpiresAt
 );
 
-/// <summary>An expired, cancelled, or completed run whose staged blob still needs deletion.</summary>
+/// <summary>An expired, cancelled, failed, or completed run whose staged blob still needs deletion.</summary>
 internal sealed record TabularExpiredRunCandidate(TabularImportRunKey Key, BlobLocation StagedBlob, bool NewlyExpired);
 
 /// <summary>Result of claiming expired runs and pending blob deletions for a sweep pass.</summary>

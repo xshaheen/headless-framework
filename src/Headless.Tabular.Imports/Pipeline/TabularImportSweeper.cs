@@ -12,8 +12,8 @@ namespace Headless.Tabular.Pipeline;
 
 /// <summary>
 /// Marks expired staged/previewed runs as <see cref="TabularImportStatus.Expired" /> and deletes staged blobs for
-/// expired, cancelled, and (when <see cref="TabularImportsOptions.DeleteStagedBlobOnComplete" /> is enabled) completed
-/// runs.
+/// expired, cancelled, failed, and (when <see cref="TabularImportsOptions.DeleteStagedBlobOnComplete" /> is enabled)
+/// completed runs.
 /// </summary>
 internal sealed class TabularImportSweeper(
     ITabularImportStore store,

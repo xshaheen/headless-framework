@@ -1,12 +1,15 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.UnitOfWork;
+
 namespace Headless.Tabular;
 
 /// <summary>
 /// Optional execution and lifecycle hook for confirmed tabular import runs. Register host-wide hooks through
 /// <c>tabular.AddExecutionHook&lt;THook&gt;()</c> (or implement this interface directly on an
 /// <see cref="ITabularImportHandler{TRow}" />) to establish ambient context such as <c>ICurrentPrincipalAccessor</c>
-/// around confirm execution and react after a run settles as completed or failed.
+/// around confirm execution, enlist completion side effects atomically with run completion, and react after a run
+/// settles as completed or failed.
 /// </summary>
 public interface ITabularImportExecutionHook
 {
@@ -21,6 +24,25 @@ public interface ITabularImportExecutionHook
         Func<CancellationToken, ValueTask> next,
         CancellationToken cancellationToken
     ) => next(cancellationToken);
+
+    /// <summary>
+    /// Invoked inside the same <see cref="IUnitOfWork" /> transaction as the durable transition of
+    /// <paramref name="completingRun" /> to <see cref="TabularImportStatus.Completed" />. Enlist completion audit
+    /// writes, <c>unitOfWork.Outbox</c> messages, or <c>unitOfWork.Jobs</c> follow-up jobs here so they commit or roll
+    /// back atomically with run completion.
+    /// </summary>
+    /// <remarks>
+    /// Runs inside the ambient scope established by <see cref="OnExecuteConfirmAsync" />. Throwing, calling
+    /// <see cref="IUnitOfWork.MarkRollbackOnly" />, or ending the unit early rolls back the
+    /// <see cref="TabularImportStatus.Completed" /> transition and releases the lease so a subsequent retry runs
+    /// completion and this hook again. A transient relational fault before commit may replay this hook on the same
+    /// scoped instance; keep hook work idempotent within the transaction.
+    /// </remarks>
+    ValueTask OnCompletingAsync(
+        IUnitOfWork unitOfWork,
+        TabularImportRun completingRun,
+        CancellationToken cancellationToken
+    ) => ValueTask.CompletedTask;
 
     /// <summary>
     /// Invoked after <paramref name="run" /> has durably settled as <see cref="TabularImportStatus.Completed" />.

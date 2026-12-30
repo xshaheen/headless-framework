@@ -229,24 +229,8 @@ internal sealed class CsvTabularReader : ITabularRowReader
                 ? CsvReader.Create(input.Stream, csvOptions, leaveOpen: true)
                 : CsvReader.Create(input.TextReader!, csvOptions, leaveOpen: true);
 
-            bool hasFirst;
-            try
-            {
-                hasFirst = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (DecoderFallbackException ex)
-            {
-                throw new TabularException(TabularErrors.TabularInvalidEncoding(), ex);
-            }
-            catch (Exception ex) when (_IsRecordTooLarge(ex))
-            {
-                var oversizedRowNumber = rowCounter.FileRow + 1;
-                throw new TabularException(
-                    TabularErrors.TabularRecordLengthExceeded(oversizedRowNumber, limits.MaxRecordLength),
-                    ex,
-                    rowNumber: oversizedRowNumber
-                );
-            }
+            var hasFirst = await _ReadNextRecordAsync(reader, rowCounter, limits, cancellationToken)
+                .ConfigureAwait(false);
 
             string[] headers;
             string?[]? firstRow = null;
@@ -276,29 +260,69 @@ internal sealed class CsvTabularReader : ITabularRowReader
             }
             else if (hasFirst)
             {
-                var isBlank = rowCounter.TakeLastRecordWasBlank();
-                firstRowNumber = rowCounter.NextDataRow();
+                headers = [];
+                while (hasFirst)
+                {
+                    var isBlank = rowCounter.TakeLastRecordWasBlank();
+                    if (isBlank)
+                    {
+                        firstRowNumber = rowCounter.NextDataRow();
+                        headers = [];
+                        firstRow = [];
+                        break;
+                    }
 
-                if (isBlank)
-                {
-                    headers = [];
-                    firstRow = [];
-                }
-                else
-                {
+                    var candidateRowNumber = rowCounter.FileRow + 1;
                     var count = reader.FieldCount;
                     if (count > limits.MaxColumns)
                     {
-                        throw new TabularException(TabularErrors.TabularColumnLimitExceeded(limits.MaxColumns));
+                        throw new TabularException(
+                            TabularErrors.TabularColumnLimitExceeded(limits.MaxColumns),
+                            rowNumber: candidateRowNumber
+                        );
                     }
 
+                    var candidateRow = new string?[count];
+                    var totalChars = 0;
+                    var allEmpty = true;
+                    for (var i = 0; i < count; i++)
+                    {
+                        var cell = _ReadCell(reader, i, options.TrimWhitespace);
+                        candidateRow[i] = cell;
+                        if (!string.IsNullOrEmpty(cell))
+                        {
+                            allEmpty = false;
+                            totalChars += cell.Length;
+                            if (totalChars > limits.MaxRecordLength)
+                            {
+                                throw new TabularException(
+                                    TabularErrors.TabularRecordLengthExceeded(
+                                        candidateRowNumber,
+                                        limits.MaxRecordLength
+                                    ),
+                                    rowNumber: candidateRowNumber
+                                );
+                            }
+                        }
+                    }
+
+                    if (allEmpty && options.SkipEmptyRows)
+                    {
+                        rowCounter.SkipDataRow();
+                        hasFirst = await _ReadNextRecordAsync(reader, rowCounter, limits, cancellationToken)
+                            .ConfigureAwait(false);
+                        continue;
+                    }
+
+                    firstRowNumber = rowCounter.NextDataRow();
                     headers = new string[count];
-                    firstRow = new string?[count];
                     for (var i = 0; i < count; i++)
                     {
                         headers[i] = $"Column{(i + 1).ToString(CultureInfo.InvariantCulture)}";
-                        firstRow[i] = _ReadCell(reader, i, options.TrimWhitespace);
                     }
+
+                    firstRow = candidateRow;
+                    break;
                 }
             }
             else
@@ -353,28 +377,8 @@ internal sealed class CsvTabularReader : ITabularRowReader
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            bool hasNext;
-            try
-            {
-                hasNext = await _reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (TabularException)
-            {
-                throw;
-            }
-            catch (DecoderFallbackException ex)
-            {
-                throw new TabularException(TabularErrors.TabularInvalidEncoding(), ex);
-            }
-            catch (Exception ex) when (_IsRecordTooLarge(ex))
-            {
-                var oversizedRowNumber = _rowCounter.NextDataRow();
-                throw new TabularException(
-                    TabularErrors.TabularRecordLengthExceeded(oversizedRowNumber, _limits.MaxRecordLength),
-                    ex,
-                    rowNumber: oversizedRowNumber
-                );
-            }
+            var hasNext = await _ReadNextRecordAsync(_reader, _rowCounter, _limits, cancellationToken)
+                .ConfigureAwait(false);
 
             if (!hasNext)
             {
@@ -382,46 +386,62 @@ internal sealed class CsvTabularReader : ITabularRowReader
             }
 
             var isBlank = _rowCounter.TakeLastRecordWasBlank();
-            var dataRowNumber = _rowCounter.NextDataRow();
-            if (_rowCounter.RecordCount > _limits.MaxRows)
-            {
-                throw new TabularException(TabularErrors.TabularRowLimitExceeded(_limits.MaxRows));
-            }
-
             if (isBlank)
             {
-                yield return new TabularRow(dataRowNumber, _headers, new string?[_headers.Length], _headerIndex);
+                var blankRowNumber = _rowCounter.NextDataRow();
+                if (_rowCounter.RecordCount > _limits.MaxRows)
+                {
+                    throw new TabularException(TabularErrors.TabularRowLimitExceeded(_limits.MaxRows));
+                }
+
+                yield return new TabularRow(blankRowNumber, _headers, new string?[_headers.Length], _headerIndex);
                 continue;
             }
 
+            var candidateRowNumber = _rowCounter.FileRow + 1;
             var fieldCount = _reader.FieldCount;
             if (fieldCount > _limits.MaxColumns)
             {
                 throw new TabularException(
                     TabularErrors.TabularColumnLimitExceeded(_limits.MaxColumns),
-                    rowNumber: dataRowNumber
+                    rowNumber: candidateRowNumber
                 );
             }
 
             var targetWidth = Math.Max(_headers.Length, fieldCount);
             var values = new string?[targetWidth];
             var totalChars = 0;
+            var allEmpty = true;
 
             for (var i = 0; i < fieldCount; i++)
             {
                 var cell = _ReadCell(_reader, i, _options.TrimWhitespace);
                 values[i] = cell;
-                if (cell is not null)
+                if (!string.IsNullOrEmpty(cell))
                 {
+                    allEmpty = false;
                     totalChars += cell.Length;
                     if (totalChars > _limits.MaxRecordLength)
                     {
                         throw new TabularException(
-                            TabularErrors.TabularRecordLengthExceeded(dataRowNumber, _limits.MaxRecordLength),
-                            rowNumber: dataRowNumber
+                            TabularErrors.TabularRecordLengthExceeded(candidateRowNumber, _limits.MaxRecordLength),
+                            rowNumber: candidateRowNumber
                         );
                     }
                 }
+            }
+
+            // Skip separator-only padding rows (e.g. ",,,,") whose parsed fields are all empty, matching .xlsx.
+            if (allEmpty && _options.SkipEmptyRows)
+            {
+                _rowCounter.SkipDataRow();
+                continue;
+            }
+
+            var dataRowNumber = _rowCounter.NextDataRow();
+            if (_rowCounter.RecordCount > _limits.MaxRows)
+            {
+                throw new TabularException(TabularErrors.TabularRowLimitExceeded(_limits.MaxRows));
             }
 
             yield return new TabularRow(dataRowNumber, _headers, values, _headerIndex);
@@ -440,7 +460,37 @@ internal sealed class CsvTabularReader : ITabularRowReader
         await _input.DisposeAsync().ConfigureAwait(false);
     }
 
-    // A line of only tabs is a record of empty cells in a tab-separated file.
+    private static async ValueTask<bool> _ReadNextRecordAsync(
+        CsvReader reader,
+        RowCounter rowCounter,
+        TabularLimitsOptions limits,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (TabularException)
+        {
+            throw;
+        }
+        catch (DecoderFallbackException ex)
+        {
+            throw new TabularException(TabularErrors.TabularInvalidEncoding(), ex);
+        }
+        catch (Exception ex) when (_IsRecordTooLarge(ex))
+        {
+            var oversizedRowNumber = rowCounter.FileRow + 1;
+            throw new TabularException(
+                TabularErrors.TabularRecordLengthExceeded(oversizedRowNumber, limits.MaxRecordLength),
+                ex,
+                rowNumber: oversizedRowNumber
+            );
+        }
+    }
+
+    // A line of only tabs is a record of empty cells in a tab-separated file (evaluated as empty data row later).
     private static bool _IsBlankLine(ReadOnlySpan<byte> line, TabularReadOptions options, char? separator)
     {
         var effectiveSeparator = separator ?? '\t';

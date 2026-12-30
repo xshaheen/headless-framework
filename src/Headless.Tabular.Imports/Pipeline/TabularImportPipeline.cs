@@ -106,10 +106,9 @@ internal sealed class TabularImportPipeline(
         var location = new BlobLocation(options.StagingContainer, blobPath);
 
         // Copy through SizeLimitedReadStream into a temporary file to compute SHA-256 and exact byte count cleanly
-        // without buffering multi-megabyte uploads in managed memory.
+        // without buffering multi-megabyte uploads in managed memory. Insert the Staged ledger row BEFORE uploading
+        // bytes to blob storage so a crash during or after upload can never leave an unowned orphan blob.
         var tempPath = Path.Combine(Path.GetTempPath(), $"headless-tabular-stage-{Guid.NewGuid():N}.{extension}");
-        string sha256;
-        long byteLength;
 
         try
         {
@@ -121,6 +120,9 @@ internal sealed class TabularImportPipeline(
                 bufferSize: 65_536,
                 FileOptions.Asynchronous
             );
+
+            string sha256;
+            long byteLength;
 
             try
             {
@@ -160,6 +162,32 @@ internal sealed class TabularImportPipeline(
             await tempStream.FlushAsync(cancellationToken).ConfigureAwait(false);
             tempStream.Position = 0;
 
+            var insert = new TabularImportStageInsert
+            {
+                Key = new TabularImportRunKey(tenantId, importId),
+                ImportType = request.ImportType,
+                Format = request.Format,
+                StagedBlob = location,
+                FileName = request.FileName,
+                ContentSha256 = sha256,
+                ByteLength = byteLength,
+                OwnerId = request.OwnerId,
+                CultureName = request.Culture.Name,
+                ReadOptions = new TabularImportStoredOptions
+                {
+                    CodePage = request.CodePage,
+                    Delimiter = request.Delimiter,
+                    QuoteMode = request.QuoteMode,
+                    SheetName = request.SheetName,
+                    SheetIndex = request.SheetIndex,
+                    HasHeaderRow = request.HasHeaderRow,
+                    TrimWhitespace = request.TrimWhitespace,
+                },
+                PreviewTtl = previewTtl,
+            };
+
+            var stagedRun = await store.InsertStagedAsync(insert, cancellationToken).ConfigureAwait(false);
+
             var contentType =
                 request.Format == TabularFormat.Csv
                     ? "text/csv; charset=utf-8"
@@ -167,9 +195,50 @@ internal sealed class TabularImportPipeline(
 
             var metadata = new Dictionary<string, string>(StringComparer.Ordinal) { ["sha256"] = sha256 };
 
-            await blobStorage
-                .UploadAsync(location, tempStream, contentType, metadata, cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                await blobStorage
+                    .UploadAsync(location, tempStream, contentType, metadata, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch
+            {
+                // Clean up uploaded bytes first; only delete the ledger row once blob deletion succeeds so a failed
+                // delete keeps the run cancelled for the sweeper while a clean delete frees the ImportId for retry.
+                var blobDeleted = await _TryDeleteBlobBestEffortAsync(blobStorage, location).ConfigureAwait(false);
+                if (blobDeleted)
+                {
+                    if (!await _TryDeleteStagedRunBestEffortAsync(insert.Key, location).ConfigureAwait(false))
+                    {
+                        await _TryCancelStagedRunBestEffortAsync(insert.Key).ConfigureAwait(false);
+                        await _TryMarkBlobDeletedBestEffortAsync(insert.Key).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    await _TryCancelStagedRunBestEffortAsync(insert.Key).ConfigureAwait(false);
+                }
+
+                throw;
+            }
+
+            // Re-check the ledger row after upload: if a concurrent CancelAsync or sweep expired/cancelled the run
+            // mid-upload (and potentially marked BlobDeleted = true before the bytes landed), delete the uploaded
+            // blob immediately so it can never be orphaned.
+            var currentRun = await store.GetAsync(insert.Key, cancellationToken).ConfigureAwait(false);
+            if (currentRun is null || currentRun.Status != TabularImportStatus.Staged || currentRun.BlobDeleted)
+            {
+                await _TryDeleteBlobBestEffortAsync(blobStorage, location).ConfigureAwait(false);
+                var status = currentRun?.Status ?? TabularImportStatus.Expired;
+                if (status == TabularImportStatus.Expired)
+                {
+                    throw new TabularException(TabularImportsErrors.TabularImportExpired(importId));
+                }
+
+                throw new TabularException(TabularImportsErrors.TabularImportInvalidState(importId, status.ToString()));
+            }
+
+            return currentRun;
         }
         finally
         {
@@ -177,41 +246,6 @@ internal sealed class TabularImportPipeline(
             {
                 File.Delete(tempPath);
             }
-        }
-
-        var insert = new TabularImportStageInsert
-        {
-            Key = new TabularImportRunKey(tenantId, importId),
-            ImportType = request.ImportType,
-            Format = request.Format,
-            StagedBlob = location,
-            FileName = request.FileName,
-            ContentSha256 = sha256,
-            ByteLength = byteLength,
-            OwnerId = request.OwnerId,
-            CultureName = request.Culture.Name,
-            ReadOptions = new TabularImportStoredOptions
-            {
-                CodePage = request.CodePage,
-                Delimiter = request.Delimiter,
-                QuoteMode = request.QuoteMode,
-                SheetName = request.SheetName,
-                SheetIndex = request.SheetIndex,
-                HasHeaderRow = request.HasHeaderRow,
-                TrimWhitespace = request.TrimWhitespace,
-            },
-            PreviewTtl = previewTtl,
-        };
-
-        try
-        {
-            return await store.InsertStagedAsync(insert, cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            // Clean up the orphaned staged blob if ledger insertion failed before ownership passed.
-            await _TryDeleteBlobBestEffortAsync(blobStorage, location).ConfigureAwait(false);
-            throw;
         }
     }
 
@@ -427,28 +461,15 @@ internal sealed class TabularImportPipeline(
 
             case TabularConfirmMode.Job:
             {
-                Guid jobId;
-                var jobOptions = new JobOptions
-                {
-                    IdempotencyKey = _BuildConfirmDispatchKey(key),
-                    IdempotencyTtl = _ClampJobIdempotencyTtl(resolver.CurrentOptions.MaxPreviewTtl),
-                    TenantId = string.IsNullOrEmpty(key.TenantId) ? null : key.TenantId,
-                    Description = $"tabular.import-confirm:{key.ImportId}",
-                    // The run is already Confirming; skipping the job under an app-wide lateness default would strand it.
-                    DisableMaxLateness = true,
-                };
-
-                if (unitOfWork is not null)
-                {
-                    jobId = await unitOfWork
-                        .Jobs.EnqueueAsync(args, jobOptions, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                else
-                {
-                    var scheduler = jobScheduler ?? _ResolveJobScheduler();
-                    jobId = await scheduler.EnqueueAsync(args, jobOptions, cancellationToken).ConfigureAwait(false);
-                }
+                var jobId = await _EnqueueConfirmJobAsync(
+                        unitOfWork,
+                        jobScheduler,
+                        key,
+                        args,
+                        transition.NewlyConfirmed,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
 
                 return new TabularImportConfirmResult
                 {
@@ -547,6 +568,7 @@ internal sealed class TabularImportPipeline(
         IBlobStorage blobStorage;
         List<ITabularImportExecutionHook> hooks = [];
         var settledFailed = false;
+        var inCompletingHook = false;
 
         try
         {
@@ -598,13 +620,32 @@ internal sealed class TabularImportPipeline(
                         .ConfigureAwait(false);
 
                     completedRun = await store
-                        .CompleteConfirmAsync(key, leaseGeneration, CancellationToken.None)
+                        .CompleteConfirmAsync(
+                            key,
+                            leaseGeneration,
+                            hooks.Count > 0
+                                ? async (completionUnit, completingRun, completionCt) =>
+                                {
+                                    inCompletingHook = true;
+                                    await _InvokeOnCompletingHooksAsync(
+                                            hooks,
+                                            completionUnit,
+                                            completingRun,
+                                            completionCt
+                                        )
+                                        .ConfigureAwait(false);
+                                    inCompletingHook = false;
+                                }
+                                : null,
+                            CancellationToken.None
+                        )
                         .ConfigureAwait(false);
 
                     await _InvokeOnCompletedHooksAsync(hooks, completedRun).ConfigureAwait(false);
                 }
                 catch (TabularException ex)
-                    when (!string.Equals(
+                    when (!inCompletingHook
+                        && !string.Equals(
                             ex.Code,
                             TabularImportsErrors.Codes.TabularImportLeaseConflict,
                             StringComparison.Ordinal
@@ -664,7 +705,8 @@ internal sealed class TabularImportPipeline(
             throw;
         }
         catch (TabularException ex)
-            when (string.Equals(
+            when (!inCompletingHook
+                && string.Equals(
                     ex.Code,
                     TabularImportsErrors.Codes.TabularImportLeaseConflict,
                     StringComparison.Ordinal
@@ -678,7 +720,7 @@ internal sealed class TabularImportPipeline(
         {
             throw;
         }
-        catch (TabularException ex)
+        catch (TabularException ex) when (!inCompletingHook)
         {
             TabularImportRun failedRun;
             try
@@ -701,8 +743,8 @@ internal sealed class TabularImportPipeline(
         }
         catch (Exception ex)
         {
-            // Non-tabular exceptions (e.g., transient DB outage or crash) leave Confirming resumable; release the
-            // lease so a retry resumes immediately from LastCommittedRow instead of waiting for lease expiry.
+            // Non-tabular exceptions (e.g., transient DB outage, hook fault, or crash) leave Confirming resumable;
+            // release the lease so a retry resumes immediately from LastCommittedRow instead of waiting for lease expiry.
             TabularLog.ConfirmChunkFailed(logger, key.ImportId, ex);
             await _TryReleaseLeaseSafelyAsync(key, leaseGeneration).ConfigureAwait(false);
             throw;
@@ -753,6 +795,19 @@ internal sealed class TabularImportPipeline(
         }
 
         return hooks;
+    }
+
+    private static async ValueTask _InvokeOnCompletingHooksAsync(
+        List<ITabularImportExecutionHook> hooks,
+        IUnitOfWork unitOfWork,
+        TabularImportRun completingRun,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var hook in hooks)
+        {
+            await hook.OnCompletingAsync(unitOfWork, completingRun, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async ValueTask _InvokeOnCompletedHooksAsync(
@@ -823,6 +878,134 @@ internal sealed class TabularImportPipeline(
         catch (Exception ex)
         {
             TabularLog.FailedToReleaseConfirmLease(logger, key.ImportId, ex);
+        }
+    }
+
+    private async ValueTask<Guid> _EnqueueConfirmJobAsync(
+        IUnitOfWork? unitOfWork,
+        IJobScheduler? resolvedScheduler,
+        TabularImportRunKey key,
+        TabularImportConfirmArgs args,
+        bool newlyConfirmed,
+        CancellationToken cancellationToken
+    )
+    {
+        var baseKey = _BuildConfirmDispatchKey(key);
+        var idempotencyTtl = _ClampJobIdempotencyTtl(resolver.CurrentOptions.MaxPreviewTtl);
+        var tenantId = string.IsNullOrEmpty(key.TenantId) ? null : key.TenantId;
+        var description = $"tabular.import-confirm:{key.ImportId}";
+
+        JobOptions buildOptions(string idempotencyKey) =>
+            new()
+            {
+                IdempotencyKey = idempotencyKey,
+                IdempotencyTtl = idempotencyTtl,
+                TenantId = tenantId,
+                Description = description,
+                // The run is already Confirming; skipping the job under an app-wide lateness default would strand it.
+                DisableMaxLateness = true,
+            };
+
+        var jobOptions = buildOptions(baseKey);
+        Guid jobId;
+
+        if (unitOfWork is not null)
+        {
+            jobId = await unitOfWork.Jobs.EnqueueAsync(args, jobOptions, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            var scheduler = resolvedScheduler ?? _ResolveJobScheduler();
+            jobId = await scheduler.EnqueueAsync(args, jobOptions, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Repeating ConfirmAsync on a still-Confirming run must not stay stranded behind an unexpired idempotency
+        // reservation whose previous confirm job already reached a terminal state (such as Failed after retries).
+        if (newlyConfirmed)
+        {
+            return jobId;
+        }
+
+        var inspector = _TryResolveJobInspector(unitOfWork);
+        if (inspector is null)
+        {
+            return jobId;
+        }
+
+        var existingRun = await inspector.GetRunAsync(jobId, cancellationToken).ConfigureAwait(false);
+        if (existingRun is not null && !_IsTerminalJobStatus(existingRun.Status))
+        {
+            return jobId;
+        }
+
+        // Walk deterministic retry-attempt keys (tabular-confirm:{hash}:r1, :r2, ...) so concurrent re-confirms
+        // after a terminal or purged failure still deduplicate onto one fresh job while skipping past dead reservations.
+        const int maxRetrySlotChecks = 64;
+        for (var attempt = 1; attempt <= maxRetrySlotChecks; attempt++)
+        {
+            var retryOptions = buildOptions(string.Create(CultureInfo.InvariantCulture, $"{baseKey}:r{attempt}"));
+            var candidateId = unitOfWork is not null
+                ? await unitOfWork.Jobs.EnqueueAsync(args, retryOptions, cancellationToken).ConfigureAwait(false)
+                : await (resolvedScheduler ?? _ResolveJobScheduler())
+                    .EnqueueAsync(args, retryOptions, cancellationToken)
+                    .ConfigureAwait(false);
+
+            var candidateRun = await inspector.GetRunAsync(candidateId, cancellationToken).ConfigureAwait(false);
+            if (candidateRun is not null && !_IsTerminalJobStatus(candidateRun.Status))
+            {
+                return candidateId;
+            }
+        }
+
+        // Fallback past bounded deterministic slots: enqueue a fresh job with a unique reservation key.
+        var fallbackOptions = buildOptions($"{baseKey}:r-{Guid.NewGuid():N}");
+        return unitOfWork is not null
+            ? await unitOfWork.Jobs.EnqueueAsync(args, fallbackOptions, cancellationToken).ConfigureAwait(false)
+            : await (resolvedScheduler ?? _ResolveJobScheduler())
+                .EnqueueAsync(args, fallbackOptions, cancellationToken)
+                .ConfigureAwait(false);
+    }
+
+    private IJobInspector? _TryResolveJobInspector(IUnitOfWork? unitOfWork)
+    {
+        if (unitOfWork is not null)
+        {
+            return unitOfWork.GetFeature<IUnitOfWorkJobs>()?.BindInspector(unitOfWork);
+        }
+
+        return serviceProvider.GetService<IJobInspector>();
+    }
+
+    private static bool _IsTerminalJobStatus(JobStatus status) =>
+        status
+            is JobStatus.Failed
+                or JobStatus.Cancelled
+                or JobStatus.Skipped
+                or JobStatus.Succeeded
+                or JobStatus.DueDone;
+
+    private async ValueTask<bool> _TryDeleteStagedRunBestEffortAsync(TabularImportRunKey key, BlobLocation expectedBlob)
+    {
+        try
+        {
+            return await store.DeleteStagedRunAsync(key, expectedBlob, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            TabularLog.FailedToCancelStagedRunAfterUploadFailure(logger, key.ImportId, ex);
+            return false;
+        }
+    }
+
+    private async ValueTask _TryCancelStagedRunBestEffortAsync(TabularImportRunKey key)
+    {
+        try
+        {
+            await store.CancelAsync(key, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            TabularLog.FailedToCancelStagedRunAfterUploadFailure(logger, key.ImportId, ex);
         }
     }
 
@@ -1002,6 +1185,17 @@ internal static partial class TabularLog
         string importId,
         string hookType,
         string phase,
+        Exception exception
+    );
+
+    [LoggerMessage(
+        EventId = 8111,
+        Level = LogLevel.Warning,
+        Message = "Failed to cancel staged tabular import '{ImportId}' after blob upload failure; expiry sweep will clean it up."
+    )]
+    public static partial void FailedToCancelStagedRunAfterUploadFailure(
+        ILogger logger,
+        string importId,
         Exception exception
     );
 }

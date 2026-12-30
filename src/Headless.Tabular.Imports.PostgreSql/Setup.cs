@@ -7,6 +7,7 @@ using Headless.Tabular.Imports.PostgreSql;
 using Headless.Tabular.Storage;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Configuration;
+using Npgsql;
 using Extension = Headless.Tabular.Storage.RelationalTabularProviderExtension<
     Headless.Tabular.Imports.PostgreSql.PostgreSqlTabularOptions,
     Headless.Tabular.Imports.PostgreSql.PostgreSqlTabularOptionsValidator,
@@ -76,6 +77,8 @@ public static class SetupTabularImportsPostgreSql
         PostgreSqlDialect.Instance,
         "Headless.Tabular.Imports.PostgreSql",
         static services => services.AddUnitOfWork(),
-        PostgreSqlTabularSchemaContribution.Create
+        PostgreSqlTabularSchemaContribution.Create,
+        static (factory, connection, transaction) =>
+            factory.Enlist((NpgsqlConnection)connection, (NpgsqlTransaction)transaction)
     );
 }

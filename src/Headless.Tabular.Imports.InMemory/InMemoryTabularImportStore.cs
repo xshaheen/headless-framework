@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Immutable;
+using Headless.Blobs;
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.Tabular.Storage;
@@ -14,7 +15,9 @@ namespace Headless.Tabular.Imports.InMemory;
 /// <see cref="RowLeaseRules" />, matching the exact row-locking, fencing, expiry, and state-transition semantics of
 /// the relational store.
 /// </summary>
-internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : ITabularImportStore, IDisposable
+internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider, IUnitOfWorkFactory unitOfWorkFactory)
+    : ITabularImportStore,
+        IDisposable
 {
     private readonly InMemoryRowTable<TabularImportRunKey, StoredEntry> _table = new(static key =>
         $"{key.TenantId}\0{key.ImportId}"
@@ -92,6 +95,28 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         );
 
         return run;
+    }
+
+    public async ValueTask<bool> DeleteStagedRunAsync(
+        TabularImportRunKey key,
+        BlobLocation expectedBlob,
+        CancellationToken cancellationToken = default
+    )
+    {
+        using var _ = await _table.LockAsync(key, cancellationToken).ConfigureAwait(false);
+
+        if (
+            _table.Read(key) is not { } entry
+            || !entry.Run.StagedBlob.Equals(expectedBlob)
+            || entry.Run.Status
+                is not (TabularImportStatus.Staged or TabularImportStatus.Cancelled or TabularImportStatus.Expired)
+        )
+        {
+            return false;
+        }
+
+        _table.Write(key, row: null);
+        return true;
     }
 
     public ValueTask<TabularImportStoredRun?> GetWithOptionsAsync(
@@ -631,14 +656,80 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
     public async ValueTask<TabularImportRun> CompleteConfirmAsync(
         TabularImportRunKey key,
         long leaseGeneration,
+        Func<IUnitOfWork, TabularImportRun, CancellationToken, ValueTask>? onCompleting = null,
         CancellationToken cancellationToken = default
     )
     {
-        using var _ = await _table.LockAsync(key, cancellationToken).ConfigureAwait(false);
-        var now = timeProvider.GetUtcNow();
+        if (onCompleting is not null)
+        {
+            TabularImportRun? completedRun = null;
 
-        var entry = _table.Read(key)
-            ?? throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(key.ImportId));
+            await unitOfWorkFactory
+                .RunAsync(
+                    async (unitOfWork, ct) =>
+                    {
+                        var transaction = _table.Join(unitOfWork);
+                        await transaction.LockAsync(key, ct).ConfigureAwait(false);
+                        var now = transaction.Now(timeProvider);
+
+                        var (nextRun, nextEntry) = _EvaluateCompleteConfirm(
+                            key,
+                            transaction.Read(key),
+                            leaseGeneration,
+                            now
+                        );
+
+                        if (nextEntry is not null)
+                        {
+                            transaction.Stage(key, nextEntry);
+                        }
+
+                        await onCompleting(unitOfWork, nextRun, ct).ConfigureAwait(false);
+
+                        if (unitOfWork.State != UnitOfWorkState.Active)
+                        {
+                            throw new InvalidOperationException(
+                                $"The completion hook ended the unit of work ({unitOfWork.State}); completion did not commit."
+                            );
+                        }
+
+                        completedRun = nextRun;
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            return completedRun!;
+        }
+
+        using var _ = await _table.LockAsync(key, cancellationToken).ConfigureAwait(false);
+        var currentNow = timeProvider.GetUtcNow();
+
+        var (autonomousRun, autonomousNext) = _EvaluateCompleteConfirm(
+            key,
+            _table.Read(key),
+            leaseGeneration,
+            currentNow
+        );
+        if (autonomousNext is not null)
+        {
+            _table.Write(key, autonomousNext);
+        }
+
+        return autonomousRun;
+    }
+
+    private static (TabularImportRun Run, StoredEntry? NextEntry) _EvaluateCompleteConfirm(
+        TabularImportRunKey key,
+        StoredEntry? entry,
+        long leaseGeneration,
+        DateTimeOffset now
+    )
+    {
+        if (entry is null)
+        {
+            throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(key.ImportId));
+        }
 
         var settled = RowLeaseRules.Settle(entry.Lease, leaseGeneration, now);
         if (settled.Status != LeaseSettlementStatus.Settled)
@@ -653,14 +744,13 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
                 throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(key.ImportId));
             }
 
-            return entry.Run;
+            return (entry.Run, null);
         }
 
         var nextRun = entry.Run with { Status = TabularImportStatus.Completed, CompletedAt = now, UpdatedAt = now };
         var finalRowResults = entry.RowResults.RemoveAll(static r => r.IsPreview);
 
-        _table.Write(key, entry with { Run = nextRun, Lease = settled.Next, RowResults = finalRowResults });
-        return nextRun;
+        return (nextRun, entry with { Run = nextRun, Lease = settled.Next, RowResults = finalRowResults });
     }
 
     public async ValueTask<TabularImportRun> FailConfirmAsync(
@@ -972,7 +1062,10 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
             || (
                 !run.BlobDeleted
                 && (
-                    run.Status is TabularImportStatus.Expired or TabularImportStatus.Cancelled
+                    run.Status
+                        is TabularImportStatus.Expired
+                            or TabularImportStatus.Cancelled
+                            or TabularImportStatus.Failed
                     || (includeCompleted && run.Status == TabularImportStatus.Completed)
                 )
             );
