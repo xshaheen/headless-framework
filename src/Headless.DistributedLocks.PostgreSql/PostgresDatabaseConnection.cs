@@ -117,18 +117,6 @@ internal sealed class PostgresDatabaseConnection : DatabaseConnection
             timeout = _keepAlive.Value;
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-
-        // Npgsql discards a cancellation that lands after the wait starts but before its socket read is pending: starting
-        // the read replaces the cancelled source, and the wait then runs its full time. The call returns once that read is
-        // pending, so the caller's token is linked only after it.
-        using var waitSource = new CancellationTokenSource();
-        var wait = connection.WaitAsync(timeout, waitSource.Token);
-
-        await using var registration = cancellationToken
-            .UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), waitSource)
-            .ConfigureAwait(false);
-
-        await wait.ConfigureAwait(false);
+        await connection.WaitForServerMessageAsync(timeout, cancellationToken).ConfigureAwait(false);
     }
 }

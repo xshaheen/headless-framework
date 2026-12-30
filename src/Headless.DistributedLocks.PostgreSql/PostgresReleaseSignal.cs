@@ -33,6 +33,9 @@ namespace Headless.DistributedLocks.PostgreSql;
 internal sealed class PostgresReleaseSignal : IReleaseSignal, IAsyncDisposable
 {
     private const string _Channel = "headless_distributed_locks_release";
+
+    // Bounds each listener wait when keepalive is off. Re-arming costs no round trip.
+    private static readonly TimeSpan _IdleWaitTimeout = TimeSpan.FromSeconds(30);
     private readonly PollingReleaseSignal _local;
     private readonly ILogger<PostgresReleaseSignal> _logger;
     private readonly PostgresLockDataSource _dataSource;
@@ -170,16 +173,25 @@ internal sealed class PostgresReleaseSignal : IReleaseSignal, IAsyncDisposable
                 backoff.Reset();
                 consecutiveFailures = 0;
 
+                // Npgsql sends its keepalive probes from inside a wait that outlasts the Keepalive interval, so a bound
+                // at or below the interval would leave a silently dead listener undetected. With keepalive off, the
+                // bound keeps the driver from arming a socket read with no timeout.
+                var waitTimeout =
+                    new NpgsqlConnectionStringBuilder(connection.ConnectionString).KeepAlive > 0
+                        ? Timeout.InfiniteTimeSpan
+                        : _IdleWaitTimeout;
+
                 while (!cancellationToken.IsCancellationRequested)
                 {
-                    await connection.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    await connection.WaitForServerMessageAsync(waitTimeout, cancellationToken).ConfigureAwait(false);
                 }
 
                 connection.Notification -= onNotification;
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (Exception) when (cancellationToken.IsCancellationRequested)
             {
-                throw;
+                // Disposal interrupted the listener; whatever that surfaced is not a connection to reconnect.
+                return;
             }
             catch (Exception exception)
             {
