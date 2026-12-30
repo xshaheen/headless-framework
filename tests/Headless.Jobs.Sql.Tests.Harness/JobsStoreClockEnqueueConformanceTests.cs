@@ -109,14 +109,19 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
     /// </summary>
     protected async Task VerifyRunNowJobsWaitingForOneClaimAllRunImmediatelyAndALaterJobWaitsAsync()
     {
+        const int runNowCount = 12;
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
             "run-now-together",
+            // The sample job is long-running. A burst past that budget's backlog is refused and left to the fallback
+            // sweep, which would test the budget instead of the shared claim, so every root gets a slot.
+            configureJobs: jobs =>
+                jobs.ConfigureScheduler(scheduler => scheduler.MaxLongRunningConcurrency = runNowCount),
             runBackgroundServices: true,
             configureServices: fixture.ConfigureUnitOfWork,
             cancellationToken: ct
         );
-        TimeJobEntity[] runNow = [.. Enumerable.Range(0, 12).Select(_ => _RunNowJob())];
+        TimeJobEntity[] runNow = [.. Enumerable.Range(0, runNowCount).Select(_ => _RunNowJob())];
         var child = _RunNowJob();
         child.RunCondition = RunCondition.OnSuccess;
         runNow[5].Children = [child];
@@ -137,9 +142,9 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             ct
         );
 
-        foreach (var job in runNow.Append(child))
+        foreach (var (index, job) in runNow.Append(child).Index())
         {
-            await _WaitForImmediateSuccessAsync(job.Id, ct);
+            await _WaitForImmediateSuccessAsync(job.Id, ct, job == child ? "the chain child" : $"root {index}");
             (await host.Persistence.GetTimeJobAttemptsAsync(job.Id, ct)).Should().ContainSingle();
         }
 
@@ -459,15 +464,27 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             Request = [],
         };
 
-    private async Task _WaitForImmediateSuccessAsync(Guid id, CancellationToken cancellationToken)
+    private async Task _WaitForImmediateSuccessAsync(
+        Guid id,
+        CancellationToken cancellationToken,
+        string name = "the run-now job"
+    )
     {
-        var status = await Eventually.UntilAsync(
-            async token => (JobStatus)(await fixture.ReadTimeJobAsync(id, token)).Status,
-            static current => current == JobStatus.Succeeded,
+        // The lease holder tells a job nobody claimed, or that was handed back, from one that is claimed but not started.
+        async Task<(JobStatus Status, string? LeaseHolder)> readJobAsync(CancellationToken token)
+        {
+            var (current, leaseHolder) = await fixture.ReadTimeJobAsync(id, token);
+
+            return ((JobStatus)current, leaseHolder);
+        }
+
+        var (status, _) = await Eventually.UntilAsync(
+            readJobAsync,
+            static current => current.Status == JobStatus.Succeeded,
             _ImmediateDispatchBound,
             TimeSpan.FromMilliseconds(50),
             cancellationToken: cancellationToken,
-            conditionExpression: "a run-now job is taken by the immediate path"
+            conditionExpression: $"{name} ({id}) is taken by the immediate path"
         );
 
         status.Should().Be(JobStatus.Succeeded, "a run-now job is taken by the immediate path");
