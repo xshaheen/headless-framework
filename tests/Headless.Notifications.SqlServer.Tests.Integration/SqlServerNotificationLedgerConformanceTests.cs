@@ -263,11 +263,12 @@ public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotific
             await holder.OpenAsync(AbortToken);
             await using var transaction = (SqlTransaction)await holder.BeginTransactionAsync(AbortToken);
 
+            // The value has to change: SQL Server may let a read pass the lock of an update that changes nothing.
             short holderSession;
 #pragma warning disable CA2100 // Table name is built from a constant default schema and table identifier.
             await using (
                 var lockCmd = new SqlCommand(
-                    $"UPDATE {table} SET [AttemptCount] = [AttemptCount] WHERE [Id] = @id; SELECT @@SPID;",
+                    $"UPDATE {table} SET [AttemptCount] = [AttemptCount] + 1 WHERE [Id] = @id; SELECT @@SPID;",
                     holder,
                     transaction
                 )
