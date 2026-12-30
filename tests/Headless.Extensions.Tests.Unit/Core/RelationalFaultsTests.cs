@@ -206,6 +206,22 @@ public sealed class RelationalFaultsTests : TestBase
         RelationalFaults.IsClientTimeout(new FakeDbException(number: number)).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(0, -2, true)]
+    [InlineData(0, 4060, false)]
+    [InlineData(547, -2, false)]
+    public void should_read_a_client_timeout_beneath_a_failed_connection_recovery(int outer, int attempt, bool expected)
+    {
+        // SqlClient reports the failed recovery of an idle connection as error 0 over the last attempt's exception
+        var exception = new Microsoft.Data.SqlClient.SqlException(
+            message: null,
+            [new Microsoft.Data.SqlClient.SqlError(outer)],
+            new Microsoft.Data.SqlClient.SqlException(attempt)
+        );
+
+        RelationalFaults.IsClientTimeout(exception).Should().Be(expected);
+    }
+
     [Fact]
     public void should_not_read_a_client_timeout_from_other_failures()
     {

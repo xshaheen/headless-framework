@@ -524,7 +524,8 @@ public static class RelationalFaults
     /// <summary>
     /// Returns whether <paramref name="exception" /> reports that the client stopped waiting for the database: a
     /// <see cref="DbException" /> directly wrapping a <see cref="TimeoutException" />, as Npgsql throws, or error -2 in
-    /// any error of a SQL Server <c>SqlException</c>.
+    /// any error of a SQL Server <c>SqlException</c>, or of the connection attempt beneath it when SqlClient could not
+    /// recover a broken idle connection.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -545,9 +546,20 @@ public static class RelationalFaults
         Argument.IsNotNull(exception);
 
         return FindDatabaseException(exception) is { } fault
-            && (
-                fault.InnerException is TimeoutException
-                || GetSqlServerErrorNumbers(fault).Contains(SqlErrorCodes.SqlServer.ClientTimeout)
+            && (fault.InnerException is TimeoutException || _IsSqlServerClientTimeout(fault));
+    }
+
+    // When SqlClient cannot recover an idle connection that broke, it throws error 0 and keeps the last connection
+    // attempt's own SqlException beneath it, so a timed-out attempt shows its -2 only there.
+    private static bool _IsSqlServerClientTimeout(DbException exception)
+    {
+        var numbers = GetSqlServerErrorNumbers(exception);
+
+        return numbers.Contains(SqlErrorCodes.SqlServer.ClientTimeout)
+            || (
+                numbers is [0, ..]
+                && exception.InnerException is DbException attempt
+                && _IsSqlServerClientTimeout(attempt)
             );
     }
 
