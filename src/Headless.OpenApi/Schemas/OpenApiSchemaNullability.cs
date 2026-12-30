@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json.Nodes;
 using Microsoft.OpenApi;
 
 namespace Headless.OpenApi;
@@ -23,8 +24,8 @@ internal static class OpenApiSchemaNullability
     public const string SchemaIdKey = "x-schema-id";
 
     /// <summary>
-    /// Whether the schema admits <see langword="null"/>: through its type, a <see langword="null"/> alternative, or the nullable-property
-    /// marker.
+    /// Whether the schema admits <see langword="null"/>: through its type, a <see langword="null"/> alternative, a
+    /// <see langword="null"/> enum value, or the nullable-property marker.
     /// </summary>
     public static bool IsNullable(IOpenApiSchema schema)
     {
@@ -36,6 +37,7 @@ internal static class OpenApiSchemaNullability
         return (concrete.Type is { } type && type.HasFlag(JsonSchemaType.Null))
             || concrete.OneOf?.Any(_IsNullType) == true
             || concrete.AnyOf?.Any(_IsNullType) == true
+            || concrete.Enum?.Any(_IsNullValue) == true
             || IsMarkedNullableProperty(concrete);
     }
 
@@ -46,8 +48,8 @@ internal static class OpenApiSchemaNullability
     }
 
     /// <summary>
-    /// Removes <see langword="null"/> from the schema's type, alternatives, and nullable-property marker. A schema left with a
-    /// single alternative collapses to it, so the result describes the value directly.
+    /// Removes <see langword="null"/> from the schema's type, alternatives, enum values, and nullable-property marker.
+    /// A schema left with a single alternative collapses to it, so the result describes the value directly.
     /// </summary>
     public static IOpenApiSchema RemoveNullability(IOpenApiSchema schema)
     {
@@ -64,10 +66,12 @@ internal static class OpenApiSchemaNullability
         concrete.Metadata?.Remove(NullablePropertyKey);
         concrete.OneOf = _WithoutNull(concrete.OneOf);
         concrete.AnyOf = _WithoutNull(concrete.AnyOf);
+        concrete.Enum = _WithoutNull(concrete.Enum);
 
         if (
             concrete.Type is null
             && concrete.Properties is null
+            && concrete.Enum is null
             && concrete.OneOf is [var single]
             && concrete.AnyOf is null
         )
@@ -90,5 +94,19 @@ internal static class OpenApiSchemaNullability
         return kept.Count == 0 ? null : kept;
     }
 
+    private static List<JsonNode>? _WithoutNull(IList<JsonNode>? values)
+    {
+        if (values is null)
+        {
+            return null;
+        }
+
+        var kept = values.Where(value => !_IsNullValue(value)).ToList();
+
+        return kept.Count == 0 ? null : kept;
+    }
+
     private static bool _IsNullType(IOpenApiSchema schema) => schema is OpenApiSchema { Type: JsonSchemaType.Null };
+
+    private static bool _IsNullValue(JsonNode? value) => value is null;
 }

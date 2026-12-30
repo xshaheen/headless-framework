@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using FluentValidation;
 using Headless.Api;
 using Headless.OpenApi;
 using Headless.Serializer;
@@ -156,6 +158,121 @@ public sealed class EnumNamingDocumentTests : TestBase
             );
     }
 
+    [Fact]
+    public async Task should_describe_default_valued_enum_properties_as_the_platform_converter_does()
+    {
+        var named = await _DefaultsAsync(services =>
+            services.AddHeadlessEnumNaming(JsonNamingPolicy.SnakeCaseLower, EnumStorageNaming.SamePolicy)
+        );
+        var platform = await _DefaultsAsync(services =>
+            services.ConfigureHttpJsonOptions(options =>
+                options.SerializerOptions.Converters.Insert(
+                    0,
+                    new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower, allowIntegerValues: false)
+                )
+            )
+        );
+
+        named["components"]!["schemas"]!.ToJsonString().Should().Be(platform["components"]!["schemas"]!.ToJsonString());
+
+        var schema = named.Schema(nameof(TaskWithDefaults));
+        schema.Required().Should().BeEquivalentTo(["id", "mode", "access"]);
+        _Names(named, named.Schema(nameof(DefaultOnlyState))).Should().Equal("idle", "busy");
+        named.Schema(nameof(DefaultOnlyAccess)).Types().Should().Equal("string");
+
+        var optional = schema["properties"]!["optionalWithDefault"]!;
+        ((string?)optional["description"]).Should().Be("Optional state filter.");
+        optional["oneOf"]!
+            .AsArray()
+            .Should()
+            .SatisfyRespectively(
+                first => first.ShouldBeJson("""{"$ref":"#/components/schemas/DefaultOnlyState"}"""),
+                second => second.ShouldBeJson("""{"type":"null"}""")
+            );
+
+        var mode = schema["properties"]!["mode"]!;
+        ((string?)mode["$ref"]).Should().Be("#/components/schemas/DefaultOnlyState");
+        ((string?)mode["description"]).Should().Be("Execution mode.");
+
+        var optionalAccess = schema["properties"]!["optionalAccess"]!;
+        ((string?)optionalAccess["description"]).Should().Be("Attribute description for optional access.");
+        optionalAccess["oneOf"]!
+            .AsArray()
+            .Should()
+            .SatisfyRespectively(
+                first => first.ShouldBeJson("""{"$ref":"#/components/schemas/DefaultOnlyAccess"}"""),
+                second => second.ShouldBeJson("""{"type":"null"}""")
+            );
+
+        var access = schema["properties"]!["access"]!;
+        ((string?)access["$ref"]).Should().Be("#/components/schemas/DefaultOnlyAccess");
+        ((string?)access["description"]).Should().Be("Granted access.");
+        ((string?)access["default"]).Should().Be("can_read");
+
+        Task<JsonNode> _DefaultsAsync(Action<IServiceCollection> configure) =>
+            OpenApiTestHost.GetDocumentAsync(
+                builder =>
+                {
+                    builder.Services.AddHeadlessOpenApi();
+                    builder.Services.ConfigureHeadlessMinimalApi();
+                    configure(builder.Services);
+                },
+                app => app.MapPost("/tasks", (TaskWithDefaults body) => TypedResults.Ok(body)),
+                "v1",
+                AbortToken
+            );
+    }
+
+    [Fact]
+    public async Task should_honor_not_null_rules_and_inlined_nullable_enums_with_default_values()
+    {
+        var validated = await OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder.Services.AddScoped<IValidator<TaskWithDefaults>, RequireOptionalStateValidator>();
+                builder.Services.AddHeadlessOpenApi();
+                builder.Services.ConfigureHeadlessMinimalApi();
+                builder.Services.AddHeadlessEnumNaming(JsonNamingPolicy.SnakeCaseLower, EnumStorageNaming.SamePolicy);
+            },
+            app => app.MapPost("/tasks", (TaskWithDefaults body) => TypedResults.Ok(body)),
+            "v1",
+            AbortToken
+        );
+
+        var validatedSchema = validated.Schema(nameof(TaskWithDefaults));
+        validatedSchema.Required().Should().BeEquivalentTo(["id", "optionalWithDefault", "mode", "access"]);
+        validatedSchema["properties"]!["optionalWithDefault"]!.ShouldBeJson(
+            """{"$ref":"#/components/schemas/DefaultOnlyState","description":"Optional state filter."}"""
+        );
+        validated.Schema(nameof(DefaultOnlyState))["enum"]!
+            .AsArray()
+            .Select(x => (string?)x)
+            .Should()
+            .Equal("idle", "busy");
+
+        var inlined = await OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder.Services.AddHeadlessOpenApi(configure: options =>
+                {
+                    var previous = options.CreateSchemaReferenceId;
+                    options.CreateSchemaReferenceId = typeInfo =>
+                        (Nullable.GetUnderlyingType(typeInfo.Type) ?? typeInfo.Type) == typeof(DefaultOnlyState)
+                            ? null
+                            : previous(typeInfo);
+                });
+                builder.Services.ConfigureHeadlessMinimalApi();
+                builder.Services.AddHeadlessEnumNaming(JsonNamingPolicy.SnakeCaseLower, EnumStorageNaming.SamePolicy);
+            },
+            app => app.MapPost("/tasks", (TaskWithDefaults body) => TypedResults.Ok(body)),
+            "v1",
+            AbortToken
+        );
+
+        inlined["components"]!["schemas"]![nameof(DefaultOnlyState)].Should().BeNull();
+        inlined.Schema(nameof(TaskWithDefaults)).Required().Should().BeEquivalentTo(["id", "mode", "access"]);
+    }
+
     private static string[] _Names(JsonNode document, JsonNode schema)
     {
         var target = schema["items"] ?? schema;
@@ -201,4 +318,41 @@ public sealed class EnumNamingDocumentTests : TestBase
     public sealed record TaskBody(TaskState State);
 
     public sealed record TaskQuery(TaskState Nested, TaskState? NestedOptional);
+
+    public enum DefaultOnlyState
+    {
+        Idle = 0,
+        Busy = 1,
+    }
+
+    [Flags]
+    [Description("Flags only reached via default-valued properties.")]
+    public enum DefaultOnlyAccess
+    {
+        None = 0,
+        CanRead = 1,
+        CanWrite = 2,
+    }
+
+    /// <summary>Task request with default-valued enum parameters.</summary>
+    /// <param name="Id">Task identifier.</param>
+    /// <param name="OptionalWithDefault">Optional state filter.</param>
+    /// <param name="Mode">Execution mode.</param>
+    /// <param name="OptionalAccess">Optional access flags.</param>
+    /// <param name="Access">Granted access.</param>
+    public sealed record TaskWithDefaults(
+        string Id,
+        DefaultOnlyState? OptionalWithDefault = null,
+        DefaultOnlyState Mode = DefaultOnlyState.Idle,
+        [property: Description("Attribute description for optional access.")] DefaultOnlyAccess? OptionalAccess = null,
+        [property: DefaultValue(DefaultOnlyAccess.CanRead)] DefaultOnlyAccess Access = DefaultOnlyAccess.CanRead
+    );
+
+    private sealed class RequireOptionalStateValidator : AbstractValidator<TaskWithDefaults>
+    {
+        public RequireOptionalStateValidator()
+        {
+            RuleFor(x => x.OptionalWithDefault).NotNull();
+        }
+    }
 }

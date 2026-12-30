@@ -103,8 +103,11 @@ public sealed class LocalizedTextDocumentTests : TestBase
                 """{"$ref":"#/components/schemas/LocalizedText","description":"A note enforced non-null by validation."}"""
             );
 
-        // Positional record: param comments carry through and nullable constructor parameter still admits null last.
-        var recordProperties = document.Schema("CreateCatalogItemRequest")["properties"]!;
+        // Positional record: param comments carry through; required constructor parameters stay required while defaulted nullable ones stay optional and admit null last.
+        var recordSchema = document.Schema("CreateCatalogItemRequest");
+        recordSchema.Required().Should().BeEquivalentTo(["name", "description"]);
+
+        var recordProperties = recordSchema["properties"]!;
         recordProperties["name"]
             .ShouldBeJson("""{"$ref":"#/components/schemas/LocalizedText","description":"The item title."}""");
         var recordDescription = recordProperties["description"]!;
@@ -113,6 +116,13 @@ public sealed class LocalizedTextDocumentTests : TestBase
         recordAlternatives.Should().HaveCount(2);
         recordAlternatives[0].ShouldBeJson("""{"$ref":"#/components/schemas/LocalizedText"}""");
         recordAlternatives[1].ShouldBeJson("""{"type":"null"}""");
+
+        var recordSubtitle = recordProperties["subtitle"]!;
+        ((string?)recordSubtitle["description"]).Should().Be("Optional localized subtitle.");
+        var subtitleAlternatives = recordSubtitle["oneOf"]!.AsArray();
+        subtitleAlternatives.Should().HaveCount(2);
+        subtitleAlternatives[0].ShouldBeJson("""{"$ref":"#/components/schemas/LocalizedText"}""");
+        subtitleAlternatives[1].ShouldBeJson("""{"type":"null"}""");
     }
 
     [Fact]
@@ -269,7 +279,12 @@ public sealed class LocalizedTextDocumentTests : TestBase
 /// <summary>Creates a catalog item.</summary>
 /// <param name="Name">The item title.</param>
 /// <param name="Description">Optional item summary.</param>
-public sealed record CreateCatalogItemRequest(LocalizedText Name, LocalizedText? Description);
+/// <param name="Subtitle">Optional localized subtitle.</param>
+public sealed record CreateCatalogItemRequest(
+    LocalizedText Name,
+    LocalizedText? Description,
+    LocalizedText? Subtitle = null
+);
 
 /// <summary>A catalog item view with localized fields.</summary>
 public sealed class CatalogItemView
