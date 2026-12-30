@@ -22,7 +22,7 @@ public sealed class UrlValidatorsCorsOriginTests
     [InlineData("not-an-origin", "g:invalid_origin_format")]
     [InlineData("://example.com", "g:invalid_origin_format")]
     // Regression: a non-http(s) absolute scheme previously threw NullReferenceException while
-    // writing the {Scheme} placeholder onto a freshly-constructed ValidationFailure.
+    // writing the scheme into the message of a freshly-constructed ValidationFailure.
     [InlineData("ftp://example.com", "g:invalid_origin_scheme")]
     [InlineData("ws://example.com", "g:invalid_origin_scheme")]
     [InlineData("file://example.com", "g:invalid_origin_scheme")]
@@ -71,7 +71,7 @@ public sealed class UrlValidatorsCorsOriginTests
         var schemeFailure = _Validator
             .TestValidate(new Box<string?>("ftp://example.com"))
             .Errors.Single(e => string.Equals(e.PropertyName, nameof(Box<string?>.Value), StringComparison.Ordinal));
-        schemeFailure.ErrorMessage.Should().Contain("ftp").And.NotContain("{Scheme}");
+        schemeFailure.ErrorMessage.Should().Be("The origin must use the HTTP or HTTPS scheme. Found: ftp.");
     }
 
     [Fact]

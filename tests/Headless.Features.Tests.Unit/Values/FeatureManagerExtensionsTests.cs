@@ -189,8 +189,8 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         // then
         var error = _DescriptorOf(await act.Should().ThrowAsync<ConflictException>());
         error.Code.Should().Be(FeatureErrors.Codes.FeatureCurrentlyNotAvailable);
-        error.Params!.Should().ContainKey("Type").WhoseValue.Should().Be("Single");
-        error.Params!.Should().ContainKey("FeatureNames").WhoseValue.Should().BeEquivalentTo(new[] { "A" });
+        error.Params!.Should().ContainKey("type").WhoseValue.Should().Be("Single");
+        error.Params!.Should().ContainKey("featureNames").WhoseValue.Should().BeEquivalentTo(new[] { "A" });
     }
 
     [Fact]
@@ -205,8 +205,8 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         // then
         var error = _DescriptorOf(await act.Should().ThrowAsync<ConflictException>());
         error.Code.Should().Be("g:feature_currently_not_available");
-        error.Params!.Should().ContainKey("Type").WhoseValue.Should().Be("And");
-        error.Params!.Should().ContainKey("FeatureNames").WhoseValue.Should().BeEquivalentTo(new[] { "A", "B" });
+        error.Params!.Should().ContainKey("type").WhoseValue.Should().Be("And");
+        error.Params!.Should().ContainKey("featureNames").WhoseValue.Should().BeEquivalentTo(new[] { "A", "B" });
     }
 
     [Fact]
@@ -220,7 +220,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
 
         // then
         var error = _DescriptorOf(await act.Should().ThrowAsync<ConflictException>());
-        error.Params!.Should().ContainKey("Type").WhoseValue.Should().Be("Or");
+        error.Params!.Should().ContainKey("type").WhoseValue.Should().Be("Or");
     }
 
     [Fact]

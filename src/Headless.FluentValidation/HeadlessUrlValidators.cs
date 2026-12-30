@@ -154,8 +154,7 @@ public static class HeadlessUrlValidators
                         _BuildOriginFailure(
                             context,
                             maybeOrigin,
-                            FluentValidatorErrors.InvalidOriginScheme(),
-                            uri.Scheme
+                            FluentValidatorErrors.InvalidOriginScheme(uri.Scheme)
                         );
 
                         return;
@@ -235,25 +234,14 @@ public static class HeadlessUrlValidators
             .WithError(() => FluentValidatorErrors.InvalidUrl());
     }
 
-    private static void _BuildOriginFailure<TObj>(
-        ValidationContext<TObj> context,
-        string origin,
-        ValidationError error,
-        string? scheme = null
-    )
+    private static void _BuildOriginFailure<TObj>(ValidationContext<TObj> context, string origin, ValidationError error)
     {
-        // Custom failures bypass FluentValidation's MessageFormatter, so substitute the placeholders here
-        // rather than leaving literal "{PropertyValue}"/"{Scheme}" tokens in the rendered message.
+        // Custom failures bypass FluentValidation's MessageFormatter, so substitute the placeholder here
+        // rather than leaving a literal "{PropertyValue}" token in the rendered message. The origin stays out of the
+        // params: a 422 never echoes the caller's submitted value.
         var message = error.Message.Replace("{PropertyValue}", origin, StringComparison.Ordinal);
 
         var failure = error with { Message = message };
-
-        // The scheme goes to the 422 as a param. The origin stays out: a 422 never echoes the caller's submitted value.
-        if (scheme is not null)
-        {
-            failure = failure with { Message = message.Replace("{Scheme}", scheme, StringComparison.Ordinal) };
-            failure = failure.WithParam("Scheme", scheme);
-        }
 
         context.AddFailure(failure.ToValidationFailure(context.PropertyPath, origin));
     }

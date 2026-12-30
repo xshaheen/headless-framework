@@ -5,12 +5,17 @@
   "errors": {
     "auth": {
       "validation": {
-        "invalid_username": "UserName \"{userName}\" is invalid, can only contain letters or digits.",
-        "invalid_email": "Email \"{email}\" is invalid.",
-        "invalid_role": "Role name \"{role}\" is invalid.",
+        "invalid_username": "UserName \"{@userName}\" is invalid, can only contain letters or digits.",
+        "@invalid_username": { "params": { "@userName": "string" } },
+        "invalid_email": "Email \"{@email}\" is invalid.",
+        "@invalid_email": { "params": { "@email": "string" } },
+        "invalid_role": "Role name \"{@name}\" is invalid.",
+        "@invalid_role": { "params": { "@name": "string" } },
         "password_mismatch": "Incorrect password.",
-        "password_too_short": "Passwords must be at least {length} characters.",
-        "password_requires_unique_chars": "Passwords must use at least {uniqueChars} different characters.",
+        "password_too_short": "Passwords must be at least {@minLength} characters.",
+        "@password_too_short": { "params": { "@minLength": "int" } },
+        "password_requires_unique_chars": "Passwords must use at least {@uniqueChars} different characters.",
+        "@password_requires_unique_chars": { "params": { "@uniqueChars": "int" } },
         "password_requires_non_alphanumeric": "Passwords must have at least one non alphanumeric character.",
         "password_requires_digit": "Passwords must have at least one digit ['0'_'9'].",
         "password_requires_lower": "Passwords must have at least one lowercase ['a'_'z'].",
@@ -32,11 +37,14 @@
         "invalid_token": "Invalid token.",
         "recovery_code_redemption_failed": "Recovery code redemption failed.",
         "login_already_linked": "A user with this login already exists. External logins can only be associated with one account.",
-        "duplicate_role_name": "Role name \"{role}\" is already exist.",
+        "duplicate_role_name": "Role name \"{@name}\" is already exist.",
+        "@duplicate_role_name": { "params": { "@name": "string" } },
         "user_already_has_password": "User already has a password set.",
         "lockout_not_enabled": "Lockout is not enabled for this user.",
-        "already_in_role": "User already in role \"{role}\".",
-        "not_in_role": "User is not in role \"{role}\".",
+        "already_in_role": "User already in role \"{@name}\".",
+        "@already_in_role": { "params": { "@name": "string" } },
+        "not_in_role": "User is not in role \"{@name}\".",
+        "@not_in_role": { "params": { "@name": "string" } },
         "email_already_linked": "Email is already linked to this account.",
         "user_requires_alternate_login_or_password": "Can not remove this external login. There is no other registration method please set a password first.",
         "email_already_confirmed": "This email already confirmed.",
@@ -47,9 +55,13 @@
       },
       "rate_limited": {
         "request_forget_password_cooldown": "You can only request forget password once every {cooldown}. Please wait {wait} before trying again.",
-        "request_forget_password_attempts_exceeded": "You have exceeded the maximum number of attempts to request forget password. Please try again after {period}.",
-        "request_verify_email_attempts_exceeded": "You have exceeded the maximum number of attempts `{maxAttempts}` to verify your email address. Please try again after {period}.",
-        "request_verify_email_cooldown": "You can only request to verify your email address once every {cooldown}. Please wait {wait} before trying again."
+        "@request_forget_password_cooldown": { "params": { "@timeUntilNextRequest": "TimeSpan", "@timeToCooldown": "TimeSpan" } },
+        "request_forget_password_attempts_exceeded": "You have exceeded the maximum number of attempts to request forget password. Please try again after {duration}.",
+        "@request_forget_password_attempts_exceeded": { "params": { "@period": "TimeSpan", "@maxAttempts": "int" } },
+        "request_verify_email_attempts_exceeded": "You have exceeded the maximum number of attempts `{@maxAttempts}` to verify your email address. Please try again after {duration}.",
+        "@request_verify_email_attempts_exceeded": { "params": { "@maxAttempts": "int", "@period": "TimeSpan" } },
+        "request_verify_email_cooldown": "You can only request to verify your email address once every {cooldown}. Please wait {wait} before trying again.",
+        "@request_verify_email_cooldown": { "params": { "@timeUntilNextRequest": "TimeSpan", "@timeToCooldown": "TimeSpan" } }
       },
       "unavailable": {
         "login_token_validation_failed": "Failed to connect to the authentication provider."
@@ -57,8 +69,10 @@
     },
     "user": {
       "conflict": {
-        "duplicate_username": "Username \"{userName}\" is already taken.",
-        "duplicate_email": "Email \"{email}\" is already taken.",
+        "duplicate_username": "Username \"{@userName}\" is already taken.",
+        "@duplicate_username": { "params": { "@userName": "string" } },
+        "duplicate_email": "Email \"{@email}\" is already taken.",
+        "@duplicate_email": { "params": { "@email": "string" } },
         "duplicated_phone_number": "Duplicated phone number.",
         "duplicated_national_id": "Duplicated national ID.",
         "phone_number_already_linked_to_other_user": "Phone number {phoneNumber} is already linked to another user.",

@@ -66,7 +66,7 @@ internal sealed class DefaultFeatureErrorsDescriptor : IFeatureErrorsDescriptor
     public ConflictError VersionMismatch(string providerName) => CreateVersionMismatch(providerName);
 
     internal static ConflictError CreateVersionMismatch(string providerName) =>
-        FeatureErrors.FeatureVersionMismatch().WithParam("providerName", providerName);
+        FeatureErrors.FeatureVersionMismatch(providerName);
 
     internal static ConflictError CreateProviderNotAllowed(string featureName, string providerName) =>
         FeatureErrors.FeatureProviderNotAllowed(featureName, providerName, formatCulture: CultureInfo.InvariantCulture);

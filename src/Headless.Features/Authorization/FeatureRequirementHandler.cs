@@ -75,9 +75,12 @@ internal sealed class FeatureRequirementHandler(IFeatureManager featureManager) 
             else
             {
                 // Resolved here, during the request, so the text follows the request culture.
-                context.Fail(
-                    new AuthorizationFailureReason(this, FeatureErrors.FeatureCurrentlyNotAvailable().Message)
+                var error = FeatureErrors.FeatureCurrentlyNotAvailable(
+                    requirement.RequiresAll ? "And" : "Or",
+                    requirement.Features.Select(x => x.Name).ToArray()
                 );
+
+                context.Fail(new AuthorizationFailureReason(this, error.Message));
             }
         }
     }
