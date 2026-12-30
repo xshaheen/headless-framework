@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Text;
 using Headless.Checks;
 using Headless.MultiTenancy;
@@ -150,8 +152,9 @@ internal sealed class TabularRequestResolver(
 
     /// <summary>
     /// Validates every <see cref="TabularImportRowResult" /> in <paramref name="checkpoint" /> for relational parity
-    /// (1-based row bounds, <c>Skip</c>/<c>Invalid</c> outcome, portable code length/characters, and intra-batch
-    /// uniqueness) and returns the smallest row number present, or <see langword="null" /> when empty.
+    /// (1-based row bounds, non-negative issue index, <c>Skip</c>/<c>Invalid</c> outcome, portable column and code
+    /// length/characters, consistent per-row outcome, and intra-batch <c>(RowNumber, IssueIndex)</c> uniqueness) and
+    /// returns the smallest row number present, or <see langword="null" /> when empty.
     /// </summary>
     public static int? ValidateCheckpointRowResults(TabularImportCheckpoint checkpoint)
     {
@@ -163,7 +166,8 @@ internal sealed class TabularRequestResolver(
             return null;
         }
 
-        var seenRows = new HashSet<int>(checkpoint.RowResults.Count);
+        var seenKeys = new HashSet<(int RowNumber, int IssueIndex)>(checkpoint.RowResults.Count);
+        var outcomeByRow = new Dictionary<int, TabularRowOutcome>();
         var minRowNumber = int.MaxValue;
 
         foreach (var result in checkpoint.RowResults)
@@ -182,6 +186,18 @@ internal sealed class TabularRequestResolver(
                 );
             }
 
+            if (result.IssueIndex < 0)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(checkpoint),
+                    result.IssueIndex,
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Row result issue index {result.IssueIndex} for row {result.RowNumber} must be non-negative."
+                    )
+                );
+            }
+
             if (result.Outcome is not (TabularRowOutcome.Skip or TabularRowOutcome.Invalid))
             {
                 throw new ArgumentException(
@@ -193,21 +209,46 @@ internal sealed class TabularRequestResolver(
                 );
             }
 
+            if (result.Column is not null)
+            {
+                ValidatePortableText(
+                    result.Column,
+                    TabularImportFieldLimits.RowResultColumnMaxLength,
+                    nameof(checkpoint)
+                );
+            }
+
             if (result.Code is not null)
             {
                 ValidatePortableText(result.Code, TabularImportFieldLimits.RowResultCodeMaxLength, nameof(checkpoint));
             }
 
-            if (!seenRows.Add(result.RowNumber))
+            if (!seenKeys.Add((result.RowNumber, result.IssueIndex)))
             {
                 throw new ArgumentException(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"Checkpoint contains duplicate row result for row {result.RowNumber}."
+                        $"Checkpoint contains duplicate row result for row {result.RowNumber}, issue {result.IssueIndex}."
                     ),
                     nameof(checkpoint)
                 );
             }
+
+            if (
+                outcomeByRow.TryGetValue(result.RowNumber, out var existingOutcome)
+                && existingOutcome != result.Outcome
+            )
+            {
+                throw new ArgumentException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Checkpoint contains conflicting outcomes ({existingOutcome} and {result.Outcome}) for row {result.RowNumber}."
+                    ),
+                    nameof(checkpoint)
+                );
+            }
+
+            outcomeByRow[result.RowNumber] = result.Outcome;
 
             if (result.RowNumber < minRowNumber)
             {
@@ -216,6 +257,53 @@ internal sealed class TabularRequestResolver(
         }
 
         return minRowNumber;
+    }
+
+    public static IReadOnlyDictionary<string, string>? ValidateAndCloneMetadata(
+        IReadOnlyDictionary<string, string>? metadata,
+        string paramName
+    )
+    {
+        if (metadata is null)
+        {
+            return null;
+        }
+
+        if (metadata.Count > TabularImportFieldLimits.MetadataMaxEntries)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName,
+                metadata.Count,
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{paramName} cannot exceed {TabularImportFieldLimits.MetadataMaxEntries} entries."
+                )
+            );
+        }
+
+        var copy = new Dictionary<string, string>(metadata.Count, StringComparer.Ordinal);
+        foreach (var (key, value) in metadata)
+        {
+            ValidatePortableKeyText(key, TabularImportFieldLimits.MetadataKeyMaxLength, allowEmpty: false, paramName);
+            ValidatePortableText(value, TabularImportFieldLimits.MetadataValueMaxLength, paramName);
+            if (!copy.TryAdd(key, value))
+            {
+                throw new ArgumentException($"{paramName} contains duplicate key '{key}'.", paramName);
+            }
+        }
+
+        return new ReadOnlyDictionary<string, string>(copy);
+    }
+
+    public static string? SanitizeOptionalColumn(string? column)
+    {
+        if (string.IsNullOrWhiteSpace(column))
+        {
+            return null;
+        }
+
+        var sanitized = SanitizeAndTruncateText(column, TabularImportFieldLimits.RowResultColumnMaxLength);
+        return string.IsNullOrWhiteSpace(sanitized) ? null : sanitized;
     }
 
     private static void _ValidateNoNulOrUnpairedSurrogates(string value, string paramName)

@@ -283,14 +283,44 @@ public sealed class SqlServerTabularConformanceTests(SqlServerTabularFixture fix
             lockedRow.Should().NotBeNull();
         }
 
-        var firstClaim = await store.ClaimExpiredForSweepAsync(batchSize: 10, includeCompleted: false, AbortToken);
+        var firstClaim = await store.ClaimExpiredForSweepAsync(
+            batchSize: 10,
+            includeCompleted: false,
+            cancellationToken: AbortToken
+        );
         firstClaim.Candidates.Select(static c => c.Key.ImportId).Should().Contain(unlockedRun.ImportId);
         firstClaim.Candidates.Select(static c => c.Key.ImportId).Should().NotContain(lockedRun.ImportId);
 
         await lockTx.RollbackAsync(AbortToken);
 
-        var secondClaim = await store.ClaimExpiredForSweepAsync(batchSize: 10, includeCompleted: false, AbortToken);
+        var secondClaim = await store.ClaimExpiredForSweepAsync(
+            batchSize: 10,
+            includeCompleted: false,
+            cancellationToken: AbortToken
+        );
         secondClaim.Candidates.Select(static c => c.Key.ImportId).Should().Contain(lockedRun.ImportId);
+    }
+
+    [Fact]
+    public async Task should_reapply_step_five_ddl_idempotently()
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessTabularImports(tabular => Fixture.ConfigureTabular(tabular));
+        await using var sp = services.BuildServiceProvider();
+
+        var contributions = sp.GetServices<SchemaContribution>().ToArray();
+        await new SchemaRunner(contributions).ApplyAsync(AbortToken);
+
+        var step5 = contributions
+            .SelectMany(static c => c.Steps)
+            .Single(static s => string.Equals(s.Version, "5", StringComparison.Ordinal));
+
+        await using var connection = (SqlConnection)Fixture.CreateConnection();
+        await connection.OpenAsync(AbortToken);
+        await using var cmd = new SqlCommand(step5.Sql, connection);
+
+        var act = () => cmd.ExecuteNonQueryAsync(AbortToken);
+        await act.Should().NotThrowAsync();
     }
 }
 
@@ -337,7 +367,7 @@ public sealed class SqlServerRcsiTabularConformanceTests(SqlServerRcsiTabularFix
                     staged.ContentSha256,
                     TabularConfirmMode.Job,
                     allowInvalidRows: false,
-                    AbortToken
+                    cancellationToken: AbortToken
                 );
 
                 // Single-row GetAsync must return the committed snapshot rather than skipping the locked row as NotFound.

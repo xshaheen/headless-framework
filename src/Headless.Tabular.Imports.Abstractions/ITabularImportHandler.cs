@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using Headless.Checks;
+using Headless.Primitives;
 using Headless.UnitOfWork;
 
 namespace Headless.Tabular;
@@ -86,7 +87,7 @@ public sealed class TabularImportChunk<TRow>
 {
     private readonly Func<IUnitOfWork, TabularImportCheckpoint, CancellationToken, ValueTask> _commitCheckpoint;
     private readonly TabularImportCheckpoint _classifiedCheckpoint;
-    private readonly Dictionary<int, TabularImportRowResult> _reports = [];
+    private readonly Dictionary<int, ReportedRowState> _reports = [];
     private HashSet<int>? _rowNumbers;
     private bool _reportsClosed;
 
@@ -115,8 +116,8 @@ public sealed class TabularImportChunk<TRow>
     public IReadOnlyList<TabularImportRowMatch<TRow>> Rows { get; }
 
     /// <summary>
-    /// Gets the checkpoint for this chunk: the classified counts and row results, with every <see cref="Report" /> made
-    /// so far applied.
+    /// Gets the checkpoint for this chunk: the classified counts and row results, with every
+    /// <see cref="Report(int, TabularRowOutcome, string?)" /> made so far applied.
     /// </summary>
     public TabularImportCheckpoint Checkpoint => _reports.Count == 0 ? _classifiedCheckpoint : _ApplyReports();
 
@@ -134,8 +135,11 @@ public sealed class TabularImportChunk<TRow>
     /// row a unique index refused. The import's counts and stored row results follow the report.
     /// </summary>
     /// <remarks>
-    /// Call it before <see cref="CommitCheckpointAsync" />. The last report for a row wins. In a unit of work that can
-    /// replay, call <see cref="ClearReports" /> first in the block, so a replay does not keep the failed attempt's reports.
+    /// Call it before <see cref="CommitCheckpointAsync" />. Repeated calls with the same
+    /// <see cref="TabularRowOutcome.Skip" /> or <see cref="TabularRowOutcome.Invalid" /> outcome append additional
+    /// issues for that row while counting the row once; changing the row's outcome replaces previous reports for that
+    /// row. In a unit of work that can replay, call <see cref="ClearReports" /> first in the block, so a replay does
+    /// not keep the failed attempt's reports.
     /// </remarks>
     /// <param name="rowNumber">The <see cref="TabularImportRowMatch{TRow}.RowNumber" /> of a row in <see cref="Rows" />.</param>
     /// <param name="outcome">What the commit did with the row.</param>
@@ -149,7 +153,29 @@ public sealed class TabularImportChunk<TRow>
     /// The checkpoint was already recorded, so the report would be lost. A replay that did not call
     /// <see cref="ClearReports" /> first gets this too.
     /// </exception>
-    public void Report(int rowNumber, TabularRowOutcome outcome, string? code = null)
+    public void Report(int rowNumber, TabularRowOutcome outcome, string? code = null) =>
+        Report(rowNumber, outcome, code, column: null);
+
+    /// <summary>
+    /// Records an outcome or column-attributed issue for one of <see cref="Rows" />. Repeated calls for the same row
+    /// with the same <see cref="TabularRowOutcome.Skip" /> or <see cref="TabularRowOutcome.Invalid" /> outcome append
+    /// additional issues ordered by <see cref="TabularImportRowResult.IssueIndex" /> while counting the row once;
+    /// changing the row's outcome replaces earlier reports for that row.
+    /// </summary>
+    /// <param name="rowNumber">The <see cref="TabularImportRowMatch{TRow}.RowNumber" /> of a row in <see cref="Rows" />.</param>
+    /// <param name="outcome">What the commit did with the row.</param>
+    /// <param name="code">A stable reason code. Never pass a value from the file.</param>
+    /// <param name="column">Optional column header or logical field name associated with the issue.</param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="rowNumber" /> is not in <see cref="Rows" />, or <paramref name="code" /> /
+    /// <paramref name="column" /> is blank, exceeds its maximum length, or contains a NUL character or unpaired UTF-16
+    /// surrogate.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The checkpoint was already recorded, so the report would be lost. A replay that did not call
+    /// <see cref="ClearReports" /> first gets this too.
+    /// </exception>
+    public void Report(int rowNumber, TabularRowOutcome outcome, string? code, string? column)
     {
         Argument.IsInEnum(outcome);
 
@@ -157,7 +183,14 @@ public sealed class TabularImportChunk<TRow>
         {
             Argument.IsNotNullOrWhiteSpace(code);
             Argument.HasMaxLength(code, TabularImportFieldLimits.RowResultCodeMaxLength);
-            _ValidatePortableCode(code);
+            _ValidatePortableText(code, nameof(code), "Reason code");
+        }
+
+        if (column is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(column);
+            Argument.HasMaxLength(column, TabularImportFieldLimits.RowResultColumnMaxLength);
+            _ValidatePortableText(column, nameof(column), "Column name");
         }
 
         _rowNumbers ??= [.. Rows.Select(static row => row.RowNumber)];
@@ -176,16 +209,47 @@ public sealed class TabularImportChunk<TRow>
             );
         }
 
-        _reports[rowNumber] = new TabularImportRowResult
+        if (outcome is TabularRowOutcome.Skip or TabularRowOutcome.Invalid)
         {
-            RowNumber = rowNumber,
-            Outcome = outcome,
-            Code = code,
-        };
+            if (!_reports.TryGetValue(rowNumber, out var existing) || existing.Outcome != outcome)
+            {
+                _reports[rowNumber] = new ReportedRowState(
+                    outcome,
+                    [
+                        new TabularImportRowResult
+                        {
+                            RowNumber = rowNumber,
+                            IssueIndex = 0,
+                            Outcome = outcome,
+                            Column = column,
+                            Code = code,
+                        },
+                    ]
+                );
+            }
+            else
+            {
+                existing.Results.Add(
+                    new TabularImportRowResult
+                    {
+                        RowNumber = rowNumber,
+                        IssueIndex = existing.Results.Count,
+                        Outcome = outcome,
+                        Column = column,
+                        Code = code,
+                    }
+                );
+            }
+        }
+        else
+        {
+            _reports[rowNumber] = new ReportedRowState(outcome, []);
+        }
+
         HasUncommittedReports = true;
     }
 
-    /// <summary>Discards every <see cref="Report" /> made so far, so <see cref="Checkpoint" /> is the classified one again.</summary>
+    /// <summary>Discards every <see cref="Report(int, TabularRowOutcome, string?)" /> made so far, so <see cref="Checkpoint" /> is the classified one again.</summary>
     public void ClearReports()
     {
         _reports.Clear();
@@ -215,7 +279,17 @@ public sealed class TabularImportChunk<TRow>
     private TabularImportCheckpoint _ApplyReports()
     {
         var counts = new Dictionary<TabularRowOutcome, int>();
-        var results = _classifiedCheckpoint.RowResults.ToDictionary(static result => result.RowNumber);
+        var resultsByRow = new Dictionary<int, List<TabularImportRowResult>>();
+        foreach (var existing in _classifiedCheckpoint.RowResults)
+        {
+            if (!resultsByRow.TryGetValue(existing.RowNumber, out var list))
+            {
+                list = [];
+                resultsByRow[existing.RowNumber] = list;
+            }
+
+            list.Add(existing);
+        }
 
         foreach (var row in Rows)
         {
@@ -229,11 +303,11 @@ public sealed class TabularImportChunk<TRow>
 
             if (report.Outcome is TabularRowOutcome.Skip or TabularRowOutcome.Invalid)
             {
-                results[row.RowNumber] = report;
+                resultsByRow[row.RowNumber] = report.Results;
             }
             else
             {
-                results.Remove(row.RowNumber);
+                resultsByRow.Remove(row.RowNumber);
             }
         }
 
@@ -245,35 +319,43 @@ public sealed class TabularImportChunk<TRow>
             DeltaSkipCount = _classifiedCheckpoint.DeltaSkipCount + counts.GetValueOrDefault(TabularRowOutcome.Skip),
             DeltaInvalidCount =
                 _classifiedCheckpoint.DeltaInvalidCount + counts.GetValueOrDefault(TabularRowOutcome.Invalid),
-            RowResults = [.. results.Values.OrderBy(static result => result.RowNumber)],
+            RowResults =
+            [
+                .. resultsByRow
+                    .Values.SelectMany(static list => list)
+                    .OrderBy(static result => result.RowNumber)
+                    .ThenBy(static result => result.IssueIndex),
+            ],
         };
     }
 
-    private static void _ValidatePortableCode(string code)
+    private static void _ValidatePortableText(string value, string paramName, string label)
     {
-        for (var i = 0; i < code.Length; i++)
+        for (var i = 0; i < value.Length; i++)
         {
-            var c = code[i];
+            var c = value[i];
             if (c == '\0')
             {
-                throw new ArgumentException("Reason code must not contain NUL characters.", nameof(code));
+                throw new ArgumentException($"{label} must not contain NUL characters.", paramName);
             }
 
             if (char.IsHighSurrogate(c))
             {
-                if (i + 1 >= code.Length || !char.IsLowSurrogate(code[i + 1]))
+                if (i + 1 >= value.Length || !char.IsLowSurrogate(value[i + 1]))
                 {
-                    throw new ArgumentException("Reason code must not contain unpaired surrogates.", nameof(code));
+                    throw new ArgumentException($"{label} must not contain unpaired surrogates.", paramName);
                 }
 
                 i++;
             }
             else if (char.IsLowSurrogate(c))
             {
-                throw new ArgumentException("Reason code must not contain unpaired surrogates.", nameof(code));
+                throw new ArgumentException($"{label} must not contain unpaired surrogates.", paramName);
             }
         }
     }
+
+    private readonly record struct ReportedRowState(TabularRowOutcome Outcome, List<TabularImportRowResult> Results);
 }
 
 /// <summary>
@@ -283,6 +365,20 @@ public sealed class TabularImportChunk<TRow>
 /// <typeparam name="TRow">The domain import row record type.</typeparam>
 public interface ITabularImportHandler<TRow> : ITabularImportHandler
 {
+    /// <summary>
+    /// Validates the parsed file headers before any data row is read, including for zero-row files.
+    /// </summary>
+    /// <remarks>
+    /// Return <see langword="null" /> when the headers are valid, or an <see cref="Error" /> (such as
+    /// <see cref="TabularImportsErrors.TabularImportInvalidHeaders" /> or a domain-specific
+    /// <see cref="InvalidRequestError" />) to reject the file. During <see cref="ITabularImportPipeline.PreviewAsync" />,
+    /// a returned error throws <see cref="TabularException" /> without marking the run as
+    /// <see cref="TabularImportStatus.Previewed" />. During <see cref="ITabularImportPipeline.ExecuteConfirmAsync" />,
+    /// it settles the run as <see cref="TabularImportStatus.Failed" />. The default implementation accepts any headers.
+    /// </remarks>
+    ValueTask<Error?> ValidateHeadersAsync(IReadOnlyList<string> headers, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<Error?>(null);
+
     /// <summary>Parses and validates one row using the run's explicit <paramref name="culture" />, without mutating domain state.</summary>
     /// <remarks>
     /// Not called for a row the reader reported an error for, such as an <c>.xlsx</c> formula error cell: the import
@@ -307,7 +403,8 @@ public interface ITabularImportHandler<TRow> : ITabularImportHandler
     /// Commits one chunk of classified rows. Call <see cref="TabularImportChunk{TRow}.CommitCheckpointAsync" /> inside
     /// your <see cref="IUnitOfWork" /> to commit business writes and the import checkpoint in one transaction; if not
     /// called, the pipeline commits the checkpoint autonomously after this method returns. Call
-    /// <see cref="TabularImportChunk{TRow}.Report" /> for a row the commit refused or skipped.
+    /// <see cref="TabularImportChunk{TRow}.Report(int, TabularRowOutcome, string?, string?)" /> for a row the commit
+    /// refused or skipped.
     /// </summary>
     ValueTask CommitChunkAsync(TabularImportChunk<TRow> chunk, CancellationToken cancellationToken);
 }

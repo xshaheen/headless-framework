@@ -17,6 +17,7 @@ internal static class SqlServerTabularSchemaContribution
     public const string RowResultsStepVersion = "2";
     public const string RetentionIndexStepVersion = "3";
     public const string SweepRetryAndOwnerCollationStepVersion = "4";
+    public const string WorkflowCapabilitiesStepVersion = "5";
     private const string _KeyCollation = "Latin1_General_100_BIN2";
 
     public static SchemaContribution Create(RelationalTabularOptions options, TabularStorageOptions storageOptions)
@@ -35,10 +36,13 @@ internal static class SqlServerTabularSchemaContribution
         var skip = TabularImportRunTable.OutcomeLiteral(TabularRowOutcome.Skip);
         var invalid = TabularImportRunTable.OutcomeLiteral(TabularRowOutcome.Invalid);
         var tableName = $"{schema}.{t.TableName}";
+        var rowResultsTableName = $"{schema}.{t.RowResultsTableName}";
         var sequenceName = $"{schema}.{t.SequenceName}";
         var ixCreated = $"IX_{t.TableName}_Tenant_CreatedAt";
         var ixSweep = $"IX_{t.TableName}_Sweep";
         var ixRetention = $"IX_{t.TableName}_Retention";
+        var ixContentSha256 = $"IX_{t.TableName}_Tenant_Type_ContentSha256";
+        var rowResultsPk = dialect.Name("PK_TabularImportRowResults");
         const string collation = _KeyCollation;
 
         string name(string pascal) => dialect.Quote(dialect.Name(pascal));
@@ -164,6 +168,48 @@ internal static class SqlServerTabularSchemaContribution
                     CONSTRAINT {name("CK_TabularImportRuns_BlobDeleteAttempts")} CHECK ({t.BlobDeleteAttempts} >= 0);
             """;
 
+        var workflowCapabilitiesSql = $"""
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("ConfirmedBy")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.ConfirmedBy} nvarchar({TabularImportFieldLimits.ConfirmedByMaxLength}) COLLATE {collation} NULL;
+
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("MetadataJson")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.MetadataJson} nvarchar(max) NULL;
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{ixContentSha256}')
+                CREATE INDEX {dialect.Quote(ixContentSha256)}
+                    ON {t.Table} ({t.TenantId} ASC, {t.ImportType} ASC, {t.ContentSha256} ASC, {t.CreatedAt} DESC, {t.ImportId} DESC);
+
+            IF COL_LENGTH(N'{rowResultsTableName}', N'{dialect.Name("IssueIndex")}') IS NULL
+                ALTER TABLE {t.RowResultsTable} ADD {t.IssueIndex} int NOT NULL
+                    CONSTRAINT {name("DF_TabularImportRowResults_IssueIndex")} DEFAULT 0
+                    CONSTRAINT {name("CK_TabularImportRowResults_IssueIndex")} CHECK ({t.IssueIndex} >= 0);
+
+            IF COL_LENGTH(N'{rowResultsTableName}', N'{dialect.Name("ColumnName")}') IS NULL
+                ALTER TABLE {t.RowResultsTable} ADD {t.ColumnName} nvarchar({TabularImportFieldLimits.RowResultColumnMaxLength}) NULL;
+
+            IF COL_LENGTH(N'{rowResultsTableName}', N'{dialect.Name("IsPreview")}') IS NULL
+                ALTER TABLE {t.RowResultsTable} ADD {t.IsPreview} bit NOT NULL
+                    CONSTRAINT {name("DF_TabularImportRowResults_IsPreview")} DEFAULT 0;
+
+            IF EXISTS (
+                SELECT 1
+                FROM sys.key_constraints kc
+                WHERE kc.parent_object_id = OBJECT_ID(N'{rowResultsTableName}')
+                  AND kc.name = N'{rowResultsPk}'
+                  AND (
+                      SELECT COUNT(*)
+                      FROM sys.index_columns ic
+                      WHERE ic.object_id = kc.parent_object_id
+                        AND ic.index_id = kc.unique_index_id
+                  ) < 4
+            )
+            BEGIN
+                ALTER TABLE {t.RowResultsTable} DROP CONSTRAINT {dialect.Quote(rowResultsPk)};
+                ALTER TABLE {t.RowResultsTable} ADD CONSTRAINT {dialect.Quote(rowResultsPk)}
+                    PRIMARY KEY ({t.TenantId}, {t.ImportId}, {t.RowNumber}, {t.IssueIndex});
+            END;
+            """;
+
         return new SchemaContribution(
             feature: "Tabular",
             dialect: SqlServerSchemaDialect.Instance,
@@ -190,6 +236,11 @@ internal static class SqlServerTabularSchemaContribution
                     SweepRetryAndOwnerCollationStepVersion,
                     "Apply binary collation to OwnerId and add BlobDeleteAttempts for non-starving sweep retries.",
                     sweepRetryAndOwnerCollationSql
+                ),
+                new SchemaStep(
+                    WorkflowCapabilitiesStepVersion,
+                    "Add ConfirmedBy, MetadataJson, ContentSha256 index, and multi-issue/column/preview row result columns.",
+                    workflowCapabilitiesSql
                 ),
             ],
             objects:

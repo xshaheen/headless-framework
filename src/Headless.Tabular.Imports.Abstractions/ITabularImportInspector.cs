@@ -15,7 +15,9 @@ public interface ITabularImportInspector
     );
 
     /// <summary>
-    /// Lists the rows a confirmed import skipped or refused, in row-number order. Rows that were written are not listed.
+    /// Lists the rows a previewed, confirming, or completed import skipped or refused, in
+    /// (<see cref="TabularImportRowResult.RowNumber" />, <see cref="TabularImportRowResult.IssueIndex" />) order.
+    /// Rows that were written are not listed.
     /// </summary>
     ValueTask<TabularImportRowResultPage> ListRowResultsAsync(
         string importId,
@@ -41,6 +43,9 @@ public sealed record TabularImportQuery
 
     /// <summary>Optional owner filter.</summary>
     public string? OwnerId { get; init; }
+
+    /// <summary>Optional staged file SHA-256 hex digest filter (normalized to lowercase hexadecimal).</summary>
+    public string? ContentSha256 { get; init; }
 
     /// <summary>Maximum number of runs returned per page (1..200). Default: 50.</summary>
     public int PageSize { get; init; } = 50;
@@ -84,9 +89,18 @@ public sealed record TabularImportRowResultQuery
     public TabularRowOutcome? Outcome { get; init; }
 
     /// <summary>
-    /// Returns only rows after this row number. Pass the last returned row number to read the next page. Default: 0.
+    /// Returns only entries after this row number (or after (<see cref="AfterRowNumber" />,
+    /// <see cref="AfterIssueIndex" />) when <see cref="AfterIssueIndex" /> is specified). Default: 0.
     /// </summary>
     public int AfterRowNumber { get; init; }
+
+    /// <summary>
+    /// Optional zero-based issue index paired with <see cref="AfterRowNumber" /> for lossless keyset pagination across
+    /// multi-issue rows. Pass the last returned item's <see cref="TabularImportRowResult.RowNumber" /> and
+    /// <see cref="TabularImportRowResult.IssueIndex" /> to read the next page. When <see langword="null" />, only rows
+    /// strictly after <see cref="AfterRowNumber" /> are returned.
+    /// </summary>
+    public int? AfterIssueIndex { get; init; }
 
     /// <summary>Page size, clamped to 1-1,000. Default: 100.</summary>
     public int PageSize { get; init; } = 100;

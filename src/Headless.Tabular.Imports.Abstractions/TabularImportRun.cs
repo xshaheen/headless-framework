@@ -26,6 +26,12 @@ public sealed record TabularImportRun
 
     public string? OwnerId { get; init; }
 
+    /// <summary>Optional identifier of the actor who confirmed the import, when supplied on confirm.</summary>
+    public string? ConfirmedBy { get; init; }
+
+    /// <summary>Optional opaque key-value metadata persisted when the run was confirmed.</summary>
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
+
     public required string CultureName { get; init; }
 
     public required TabularImportStatus Status { get; init; }
@@ -115,6 +121,12 @@ public sealed record TabularImportStageRequest
     /// <summary>Optional owner identifier (for example, the user ID who initiated the upload).</summary>
     public string? OwnerId { get; init; }
 
+    /// <summary>Optional identifier of the actor who confirmed the import, when supplied on confirm.</summary>
+    public string? ConfirmedBy { get; init; }
+
+    /// <summary>Optional opaque key-value metadata persisted when the run was confirmed.</summary>
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
+
     /// <summary>Optional explicit import identifier; generated as a Version 7 GUID when omitted.</summary>
     public string? ImportId { get; init; }
 
@@ -198,6 +210,15 @@ public sealed record TabularImportConfirmRequest
 
     /// <summary>Whether confirmation is permitted when preview recorded invalid rows (invalid rows are skipped during commit). Default: <see langword="false" />.</summary>
     public bool AllowInvalidRows { get; init; }
+
+    /// <summary>Optional identifier of the actor confirming the import (for example, a user ID distinct from <see cref="TabularImportRun.OwnerId" />).</summary>
+    public string? ConfirmedBy { get; init; }
+
+    /// <summary>
+    /// Optional opaque key-value metadata persisted with the run on confirmation (for example, PII-free actor or
+    /// correlation IDs consumed by <see cref="ITabularImportExecutionHook" />). Never store personal data here.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
 }
 
 /// <summary>Result of confirming an import run.</summary>
@@ -245,19 +266,30 @@ public sealed record TabularImportCheckpoint
 }
 
 /// <summary>
-/// The stored outcome of one row that a confirmed import skipped or refused. It never holds a value from the file.
+/// One stored issue or outcome for a row that a previewed or confirmed import skipped or refused. A single row may
+/// have multiple entries ordered by <see cref="IssueIndex" />. It never holds a value from the file.
 /// </summary>
 public sealed record TabularImportRowResult
 {
     /// <summary>1-based row number, as in <see cref="TabularRow.RowNumber" />.</summary>
     public required int RowNumber { get; init; }
 
+    /// <summary>Zero-based ordinal distinguishing multiple issues recorded for the same <see cref="RowNumber" />.</summary>
+    public int IssueIndex { get; init; }
+
     /// <summary><see cref="TabularRowOutcome.Skip" /> or <see cref="TabularRowOutcome.Invalid" />.</summary>
     public required TabularRowOutcome Outcome { get; init; }
 
     /// <summary>
-    /// The reason code: the one passed to <see cref="TabularImportChunk{TRow}.Report" />, or the first error code of a
-    /// row that failed parsing or validation. <see langword="null" /> when classification alone decided the outcome.
+    /// Column header or logical field name associated with this issue, or <see langword="null" /> for a whole-row
+    /// outcome or when no column applies.
+    /// </summary>
+    public string? Column { get; init; }
+
+    /// <summary>
+    /// The reason code: the one passed to <see cref="TabularImportChunk{TRow}.Report(int, TabularRowOutcome, string?, string?)" />,
+    /// or the error code of a row that failed parsing or validation. <see langword="null" /> when classification alone
+    /// decided the outcome.
     /// </summary>
     public string? Code { get; init; }
 }
@@ -265,7 +297,11 @@ public sealed record TabularImportRowResult
 /// <summary>Summary returned by <see cref="ITabularImportSweeper.SweepExpiredAsync" />.</summary>
 public sealed record TabularImportSweepResult
 {
-    /// <summary>Number of expired staged/previewed runs marked <see cref="TabularImportStatus.Expired" /> (completed runs are never counted here).</summary>
+    /// <summary>
+    /// Number of expired staged/previewed runs (and stalled unleased confirming runs when
+    /// <c>TabularImportsOptions.StalledConfirmTimeout</c> is enabled) marked <see cref="TabularImportStatus.Expired" />
+    /// (completed runs are never counted here).
+    /// </summary>
     public required int ExpiredRuns { get; init; }
 
     /// <summary>Number of staged blobs deleted during this sweep pass across expired, cancelled, and (when enabled) completed runs.</summary>

@@ -13,8 +13,13 @@ public static class TabularImportFieldLimits
     public const int FileNameMaxLength = 256;
     public const int ContentSha256Length = 64;
     public const int OwnerIdMaxLength = 128;
+    public const int ConfirmedByMaxLength = 128;
     public const int CultureNameMaxLength = 64;
     public const int FailureCodeMaxLength = 128;
     public const int FailureMessageMaxLength = 1024;
+    public const int RowResultColumnMaxLength = 128;
     public const int RowResultCodeMaxLength = 128;
+    public const int MetadataMaxEntries = 32;
+    public const int MetadataKeyMaxLength = 128;
+    public const int MetadataValueMaxLength = 1024;
 }

@@ -51,6 +51,7 @@ public sealed class TabularImportsConfigurationSchemaTests : TestBase
                         "ChunkSize": 250,
                         "ConfirmLeaseDuration": "00:10:00",
                         "DefaultConfirmMode": "Job",
+                        "StalledConfirmTimeout": "1.00:00:00",
                         "SweepInterval": null
                       }
                     }

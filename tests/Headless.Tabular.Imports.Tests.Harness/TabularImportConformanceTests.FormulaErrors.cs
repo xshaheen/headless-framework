@@ -85,13 +85,25 @@ public abstract partial class TabularImportConformanceTests<TFixture>
                 new TabularImportRowResult
                 {
                     RowNumber = 3,
+                    IssueIndex = 0,
                     Outcome = TabularRowOutcome.Invalid,
+                    Column = "sku",
+                    Code = TabularErrors.Codes.TabularFormulaError,
+                },
+                new TabularImportRowResult
+                {
+                    RowNumber = 3,
+                    IssueIndex = 1,
+                    Outcome = TabularRowOutcome.Invalid,
+                    Column = "price",
                     Code = TabularErrors.Codes.TabularFormulaError,
                 },
                 new TabularImportRowResult
                 {
                     RowNumber = 7,
+                    IssueIndex = 0,
                     Outcome = TabularRowOutcome.Invalid,
+                    Column = "price",
                     Code = TabularErrors.Codes.TabularFormulaError,
                 }
             );
@@ -153,9 +165,13 @@ public abstract partial class TabularImportConformanceTests<TFixture>
         state.CommittedSkus.Should().Equal("F3");
         var results = await inspector.ListRowResultsAsync(staged.ImportId, cancellationToken: AbortToken);
         results
-            .Items.Select(static r => (r.RowNumber, r.Code))
+            .Items.Select(static r => (r.RowNumber, r.IssueIndex, r.Column, r.Code))
             .Should()
-            .Equal((2, TabularErrors.Codes.TabularFormulaError), (3, TabularErrors.Codes.TabularFormulaError));
+            .Equal(
+                (2, 0, "sku", TabularErrors.Codes.TabularFormulaError),
+                (2, 1, "price", TabularErrors.Codes.TabularFormulaError),
+                (3, 0, "sku", TabularErrors.Codes.TabularFormulaError)
+            );
     }
 
     // A null argument writes that cell as a formula error.

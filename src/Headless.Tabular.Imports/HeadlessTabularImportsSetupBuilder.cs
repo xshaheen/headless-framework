@@ -120,6 +120,17 @@ public sealed class HeadlessTabularImportsSetupBuilder
     }
 
     /// <summary>
+    /// Registers a host-wide <see cref="ITabularImportExecutionHook" /> invoked around confirm execution and upon
+    /// terminal completion or failure of tabular import runs.
+    /// </summary>
+    public HeadlessTabularImportsSetupBuilder AddExecutionHook<THook>()
+        where THook : class, ITabularImportExecutionHook
+    {
+        Services.TryAddEnumerable(ServiceDescriptor.Scoped<ITabularImportExecutionHook, THook>());
+        return this;
+    }
+
+    /// <summary>
     /// Contributes the built-in Headless Jobs confirm and recurring expiry-sweep jobs (<c>tabular.import-confirm</c>
     /// and <c>tabular.import-sweep</c>). The host also calls <c>AddHeadlessJobs</c>; without it the start fails.
     /// </summary>
