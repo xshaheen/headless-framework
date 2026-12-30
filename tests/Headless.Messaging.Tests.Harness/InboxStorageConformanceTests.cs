@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Data.Common;
 using System.Diagnostics;
 using Headless.Fencing;
 using Headless.Messaging;
@@ -30,6 +31,13 @@ public abstract class InboxStorageConformanceTests : TestBase
         TimeSpan storedFor,
         TimeSpan dueFor
     );
+
+    /// <summary>
+    /// Makes the store itself refuse any received row that carries <paramref name="messageId"/>, or returns
+    /// <see langword="false"/> for a store that has no constraints.
+    /// </summary>
+    protected virtual Task<bool> RefuseReceivedRowsOfAsync(IServiceProvider provider, string messageId) =>
+        Task.FromResult(false);
 
     /// <summary>
     /// Runs <paramref name="call"/> and counts the command batches it sent, or returns <see langword="null"/> for a
@@ -879,6 +887,9 @@ public abstract class InboxStorageConformanceTests : TestBase
         var storage = await _InitStorageAsync(provider);
         var messages = Enumerable.Range(0, 40).Select(static _ => _CreateMessage(MessageLane.Bus)).ToArray();
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probe = _CreateMessage(MessageLane.Bus);
+        var hasWire =
+            await CountCommandBatchesAsync(async () => _ = await _AdmitManyAsync(storage, [probe])) is not null;
 
         // A deadlock is replayed and still ends with one winner, so only the attempts of each call show the lock order.
         var attempts = new ConcurrentQueue<object?>();
@@ -915,6 +926,11 @@ public abstract class InboxStorageConformanceTests : TestBase
         var results = (await Task.WhenAll(groups)).SelectMany(static group => group).ToArray();
 
         results.Should().HaveCount(160);
+        if (hasWire)
+        {
+            attempts.Should().HaveCount(groups.Length, "a storage with a wire traces each call");
+        }
+
         attempts.Should().OnlyContain(static count => Equals(count, 1), "no call met a deadlock");
         foreach (var copies in results.GroupBy(_MessageId))
         {
@@ -944,6 +960,33 @@ public abstract class InboxStorageConformanceTests : TestBase
 
         await act.Should().ThrowAsync<ArgumentException>();
         (await _AdmitAsync(storage, valid)).Disposition.Should().Be(InboxAdmissionDisposition.Winner);
+    }
+
+    [Fact]
+    public async Task should_store_nothing_of_a_group_when_the_store_refuses_one_of_its_rows()
+    {
+        // given: eight messages, so some are stored before the refused one whatever order the storage takes them in
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var refused = _CreateMessage(MessageLane.Bus);
+        var valid = Enumerable.Range(0, 8).Select(static _ => _CreateMessage(MessageLane.Bus)).ToArray();
+        var refuses = await RefuseReceivedRowsOfAsync(provider, refused.Origin.Id);
+
+        // when
+        var act = async () => await _AdmitManyAsync(storage, [.. valid, refused]);
+
+        // then: every other message can still be admitted as new. A storage without constraints refuses no row.
+        if (refuses)
+        {
+            await act.Should().ThrowAsync<DbException>();
+            (await _AdmitManyAsync(storage, valid))
+                .Should()
+                .OnlyContain(static result => result.Disposition == InboxAdmissionDisposition.Winner);
+        }
+        else
+        {
+            (await act()).Should().HaveCount(9);
+        }
     }
 
     [Fact]

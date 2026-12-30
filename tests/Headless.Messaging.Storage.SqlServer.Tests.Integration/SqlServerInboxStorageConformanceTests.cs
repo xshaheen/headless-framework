@@ -47,6 +47,15 @@ public sealed class SqlServerInboxStorageConformanceTests(SqlServerTestFixture f
         return counter.Commands;
     }
 
+    protected override async Task<bool> RefuseReceivedRowsOfAsync(IServiceProvider provider, string messageId)
+    {
+        var table = provider.GetRequiredService<IStorageTableNames>().GetReceivedTableName();
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.ExecuteAsync($"ALTER TABLE {table} ADD CHECK ([MessageId] <> '{messageId}');");
+
+        return true;
+    }
+
     protected override async Task<DateTimeOffset> GetStoreUtcNowAsync(IServiceProvider provider)
     {
         await using var connection = new SqlConnection(fixture.ConnectionString);

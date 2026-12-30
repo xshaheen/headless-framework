@@ -44,6 +44,12 @@ internal sealed class InboxAdmissionGatherer(
     /// </summary>
     public const long MaxGroupContentLength = 4 * 1024 * 1024;
 
+    /// <summary>
+    /// How long one row's failed write may take before it says the store is stuck. A store refuses a row at once; what
+    /// fails later waited for a connection, a lock, or a statement limit, which drivers report in many shapes.
+    /// </summary>
+    public static readonly TimeSpan SlowFailure = TimeSpan.FromSeconds(2);
+
     private readonly Dictionary<InboxAdmissionGroupKey, List<PendingAdmission>> _running = [];
     private readonly Lock _sync = new();
 
@@ -90,15 +96,13 @@ internal sealed class InboxAdmissionGatherer(
         var group = _TakeGroup(key);
         try
         {
-            var outcomes = await _AdmitGroupAsync(key, group, hostShutdownToken).ConfigureAwait(false);
+            var (outcomes, handsBackWaiting) = await _AdmitGroupAsync(key, group, hostShutdownToken)
+                .ConfigureAwait(false);
             _RecordFailures(outcomes);
-            if (
-                outcomes[^1] is { Failure: { } failure } last
-                && (hostShutdownToken.IsCancellationRequested || _IsOutage(failure))
-            )
+            if (handsBackWaiting)
             {
                 // The deliveries behind this group would each wait out the same failure, one group after another.
-                _FailWaiting(key, last with { Reports = false });
+                _FailWaiting(key, outcomes[^1] with { Reports = false });
             }
 
             for (var i = 1; i < group.Count; i++)
@@ -170,7 +174,11 @@ internal sealed class InboxAdmissionGatherer(
         }
     }
 
-    private async ValueTask<GatheredAdmission[]> _AdmitGroupAsync(
+    /// <summary>
+    /// Admits one group. <c>HandsBackWaiting</c> says its last delivery failed because the store is away or the host
+    /// stops, which the deliveries behind the group would meet as well.
+    /// </summary>
+    private async ValueTask<(GatheredAdmission[] Outcomes, bool HandsBackWaiting)> _AdmitGroupAsync(
         InboxAdmissionGroupKey key,
         List<PendingAdmission> group,
         CancellationToken hostShutdownToken
@@ -189,7 +197,10 @@ internal sealed class InboxAdmissionGatherer(
                 )
                 .ConfigureAwait(false);
 
-            return [.. results.Select(static result => new GatheredAdmission(result, Failure: null, Reports: false))];
+            return (
+                [.. results.Select(static result => new GatheredAdmission(result, Failure: null, Reports: false))],
+                HandsBackWaiting: false
+            );
         }
 #pragma warning disable CA1031 // The fault is every member's outcome: each delivery rethrows it on its own path, which rejects it.
         catch (Exception exception)
@@ -203,7 +214,10 @@ internal sealed class InboxAdmissionGatherer(
                 || CircuitBreakerDefaults.IsTransient(exception)
             )
             {
-                return _FailAll(messages.Count, exception);
+                return (
+                    _FailAll(messages.Count, exception),
+                    hostShutdownToken.IsCancellationRequested || _IsOutage(exception)
+                );
             }
 
             // A SQL Server command timeout is not transient, so it splits the group: a group too heavy for the
@@ -215,7 +229,7 @@ internal sealed class InboxAdmissionGatherer(
     }
 
     /// <summary>Admits each row of a refused group alone, once, in order, so only the rows at fault fail.</summary>
-    private async ValueTask<GatheredAdmission[]> _AdmitOneByOneAsync(
+    private async ValueTask<(GatheredAdmission[] Outcomes, bool HandsBackWaiting)> _AdmitOneByOneAsync(
         InboxAdmissionGroupKey key,
         List<MediumMessage> messages,
         CancellationToken hostShutdownToken
@@ -225,6 +239,7 @@ internal sealed class InboxAdmissionGatherer(
         var stored = false;
         for (var i = 0; i < outcomes.Length; i++)
         {
+            var startedAt = backoffClock.GetTimestamp();
             try
             {
                 hostShutdownToken.ThrowIfCancellationRequested();
@@ -236,7 +251,11 @@ internal sealed class InboxAdmissionGatherer(
             catch (Exception exception)
 #pragma warning restore CA1031
             {
-                if (hostShutdownToken.IsCancellationRequested || _IsOutage(exception))
+                if (
+                    hostShutdownToken.IsCancellationRequested
+                    || _IsOutage(exception)
+                    || backoffClock.GetElapsedTime(startedAt) >= SlowFailure
+                )
                 {
                     // The store went away meanwhile, so trying the rest would wait out one timeout per row; or the host
                     // stops, which has no time for them.
@@ -246,7 +265,7 @@ internal sealed class InboxAdmissionGatherer(
                         _Silence(outcomes.AsSpan(0, i));
                     }
 
-                    return outcomes;
+                    return (outcomes, HandsBackWaiting: true);
                 }
 
                 outcomes[i] = new GatheredAdmission(Result: null, exception, Reports: true);
@@ -259,7 +278,7 @@ internal sealed class InboxAdmissionGatherer(
             _Silence(outcomes.AsSpan(1));
         }
 
-        return outcomes;
+        return (outcomes, HandsBackWaiting: false);
     }
 
     private static bool _IsOutage(Exception exception) =>

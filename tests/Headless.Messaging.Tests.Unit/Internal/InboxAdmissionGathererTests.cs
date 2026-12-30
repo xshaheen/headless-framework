@@ -327,6 +327,52 @@ public sealed class InboxAdmissionGathererTests : TestBase
     }
 
     [Fact]
+    public async Task should_try_one_row_only_when_its_write_fails_slowly_whatever_the_store_throws()
+    {
+        // given: an exhausted connection pool, which SqlClient reports as an InvalidOperationException after a wait
+        var waiting = await _GatherThreeAsync(ids =>
+        {
+            if (ids.Length == 1)
+            {
+                _clock.Advance(InboxAdmissionGatherer.SlowFailure);
+            }
+
+            return Task.FromException(new InvalidOperationException("no connection in time"));
+        });
+        await _clock.WhenTimersCreated(1).Bounded();
+        var behind = _AdmitAsync("m-5");
+
+        // when
+        var outcomes = await _RunRetriesAsync([.. waiting, behind]);
+
+        // then: the first row's wait answers for the rest of the group and for the delivery behind it
+        _writes.Skip(1 + 1 + RedeliveryBackoff.AdmissionRetries).Should().ContainSingle().Which.Should().Equal("m-2");
+        outcomes.Should().OnlyContain(static outcome => outcome.Failure is InvalidOperationException);
+        outcomes.Count(static outcome => outcome.Reports).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_report_a_refused_row_and_a_later_outage_apart_when_another_row_got_in()
+    {
+        // given: alone, m-2 is stored, m-3 is refused, and the store goes away at m-4
+        var waiting = await _GatherThreeAsync(static ids =>
+            ids switch
+            {
+                ["m-2"] => Task.CompletedTask,
+                ["m-4"] => Task.FromException(new TimeoutException("store away")),
+                _ => Task.FromException(new InvalidOperationException("refused")),
+            }
+        );
+
+        // when
+        var outcomes = await _RunRetriesAsync(waiting);
+
+        // then: the store worked for m-2, so m-3 is at fault itself; both failed deliveries wait equally long
+        outcomes.Select(static outcome => outcome.Reports).Should().Equal(false, true, true);
+        outcomes.Select(static outcome => outcome.FailuresInARow).Should().Equal(0, 2, 2);
+    }
+
+    [Fact]
     public async Task should_fail_the_deliveries_behind_a_group_that_an_outage_failed_without_writing_them()
     {
         // given: a group in its retries, and one more delivery behind it

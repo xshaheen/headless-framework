@@ -30,6 +30,15 @@ public sealed class PostgreSqlInboxStorageConformanceTests(PostgreSqlTestFixture
         return commands.Count;
     }
 
+    protected override async Task<bool> RefuseReceivedRowsOfAsync(IServiceProvider provider, string messageId)
+    {
+        var table = provider.GetRequiredService<IStorageTableNames>().GetReceivedTableName();
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.ExecuteAsync($"ALTER TABLE {table} ADD CHECK (\"message_id\" <> '{messageId}');");
+
+        return true;
+    }
+
     protected override async Task<DateTimeOffset> GetStoreUtcNowAsync(IServiceProvider provider)
     {
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);

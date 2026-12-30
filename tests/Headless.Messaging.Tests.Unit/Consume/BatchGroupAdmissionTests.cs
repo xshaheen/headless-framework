@@ -101,6 +101,48 @@ public sealed class BatchGroupAdmissionTests : TestBase
         _rejects.Should().Equal("m-3");
     }
 
+    [Fact]
+    public async Task should_admit_one_probe_through_the_group_write_and_close_the_half_open_circuit_when_it_succeeds()
+    {
+        // given: a half-open circuit, whose one probe waits for the write that stores it
+        await using var host = await _StartAsync(maxSize: 10);
+        var circuit = host.GetRequiredService<ICircuitBreakerStateManager>();
+        (await circuit.ForceOpenAsync(MessageLane.Queue, BatchExecutionConsumer.Identity, AbortToken))
+            .Should()
+            .BeTrue();
+        host.Advance(new CircuitBreakerOptions().OpenDuration);
+        _CircuitState(circuit).Should().Be(CircuitBreakerState.HalfOpen);
+        host.Faults.DelayStoreCommit(StorageOperation.AdmitReceivedMessages, _StoreDelay, onCall: 1);
+        var mark = host.Clock.WaitMark;
+        var probe = _Deliver("m-1");
+        await host.WhenWaitArmedAsync(mark, due => due == _StoreDelay, AbortToken);
+
+        // when: another delivery arrives while the probe is out
+        await host.WithinBoundAsync(_Deliver("m-2"), AbortToken);
+
+        // then: it goes back to the broker instead of joining the probe's group
+        _rejects.Should().Equal("m-2");
+        _commits.Should().BeEmpty();
+
+        // when: the probe is stored
+        host.Advance(_StoreDelay);
+        await host.WithinBoundAsync(probe, AbortToken);
+
+        // then: it runs alone at once, without waiting for its batch to fill, and closes the circuit
+        var changes = host.GetRequiredService<PipelineCircuitChanges>();
+        for (var seen = changes.Mark; _CircuitState(circuit) != CircuitBreakerState.Closed; seen = changes.Mark)
+        {
+            await host.WithinBoundAsync(changes.WhenChangedAsync(seen, AbortToken), AbortToken);
+        }
+
+        _commits.Should().Equal("m-1");
+        _probe.Calls.Should().ContainSingle().Which.Ids.Should().Equal("m-1");
+        host.Storage.CallsFinished(StorageOperation.AdmitReceivedMessages).Should().Be(1);
+    }
+
+    private static CircuitBreakerState? _CircuitState(ICircuitBreakerStateManager circuit) =>
+        circuit.GetState(MessageLane.Queue, BatchExecutionConsumer.Identity);
+
     /// <summary>
     /// Holds the write of <c>m-1</c> while <c>m-2</c> to <c>m-4</c> arrive, then lets it through, so the three leave as
     /// one group whose first write and every in-process retry of it fail.
@@ -180,6 +222,10 @@ public sealed class BatchGroupAdmissionTests : TestBase
             services =>
             {
                 services.AddSingleton(_probe);
+                services.AddSingleton<PipelineCircuitChanges>();
+                services.AddSingleton<ICircuitStateObserver>(static provider =>
+                    provider.GetRequiredService<PipelineCircuitChanges>()
+                );
                 services.ConfigureMessaging(messaging =>
                     messaging.Message(BatchExecutionOrder.Topic, MessageLanes.Queue)
                 );
