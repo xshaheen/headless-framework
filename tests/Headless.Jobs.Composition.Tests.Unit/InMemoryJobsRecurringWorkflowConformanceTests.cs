@@ -5,6 +5,7 @@ using Headless.Jobs;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
@@ -133,6 +134,28 @@ public sealed class InMemoryJobsRecurringWorkflowConformanceTests : TestBase
         drifted.ScheduleRevision.Should().BeGreaterThan(seeded.ScheduleRevision);
         await second.StopAsync(CancellationToken.None);
         await first.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task recurring_workflow_failed_start()
+    {
+        var time = new FakeTimeProvider(TimeProvider.System.GetUtcNow());
+        using var host = new HostBuilder()
+            .UseEnvironment(EnvironmentNames.Test)
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton<TimeProvider>(time);
+                services.AddHeadlessJobs(static jobs =>
+                {
+                    jobs.AddModule<RecurringWorkflowTestModule>();
+                    jobs.DisableBackgroundServices();
+                });
+            })
+            .Build();
+        await host.StartAsync(AbortToken);
+
+        await JobsRecurringWorkflowScenarios.FailedStartScenarioAsync(host.Services, time.SetUtcNow, AbortToken);
+        await host.StopAsync(CancellationToken.None);
     }
 
     private async Task<IHost> _StartHostAsync(

@@ -1589,6 +1589,10 @@ internal sealed partial class RelationalJobPersistenceProvider
                 {
                     _DashboardWhereStandalone(filter, withoutWaiting: false);
                 }
+                else
+                {
+                    filter.Where($"r.{occurrences.IsWorkflowOccurrence} = {Tables.False}");
+                }
 
                 break;
 

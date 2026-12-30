@@ -19,6 +19,8 @@ public sealed class RecurringWorkflowValidationTests : TestBase
     [InlineData("signal-wait", "*cannot wait for a signal*")]
     [InlineData("tenant", "*system scoped*")]
     [InlineData("options-retries", "*from each step's own options*")]
+    [InlineData("then-culture", "*not a valid culture name*")]
+    [InlineData("catch-ui-culture", "*not a valid culture name*")]
     public async Task should_refuse_a_workflow_that_cannot_repeat(string shape, string expected)
     {
         using var host = new HostBuilder()
@@ -63,6 +65,16 @@ public sealed class RecurringWorkflowValidationTests : TestBase
         else if (string.Equals(shape, "signal-wait", StringComparison.Ordinal))
         {
             builder.Root.WaitFor(JobsSignalScenarios.PaymentKeyV1, "order-1", TimeSpan.FromMinutes(1));
+        }
+        else if (string.Equals(shape, "then-culture", StringComparison.Ordinal))
+        {
+            builder.Root.Then(new RecurringSecondArgs(shape), new JobOptions { Culture = "not a culture" });
+        }
+        else if (string.Equals(shape, "catch-ui-culture", StringComparison.Ordinal))
+        {
+            builder
+                .Root.Then(new RecurringSecondArgs(shape))
+                .Catch(new RecurringSecondArgs(shape), new JobOptions { UICulture = "not a culture" });
         }
 
         return builder.Build();

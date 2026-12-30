@@ -33,6 +33,7 @@ internal sealed class JobsSeedDeclarationStartupValidator(IServiceProvider servi
         var registry = services.GetRequiredService<JobFunctionRegistry>();
         var policies = services.GetRequiredService<JobSchedulingPolicies>();
         var scheduleCache = services.GetRequiredService<CronScheduleCache>();
+        var schedulerOptions = services.GetRequiredService<SchedulerOptionsBuilder>();
         var configuration = services.GetService<IConfiguration>();
         var utcNow = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
         var keys = new HashSet<string>(StringComparer.Ordinal);
@@ -68,16 +69,27 @@ internal sealed class JobsSeedDeclarationStartupValidator(IServiceProvider servi
 
             try
             {
+                string function;
+
                 if (declaration.Workflow is { } workflow)
                 {
-                    _ = services
+                    function = services
                         .GetRequiredService<JobScheduler>()
-                        .CompileRecurringWorkflow(workflow, declaration.Options);
+                        .CompileRecurringWorkflow(workflow, declaration.Options)
+                        .Root.Function;
                 }
                 else
                 {
                     _ = policies.ResolveRecurring(descriptor!, declaration.Options);
+                    function = descriptor!.FunctionName;
                 }
+
+                _ = CronCreationPolicies.Resolve(
+                    function,
+                    registry.Functions.GetValueOrDefault(function),
+                    declaration.Options,
+                    schedulerOptions
+                );
                 _ = JobCultureValidation.ResolveForSchedule(
                     declaration.Options?.Culture,
                     declaration.Options?.UICulture,

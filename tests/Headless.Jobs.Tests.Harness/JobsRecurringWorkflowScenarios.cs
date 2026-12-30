@@ -212,10 +212,103 @@ public static class JobsRecurringWorkflowScenarios
             );
 
             (await scheduler.GetWorkflowAsync(workflow.Instance.Id, ct)).Should().BeNull();
-            (await _ReadOccurrencesAsync(store, cronJobId, ct))
+            var skipped = (await _ReadOccurrencesAsync(store, cronJobId, ct))
                 .Should()
-                .ContainSingle(x => x.Status == JobStatus.Skipped);
+                .ContainSingle(x => x.Status == JobStatus.Skipped)
+                .Subject;
+
+            // A bulk requeue must not reach a row the single requeue refuses.
+            JobRequeueRules.RequeueableCronJobOccurrence().Compile()(skipped).Should().BeFalse();
+            var scope = new JobOperationScope
+            {
+                Kind = JobOperationKind.Requeue,
+                Query = new JobRunQuery(),
+                HighWaterMark = (await store.GetLatestChangeMarkerAsync(ct))!.Value,
+                ConfirmedAt = _Now(),
+            };
+            var chunk = await store.ReadJobOperationScopeAsync(scope, after: null, chunkSize: 100, ct);
+            chunk.Targets.Should().BeEmpty();
         }
+    }
+
+    /// <summary>
+    /// A store write whose workflow cannot be stored leaves no occurrence a worker could claim. For a store with no
+    /// transaction to roll back; <paramref name="services" /> must run no job background services, and
+    /// <paramref name="advanceTo" /> moves the store's clock.
+    /// </summary>
+    public static async Task FailedStartScenarioAsync(
+        IServiceProvider services,
+        Action<DateTimeOffset> advanceTo,
+        CancellationToken ct
+    )
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
+        var cronJobId = await scheduler.ScheduleRecurringAsync(
+            _Workflow(Guid.NewGuid().ToString("N")),
+            _EveryYear,
+            new RecurringJobOptions { OnMissedRun = MissedRunPolicy.Coalesce, OnOverlap = CronOverlapPolicy.Allow },
+            ct
+        );
+        var definition = (await store.GetCronJobByIdAsync(cronJobId, ct))!;
+        var due = definition.NextDueAt;
+
+        // Storing the same workflow a second time is refused.
+        var workflow = _Assemble(services, definition, _Now());
+        var first = new CronJobOccurrenceEntity
+        {
+            Id = services.GetRequiredService<IGuidGenerator>().Create(),
+            CronJobId = cronJobId,
+        };
+        await store.MaterializeRunNowRecurringWorkflowAsync(first, workflow, definition.ScheduleRevision, ct);
+
+        var recover = () =>
+            store.ApplyCronRecoveryAsync(
+                new CronRecoveryRequest
+                {
+                    CronJobId = cronJobId,
+                    ObservedReconciledThrough = definition.ReconciledThrough,
+                    ObservedNextDueAt = due,
+                    ExpectedScheduleRevision = definition.ScheduleRevision,
+                    RecoveredThrough = due,
+                    NextDueAt = due.AddYears(1),
+                    EvaluationFingerprint = definition.EvaluationFingerprint!,
+                    BoundedProgressThrough = due,
+                    NextDueAfterBoundedProgress = due.AddYears(1),
+                    EvaluationSaturated = false,
+                    Policy = MissedRunPolicy.Coalesce,
+                    EarliestMissedAt = due,
+                    MissedInstants = [due],
+                    CoalescedOccurrenceId = services.GetRequiredService<IGuidGenerator>().Create(),
+                    AuditAt = _Now(),
+                    Workflow = workflow,
+                },
+                ct
+            );
+        await recover.Should().ThrowAsync<InvalidOperationException>();
+
+        advanceTo(due);
+        var fire = () =>
+            store.MaterializeCronScheduleOccurrenceAsync(
+                new CronScheduleMaterialization
+                {
+                    Advance = new CronScheduleAdvance
+                    {
+                        CronJobId = cronJobId,
+                        ObservedReconciledThrough = definition.ReconciledThrough,
+                        ObservedNextDueAt = due,
+                        ExpectedScheduleRevision = definition.ScheduleRevision,
+                        ReconciledThrough = due,
+                        NextDueAt = due.AddYears(1),
+                    },
+                    ScheduledAt = due,
+                    Workflow = workflow,
+                },
+                ct
+            );
+        await fire.Should().ThrowAsync<InvalidOperationException>();
+
+        (await _ReadOccurrencesAsync(store, cronJobId, ct)).Should().ContainSingle(x => x.Id == first.Id);
     }
 
     /// <summary>
@@ -254,6 +347,26 @@ public static class JobsRecurringWorkflowScenarios
         var reread = (await store.GetCronJobByIdAsync(cronJobId, ct))!;
         reread.UICulture = "ar-EG";
         (await manager.UpdateAsync(reread, ct)).IsSucceeded.Should().BeFalse();
+
+        // Only a seed writes the stored workflow: a store update from an entity without one keeps it.
+        var edit = (await store.GetCronJobByIdAsync(cronJobId, ct))!;
+        var hash = edit.WorkflowTemplateHash;
+        edit.WorkflowTemplate = null;
+        edit.WorkflowTemplateHash = null;
+        (await store.UpdateCronJobsAsync([edit], ct)).Should().Be(1);
+        var afterUpdate = (await store.GetCronJobByIdAsync(cronJobId, ct))!;
+        afterUpdate.WorkflowTemplate.Should().NotBeNull();
+        afterUpdate.WorkflowTemplateHash.Should().Be(hash);
+
+        var atomic = await store.UpdateCronJobsAtomicallyAsync(
+            [new CronJobAtomicUpdate(edit, afterUpdate.ScheduleRevision, NextOccurrenceFactory: null)],
+            _Now(),
+            ct
+        );
+        atomic.Should().NotBeNull();
+        var afterAtomic = (await store.GetCronJobByIdAsync(cronJobId, ct))!;
+        afterAtomic.WorkflowTemplate.Should().NotBeNull();
+        afterAtomic.WorkflowTemplateHash.Should().Be(hash);
     }
 
     /// <summary>

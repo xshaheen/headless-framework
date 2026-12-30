@@ -554,7 +554,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider
                 )
             ),
             (JobRunKind.CronJobOccurrence, JobOperationKind.Requeue) => runs.Where(run =>
-                run.ChangedAt <= scope.HighWaterMark && JobRequeueRules.RefuseCronJobOccurrence(run.Status) is null
+                run.ChangedAt <= scope.HighWaterMark
+                && !run.IsWorkflowOccurrence
+                && JobRequeueRules.RefuseCronJobOccurrence(run.Status) is null
             ),
             (JobRunKind.CronJobOccurrence, JobOperationKind.Delete) => runs.Where(run =>
                 run.ChangedAt <= scope.HighWaterMark && run.Status != JobStatus.InProgress

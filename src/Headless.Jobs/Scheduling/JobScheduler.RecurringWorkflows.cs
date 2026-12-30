@@ -97,6 +97,7 @@ internal sealed partial class JobScheduler
         root.UICulture = uiCulture;
         root.CorrelationId ??= options?.CorrelationId;
         root.CausationId ??= options?.CausationId;
+        _NormalizeDescendantCultures(root);
 
         _EnsureSystemScoped(root);
         JobsManager.EnsureValidRecurringWorkflowTree(root);
@@ -171,6 +172,26 @@ internal sealed partial class JobScheduler
         if (errors.Count != 0)
         {
             throw new JobValidationException([.. errors.Distinct(StringComparer.Ordinal)]);
+        }
+    }
+
+    // A firing validates every step's culture, so a bad tag left for then would fail every firing of the definition.
+    private static void _NormalizeDescendantCultures(TimeJobEntity root)
+    {
+        var pending = new Stack<TimeJobEntity>(root.Children);
+
+        while (pending.TryPop(out var job))
+        {
+            (job.Culture, job.UICulture) = JobCultureValidation.ResolveForSchedule(
+                job.Culture,
+                job.UICulture,
+                captureAmbient: false
+            );
+
+            foreach (var child in job.Children)
+            {
+                pending.Push(child);
+            }
         }
     }
 

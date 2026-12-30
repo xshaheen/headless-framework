@@ -5000,7 +5000,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                     };
 
                     created.SnapshotContract(current);
-                    _SetCronOccurrence(created.Id, created);
+
+                    // Readers take no lock, so a workflow's run is published only once it is a finished receipt or a
+                    // skip: an idle row would be claimable and would run the root step alone.
+                    if (!isWorkflow)
+                    {
+                        _SetCronOccurrence(created.Id, created);
+                    }
+
                     coalescedRun = _CloneCronOccurrence(created);
                     preservedOccurrenceId = created.Id;
                     break;
@@ -5018,7 +5025,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                 repurposed.UpdatedAt = request.AuditAt;
                 repurposed.ChangedAt = _NextChangeMarker();
                 repurposed.CronJob ??= current;
-                _SetCronOccurrence(repurposed.Id, repurposed);
+
+                if (!isWorkflow)
+                {
+                    _SetCronOccurrence(repurposed.Id, repurposed);
+                }
+
                 coalescedRun = _CloneCronOccurrence(repurposed);
                 break;
             }
@@ -5076,7 +5088,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                 )
             )
             {
-                var skippedRun = _CloneCronOccurrence(_cronOccurrences[coalescedRun.Id]);
+                var skippedRun = _CloneCronOccurrence(coalescedRun);
                 skippedRun.Status = JobStatus.Skipped;
                 skippedRun.ExecutedAt = request.AuditAt;
                 skippedRun.UpdatedAt = request.AuditAt;
@@ -5092,7 +5104,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             // Started last: a workflow cannot be taken back, so the backlog and the overlap rule are settled first.
             if (coalescedRun is not null && request.Workflow is { } workflow)
             {
-                var receipt = _CloneCronOccurrence(_cronOccurrences[coalescedRun.Id]);
+                var receipt = _CloneCronOccurrence(coalescedRun);
                 _StartRecurringWorkflow(receipt, workflow, _timeProvider.GetUtcNow());
                 receipt.Lease = _Revoked(receipt.Lease);
                 receipt.ChangedAt = _NextChangeMarker();
@@ -5354,15 +5366,19 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
 
                     created.SnapshotContract(current);
                     created.IsWorkflowOccurrence = materialization.Workflow is not null;
-                } while (!_TryAddCronOccurrence(created.Id, created));
+                } while (_cronOccurrences.ContainsKey(created.Id));
 
+                // Started before the row is published, so no reader or claim ever sees it idle.
                 if (!skipForOverlap && materialization.Workflow is { } workflow)
                 {
-                    var receipt = _CloneCronOccurrence(created);
-                    _StartRecurringWorkflow(receipt, workflow, storeNow);
-                    receipt.ChangedAt = _NextChangeMarker();
-                    _SetCronOccurrence(receipt.Id, receipt);
-                    workflowInstanceId = receipt.WorkflowInstanceId;
+                    _StartRecurringWorkflow(created, workflow, storeNow);
+                    created.ChangedAt = _NextChangeMarker();
+                    workflowInstanceId = created.WorkflowInstanceId;
+                }
+
+                if (!_TryAddCronOccurrence(created.Id, created))
+                {
+                    throw new InvalidOperationException($"Cron occurrence '{created.Id}' already exists.");
                 }
 
                 occurrenceId = created.Id;
@@ -5601,6 +5617,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                 // The seed marker belongs to the seed: a runtime edit built from an entity that lacks it must not
                 // strip the row's seed ownership.
                 definition.InitIdentifier = current.InitIdentifier;
+                // So does the workflow: an edit built from an entity that lacks it would turn the definition ordinary.
+                definition.WorkflowTemplate = current.WorkflowTemplate?.ToArray();
+                definition.WorkflowTemplateHash = current.WorkflowTemplateHash;
                 definition.IsPaused = current.IsPaused;
                 definition.ScheduleRevision = revisionChanged ? current.ScheduleRevision + 1 : current.ScheduleRevision;
                 definition.CreatedAt = current.CreatedAt;
@@ -5871,6 +5890,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                     // The seed marker belongs to the seed: a runtime edit built from an entity that lacks it must not
                     // strip the row's seed ownership.
                     updated.InitIdentifier = existing.InitIdentifier;
+                    updated.WorkflowTemplate = existing.WorkflowTemplate?.ToArray();
+                    updated.WorkflowTemplateHash = existing.WorkflowTemplateHash;
                     updated.ChangedAt = _NextChangeMarker();
                     if (_TryUpdateCronJob(updated, existing))
                     {

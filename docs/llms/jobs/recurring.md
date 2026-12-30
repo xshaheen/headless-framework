@@ -308,7 +308,8 @@ options.ConfigureScheduler(scheduler => scheduler.DefaultOverlapPolicy = CronOve
 
 - **Cluster-wide.** The policy is checked when the occurrence falls due, under a lock on the definition row, so two nodes cannot both decide an instant is free. Do not check for a running sibling inside the job: that check sees only the current node.
 - **Covers** ordinary ticks, the one run a missed-run recovery produces, and occurrences that schedule edits and resumes create.
-- **Not covered.** A dashboard "Run now" is an explicit operator action and is not subject to the policy, but it counts as unfinished for the next scheduled instant. Cancelling the running occurrence in favor of the new one is not offered.
+- **Run now.** The dashboard refuses "Run now" while an earlier run is unfinished. A run it starts counts as unfinished for the next scheduled instant.
+- **Not covered.** Cancelling the running occurrence in favor of the new one is not offered.
 - **Configuration** follows the missed-run policy: `RecurringJobOptions.OnOverlap` or else the attribute sets it at creation, `DefaultOverlapPolicy` applies when both leave it unset, and the stored `OnOverlap` value wins. A change through `ICronJobManager.UpdateAsync` applies to the next occurrence.
 
 **Verify:** a skipped occurrence stays visible as a `Skipped` row with the overlap reason. `headless.jobs.cron.occurrences.skipped` counts it with `headless.jobs.skip_reason` = `overlap`, and each skip logs at `Information` with event id 3242.

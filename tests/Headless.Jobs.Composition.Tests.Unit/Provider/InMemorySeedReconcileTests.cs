@@ -475,6 +475,39 @@ public sealed class InMemorySeedReconcileTests : TestBase
     }
 
     [Theory]
+    [InlineData(0, null, null)]
+    [InlineData(null, 99, null)]
+    [InlineData(null, null, 99)]
+    public async Task should_fail_startup_validation_when_a_declared_creation_policy_is_invalid(
+        int? graceSeconds,
+        int? onMissedRun,
+        int? onOverlap
+    )
+    {
+        var recurring = new RecurringJobOptions
+        {
+            MissedRunGraceSeconds = graceSeconds,
+            OnMissedRun = (MissedRunPolicy?)onMissedRun,
+            OnOverlap = (CronOverlapPolicy?)onOverlap,
+        };
+        await using var host = _CreateHost(options =>
+        {
+            options.SeedRecurringJob("daily-eu", new ReportArgs("eu"), _DailyCron, recurring);
+            options.SeedRecurringWorkflow(
+                "nightly-flow",
+                JobWorkflow.Start(new ReportArgs("eu")).Build(),
+                _DailyCron,
+                recurring
+            );
+        });
+
+        var act = async () => await _ValidateStartupAsync(host);
+
+        var message = (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Message;
+        message.Should().Contain("'daily-eu' has invalid options").And.Contain("'nightly-flow' has invalid options");
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("   ")]
     public void should_reject_a_blank_declaration_key_when_it_is_declared(string key)
