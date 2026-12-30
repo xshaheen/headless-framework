@@ -145,21 +145,29 @@ public static class HeadlessHostRunExtensions
                 // Counted when the host starts stopping, not after: a service that throws while it shuts down (a
                 // disposed client, say) must not turn a clean rollout into a failed exit. Register runs the callback at
                 // once when a fault or a stop request already stopped the host while it was starting.
+                var counted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var stopping = lifetime.ApplicationStopping.Register(() =>
                 {
-                    faulted.AddRange(
-                        backgroundServices.Where(s =>
-                            s.ExecuteTask is { IsFaulted: true } task
-                            && !task.Exception!.InnerExceptions.All(ex =>
-                                firstThrown.TryGetValue(ex, out var thrown) && thrown == _ThrownWhileStopping
+                    try
+                    {
+                        faulted.AddRange(
+                            backgroundServices.Where(s =>
+                                s.ExecuteTask is { IsFaulted: true } task
+                                && !task.Exception!.InnerExceptions.All(ex =>
+                                    firstThrown.TryGetValue(ex, out var thrown) && thrown == _ThrownWhileStopping
+                                )
                             )
-                        )
-                    );
+                        );
 
-                    // Unsubscribed only after the count: a service the stop faults on another thread can throw while
-                    // this callback runs, and an exception thrown between an earlier unsubscribe and the count would
-                    // fault its task unrecorded and read as a running fault.
-                    AppDomain.CurrentDomain.FirstChanceException -= recordThrown;
+                        // Unsubscribed only after the count: a service the stop faults on another thread can throw
+                        // while this callback runs, and an exception thrown between an earlier unsubscribe and the
+                        // count would fault its task unrecorded and read as a running fault.
+                        AppDomain.CurrentDomain.FirstChanceException -= recordThrown;
+                    }
+                    finally
+                    {
+                        counted.TrySetResult();
+                    }
                 });
 
                 // Cleared only once the callback is registered, or has already run: a fault thrown before the stop
@@ -168,15 +176,29 @@ public static class HeadlessHostRunExtensions
 
                 await using (stopping.ConfigureAwait(false))
                 {
-                    try
+                    // Not WaitForShutdownAsync: its own ApplicationStopping wait is independent of the count, so the
+                    // stop could rethrow a fault while the count still runs, and that rethrow would read as a fault the
+                    // stop caused. Stopping here, after the count, does not depend on how the host orders the two.
+                    var callerStop = cancellationToken.Register(
+                        static state => ((IHostApplicationLifetime)state!).StopApplication(),
+                        lifetime
+                    );
+
+                    await using (callerStop.ConfigureAwait(false))
                     {
-                        await host.WaitForShutdownAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    // The host rethrows a background service's fault when it stops. The count above already decided
-                    // whether that fault fails the run, so only a fault from elsewhere escapes.
-                    catch (Exception exception) when (_IsBackgroundServiceFault(exception, backgroundServices))
-                    {
-                        // Reported through the exit code and the line written below.
+                        await counted.Task.ConfigureAwait(false);
+
+                        try
+                        {
+                            // The caller's token asked for the stop, so it must not cut the stop short.
+                            await host.StopAsync(CancellationToken.None).ConfigureAwait(false);
+                        }
+                        // The host rethrows a background service's fault when it stops. The count above already decided
+                        // whether that fault fails the run, so only a fault from elsewhere escapes.
+                        catch (Exception exception) when (_IsBackgroundServiceFault(exception, backgroundServices))
+                        {
+                            // Reported through the exit code and the line written below.
+                        }
                     }
                 }
             }

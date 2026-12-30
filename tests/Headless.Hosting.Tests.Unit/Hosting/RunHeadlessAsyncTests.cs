@@ -248,6 +248,68 @@ public sealed class RunHeadlessAsyncTests : TestBase
         run.StandardError.Should().Contain(nameof(FaultingBackgroundService)).And.Contain("queue is missing");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_exit_1_when_a_background_service_faults_while_the_host_is_running(bool aggregate)
+    {
+        // given: a service that faults only once the run is waiting for the host to stop, when the fault's own throw
+        // is no longer recorded and the stop rethrows it
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // when
+        var run = await HostConsoleRun.RunStartedAsync(
+            builder =>
+                builder.Services.AddHostedService(_ => new GatedFaultingBackgroundService(release.Task, aggregate)),
+            _ => release.SetResult(),
+            AbortToken,
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(1);
+        run.StandardError.Should().Contain("Host stopped:").And.Contain(nameof(GatedFaultingBackgroundService));
+    }
+
+    [Theory]
+    [InlineData(StopRequest.TokenCancelledBeforeTheRun)]
+    [InlineData(StopRequest.TokenCancelledWhileRunning)]
+    [InlineData(StopRequest.ApplicationStoppedWhileRunning)]
+    public async Task should_stop_the_host_and_exit_0_when_a_stop_is_requested_after_the_start(StopRequest request)
+    {
+        // given
+        using var cancellation = new CancellationTokenSource();
+        var service = new FaultingOnStopBackgroundService();
+
+        if (request is StopRequest.TokenCancelledBeforeTheRun)
+        {
+            await cancellation.CancelAsync();
+        }
+
+        // when
+        var run = await HostConsoleRun.RunStartedAsync(
+            builder => builder.Services.AddHostedService(_ => service),
+            host =>
+            {
+                if (request is StopRequest.TokenCancelledWhileRunning)
+                {
+                    cancellation.Cancel();
+                }
+                else if (request is StopRequest.ApplicationStoppedWhileRunning)
+                {
+                    host.Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
+                }
+            },
+            AbortToken,
+            cancellation.Token
+        );
+
+        // then: the service throws once stopped, so a faulted task shows the host really was stopped
+        service.ExecuteTask!.IsFaulted.Should().BeTrue();
+        run.ExitCode.Should().Be(0);
+        run.StandardError.Should().NotContain("Host stopped:");
+    }
+
     [Fact]
     public async Task should_exit_1_when_a_background_service_fails_with_an_aggregate_of_several_failures()
     {
@@ -515,6 +577,27 @@ public sealed class RunHeadlessAsyncTests : TestBase
         // then
         run.ExitCode.Should().Be(1);
         run.StandardError.Should().Contain("Host stopped:").And.Contain("queue is missing");
+    }
+
+    public enum StopRequest
+    {
+        TokenCancelledBeforeTheRun,
+        TokenCancelledWhileRunning,
+        ApplicationStoppedWhileRunning,
+    }
+
+    private sealed class GatedFaultingBackgroundService(Task release, bool aggregate) : BackgroundService
+    {
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            await release.WaitAsync(stoppingToken);
+
+            var failure = new InvalidOperationException("The queue is missing.");
+
+            throw aggregate
+                ? new AggregateException(failure, new InvalidOperationException("So is the topic."))
+                : failure;
+        }
     }
 
     private sealed class CancelDuringStartHostedService(
