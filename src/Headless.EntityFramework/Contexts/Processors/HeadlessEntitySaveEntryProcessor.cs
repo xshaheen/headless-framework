@@ -34,15 +34,17 @@ public sealed class HeadlessEntitySaveEntryProcessor(
     /// <param name="context">The per-save scratchpad carrying the ambient tenant identifier.</param>
     public void Process(EntityEntry entry, HeadlessSaveEntryContext context)
     {
-        _EnsureTenantWriteAllowed(entry, context);
-
         switch (entry.State)
         {
             case EntityState.Added:
-                // Guid keys are produced by the EF Core value generator (ConfigureHeadlessValueGenerated) when the
-                // entity transitions to Added, so by the time it reaches the save pipeline the id is already set.
-                if (!tenantGuardOptions.Value.GuardWrites || tenantWriteGuardBypass.IsActive)
+                if (tenantGuardOptions.Value.GuardWrites && !tenantWriteGuardBypass.IsActive)
                 {
+                    _EnsureTenantWriteAllowed(entry, context);
+                }
+                else
+                {
+                    // Guid keys are produced by the EF Core value generator (ConfigureHeadlessValueGenerated) when the
+                    // entity transitions to Added, so by the time it reaches the save pipeline the id is already set.
                     _TrySetMultiTenantId(entry, context.TenantId);
                 }
 
@@ -50,8 +52,20 @@ public sealed class HeadlessEntitySaveEntryProcessor(
                 HeadlessLocalizedSearchSync.SyncEntry(entry);
                 break;
             case EntityState.Modified:
+                if (tenantGuardOptions.Value.GuardWrites && !tenantWriteGuardBypass.IsActive)
+                {
+                    _EnsureTenantWriteAllowed(entry, context);
+                }
+
                 _TrySetConcurrencyStamp(entry);
                 HeadlessLocalizedSearchSync.SyncEntry(entry);
+                break;
+            case EntityState.Deleted:
+                if (tenantGuardOptions.Value.GuardWrites && !tenantWriteGuardBypass.IsActive)
+                {
+                    _EnsureTenantWriteAllowed(entry, context);
+                }
+
                 break;
         }
     }
@@ -68,21 +82,19 @@ public sealed class HeadlessEntitySaveEntryProcessor(
 
         foreach (var entry in entries)
         {
-            _EnsureTenantWriteAllowed(entry, context);
+            // The state is checked first: it is a field read, while the tenant policy is a metadata lookup, and most
+            // tracked entries are Unchanged.
+            if (entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            {
+                _EnsureTenantWriteAllowed(entry, context);
+            }
         }
     }
 
-    private void _EnsureTenantWriteAllowed(EntityEntry entry, HeadlessSaveEntryContext context)
+    private static void _EnsureTenantWriteAllowed(EntityEntry entry, HeadlessSaveEntryContext context)
     {
-        // The state is checked first: it is a field read, while the tenant policy is a metadata lookup, and most
-        // tracked entries are Unchanged.
-        if (entry.State is not (EntityState.Added or EntityState.Modified or EntityState.Deleted))
-        {
-            return;
-        }
-
         var plan = HeadlessTenantPlan.For(entry.Metadata);
-        if (!plan.IsTenantOwned || !tenantGuardOptions.Value.GuardWrites || tenantWriteGuardBypass.IsActive)
+        if (!plan.IsTenantOwned)
         {
             return;
         }
