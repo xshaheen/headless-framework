@@ -185,6 +185,13 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
             .Count(x => x.WorkflowInstanceId is not null)
             .Should()
             .Be(expected == JobStatus.Succeeded ? 1 : 0, "a backlog of three missed instants starts one workflow");
+
+        if (receipt.WorkflowInstanceId is { } workflowId)
+        {
+            // Due at the missed instant, a step with a maximum lateness would expire before it could run.
+            var root = await provider.GetTimeJobByIdAsync(workflowId, AbortToken);
+            root!.ScheduledAt.Should().Be(_Now);
+        }
     }
 
     [Fact]
