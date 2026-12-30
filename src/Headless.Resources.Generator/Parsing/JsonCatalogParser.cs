@@ -13,6 +13,7 @@ internal enum JsonNodeKind
     Object,
     Array,
     String,
+    Boolean,
     Other,
 }
 
@@ -21,7 +22,8 @@ internal sealed class JsonNode(
     LocationInfo location,
     string? stringValue = null,
     List<JsonProperty>? properties = null,
-    List<JsonNode>? elements = null
+    List<JsonNode>? elements = null,
+    bool? booleanValue = null
 )
 {
     public JsonNodeKind Kind { get; } = kind;
@@ -29,6 +31,7 @@ internal sealed class JsonNode(
     public string? StringValue { get; } = stringValue;
     public List<JsonProperty>? Properties { get; } = properties;
     public List<JsonNode>? Elements { get; } = elements;
+    public bool? BooleanValue { get; } = booleanValue;
 }
 
 internal sealed class JsonProperty(string name, LocationInfo nameLocation, JsonNode value)
@@ -569,7 +572,12 @@ internal sealed class JsonCatalogParser
         )
         {
             _pos += literal.Length;
-            node = new JsonNode(JsonNodeKind.Other, _CreateLocation(start, _pos));
+            node = literal switch
+            {
+                "true" => new JsonNode(JsonNodeKind.Boolean, _CreateLocation(start, _pos), booleanValue: true),
+                "false" => new JsonNode(JsonNodeKind.Boolean, _CreateLocation(start, _pos), booleanValue: false),
+                _ => new JsonNode(JsonNodeKind.Other, _CreateLocation(start, _pos)),
+            };
             error = null;
             errorLocation = null;
             return true;

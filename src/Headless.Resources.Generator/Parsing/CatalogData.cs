@@ -82,6 +82,12 @@ internal sealed record CatalogEntryModel(
 {
     /// <summary>The kind the neutral catalog states; <see langword="null"/> only for a message or text entry.</summary>
     public CatalogErrorKind? ErrorKind { get; init; }
+
+    /// <summary>Optional description from <c>@&lt;key&gt;.description</c> in the neutral catalog.</summary>
+    public string? Description { get; init; }
+
+    /// <summary>Whether non-plural-count placeholders in right-to-left templates are wrapped with Unicode FSI/PDI marks.</summary>
+    public bool IsolateBidi { get; init; }
 }
 
 internal sealed record CatalogNodeModel(
@@ -125,6 +131,9 @@ internal sealed record CatalogWireCodeRegistration(
     /// <summary>Declared wire parameters for an error entry, in parameter order. Empty for parameterless errors and messages.</summary>
     public EquatableArray<CatalogWireParamRegistration> Params { get; init; } =
         EquatableArray<CatalogWireParamRegistration>.Empty;
+
+    /// <summary>Optional description from <c>@&lt;key&gt;.description</c> in the neutral catalog.</summary>
+    public string? Description { get; init; }
 }
 
 internal sealed record CatalogBuildResult(

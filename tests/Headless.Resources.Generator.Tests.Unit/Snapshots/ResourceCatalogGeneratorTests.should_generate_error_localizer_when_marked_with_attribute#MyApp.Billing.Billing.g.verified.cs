@@ -53,7 +53,7 @@ public static partial class BillingErrors
         {
             return __ui.TwoLetterISOLanguageName switch
             {
-                "ar" => string.Create(__fmt, $"تم تجاوز الحد {limit}."),
+                "ar" => string.Create(__fmt, $"تم تجاوز الحد \u2068{limit}\u2069."),
                 _ => string.Create(__fmt, $"Limit {limit} exceeded."),
             };
         }

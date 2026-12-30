@@ -570,6 +570,68 @@ public sealed class ClientSemanticsDocumentTests : TestBase
     }
 
     [Fact]
+    public void should_publish_optional_description_on_error_and_message_codes_and_omit_when_absent()
+    {
+        WireErrorCode[] errorCodes =
+        [
+            new(
+                "order:already_cancelled",
+                [
+                    new(
+                        "order:already_cancelled",
+                        "Orders",
+                        "Orders.OrderErrors.Codes",
+                        "AlreadyCancelled",
+                        "OrderErrors"
+                    ),
+                ],
+                [],
+                "Returned when cancelling an order that is already cancelled."
+            ),
+            new(
+                "order:undescribed",
+                [new("order:undescribed", "Orders", "Orders.OrderErrors.Codes", "Undescribed", "OrderErrors")],
+                []
+            ),
+        ];
+
+        WireMessageCode[] messageCodes =
+        [
+            new(
+                "order:cancelled",
+                [new("order:cancelled", "Orders", "Orders.OrderMessages.Codes", "Cancelled", "OrderMessages")],
+                "Emitted when an order is cancelled."
+            ),
+            new("order:plain", [new("order:plain", "Orders", "Orders.OrderMessages.Codes", "Plain", "OrderMessages")]),
+        ];
+
+        var errorTable = WireContractTransformer.BuildErrorCodes(errorCodes, JsonSerializerOptions.Web);
+        errorTable[0]!.ShouldBeJson(
+            """
+            {
+              "code": "order:already_cancelled",
+              "constants": [{ "package": "Orders", "type": "Orders.OrderErrors.Codes", "group": "OrderErrors", "name": "AlreadyCancelled" }],
+              "description": "Returned when cancelling an order that is already cancelled.",
+              "params": { "type": "object", "properties": {}, "additionalProperties": true }
+            }
+            """
+        );
+        errorTable[1]!.AsObject().Should().NotContainKey("description");
+
+        var messageTable = WireContractTransformer.BuildMessageCodes(messageCodes);
+        messageTable[0]!.ShouldBeJson(
+            """
+            {
+              "code": "order:cancelled",
+              "constants": [{ "package": "Orders", "type": "Orders.OrderMessages.Codes", "group": "OrderMessages", "name": "Cancelled" }],
+              "description": "Emitted when an order is cancelled."
+            }
+            """
+        );
+        messageTable[1]!.AsObject().Should().NotContainKey("description");
+    }
+
+    [Fact]
     public void should_match_actual_serialized_problem_details_params_across_json_options()
     {
         WireErrorCode[] codes =

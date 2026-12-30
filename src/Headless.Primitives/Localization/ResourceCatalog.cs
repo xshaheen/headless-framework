@@ -75,6 +75,10 @@ public sealed record ResourceCatalogParam(string Name, ResourceCatalogParamType 
 /// generated entry declares none, or <see langword="null"/> when unknown (such as a hand-written catalog) or for a
 /// message entry.
 /// </param>
+/// <param name="Description">
+/// Optional human-readable description declared in the neutral catalog's <c>@&lt;key&gt;.description</c> metadata,
+/// published into generated XML docs and OpenAPI wire-contract tables.
+/// </param>
 public sealed record ResourceCatalogEntry(
     string Code,
     ResourceCatalogKind Kind,
@@ -82,7 +86,8 @@ public sealed record ResourceCatalogEntry(
     string TypeName,
     string Name,
     string Group,
-    IReadOnlyList<ResourceCatalogParam>? Params = null
+    IReadOnlyList<ResourceCatalogParam>? Params = null,
+    string? Description = null
 )
 {
     /// <summary>The declaring class and constant name, formatted as <c>{TypeName}.{Name}</c>.</summary>

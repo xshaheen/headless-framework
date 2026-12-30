@@ -107,11 +107,18 @@ internal static class CatalogEmitter
                     ? "global::Headless.Primitives.ResourceCatalogKind.Error"
                     : "global::Headless.Primitives.ResourceCatalogKind.Message";
 
-            var paramsSuffix = entry.Kind == CatalogSectionKind.Errors ? $", {_FormatWireParams(entry.Params)}" : "";
+            var trailingArgs =
+                entry.Kind == CatalogSectionKind.Errors
+                    ? entry.Description is not null
+                        ? $", {_FormatWireParams(entry.Params)}, {SymbolDisplay.FormatLiteral(entry.Description, quote: true)}"
+                        : $", {_FormatWireParams(entry.Params)}"
+                    : entry.Description is not null
+                        ? $", null, {SymbolDisplay.FormatLiteral(entry.Description, quote: true)}"
+                        : "";
 
             sb.AppendIndentation()
                 .ContinueLine(
-                    $"new({SymbolDisplay.FormatLiteral(entry.Code, quote: true)}, {kindExpr}, {SymbolDisplay.FormatLiteral(assemblyName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.TypeFullName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.ConstantName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.Group, quote: true)}{paramsSuffix}),"
+                    $"new({SymbolDisplay.FormatLiteral(entry.Code, quote: true)}, {kindExpr}, {SymbolDisplay.FormatLiteral(assemblyName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.TypeFullName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.ConstantName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.Group, quote: true)}{trailingArgs}),"
                 );
         }
 
@@ -455,7 +462,15 @@ internal static class CatalogEmitter
                 sb.NewLine();
             }
 
-            sb.AppendSummary($"Wire code <c>{_EscapeXml(entry.WireCode)}</c>: {_EscapeXml(entry.NeutralSummary)}");
+            if (entry.Description is not null)
+            {
+                sb.AppendSummary($"Wire code <c>{_EscapeXml(entry.WireCode)}</c>: {_EscapeXml(entry.Description)}");
+                sb.AppendLine($"/// <remarks>Default message: \"{_EscapeXml(entry.NeutralSummary)}\".</remarks>");
+            }
+            else
+            {
+                sb.AppendSummary($"Wire code <c>{_EscapeXml(entry.WireCode)}</c>: {_EscapeXml(entry.NeutralSummary)}");
+            }
             var constNew = _SystemObjectMembers.Contains(entry.MemberName) ? "new " : string.Empty;
             sb.AppendLine(
                 $"public {constNew}const string {entry.MemberName} = {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)};"
@@ -583,7 +598,7 @@ internal static class CatalogEmitter
             sb.NewLine();
         }
 
-        sb.AppendSummary(_EntrySummary(entry));
+        _AppendEntryDocs(sb, entry);
         sb.AppendLine(
             $"{methodVisibility} static {returnType} {methodName}(global::System.Globalization.CultureInfo? uiCulture = null)"
         );
@@ -663,18 +678,21 @@ internal static class CatalogEmitter
 
             string RenderLocale(LocaleTemplateModel tmpl)
             {
+                var effectiveCulture = tmpl.IsNeutral ? catalog.NeutralCulture : tmpl.Culture;
+                var isolatePlaceholders = entry.IsolateBidi && _IsRightToLeftCulture(effectiveCulture);
+
                 if (entry.IsPlural)
                 {
                     var countParam = paramLookup[entry.PluralParameterName!];
                     return CldrPluralEmitter.BuildPluralExpression(
-                        tmpl.IsNeutral ? catalog.NeutralCulture : tmpl.Culture,
+                        effectiveCulture,
                         countParam.EscapedParameterName,
                         tmpl.PluralForms,
-                        formTemplate => _RenderInterpolatedTemplate(formTemplate, paramLookup)
+                        formTemplate => _RenderInterpolatedTemplate(formTemplate, paramLookup, isolatePlaceholders)
                     );
                 }
 
-                return _RenderInterpolatedTemplate(tmpl.SingleTemplate!, paramLookup);
+                return _RenderInterpolatedTemplate(tmpl.SingleTemplate!, paramLookup, isolatePlaceholders);
             }
 
             _EmitCultureReturn(sb, localizedTemplates, neutralTemplate, RenderLocale);
@@ -743,7 +761,7 @@ internal static class CatalogEmitter
 
         var paramDecls = string.Join(", ", paramDeclList);
 
-        sb.AppendSummary(_EntrySummary(entry));
+        _AppendEntryDocs(sb, entry);
         sb.AppendLine($"{methodVisibility} static {returnType} {methodName}{genericSuffix}({paramDecls})");
         sb.OpenBracket();
 
@@ -803,18 +821,21 @@ internal static class CatalogEmitter
 
         string RenderLocale(LocaleTemplateModel tmpl)
         {
+            var effectiveCulture = tmpl.IsNeutral ? catalog.NeutralCulture : tmpl.Culture;
+            var isolatePlaceholders = entry.IsolateBidi && _IsRightToLeftCulture(effectiveCulture);
+
             if (entry.IsPlural)
             {
                 var countParam = paramLookup[entry.PluralParameterName!];
                 return CldrPluralEmitter.BuildPluralExpression(
-                    tmpl.IsNeutral ? catalog.NeutralCulture : tmpl.Culture,
+                    effectiveCulture,
                     countParam.EscapedParameterName,
                     tmpl.PluralForms,
-                    formTemplate => _RenderInterpolatedTemplate(formTemplate, paramLookup)
+                    formTemplate => _RenderInterpolatedTemplate(formTemplate, paramLookup, isolatePlaceholders)
                 );
             }
 
-            return _RenderInterpolatedTemplate(tmpl.SingleTemplate!, paramLookup);
+            return _RenderInterpolatedTemplate(tmpl.SingleTemplate!, paramLookup, isolatePlaceholders);
         }
 
         if (kind == CatalogSectionKind.Text)
@@ -976,9 +997,161 @@ internal static class CatalogEmitter
         return false;
     }
 
+    private static readonly HashSet<string> _RtlScripts =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
+        "Adlm",
+        "Arab",
+        "Hebr",
+        "Mand",
+        "Mend",
+        "Nkoo",
+        "Rohg",
+        "Samr",
+        "Syrc",
+        "Thaa",
+        "Yezi",
+    ];
+
+    // Static RTL language table so generated output is identical across platforms and under invariant globalization.
+    private static readonly HashSet<string> _RtlLanguages =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
+        "ar",
+        "arc",
+        "arz",
+        "azb",
+        "bal",
+        "bgn",
+        "bqi",
+        "ckb",
+        "dv",
+        "fa",
+        "fay",
+        "glk",
+        "he",
+        "iw",
+        "khw",
+        "ks",
+        "lrc",
+        "luz",
+        "mzn",
+        "nqo",
+        "pnb",
+        "prd",
+        "prs",
+        "ps",
+        "rhg",
+        "sd",
+        "sdh",
+        "skr",
+        "syr",
+        "ug",
+        "ur",
+        "yi",
+    ];
+
+    // Languages whose writing direction depends on region when no script subtag is specified.
+    private static readonly HashSet<string> _RtlLanguageRegions =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
+        "az-IR",
+        "ku-IQ",
+        "ku-IR",
+        "pa-PK",
+        "uz-AF",
+    ];
+
+    // RTL languages whose regional variant uses an LTR script by default when no script subtag is specified.
+    private static readonly HashSet<string> _LtrLanguageRegions = [with(StringComparer.OrdinalIgnoreCase), "sd-IN"];
+
+    private static bool _IsRightToLeftCulture(string culture)
+    {
+        if (string.IsNullOrWhiteSpace(culture))
+        {
+            return false;
+        }
+
+        var parts = culture.Split(['-', '_'], StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+        {
+            return false;
+        }
+
+        string? region = null;
+        for (var i = 1; i < parts.Length; i++)
+        {
+            var subtag = parts[i];
+            if (subtag.Length == 4 && _IsAsciiLetters(subtag))
+            {
+                return _RtlScripts.Contains(subtag);
+            }
+
+            if (region is null && subtag.Length == 2 && _IsAsciiLetters(subtag))
+            {
+                region = subtag;
+            }
+        }
+
+        if (region is not null)
+        {
+            var langRegion = $"{parts[0]}-{region}";
+            if (_LtrLanguageRegions.Contains(langRegion))
+            {
+                return false;
+            }
+
+            if (_RtlLanguageRegions.Contains(langRegion))
+            {
+                return true;
+            }
+        }
+
+        return _RtlLanguages.Contains(parts[0]);
+    }
+
+    private static bool _IsAsciiLetters(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            var ch = value[i];
+            if (ch is not ((>= 'A' and <= 'Z') or (>= 'a' and <= 'z')))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool _IsAlreadyIsolated(EquatableArray<TemplateSegmentModel> segments, int index)
+    {
+        if (index <= 0 || index + 1 >= segments.Count)
+        {
+            return false;
+        }
+
+        var prev = segments[index - 1];
+        var next = segments[index + 1];
+        if (
+            prev.IsPlaceholder
+            || next.IsPlaceholder
+            || prev.LiteralOrName.Length == 0
+            || next.LiteralOrName.Length == 0
+        )
+        {
+            return false;
+        }
+
+        var before = prev.LiteralOrName[prev.LiteralOrName.Length - 1];
+        var after = next.LiteralOrName[0];
+        return before is '\u2066' or '\u2067' or '\u2068' && after == '\u2069';
+    }
+
     private static string _RenderInterpolatedTemplate(
         ParsedTemplateModel template,
-        Dictionary<string, CatalogParameterModel> paramLookup
+        Dictionary<string, CatalogParameterModel> paramLookup,
+        bool isolatePlaceholders
     )
     {
         if (template.Parameters.Count == 0)
@@ -990,8 +1163,9 @@ internal static class CatalogEmitter
         var sb = new StringBuilder(template.RawText.Length + 32);
         sb.Append("string.Create(__fmt, $\"");
 
-        foreach (var seg in template.Segments)
+        for (var i = 0; i < template.Segments.Count; i++)
         {
+            var seg = template.Segments[i];
             if (!seg.IsPlaceholder)
             {
                 _AppendEscapedInterpolatedLiteral(sb, seg.LiteralOrName);
@@ -999,6 +1173,14 @@ internal static class CatalogEmitter
             }
 
             var param = paramLookup[seg.LiteralOrName];
+            var shouldIsolate =
+                isolatePlaceholders && !param.IsPluralCount && !_IsAlreadyIsolated(template.Segments, i);
+
+            if (shouldIsolate)
+            {
+                sb.Append("\\u2068");
+            }
+
             sb.Append('{');
             sb.Append(param.EscapedParameterName);
 
@@ -1015,6 +1197,11 @@ internal static class CatalogEmitter
             }
 
             sb.Append('}');
+
+            if (shouldIsolate)
+            {
+                sb.Append("\\u2069");
+            }
         }
 
         sb.Append("\")");
@@ -1132,6 +1319,21 @@ internal static class CatalogEmitter
             _ => "string",
         };
 
+    private static void _AppendEntryDocs(SourceCodeBuilder sb, CatalogEntryModel entry)
+    {
+        if (entry.Description is not null)
+        {
+            sb.AppendSummary(_EscapeXml(entry.Description));
+            var remarks = entry.WireCode is not null
+                ? $"Wire code <c>{_EscapeXml(entry.WireCode)}</c>. Default message: \"{_EscapeXml(entry.NeutralSummary)}\"."
+                : $"Default text: \"{_EscapeXml(entry.NeutralSummary)}\".";
+            sb.AppendLine($"/// <remarks>{remarks}</remarks>");
+            return;
+        }
+
+        sb.AppendSummary(_EntrySummary(entry));
+    }
+
     private static string _EntrySummary(CatalogEntryModel entry) =>
         entry.WireCode is not null
             ? $"Gets <c>{_EscapeXml(entry.WireCode)}</c> with a localized message similar to \"{_EscapeXml(entry.NeutralSummary)}\"."
@@ -1139,13 +1341,35 @@ internal static class CatalogEmitter
 
     private static string _EscapeXml(string text)
     {
-        return text.Replace("&", "&amp;")
-            .Replace("<", "&lt;")
-            .Replace(">", "&gt;")
-            .Replace('\r', ' ')
-            .Replace('\n', ' ')
-            .Replace('\u0085', ' ')
-            .Replace('\u2028', ' ')
-            .Replace('\u2029', ' ');
+        var sb = new StringBuilder(text.Length);
+
+        foreach (var ch in text)
+        {
+            switch (ch)
+            {
+                case '&':
+                    sb.Append("&amp;");
+                    break;
+                case '<':
+                    sb.Append("&lt;");
+                    break;
+                case '>':
+                    sb.Append("&gt;");
+                    break;
+                case '\r' or '\n' or '\u0085' or '\u2028' or '\u2029':
+                    sb.Append(' ');
+                    break;
+                default:
+                    // XML 1.0 forbids C0 control characters other than tab, CR, and LF (CS1570 in doc comments).
+                    if (ch is >= ' ' or '\t')
+                    {
+                        sb.Append(ch);
+                    }
+
+                    break;
+            }
+        }
+
+        return sb.ToString();
     }
 }

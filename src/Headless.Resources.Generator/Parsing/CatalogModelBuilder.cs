@@ -32,6 +32,7 @@ internal static class CatalogModelBuilder
         "namespace",
         "visibility",
         "separator",
+        "isolate",
     ];
 
     private static readonly HashSet<string> _SectionKeys = [with(StringComparer.Ordinal), "errors", "messages", "text"];
@@ -641,6 +642,7 @@ internal static class CatalogModelBuilder
             neutralFile.Input.Path,
             diagnostics
         );
+        var jsonIsolate = _ReadOptionalBoolProperty(neutralFile.Root, "isolate", neutralFile.Input.Path, diagnostics);
 
         _ValidateRootProperties(neutralFile, isNeutral: true, diagnostics);
         foreach (var sibling in siblings)
@@ -656,6 +658,7 @@ internal static class CatalogModelBuilder
             jsonPrefix,
             jsonVisibility,
             jsonSeparator,
+            jsonIsolate,
             siblings,
             diagnostics
         );
@@ -737,6 +740,7 @@ internal static class CatalogModelBuilder
             visibility,
             prefix,
             separator,
+            jsonIsolate,
             effectiveNeutralCulture,
             neutralFile,
             siblings,
@@ -757,6 +761,7 @@ internal static class CatalogModelBuilder
             visibility,
             prefix,
             separator,
+            jsonIsolate,
             effectiveNeutralCulture,
             neutralFile,
             siblings,
@@ -777,6 +782,7 @@ internal static class CatalogModelBuilder
             visibility,
             prefix,
             separator,
+            jsonIsolate,
             effectiveNeutralCulture,
             neutralFile,
             siblings,
@@ -817,6 +823,7 @@ internal static class CatalogModelBuilder
         string visibility,
         string prefix,
         string separator,
+        bool? catalogIsolate,
         string effectiveNeutralCulture,
         ParsedFileEntry neutralFile,
         List<ParsedFileEntry> siblings,
@@ -919,6 +926,7 @@ internal static class CatalogModelBuilder
             keyPathPrefix: sectionKey,
             wireCodePrefix: prefix,
             separator: separator,
+            catalogIsolate: catalogIsolate,
             neutralCulture: neutralFile.Culture,
             effectiveNeutralCulture: effectiveNeutralCulture,
             neutralObject: neutralSection.Value,
@@ -983,6 +991,7 @@ internal static class CatalogModelBuilder
         string keyPathPrefix,
         string wireCodePrefix,
         string separator,
+        bool? catalogIsolate,
         string neutralCulture,
         string effectiveNeutralCulture,
         JsonNode neutralObject,
@@ -1139,6 +1148,7 @@ internal static class CatalogModelBuilder
                     kind == CatalogSectionKind.Text ? null : nextWireCode,
                     codesTypePath,
                     keyPath,
+                    catalogIsolate,
                     neutralCulture,
                     prop,
                     metadataProp,
@@ -1162,6 +1172,7 @@ internal static class CatalogModelBuilder
                     kind == CatalogSectionKind.Text ? null : nextWireCode,
                     codesTypePath,
                     keyPath,
+                    catalogIsolate,
                     neutralCulture,
                     effectiveNeutralCulture,
                     prop,
@@ -1213,6 +1224,7 @@ internal static class CatalogModelBuilder
                     keyPathPrefix: keyPath,
                     wireCodePrefix: nextWireCode,
                     separator: separator,
+                    catalogIsolate: catalogIsolate,
                     neutralCulture: neutralCulture,
                     effectiveNeutralCulture: effectiveNeutralCulture,
                     neutralObject: prop.Value,
@@ -1279,10 +1291,17 @@ internal static class CatalogModelBuilder
 
                 if (sibProp.Name.StartsWith("@", StringComparison.Ordinal))
                 {
-                    var reason =
-                        kind == CatalogSectionKind.Errors
-                            ? $"Declare '{sibProp.Name}' only in the neutral catalog; translation files must omit '@<key>' metadata."
-                            : $"Entry metadata '{sibProp.Name}' is only supported in the 'errors' section.";
+                    // If a non-errors translation only wrote "params" inside @<key>, tell them immediately that "params"
+                    // is errors-only rather than telling them to move it to the neutral catalog where it would also fail.
+                    var onlyParamsOutsideErrors =
+                        kind != CatalogSectionKind.Errors
+                        && sibProp.Value.Kind == JsonNodeKind.Object
+                        && sibProp.Value.Properties is { Count: 1 } sibMetaProps
+                        && string.Equals(sibMetaProps[0].Name, "params", StringComparison.Ordinal);
+
+                    var reason = onlyParamsOutsideErrors
+                        ? $"'params' in '{sibProp.Name}' is only supported in the 'errors' section."
+                        : $"Declare '{sibProp.Name}' only in the neutral catalog; translation files must omit '@<key>' metadata.";
                     diagnostics.Add(
                         new DiagnosticInfo(
                             DiagnosticDescriptors.InvalidParamsEntry,
@@ -1344,6 +1363,47 @@ internal static class CatalogModelBuilder
                 JsonProperty? MetadataProperty
             )>();
 
+        var nonErrorMetadataByTarget =
+            kind != CatalogSectionKind.Errors ? new Dictionary<string, JsonProperty>(StringComparer.Ordinal) : null;
+        var nonErrorDeclaredKeys =
+            kind != CatalogSectionKind.Errors ? new HashSet<string>(StringComparer.Ordinal) : null;
+
+        if (nonErrorMetadataByTarget is not null)
+        {
+            foreach (var prop in neutralObject.Properties ?? [])
+            {
+                if (!prop.Name.StartsWith("@", StringComparison.Ordinal))
+                {
+                    if (!prop.Name.StartsWith("$", StringComparison.Ordinal))
+                    {
+                        nonErrorDeclaredKeys!.Add(prop.Name);
+                    }
+
+                    continue;
+                }
+
+                if (prop.Name.Length == 1)
+                {
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.InvalidParamsEntry,
+                            prop.NameLocation,
+                            new[]
+                            {
+                                $"{keyPathPrefix}.{prop.Name}",
+                                neutralLocaleLabel,
+                                "Metadata key '@' must name a sibling entry (for example '@receipt').",
+                            }.ToEquatableArray()
+                        )
+                    );
+                }
+                else
+                {
+                    nonErrorMetadataByTarget[prop.Name.Substring(1)] = prop;
+                }
+            }
+        }
+
         foreach (var prop in neutralObject.Properties ?? [])
         {
             var path = $"{keyPathPrefix}.{prop.Name}";
@@ -1366,11 +1426,35 @@ internal static class CatalogModelBuilder
 
             if (prop.Name.StartsWith("@", StringComparison.Ordinal))
             {
+                if (kind != CatalogSectionKind.Errors)
+                {
+                    if (prop.Name.Length > 1)
+                    {
+                        var targetName = prop.Name.Substring(1);
+                        if (!nonErrorDeclaredKeys!.Contains(targetName))
+                        {
+                            diagnostics.Add(
+                                new DiagnosticInfo(
+                                    DiagnosticDescriptors.InvalidParamsEntry,
+                                    prop.NameLocation,
+                                    new[]
+                                    {
+                                        path,
+                                        neutralLocaleLabel,
+                                        $"Metadata key '{prop.Name}' has no matching sibling entry '{targetName}'.",
+                                    }.ToEquatableArray()
+                                )
+                            );
+                        }
+                    }
+
+                    continue;
+                }
+
                 // When a misplaced entry directly under errors or a group has its own @<key> metadata, HRESX016 on the
                 // entry already tells the author to move both under an error kind; avoid doubling the diagnostics.
                 if (
-                    kind == CatalogSectionKind.Errors
-                    && prop.Name.Length > 1
+                    prop.Name.Length > 1
                     && _GetProperty(neutralObject, prop.Name.Substring(1)) is { } misplacedEntry
                     && _IsEntry(misplacedEntry.Value)
                 )
@@ -1378,15 +1462,16 @@ internal static class CatalogModelBuilder
                     continue;
                 }
 
-                var reason =
-                    kind == CatalogSectionKind.Errors
-                        ? $"Entry metadata '{prop.Name}' must be declared beside its entry inside an error kind object."
-                        : $"Entry metadata '{prop.Name}' is only supported in the 'errors' section.";
                 diagnostics.Add(
                     new DiagnosticInfo(
                         DiagnosticDescriptors.InvalidParamsEntry,
                         prop.NameLocation,
-                        new[] { path, neutralLocaleLabel, reason }.ToEquatableArray()
+                        new[]
+                        {
+                            path,
+                            neutralLocaleLabel,
+                            $"Entry metadata '{prop.Name}' must be declared beside its entry inside an error kind object.",
+                        }.ToEquatableArray()
                     )
                 );
                 continue;
@@ -1412,7 +1497,35 @@ internal static class CatalogModelBuilder
             )
             {
                 neutralKeys.Add(prop.Name);
-                members.Add((prop, path, ErrorKind: null, MetadataProperty: null));
+
+                JsonProperty? attachedMeta = null;
+                if (
+                    nonErrorMetadataByTarget is not null
+                    && nonErrorMetadataByTarget.TryGetValue(prop.Name, out var foundMeta)
+                )
+                {
+                    if (prop.Value.Kind == JsonNodeKind.Object && !_IsEntry(prop.Value))
+                    {
+                        diagnostics.Add(
+                            new DiagnosticInfo(
+                                DiagnosticDescriptors.InvalidParamsEntry,
+                                foundMeta.NameLocation,
+                                new[]
+                                {
+                                    $"{keyPathPrefix}.{foundMeta.Name}",
+                                    neutralLocaleLabel,
+                                    $"Metadata key '{foundMeta.Name}' cannot attach to group '{prop.Name}'; declare it beside an entry.",
+                                }.ToEquatableArray()
+                            )
+                        );
+                    }
+                    else
+                    {
+                        attachedMeta = foundMeta;
+                    }
+                }
+
+                members.Add((prop, path, ErrorKind: null, MetadataProperty: attachedMeta));
 
                 if (kind == CatalogSectionKind.Errors)
                 {
@@ -1663,6 +1776,7 @@ internal static class CatalogModelBuilder
         string? wireCode,
         string codesTypePath,
         string keyPath,
+        bool? catalogIsolate,
         string neutralCulture,
         JsonProperty neutralProp,
         JsonProperty? metadataProp,
@@ -1718,28 +1832,22 @@ internal static class CatalogModelBuilder
         }
 
         var neutralTemplateParams = neutralParsed.Template.Parameters;
-        EquatableArray<CatalogParameterModel> entryParams;
-        if (kind == CatalogSectionKind.Errors)
+        var resolvedMeta = _ResolveEntryMetadata(
+            kind,
+            catalogIsolate,
+            neutralProp,
+            metadataProp,
+            keyPath,
+            neutralLocaleLabel,
+            neutralTemplateParams,
+            diagnostics
+        );
+        if (resolvedMeta is null)
         {
-            var resolvedParams = _ResolveErrorParameters(
-                neutralProp,
-                metadataProp,
-                keyPath,
-                neutralLocaleLabel,
-                neutralTemplateParams,
-                diagnostics
-            );
-            if (resolvedParams is null)
-            {
-                return null;
-            }
+            return null;
+        }
 
-            entryParams = resolvedParams.ToEquatableArray();
-        }
-        else
-        {
-            entryParams = neutralTemplateParams;
-        }
+        var entryParams = resolvedMeta.Value.Parameters.ToEquatableArray();
 
         if (wireCode is not null)
         {
@@ -1750,6 +1858,7 @@ internal static class CatalogModelBuilder
                 memberName,
                 neutralProp.NameLocation,
                 _ExtractWireParams(kind, entryParams),
+                resolvedMeta.Value.Description,
                 allWireCodes,
                 wireCodeOwners,
                 diagnostics
@@ -1875,7 +1984,11 @@ internal static class CatalogModelBuilder
             localeTemplates.ToEquatableArray(),
             IsPlural: false,
             PluralParameterName: null
-        );
+        )
+        {
+            Description = resolvedMeta.Value.Description,
+            IsolateBidi = resolvedMeta.Value.IsolateBidi,
+        };
     }
 
     private static CatalogEntryModel? _BuildPluralEntry(
@@ -1885,6 +1998,7 @@ internal static class CatalogModelBuilder
         string? wireCode,
         string codesTypePath,
         string keyPath,
+        bool? catalogIsolate,
         string neutralCulture,
         string effectiveNeutralCulture,
         JsonProperty neutralProp,
@@ -2054,25 +2168,22 @@ internal static class CatalogModelBuilder
             }
         }
 
-        if (kind == CatalogSectionKind.Errors)
+        var resolvedMeta = _ResolveEntryMetadata(
+            kind,
+            catalogIsolate,
+            neutralProp,
+            metadataProp,
+            keyPath,
+            neutralLocaleLabel,
+            paramList,
+            diagnostics
+        );
+        if (resolvedMeta is null)
         {
-            var resolvedParams = _ResolveErrorParameters(
-                neutralProp,
-                metadataProp,
-                keyPath,
-                neutralLocaleLabel,
-                paramList,
-                diagnostics
-            );
-            if (resolvedParams is null)
-            {
-                return null;
-            }
-
-            paramList = resolvedParams;
+            return null;
         }
 
-        var expectedParams = paramList.ToEquatableArray();
+        var expectedParams = resolvedMeta.Value.Parameters.ToEquatableArray();
 
         if (wireCode is not null)
         {
@@ -2083,6 +2194,7 @@ internal static class CatalogModelBuilder
                 memberName,
                 neutralProp.NameLocation,
                 _ExtractWireParams(kind, expectedParams),
+                resolvedMeta.Value.Description,
                 allWireCodes,
                 wireCodeOwners,
                 diagnostics
@@ -2192,7 +2304,11 @@ internal static class CatalogModelBuilder
             localeTemplates.ToEquatableArray(),
             IsPlural: true,
             PluralParameterName: pluralParamName
-        );
+        )
+        {
+            Description = resolvedMeta.Value.Description,
+            IsolateBidi = resolvedMeta.Value.IsolateBidi,
+        };
     }
 
     /// <summary>Reports the first placeholder of a sibling's plural forms that the neutral catalog does not declare the same way.</summary>
@@ -2693,6 +2809,7 @@ internal static class CatalogModelBuilder
         string constantName,
         LocationInfo? location,
         EquatableArray<CatalogWireParamRegistration> wireParams,
+        string? description,
         List<CatalogWireCodeRegistration> allWireCodes,
         Dictionary<string, CatalogWireCodeRegistration> wireCodeOwners,
         List<DiagnosticInfo> diagnostics
@@ -2701,6 +2818,7 @@ internal static class CatalogModelBuilder
         var registration = new CatalogWireCodeRegistration(wireCode, kind, codesTypePath, constantName, location)
         {
             Params = wireParams,
+            Description = description,
         };
 
         if (wireCodeOwners.TryGetValue(wireCode, out var existing))
@@ -2731,6 +2849,7 @@ internal static class CatalogModelBuilder
         string? neutralJsonPrefix,
         string? neutralJsonVisibility,
         string? neutralJsonSeparator,
+        bool? neutralJsonIsolate,
         List<ParsedFileEntry> siblings,
         List<DiagnosticInfo> diagnostics
     )
@@ -2772,6 +2891,7 @@ internal static class CatalogModelBuilder
                 sibling.Input.Path,
                 diagnostics
             );
+            var sibJsonIsolate = _ReadOptionalBoolProperty(sibling.Root, "isolate", sibling.Input.Path, diagnostics);
 
             var siblingVisibilityValid =
                 string.IsNullOrWhiteSpace(sibJsonVisibility)
@@ -2827,6 +2947,14 @@ internal static class CatalogModelBuilder
             }
             _CheckMetadataField(sibling, "CodeSeparator", neutralSeparator, sibling.Input.CodeSeparator, diagnostics);
             _CheckMetadataField(sibling, "CodeSeparator", neutralSeparator, sibJsonSeparator, diagnostics);
+            if (sibJsonIsolate.HasValue)
+            {
+                var neutralIsolateStr = neutralJsonIsolate.HasValue
+                    ? (neutralJsonIsolate.Value ? "true" : "false")
+                    : null;
+                var sibIsolateStr = sibJsonIsolate.Value ? "true" : "false";
+                _CheckMetadataField(sibling, "Isolate", neutralIsolateStr, sibIsolateStr, diagnostics);
+            }
         }
     }
 
@@ -2896,7 +3024,7 @@ internal static class CatalogModelBuilder
                         ? new[]
                         {
                             Path.GetFileName(file.Input.Path),
-                            $"Unknown root property '{prop.Name}'; expected errors, messages, text, name, prefix, namespace, visibility, or separator.",
+                            $"Unknown root property '{prop.Name}'; expected errors, messages, text, name, prefix, namespace, visibility, separator, or isolate.",
                         }.ToEquatableArray()
                         : new[] { file.Culture, Path.GetFileName(file.Input.Path), prop.Name }.ToEquatableArray()
                 )
@@ -2937,7 +3065,47 @@ internal static class CatalogModelBuilder
         return prop.Value.StringValue;
     }
 
-    private static List<CatalogParameterModel>? _ResolveErrorParameters(
+    private static bool? _ReadOptionalBoolProperty(
+        JsonNode root,
+        string name,
+        string filePath,
+        List<DiagnosticInfo> diagnostics
+    )
+    {
+        var prop = _GetProperty(root, name);
+        if (prop is null)
+        {
+            return null;
+        }
+
+        if (prop.Value.Kind != JsonNodeKind.Boolean)
+        {
+            diagnostics.Add(
+                new DiagnosticInfo(
+                    DiagnosticDescriptors.InvalidJson,
+                    prop.Value.Location,
+                    new[]
+                    {
+                        Path.GetFileName(filePath),
+                        $"Property '{name}' must be a boolean (true or false).",
+                    }.ToEquatableArray()
+                )
+            );
+            return null;
+        }
+
+        return prop.Value.BooleanValue;
+    }
+
+    private readonly record struct ResolvedEntryMetadata(
+        List<CatalogParameterModel> Parameters,
+        string? Description,
+        bool IsolateBidi
+    );
+
+    private static ResolvedEntryMetadata? _ResolveEntryMetadata(
+        CatalogSectionKind kind,
+        bool? catalogIsolate,
         JsonProperty entryProp,
         JsonProperty? metadataProp,
         string keyPath,
@@ -2946,13 +3114,21 @@ internal static class CatalogModelBuilder
         List<DiagnosticInfo> diagnostics
     )
     {
-        var requiredCaptured = templateParameters.Where(p => p.IsParam && !p.IsPluralCount).ToList();
+        var defaultIsolate = catalogIsolate ?? (kind is CatalogSectionKind.Errors or CatalogSectionKind.Messages);
+        var requiredCaptured =
+            kind == CatalogSectionKind.Errors
+                ? templateParameters.Where(p => p.IsParam && !p.IsPluralCount).ToList()
+                : [];
 
         if (metadataProp is null)
         {
             if (requiredCaptured.Count == 0)
             {
-                return [.. templateParameters];
+                return new ResolvedEntryMetadata(
+                    [.. templateParameters],
+                    Description: null,
+                    IsolateBidi: defaultIsolate
+                );
             }
 
             var capturedNames = string.Join(", ", requiredCaptured.Select(p => $"{{@{p.Name}}}"));
@@ -2989,63 +3165,185 @@ internal static class CatalogModelBuilder
             return null;
         }
 
-        var hasStructureError = false;
-        foreach (var child in metadataProp.Value.Properties ?? [])
+        var metaProperties = metadataProp.Value.Properties ?? [];
+        if (metaProperties.Count == 0)
         {
-            if (!string.Equals(child.Name, "params", StringComparison.Ordinal))
-            {
-                diagnostics.Add(
-                    new DiagnosticInfo(
-                        DiagnosticDescriptors.InvalidParamsEntry,
-                        child.NameLocation,
-                        new[]
-                        {
-                            keyPath,
-                            localeLabel,
-                            $"Unknown property '{child.Name}' in '{metadataProp.Name}'; supported property is 'params'.",
-                        }.ToEquatableArray()
-                    )
-                );
-                hasStructureError = true;
-            }
-        }
-
-        var paramsProp = _GetProperty(metadataProp.Value, "params");
-        if (paramsProp is null)
-        {
-            if (!hasStructureError)
-            {
-                var hint =
-                    requiredCaptured.Count > 0
-                        ? $"{{ {string.Join(", ", requiredCaptured.Select(p => $"\"@{p.Name}\": \"<type>\""))} }}"
-                        : "{ \"@existingOrderId\": \"Guid\" }";
-                diagnostics.Add(
-                    new DiagnosticInfo(
-                        DiagnosticDescriptors.InvalidParamsEntry,
-                        metadataProp.Value.Location,
-                        new[]
-                        {
-                            keyPath,
-                            localeLabel,
-                            $"Entry metadata '{metadataProp.Name}' must define a non-empty 'params' object (for example \"params\": {hint}).",
-                        }.ToEquatableArray()
-                    )
-                );
-            }
-
+            var supported =
+                kind == CatalogSectionKind.Errors
+                    ? "'params', 'description', or 'isolate'"
+                    : "'description' or 'isolate'";
+            diagnostics.Add(
+                new DiagnosticInfo(
+                    DiagnosticDescriptors.InvalidParamsEntry,
+                    metadataProp.Value.Location,
+                    new[]
+                    {
+                        keyPath,
+                        localeLabel,
+                        $"Entry metadata '{metadataProp.Name}' must define at least one of {supported}.",
+                    }.ToEquatableArray()
+                )
+            );
             return null;
         }
 
-        var resolved = _ParseTypedParamsObject(
-            metadataProp.Name,
-            paramsProp,
-            keyPath,
-            localeLabel,
-            templateParameters,
-            requiredCaptured,
-            diagnostics
-        );
-        return hasStructureError ? null : resolved;
+        var hasStructureError = false;
+        string? description = null;
+        bool? entryIsolate = null;
+        JsonProperty? paramsProp = null;
+
+        foreach (var child in metaProperties)
+        {
+            if (string.Equals(child.Name, "params", StringComparison.Ordinal))
+            {
+                if (kind != CatalogSectionKind.Errors)
+                {
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.InvalidParamsEntry,
+                            child.NameLocation,
+                            new[]
+                            {
+                                keyPath,
+                                localeLabel,
+                                $"'params' in '{metadataProp.Name}' is only supported in the 'errors' section.",
+                            }.ToEquatableArray()
+                        )
+                    );
+                    hasStructureError = true;
+                }
+                else
+                {
+                    paramsProp = child;
+                }
+
+                continue;
+            }
+
+            if (string.Equals(child.Name, "description", StringComparison.Ordinal))
+            {
+                if (child.Value.Kind != JsonNodeKind.String || string.IsNullOrWhiteSpace(child.Value.StringValue))
+                {
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.InvalidParamsEntry,
+                            child.Value.Location,
+                            new[]
+                            {
+                                keyPath,
+                                localeLabel,
+                                $"'description' in '{metadataProp.Name}' must be a non-empty string.",
+                            }.ToEquatableArray()
+                        )
+                    );
+                    hasStructureError = true;
+                }
+                else
+                {
+                    description = child.Value.StringValue!.Trim();
+                }
+
+                continue;
+            }
+
+            if (string.Equals(child.Name, "isolate", StringComparison.Ordinal))
+            {
+                if (child.Value.Kind != JsonNodeKind.Boolean)
+                {
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.InvalidParamsEntry,
+                            child.Value.Location,
+                            new[]
+                            {
+                                keyPath,
+                                localeLabel,
+                                $"'isolate' in '{metadataProp.Name}' must be a boolean (true or false).",
+                            }.ToEquatableArray()
+                        )
+                    );
+                    hasStructureError = true;
+                }
+                else
+                {
+                    entryIsolate = child.Value.BooleanValue;
+                }
+
+                continue;
+            }
+
+            var supportedList =
+                kind == CatalogSectionKind.Errors
+                    ? "'params', 'description', and 'isolate'"
+                    : "'description' and 'isolate'";
+            diagnostics.Add(
+                new DiagnosticInfo(
+                    DiagnosticDescriptors.InvalidParamsEntry,
+                    child.NameLocation,
+                    new[]
+                    {
+                        keyPath,
+                        localeLabel,
+                        $"Unknown property '{child.Name}' in '{metadataProp.Name}'; supported properties are {supportedList}.",
+                    }.ToEquatableArray()
+                )
+            );
+            hasStructureError = true;
+        }
+
+        List<CatalogParameterModel>? resolvedParams;
+        if (kind == CatalogSectionKind.Errors)
+        {
+            if (paramsProp is not null)
+            {
+                resolvedParams = _ParseTypedParamsObject(
+                    metadataProp.Name,
+                    paramsProp,
+                    keyPath,
+                    localeLabel,
+                    templateParameters,
+                    requiredCaptured,
+                    diagnostics
+                );
+            }
+            else if (requiredCaptured.Count > 0)
+            {
+                if (!hasStructureError)
+                {
+                    var capturedNames = string.Join(", ", requiredCaptured.Select(p => $"{{@{p.Name}}}"));
+                    var jsonEntries = string.Join(", ", requiredCaptured.Select(p => $"\"@{p.Name}\": \"<type>\""));
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.InvalidParamsEntry,
+                            metadataProp.Value.Location,
+                            new[]
+                            {
+                                keyPath,
+                                localeLabel,
+                                $"Error captures {capturedNames} without declaring parameter types. Add \"params\": {{ {jsonEntries} }} to '{metadataProp.Name}'.",
+                            }.ToEquatableArray()
+                        )
+                    );
+                }
+
+                resolvedParams = null;
+            }
+            else
+            {
+                resolvedParams = [.. templateParameters];
+            }
+        }
+        else
+        {
+            resolvedParams = [.. templateParameters];
+        }
+
+        if (hasStructureError || resolvedParams is null)
+        {
+            return null;
+        }
+
+        return new ResolvedEntryMetadata(resolvedParams, description, entryIsolate ?? defaultIsolate);
     }
 
     private static List<CatalogParameterModel>? _ParseTypedParamsObject(

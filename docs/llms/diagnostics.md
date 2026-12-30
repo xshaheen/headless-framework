@@ -3850,7 +3850,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 
 ## HRESX012
 
-**Warning.** A locale file sets JSON or `AdditionalFiles` metadata (`Namespace`, `ClassName`, `Prefix`, `Visibility`, or `CodeSeparator`) differently from the neutral file's effective value. Only the neutral file's value is used.
+**Warning.** A locale file sets JSON or `AdditionalFiles` metadata (`Namespace`, `ClassName`, `Prefix`, `Visibility`, `CodeSeparator`, or `Isolate`) differently from the neutral file's effective value. Only the neutral file's value is used.
 
 **Wrong**
 
@@ -4038,7 +4038,7 @@ The kind is not part of the wire code or the generated member, so adding it chan
 
 ## HRESX019
 
-**Error.** An error entry is missing required parameter types in `@<key>.params`, or an `@<key>` metadata block is invalid. In the neutral catalog's `errors` section, every `{@name}` placeholder (except `"$plural": "@count"`, which is always `long`) and every wire-only parameter must declare its type in a sibling `"@<key>": { "params": { "@name": "<type>" } }` object inside the same error kind. Every key in `params` must start with `@`, map to a supported scalar type (`string`, `bool`, `int`, `long`, `decimal`, `double`, `Guid`, `DateOnly`, `DateTimeOffset`, `TimeSpan`, or `any`; wire-only non-`any` types may end with `?`), and cannot duplicate or collide case-insensitively with another `params` entry, a non-captured placeholder, or a `$plural` parameter. Translation files omit `@<key>` blocks.
+**Error.** An error entry is missing required parameter types in `@<key>.params`, or an `@<key>` metadata block is invalid. In the neutral catalog, a sibling `"@<key>"` object may declare optional `"description"` (non-empty string) and `"isolate"` (`true` or `false`) in `errors`, `messages`, or `text`, and `"params"` in `errors` only (inside the same error kind). Every `{@name}` placeholder (except `"$plural": "@count"`, which is always `long`) and every wire-only parameter in `errors` must declare its type in `"params": { "@name": "<type>" }`. Every key in `params` must start with `@`, map to a supported scalar type (`string`, `bool`, `int`, `long`, `decimal`, `double`, `Guid`, `DateOnly`, `DateTimeOffset`, `TimeSpan`, or `any`; wire-only non-`any` types may end with `?`), and cannot duplicate or collide case-insensitively with another `params` entry, a non-captured placeholder, or a `$plural` parameter. Metadata keys cannot attach to groups, and translation files omit `@<key>` blocks.
 
 **Wrong**
 
