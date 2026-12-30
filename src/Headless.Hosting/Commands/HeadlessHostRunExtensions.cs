@@ -14,7 +14,8 @@ namespace Microsoft.Extensions.Hosting;
 /// <summary>Runs a Headless host from its entry point, or answers a command about it instead.</summary>
 public static class HeadlessHostRunExtensions
 {
-    // The value stored for an exception thrown while the host was stopping; only the key's presence matters.
+    // Where an exception was first thrown, relative to the host starting to stop.
+    private static readonly object _ThrownBeforeStopping = new();
     private static readonly object _ThrownWhileStopping = new();
 
     extension(IHost host)
@@ -81,7 +82,10 @@ public static class HeadlessHostRunExtensions
         /// the state of a running host and a host that was never started always fails them. A
         /// <see cref="HealthStatus.Degraded" /> check does not fail the command.
         /// </para>
-        /// <para>Like <c>RunAsync</c>, it disposes the host in every mode.</para>
+        /// <para>
+        /// A normal run starts the host as <c>RunAsync</c> does: hosted services are built only after the startup
+        /// validation of options. Like <c>RunAsync</c>, it disposes the host in every mode.
+        /// </para>
         /// </remarks>
         /// <exception cref="ArgumentNullException"><paramref name="args" /> is <see langword="null" />.</exception>
         public async Task<int> RunHeadlessAsync(string[] args, CancellationToken cancellationToken = default)
@@ -94,55 +98,79 @@ public static class HeadlessHostRunExtensions
                 return await _RunCommandAsync(host, command, args[1..], cancellationToken).ConfigureAwait(false);
             }
 
-            // Resolved before the run because RunAsync disposes the host. A background service's fault stops the host
-            // (or, when the host ignores such faults, leaves a dead component) but lets the process end normally, so
-            // without this a crash reads as a clean exit to an orchestrator.
-            var backgroundServices = host.Services.GetServices<IHostedService>().OfType<BackgroundService>().ToList();
+            // A background service's fault stops the host (or, when the host ignores such faults, leaves a dead
+            // component) but lets the process end normally, so without counting faults a crash reads as a clean exit to
+            // an orchestrator. This does what RunAsync does, start then wait then dispose, to read the services between
+            // the two: the host validates its options before it builds them, so reading them sooner would replace the
+            // validation report with a constructor's own exception and build them for a start that is aborted.
             var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
             var faulted = new List<BackgroundService>();
+            var starting = true;
 
             // A stop requested while the host is still starting also cancels the token the host passed each
             // StartAsync, and that cancellation can run, and fault a service, before the count below. A fault the
-            // stop caused is always thrown after ApplicationStopping reports cancellation, which happens before any of
-            // its callbacks run, so the exceptions thrown from then until the count tell the stop's faults apart
-            // whatever order the callbacks run in. Recording ends at the count, so the process-wide event does no
-            // work while the host runs.
-            var thrownWhileStopping = new ConditionalWeakTable<Exception, object>();
+            // stop caused is always thrown after ApplicationStopping or the caller's token reports cancellation, which
+            // happens before any of their callbacks run, so where an exception was first thrown tells the stop's
+            // faults apart whatever order the callbacks run in. The caller's token needs its own check: while the host
+            // starts, cancelling it does not cancel ApplicationStopping. Throws before the stop are remembered while the host starts, because the count
+            // waits for the start to finish and a fault rethrown meanwhile must not read as the stop's. Recording ends
+            // at the count, so the process-wide event does no work while the host runs.
+            var firstThrown = new ConditionalWeakTable<Exception, object>();
 
-            void recordThrownWhileStopping(object? sender, FirstChanceExceptionEventArgs e)
+            void recordThrown(object? sender, FirstChanceExceptionEventArgs e)
             {
-                if (lifetime.ApplicationStopping.IsCancellationRequested)
+                if (lifetime.ApplicationStopping.IsCancellationRequested || cancellationToken.IsCancellationRequested)
                 {
-                    thrownWhileStopping.AddOrUpdate(e.Exception, _ThrownWhileStopping);
+                    firstThrown.TryAdd(e.Exception, _ThrownWhileStopping);
+                }
+                else if (Volatile.Read(ref starting))
+                {
+                    firstThrown.TryAdd(e.Exception, _ThrownBeforeStopping);
                 }
             }
 
-            AppDomain.CurrentDomain.FirstChanceException += recordThrownWhileStopping;
+            AppDomain.CurrentDomain.FirstChanceException += recordThrown;
 
             try
             {
+                // A failed start escapes as it does from RunAsync, and no hosted service is read after it: the host may
+                // not have built them.
+                await host.StartAsync(cancellationToken).ConfigureAwait(false);
+
+                var backgroundServices = host
+                    .Services.GetServices<IHostedService>()
+                    .OfType<BackgroundService>()
+                    .ToList();
+
                 // Counted when the host starts stopping, not after: a service that throws while it shuts down (a
-                // disposed client, say) must not turn a clean rollout into a failed exit.
+                // disposed client, say) must not turn a clean rollout into a failed exit. Register runs the callback at
+                // once when a fault or a stop request already stopped the host while it was starting.
                 var stopping = lifetime.ApplicationStopping.Register(() =>
                 {
                     faulted.AddRange(
                         backgroundServices.Where(s =>
                             s.ExecuteTask is { IsFaulted: true } task
-                            && !task.Exception!.InnerExceptions.All(ex => thrownWhileStopping.TryGetValue(ex, out _))
+                            && !task.Exception!.InnerExceptions.All(ex =>
+                                firstThrown.TryGetValue(ex, out var thrown) && thrown == _ThrownWhileStopping
+                            )
                         )
                     );
 
                     // Unsubscribed only after the count: a service the stop faults on another thread can throw while
                     // this callback runs, and an exception thrown between an earlier unsubscribe and the count would
                     // fault its task unrecorded and read as a running fault.
-                    AppDomain.CurrentDomain.FirstChanceException -= recordThrownWhileStopping;
+                    AppDomain.CurrentDomain.FirstChanceException -= recordThrown;
                 });
+
+                // Cleared only once the callback is registered, or has already run: a fault thrown before the stop
+                // stays remembered until then.
+                Volatile.Write(ref starting, false);
 
                 await using (stopping.ConfigureAwait(false))
                 {
                     try
                     {
-                        await host.RunAsync(cancellationToken).ConfigureAwait(false);
+                        await host.WaitForShutdownAsync(cancellationToken).ConfigureAwait(false);
                     }
                     // The host rethrows a background service's fault when it stops. The count above already decided
                     // whether that fault fails the run, so only a fault from elsewhere escapes.
@@ -154,7 +182,8 @@ public static class HeadlessHostRunExtensions
             }
             finally
             {
-                AppDomain.CurrentDomain.FirstChanceException -= recordThrownWhileStopping;
+                AppDomain.CurrentDomain.FirstChanceException -= recordThrown;
+                await _DisposeAsync(host).ConfigureAwait(false);
             }
 
             foreach (var service in faulted)

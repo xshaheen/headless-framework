@@ -8,6 +8,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Tests.Hosting;
 
@@ -372,6 +373,223 @@ public sealed class RunHeadlessAsyncTests : TestBase
             .BeTrue("the service must have thrown for the exit code to mean anything");
         run.ExitCode.Should().Be(0, "a fault raised by the stop itself must not turn a clean stop into a failure");
         run.StandardError.Should().NotContain("Host stopped:");
+    }
+
+    [Fact]
+    public async Task should_report_invalid_options_before_building_any_hosted_service()
+    {
+        // given: a hosted service that cannot be built while the option it reads is invalid
+        var constructions = 0;
+
+        // when
+        var act = () =>
+            HostConsoleRun.RunAsync(
+                builder =>
+                {
+                    builder
+                        .Services.AddOptions<SampleOptions>()
+                        .Validate(options => options.Concurrency > 0, "Concurrency must be positive.")
+                        .ValidateOnStart();
+                    builder.Services.AddSingleton<IHostedService>(_ =>
+                    {
+                        constructions++;
+
+                        throw new InvalidOperationException("The hosted service was built.");
+                    });
+                },
+                [],
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowAsync<OptionsValidationException>().WithMessage("*Concurrency must be positive.*");
+        constructions.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_build_no_hosted_service_when_the_host_lifetime_aborts_the_start()
+    {
+        // given
+        var constructions = 0;
+
+        // when
+        var act = () =>
+            HostConsoleRun.RunAsync(
+                builder =>
+                {
+                    builder.Services.AddSingleton<IHostLifetime, AbortingHostLifetime>();
+                    builder.Services.AddSingleton<IHostedService>(_ =>
+                    {
+                        constructions++;
+
+                        return new StoppingHostedService();
+                    });
+                },
+                [],
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowAsync<HostAbortedException>();
+        constructions.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_exit_1_when_a_background_service_fault_stops_the_host_while_it_is_still_starting(
+        bool observesTheFault
+    )
+    {
+        // given: the next service finishes starting only once the fault has stopped the host, and may rethrow it then
+        var faulting = new FaultingBackgroundService();
+        var waiter = new WaitForStopHostedService(observesTheFault ? faulting : null);
+
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddHostedService(_ => faulting);
+                builder.Services.AddHostedService(sp => waiter.Bind(sp));
+            },
+            [],
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(1);
+        run.StandardError.Should().Contain("Host stopped:").And.Contain("queue is missing");
+    }
+
+    [Fact]
+    public async Task should_exit_0_when_the_caller_cancels_during_startup_and_a_background_service_faults_on_it()
+    {
+        // given: a service that throws as soon as its stopping token is cancelled, and the caller's token cancelled
+        // while the host is still starting, once that service is listening
+        using var service = new FaultingOnCancellationBackgroundService();
+        using var cancellation = new CancellationTokenSource();
+        var canceller = new CancelDuringStartHostedService(service, cancellation);
+
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddHostedService(_ => service);
+                builder.Services.AddHostedService(_ => canceller);
+            },
+            [],
+            cancellation.Token
+        );
+
+        // then
+        service
+            .ExecuteTask!.IsFaulted.Should()
+            .BeTrue("the service must have thrown for the exit code to mean anything");
+        run.ExitCode.Should().Be(0, "a fault raised by the stop itself must not turn a clean stop into a failure");
+        run.StandardError.Should().NotContain("Host stopped:");
+    }
+
+    [Fact]
+    public async Task should_exit_1_when_an_ignored_background_service_fault_happens_while_the_host_is_starting()
+    {
+        // given: a host that ignores background faults, and is stopped cleanly only after the service has faulted
+        var faulting = new FaultingBackgroundService();
+
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.Configure<HostOptions>(options =>
+                    options.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore
+                );
+                builder.Services.AddHostedService(_ => faulting);
+                builder.Services.AddHostedService(sp => new StopAfterFaultHostedService(
+                    faulting,
+                    sp.GetRequiredService<IHostApplicationLifetime>()
+                ));
+            },
+            [],
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(1);
+        run.StandardError.Should().Contain("Host stopped:").And.Contain("queue is missing");
+    }
+
+    private sealed class CancelDuringStartHostedService(
+        FaultingOnCancellationBackgroundService service,
+        CancellationTokenSource run
+    ) : IHostedService
+    {
+        public async Task StartAsync(CancellationToken cancellationToken)
+        {
+            await service.Listening.Bounded();
+            await run.CancelAsync();
+            await service.ExecuteTask!.ContinueWith(static _ => { }, TaskScheduler.Default).Bounded();
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class StopAfterFaultHostedService(BackgroundService faulting, IHostApplicationLifetime lifetime)
+        : IHostedService
+    {
+        public async Task StartAsync(CancellationToken cancellationToken)
+        {
+            await faulting.ExecuteTask!.ContinueWith(static _ => { }, TaskScheduler.Default).Bounded();
+            lifetime.StopApplication();
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    // Stands in for the lifetime a test host installs to stop the entry point before the start.
+    private sealed class AbortingHostLifetime : IHostLifetime
+    {
+        public Task WaitForStartAsync(CancellationToken cancellationToken) =>
+            Task.FromException(new HostAbortedException());
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    // Holds the start open until the host is stopping, then optionally awaits the faulted task itself.
+    private sealed class WaitForStopHostedService(BackgroundService? observed) : IHostedService
+    {
+        private IHostApplicationLifetime? _lifetime;
+
+        public WaitForStopHostedService Bind(IServiceProvider services)
+        {
+            _lifetime = services.GetRequiredService<IHostApplicationLifetime>();
+
+            return this;
+        }
+
+        public async Task StartAsync(CancellationToken cancellationToken)
+        {
+            var stopping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            await using (_lifetime!.ApplicationStopping.Register(() => stopping.TrySetResult()))
+            {
+                await stopping.Task.Bounded();
+            }
+
+            if (observed is not null)
+            {
+                await observed.ExecuteTask!.ContinueWith(static _ => { }, TaskScheduler.Default);
+
+                try
+                {
+                    await observed.ExecuteTask!;
+                }
+                catch (InvalidOperationException)
+                {
+                    // Thrown again while the host is stopping, which must not read as a fault the stop caused.
+                }
+            }
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     // Throws from inside the stopping-token callback chain: a stop requested while the host starts cancels that token
