@@ -86,7 +86,7 @@ The provider registrations bind it to `DefaultSqlCurrentConnection` (`Headless.S
 
 ### Shared connection and schema for storage features
 
-The raw PostgreSQL and SQL Server providers of Messaging storage, Coordination, DistributedLocks, AuditLog, Authentication, Encryption, Notifications, Tabular Imports, Sequences, Features, Permissions, Settings, Fencing, Idempotency, and PostgreSQL Search each have a parameterless `UsePostgreSql()` and (where shipped) `UseSqlServer()`. The SQLite providers of Sequences, Idempotency, Fencing, Coordination, Features, Permissions, and Settings have a parameterless `UseSqlite()`. These overloads read the connection string or shared `NpgsqlDataSource` that `AddPostgreSqlSql`, `AddSqlServerSql`, or `AddSqliteSql` registered, so one registration serves every feature:
+The raw PostgreSQL and SQL Server providers of Messaging storage, Coordination, DistributedLocks, AuditLog, Authentication, Encryption, Notifications, Tabular Imports, Sequences, Features, Permissions, Settings, Fencing, Idempotency, Jobs, and PostgreSQL Search each have a parameterless `UsePostgreSql()` and (where shipped) `UseSqlServer()`. The SQLite providers of Sequences, Idempotency, Fencing, Coordination, Features, Permissions, Settings, and Jobs have a parameterless `UseSqlite()`. These overloads read the connection string or shared `NpgsqlDataSource` that `AddPostgreSqlSql`, `AddSqlServerSql`, or `AddSqliteSql` registered, so one registration serves every feature:
 
 ```csharp
 builder.Services.AddPostgreSqlSql(dataSource); // or AddPostgreSqlSql(connectionString) / AddPostgreSqlSqlFromContainer()
@@ -98,7 +98,20 @@ builder.Services.AddHeadlessDistributedLocks(setup => setup.UsePostgreSql());
 
 When `AddPostgreSqlSql` is backed by a caller-owned `NpgsqlDataSource`, every PostgreSQL provider's parameterless `UsePostgreSql()` inherits that `NpgsqlDataSource` directly (never copying a password-stripped connection string), and `AddPostgreSqlSql` never disposes it. You can also pass a data source to an individual provider via `UsePostgreSql(options => options.DataSource = dataSource)`.
 
-**Shared pool headroom:** When EF Core (`UseNpgsql(dataSource)`), raw-SQL stores, and long-lived connection-scoped features share one `NpgsqlDataSource`, size `Max Pool Size` for concurrent request units plus background workers and held advisory locks. If `DistributedLocks` (session advisory locks plus `LISTEN` signal connections) or heavy background workers can hold connections long enough to starve request traffic, isolate them on a dedicated `NpgsqlDataSource` via `UsePostgreSql(options => options.DataSource = dedicatedDataSource)`.
+**Shared pool headroom:** When EF Core (`UseNpgsql(dataSource)`) and the raw stores share one `NpgsqlDataSource`, they share one `Max Pool Size`. Size it for the peak of every user of that pool on one host:
+
+| User | Connections to allow for |
+| --- | --- |
+| Web request handlers | One per request that runs a query or holds a unit of work. |
+| Jobs | One per running job that uses the database, up to the scheduler's `MaxConcurrency`, plus a few for claims, lease renewals, and result writes. |
+| Messaging consumers and inbox processing | One per message handled at the same time, plus the dispatch and retry processors. |
+| Coordination heartbeats | One short-lived connection. A heartbeat that waits for the pool delays the node's liveness write, so keep headroom for it. |
+| `DistributedLocks` session locks | One for each held lock, for the whole hold, plus one for the `LISTEN` release signal. |
+
+Isolate a user on its own `NpgsqlDataSource` when it can hold connections long enough to starve request traffic:
+
+- **Locks.** Session-scoped advisory locks pin a connection until release. When holds are long or numerous, pass a dedicated data source with `UsePostgreSql(options => options.DataSource = lockDataSource)`, or give the locks a connection string with `UsePostgreSql(connectionString)`, which builds a provider-owned pool.
+- **Workers.** When long job or message handlers hold connections, run them in a worker host with its own pool, or give Jobs its own data source with `jobs.UsePostgreSql(options => options.DataSource = jobsDataSource)`. A unit of work still enlists Jobs writes when both data sources name the same host, port, and database, because an enlisted write runs on the unit's connection.
 
 Every relational feature creates its tables in the `headless` schema (`HeadlessStorageDefaults.Schema` in `Headless.Hosting`) unless you configure another. Each feature prefixes its object names with the feature name, such as `fencing_leases` and `idempotency_records` on PostgreSQL or `FencingLeases` and `IdempotencyRecords` on SQL Server, so all features fit in one schema.
 
@@ -113,7 +126,7 @@ The parameterless overloads read the connection string when the feature's option
 
 Your own code reads the shared connection with `IServiceProvider.GetPostgreSqlDataSourceOrConnectionString()` (returning `PostgreSqlSharedConnection` with `DataSource` or `ConnectionString`), or reads a raw connection string with `IServiceProvider.GetPostgreSqlConnectionString()`, `GetSqlServerConnectionString()`, or `GetSqliteConnectionString()`. `GetPostgreSqlConnectionString()` and `NpgsqlConnectionFactory.GetConnectionString()` throw `InvalidOperationException` when `AddPostgreSqlSql` was registered with an `NpgsqlDataSource`, because a data source may strip passwords (`Persist Security Info=false`) or use dynamic authentication callbacks.
 
-The EF Core storage variants and Jobs take their connection from the `DbContext` and have no parameterless overload.
+The EF Core storage variants take their connection from the `DbContext` and have no parameterless overload.
 
 ### Schema runner: apply, verify, and deploy-time scripts
 
@@ -168,7 +181,7 @@ Rules that change how you operate the database:
 - **Configuration that shapes DDL is part of the checksum.** Changing AuditLog's `JsonColumnType` after its table exists fails the start instead of being ignored.
 - **A configurable object name keeps its own history.** Sequences with the default table records `Sequences/1`. With `TableName = "counters"`, it records `Sequences:counters/1`, and multi-table features include positional slots up to the last non-default name (such as `Encryption::custom` when only the second table is customized), so two hosts that name different tables in one schema never collide.
 - **Export-only contributions** (`SchemaContribution.ExportOnly`) appear in `ExportScript` and in `resources provision`, but the host never verifies them. A Messaging additional outbox on its own database uses one, so the deploy script still creates its objects.
-- **Host-state tables** hold rows a running host depends on. These include Features, Permissions and Settings definitions, Encryption keys and scopes on PostgreSQL and SQL Server, and Coordination membership. [Host-aware test resets](testing.md#tables-a-reset-preserves) keep their rows by default.
+- **Host-state tables** hold rows a running host depends on. These include Features, Permissions and Settings definitions, Encryption keys and scopes on PostgreSQL and SQL Server, Jobs cron definitions, and Coordination membership. [Host-aware test resets](testing.md#tables-a-reset-preserves) keep their rows by default.
 - **History table name.** `headless_schema_history` on PostgreSQL and SQL Server. On SQLite, where a schema is a table-name prefix, `<schema>_headless_schema_history`.
 - **Hosts with different feature sets can share one schema.** History rows of features a host does not register are ignored. A row for a registered feature whose step this host does not know, such as a newer replica's step during a rolling deploy, is logged as `SchemaRunnerUnknownStep` and is not fatal.
 
@@ -318,7 +331,7 @@ builder.Services.AddHeadlessSchemaContribution(sp =>
 
 #### Store kit observability
 
-`SqlAutonomousTransaction` and `SqlAutonomousRead` emit traces and metrics under `Headless.Sql` (`SqlDiagnostics.SourceName`, for both the `ActivitySource` and the `Meter`). The built-in stores use them, so these signals cover Coordination, Fencing, Idempotency, Sequences, Messaging storage, and the Jobs claim scopes. Subscribe with `tracing.AddSqlInstrumentation()` and `metrics.AddSqlInstrumentation()` (namespaces `OpenTelemetry.Trace` and `OpenTelemetry.Metrics`), or with `AddSource` and `AddMeter` and the constant. `builder.AddHeadless()` with `OpenTelemetry.Enabled` already subscribes to every `Headless.*` source and meter. With nothing subscribed, a call records nothing.
+`SqlAutonomousTransaction` and `SqlAutonomousRead` emit traces and metrics under `Headless.Sql` (`SqlDiagnostics.SourceName`, for both the `ActivitySource` and the `Meter`). The built-in stores use them, so these signals cover Coordination, Fencing, Idempotency, Sequences, Messaging storage, and Jobs. Subscribe with `tracing.AddSqlInstrumentation()` and `metrics.AddSqlInstrumentation()` (namespaces `OpenTelemetry.Trace` and `OpenTelemetry.Metrics`), or with `AddSource` and `AddMeter` and the constant. `builder.AddHeadless()` with `OpenTelemetry.Enabled` already subscribes to every `Headless.*` source and meter. With nothing subscribed, a call records nothing.
 
 Each call is one `sql.autonomous_transaction` span carrying `headless.sql.operation`. The attempts' driver spans nest under it. Each retry adds a `headless.sql.retry` span event carrying `headless.sql.attempt` (the attempt about to run), `error.type`, and `db.response.status_code`. The span ends with `headless.sql.outcome` and `headless.sql.attempts`, and with an error status and `error.type` when the call fails.
 
@@ -328,7 +341,7 @@ Each call is one `sql.autonomous_transaction` span carrying `headless.sql.operat
 | `headless.sql.autonomous.attempts` | Histogram | `{attempt}` | `headless.sql.operation`, `headless.sql.outcome`, `error.type` on failure | Attempts the call made, the first included: 1 to 3. |
 | `headless.sql.autonomous.retries` | Counter | `{retry}` | `headless.sql.operation`, `error.type`, `db.response.status_code` when the driver reports one | One per retried attempt: a transient fault raised before the commit started. |
 
-The built-in stores name their calls by feature: `coordination.*` (membership), `fencing.*` (leases), `idempotency.*`, `sequences.increment`, `messaging.*` (one name per storage method, such as `messaging.lease_publish` or `messaging.claim_delayed_messages`), and `jobs.claim_*` for the Jobs claim scopes.
+The built-in stores name their calls by feature: `coordination.*` (membership), `fencing.*` (leases), `idempotency.*`, `sequences.increment`, `messaging.*` (one name per storage method, such as `messaging.lease_publish` or `messaging.claim_delayed_messages`), and `jobs.*` (such as `jobs.claim-time-jobs` or `jobs.get-run`).
 
 `headless.sql.outcome` says why a call ended:
 
@@ -340,7 +353,7 @@ The built-in stores name their calls by feature: `coordination.*` (membership), 
 | `commit_fault` | An attempt failed after its commit started. The fault surfaced unchanged and was not retried. Alert on it: the write may or may not have landed. |
 | `canceled` | The caller cancelled before the commit started. |
 
-`error.type` is the full type name of the outermost `DbException` in the fault, else of the thrown exception. `db.response.status_code` is the SQLSTATE (`40P01`, `40001`) or, on SQL Server, the error number (`1205`). No signal records SQL text, parameters, keys, or connection details, and span statuses carry no description, because a driver message can quote key values. Jobs also logs `JobsClaimTransientRetry` on a claim retry.
+`error.type` is the full type name of the outermost `DbException` in the fault, else of the thrown exception. `db.response.status_code` is the SQLSTATE (`40P01`, `40001`) or, on SQL Server, the error number (`1205`). No signal records SQL text, parameters, keys, or connection details, and span statuses carry no description, because a driver message can quote key values.
 
 #### SQLite in the kit
 
@@ -572,7 +585,7 @@ services.AddSqlServerSql(sp =>
 - `AddSqlServerSql` registers `ISqlConnectionFactory` and `IConnectionStringChecker` as singletons and `ISqlCurrentConnection` as scoped.
 - It adds the `sql-sqlserver` readiness health check, which runs `PingAsync` on a new connection each time health is checked. Remove it with `services.RemoveHealthChecks(...)`.
 - `IServiceProvider.GetSqlServerConnectionString()` returns the registered connection string. The storage features' parameterless `UseSqlServer()` calls it.
-- `SqlConnection.GetReusableConnectionString(string? configuredConnectionString = null)` (`HeadlessSqlConnectionExtensions`, namespace `Microsoft.Data.SqlClient`) returns a connection string for code that opens connections of its own from an existing connection. Pass the string the connection was configured from, such as EF Core's `Database.GetConnectionString()`, because an opened connection's own string has lost its password. It throws `InvalidOperationException` when a new connection from that string would authenticate differently: the connection holds an `AccessToken`, an `AccessTokenCallback`, or a `Credential`, or the string names a SQL login with no password keyword. An explicit empty password (`Password=;`) is accepted. A token that an interceptor attaches while the connection opens is invisible to it. Jobs' and Messaging's EF Core SQL Server setups call it.
+- `SqlConnection.GetReusableConnectionString(string? configuredConnectionString = null)` (`HeadlessSqlConnectionExtensions`, namespace `Microsoft.Data.SqlClient`) returns a connection string for code that opens connections of its own from an existing connection. Pass the string the connection was configured from, such as EF Core's `Database.GetConnectionString()`, because an opened connection's own string has lost its password. It throws `InvalidOperationException` when a new connection from that string would authenticate differently: the connection holds an `AccessToken`, an `AccessTokenCallback`, or a `Credential`, or the string names a SQL login with no password keyword. An explicit empty password (`Password=;`) is accepted. A token that an interceptor attaches while the connection opens is invisible to it. Messaging's EF Core SQL Server setup calls it.
 - `UnitOfWorkFactorySqlServerExtensions` (namespace `Headless.UnitOfWork`) adds raw-ADO unit-of-work overloads on `IUnitOfWorkFactory`: `Enlist(SqlConnection, transaction)`, `RunAsync(SqlConnection, …)`, and the replaying `RunAsync(connectionFactory, …)`. Register the factory with `AddUnitOfWork()`. See [Raw ADO on SQL Server](unit-of-work.md#raw-ado-on-sql-server).
 - `SqlServerSchemaDialect.Instance` is the schema runner's SQL Server dialect. Pass it to `SchemaRunner.ExportScript` for a `sqlcmd` script with `GO` batch separators.
 

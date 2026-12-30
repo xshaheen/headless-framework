@@ -17,6 +17,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Idempotency.SqlServer" />
     <InternalsVisibleTo Include="Headless.Fencing.SqlServer" />
+    <InternalsVisibleTo Include="Headless.Jobs.SqlServer" />
     <InternalsVisibleTo Include="Headless.Sql.Providers.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Fencing.SqlServer.Tests.Integration" />
     <InternalsVisibleTo Include="Headless.Idempotency.SqlServer.Tests.Integration" />

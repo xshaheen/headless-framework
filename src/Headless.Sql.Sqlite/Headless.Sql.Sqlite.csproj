@@ -17,6 +17,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Idempotency.Sqlite" />
     <InternalsVisibleTo Include="Headless.Fencing.Sqlite" />
+    <InternalsVisibleTo Include="Headless.Jobs.Sqlite" />
     <InternalsVisibleTo Include="Headless.Sql.Providers.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Fencing.Sqlite.Tests.Integration" />
     <InternalsVisibleTo Include="Headless.Idempotency.Sqlite.Tests.Integration" />

@@ -62,7 +62,7 @@ Headless.Coordination.Sqlite
 Headless.DistributedLocks.InMemory
 Headless.EntityFramework
 Headless.Jobs
-Headless.Jobs.EntityFramework
+Headless.Jobs.Sqlite
 Headless.Messaging.InMemory
 Headless.Messaging.Storage.InMemory
 Headless.MultiTenancy
@@ -102,7 +102,6 @@ using Headless.Permissions;
 using Headless.Security;
 using Headless.Settings;
 using Headless.Sql;
-using Headless.Sql.Sqlite;
 using Headless.UnitOfWork;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
@@ -131,12 +130,7 @@ builder.Services.AddHeadlessPermissions(setup => setup.UseSqlite());
 builder.Services.AddHeadlessSettings(setup => setup.UseSqlite());
 
 builder.Services.AddHeadlessCoordination(setup => setup.UseSqlite());
-builder.Services.AddHeadlessJobs(jobs =>
-    jobs.UseEntityFramework(ef =>
-        ef.UsePortableClaims(SqliteDialect.Instance)
-            .UseApplicationDbContext<ShopDbContext>(ConfigurationType.UseModelCustomizer)
-    )
-);
+builder.Services.AddHeadlessJobs(jobs => jobs.UseSqlite());
 
 builder.Services.AddHeadlessMessaging(setup =>
 {
@@ -208,7 +202,7 @@ This host is complete for development and tests. For a deployed one, replace eac
 | Permissions and Settings `UseSqlite()` | `UsePostgreSql()` | `Headless.Permissions.Storage.PostgreSql`, `Headless.Settings.Storage.PostgreSql` |
 | Cache `UseInMemory()` | `AddMemoryTier()`, `AddRedisTier(...)`, `UseHybrid()`, and `UseRedisBackplane()` | `Headless.Caching.Hybrid`, `Headless.Caching.InMemory`, `Headless.Caching.Redis` |
 | Locks `UseInMemory()` | `UseRedis()` | `Headless.DistributedLocks.Redis` |
-| `AddHeadlessCoordination(...)` and `jobs.UseEntityFramework(...)` | `jobs.UsePostgreSql<ShopDbContext>(c => c.ConfigureOptions(o => o.ClusterName = "shop"))` alone, which registers coordination itself | `Headless.Jobs.EntityFramework.PostgreSql` |
+| `AddHeadlessCoordination(...)` with `UseSqlite()`, and `jobs.UseSqlite()` | `setup.UsePostgreSql()` and `setup.ConfigureOptions(o => o.ClusterName = "shop")` on coordination, and `jobs.UsePostgreSql()` | `Headless.Coordination.PostgreSql`, `Headless.Jobs.PostgreSql` |
 | Messaging `UseInMemory()` | `UseRabbitMq(...)`, or another [transport](messaging/transports.md#provider-capabilities) | `Headless.Messaging.RabbitMq` |
 | `UseInMemoryStorage()` and `MinimumInboxGuarantee` | `UsePostgreSqlEntityFramework<ShopDbContext>()`, and remove the option | `Headless.Messaging.Storage.PostgreSql.EntityFramework` |
 | `EnsureCreatedAsync()` | `AddDbContextMigrations<ShopDbContext>()` and EF Core migrations | `Headless.EntityFramework` |
@@ -404,7 +398,7 @@ public sealed class ShopDbContext(DbContextOptions<ShopDbContext> options) : Hea
 }
 ```
 
-- Give the context this one constructor. Jobs create the context from its options alone.
+- Give the context this one constructor.
 - Implement `IMultiTenant` on every entity that belongs to a tenant, child entities included. The save writes the tenant, every query filters by it, and a write to another tenant's row throws. An entity without it is shared by all tenants. Nothing stops that: EF Core logs a warning at most, for a child without a filter whose parent has one.
 - **Raise an event from a method such as `Place`, never from a constructor with parameters.** EF Core calls a constructor whose parameters match the properties, so an event raised there is raised again on every read.
 - **Give `IHasConcurrencyStamp` to every row that two callers can change**, on a class that derives from `Entity<Guid>` or `AggregateRoot<Guid>`. Then a save cannot undo a change it did not see: it throws, a consumer or a job runs again, and a command answers 409. To run the block again instead, call `RunAsync(db, block, IsolationLevel.ReadCommitted, EntityFrameworkConflictRetry.Create(), ct)`.
@@ -655,6 +649,7 @@ public sealed class ConfirmOrder(ShopDbContext db, ICache cache) : IJob<ConfirmO
 
 - Schedule inside a unit with `unit.Jobs.EnqueueAsync(args, ct)`, or `ScheduleAfterAsync` for later. Outside a unit, inject `IJobScheduler`.
 - A job on a schedule implements `IJob` and carries `[Job("orders.sweep", Cron = "0 0 2 * * *", FailurePolicy = ...)]`: six fields, seconds first. **It runs with no tenant**, so it reads no tenant's rows. Let it list the tenants and schedule one job for each, with `JobOptions.TenantId` and an idempotency key, as in [Cron fan-out](jobs/tenancy.md#cron-fan-out).
+- The SQLite job store of the host above supports neither idempotency keys nor keyed scheduling, and such a write throws `NotSupportedException`. Run a job that uses one on the PostgreSQL or SQL Server store, in development and tests too.
 
 ## What happens when it fails
 

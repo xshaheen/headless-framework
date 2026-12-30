@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using DotNet.Testcontainers.Containers;
 using Headless.Coordination;
@@ -11,7 +12,6 @@ using Headless.Sql.SqlServer;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Toxiproxy;
 
@@ -49,13 +49,16 @@ public sealed class SqlServerClusterFixture : ClusterStoreFixture
             ApplicationName = applicationName,
             // A cut route refuses at once; short timeouts keep a black-holed one from stalling a pool for long.
             ConnectTimeout = 5,
-            CommandTimeout = 15,
+            CommandTimeout = (int)CommandTimeout.TotalSeconds,
         }.ConnectionString;
 
-    public override void UseStore(DbContextOptionsBuilder db, string connectionString) =>
-        db.UseSqlServer(connectionString);
-
-    public override void UseClaims(JobsEfCoreOptionBuilder ef) => ef.UseSqlServerClaims();
+    public override void UseJobsStore(JobsOptionsBuilder jobs, string connectionString) =>
+        jobs.UseSqlServer(options =>
+        {
+            options.ConnectionString = connectionString;
+            // The store sets this on each command, over whatever the connection string says.
+            options.CommandTimeout = CommandTimeout;
+        });
 
     public override void UseCoordination(HeadlessCoordinationSetupBuilder setup, string connectionString) =>
         setup.UseSqlServer(connectionString);
@@ -83,22 +86,14 @@ public sealed class SqlServerClusterFixture : ClusterStoreFixture
 
         public StorageNamingStyle NamingStyle => StorageNamingStyle.PascalCase;
 
-        public string QualifiedTimeJobsTable => "[headless].[TimeJobs]";
-
-        public string QualifiedCronJobsTable => "[headless].[CronJobs]";
-
-        public string QualifiedCronJobOccurrencesTable => "[headless].[CronJobOccurrences]";
-
-        public string QualifyTable(string schema, string table) => $"[{schema}].[{table}]";
-
         public string UtcNowSqlExpression => "SYSUTCDATETIME()";
 
         public string UtcNowOffsetSqlExpression(int seconds) =>
             string.Create(CultureInfo.InvariantCulture, $"DATEADD(second, {seconds}, SYSUTCDATETIME())");
 
-        public string EfTranslatedDatabaseClockSql => "GETUTCDATE()";
-
         public string LeaseDatabaseClockSql => "SYSUTCDATETIME()";
+
+        public string TransactionClockSql => "GETUTCDATE()";
 
         public string ResetSql => throw new NotSupportedException("A cluster run gets a fresh database instead.");
 
@@ -107,13 +102,28 @@ public sealed class SqlServerClusterFixture : ClusterStoreFixture
         public void ConfigureCoordination(HeadlessCoordinationSetupBuilder setup) =>
             setup.UseSqlServer(connectionString);
 
-        public void ConfigureStore(DbContextOptionsBuilder db) => db.UseSqlServer(connectionString);
+        public void ConfigureJobsStore(JobsOptionsBuilder builder, JobsCommandInterceptor? interceptor = null) =>
+            builder.UseSqlServer(connectionString);
 
         public ISqlDialect Dialect => SqlServerDialect.Instance;
 
-        public void ConfigureClaims(JobsEfCoreOptionBuilder builder) => builder.UseSqlServerClaims();
-
         public DbConnection CreateConnection() => new SqlConnection(connectionString);
+
+        public DbConnection CreateOtherDatabaseConnection() => throw new NotSupportedException();
+
+        public Task<TResult> RunUnitAsync<TResult>(
+            IUnitOfWorkFactory factory,
+            DbConnection connection,
+            Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+            IsolationLevel isolationLevel,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
+        public Task RunReplayableUnitAsync(
+            IUnitOfWorkFactory factory,
+            Func<IUnitOfWork, CancellationToken, Task> operation,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
 
         public void ConfigureUnitOfWork(IServiceCollection services) => throw new NotSupportedException();
 

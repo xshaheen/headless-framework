@@ -8,10 +8,11 @@ namespace Tests.Infrastructure;
 public sealed class JobsProviderDependencyTests : TestBase
 {
     [Theory]
-    [InlineData("Base", false, false)]
-    [InlineData("PostgreSql", true, false)]
-    [InlineData("SqlServer", false, true)]
-    public async Task each_store_restores_only_its_own_driver(string store, bool postgres, bool sqlServer)
+    [InlineData("Base", false, false, false)]
+    [InlineData("PostgreSql", true, false, false)]
+    [InlineData("SqlServer", false, true, false)]
+    [InlineData("Sqlite", false, false, true)]
+    public async Task each_store_restores_only_its_own_driver(string store, bool postgres, bool sqlServer, bool sqlite)
     {
         // This test host uses all three drivers. Each package's lock file isolates its own restore graph.
         var path = Path.Combine(AppContext.BaseDirectory, "JobsDependencies", store + ".json");
@@ -29,7 +30,7 @@ public sealed class JobsProviderDependencyTests : TestBase
 
             packages.Contains("Npgsql").Should().Be(postgres);
             packages.Contains("Microsoft.Data.SqlClient").Should().Be(sqlServer);
-            packages.Should().NotContain("Microsoft.Data.Sqlite.Core");
+            packages.Contains("Microsoft.Data.Sqlite.Core").Should().Be(sqlite);
             if (!sqlServer)
             {
                 packages.Should().NotContain("System.Security.Cryptography.Pkcs");

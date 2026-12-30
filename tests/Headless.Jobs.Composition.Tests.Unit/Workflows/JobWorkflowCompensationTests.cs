@@ -6,11 +6,8 @@ using Headless.Coordination;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
-using Headless.Sql.Sqlite;
 using Headless.Testing;
 using Headless.Testing.Tests;
-using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
@@ -303,18 +300,14 @@ public sealed class JobWorkflowCompensationTests : TestBase
     }
 
     [Fact]
-    public async Task sqlite_ef_core_provider_should_translate_all_compensation_dispatch_grace_repair_and_purge_queries()
+    public async Task sqlite_store_runs_compensation_dispatch_grace_repair_and_purge()
     {
-        // wall-clock: aligns FakeTimeProvider with SQLite's built-in 'now' clock for portable claim translation.
-        var time = new FakeTimeProvider(TimeProvider.System.GetUtcNow());
-        await using var connection = new SqliteConnection("DataSource=:memory:");
-        await connection.OpenAsync(AbortToken);
+        using var database = new SqliteJobsFile();
 
         using var host = new HostBuilder()
             .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
-                services.AddSingleton<TimeProvider>(time);
                 services.AddSingleton(Substitute.For<INodeMembership>());
                 services.AddHeadlessJobs(jobs =>
                 {
@@ -322,25 +315,13 @@ public sealed class JobWorkflowCompensationTests : TestBase
                     jobs.DisableBackgroundServices();
                     jobs.SetWorkflowDispatchGrace(TimeSpan.FromMinutes(10));
                     jobs.SetWorkflowRetention(TimeSpan.FromDays(7));
-                    jobs.UseEntityFramework(ef =>
-                        ef.UsePortableClaims(SqliteDialect.Instance)
-                            .UseJobsDbContext<JobsDbContext>(db =>
-                                db.UseSqlite(connection).UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
-                            )
-                    );
+                    jobs.UseSqlite(database.ConnectionString);
                 });
                 services.AddSingleton<IJobsOwnerIdentity>(new _FixedOwnerIdentity("sqlite-node"));
             })
             .Build();
 
-        await using (
-            var db = await host
-                .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
-                .CreateDbContextAsync(AbortToken)
-        )
-        {
-            await db.Database.EnsureCreatedAsync(AbortToken);
-        }
+        await SqliteJobsFile.ApplySchemaAsync(host.Services, AbortToken);
 
         var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
@@ -373,7 +354,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
         );
         dynReg.Outcome.Should().Be(JobCompensationRegistrationOutcome.Registered);
 
-        // RenewRunningAsync translates both cancellation grace & attempt timeout cutoffs on SQLite.
+        // Renewal applies both the cancellation grace and the attempt timeout cutoffs.
         (await store.RenewTimeJobLeaseAsync(stepLease, step.Lease.Holder!, cancellationToken: AbortToken))
             .Should()
             .Be(JobLeaseRenewalResult.Active);
@@ -429,7 +410,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
             AbortToken
         );
 
-        // Query workflows, events, and execute ResolveWorkflowAsync on SQLite.
+        // Query workflows and events, and resolve the halted workflow.
         var halted = await scheduler.GetWorkflowAsync(wfId, AbortToken);
         halted!.Status.Should().Be(JobWorkflowStatus.CompensationFailed);
 
@@ -464,38 +445,37 @@ public sealed class JobWorkflowCompensationTests : TestBase
         var events = await scheduler.GetWorkflowEventsAsync(wfId, null, 20, AbortToken);
         events!.Should().Contain(e => e.Kind == JobWorkflowEventKind.WorkflowResolved);
 
-        // Dispatch-grace sweep translates cleanly on SQLite.
+        // Nothing is past its dispatch grace.
         (await store.SweepExpiredWorkflowDispatchGraceAsync(TimeSpan.FromMinutes(10), 10, AbortToken))
             .FailedCount.Should()
             .Be(0);
 
-        // Advance FakeTimeProvider past retention and verify bounded workflow purge deletes the Resolved workflow.
-        time.Advance(TimeSpan.FromDays(40));
+        // Move the retention into the past and verify the bounded purge deletes the resolved workflow.
+        await using (var db = JobsTestDb.For(host.Services))
+        {
+            // wall-clock: the SQLite store judges retention by its own 'now'.
+            var expired = TimeProvider.System.GetUtcNow().AddMinutes(-1);
+            await db.Set<JobWorkflowInstanceEntity>()
+                .Where(x => x.Id == wfId)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.PurgeAfter, expired), AbortToken);
+        }
+
         var purged = await store.PurgeExpiredWorkflowsAsync(maxBatchSize: 10, AbortToken);
         purged.PurgedCount.Should().Be(1);
         (await scheduler.GetWorkflowAsync(wfId, AbortToken)).Should().BeNull();
     }
 
     [Fact]
-    public async Task sqlite_clamps_initial_undo_lease_grant_handles_max_cap_and_avoids_loading_request_blobs()
+    public async Task sqlite_clamps_initial_undo_lease_grant_handles_max_cap_and_completes_without_reading_descriptors()
     {
-        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync(AbortToken);
-
-        var sqlCommands = new List<string>();
-        var interceptor = new _SqlCaptureInterceptor(sqlCommands);
+        using var database = new SqliteJobsFile();
 
         await using var services = new ServiceCollection()
             .AddLogging()
             .AddSingleton(Substitute.For<INodeMembership>())
             .AddHeadlessJobs(jobs =>
             {
-                jobs.UseEntityFramework(ef =>
-                    ef.UsePortableClaims(SqliteDialect.Instance)
-                        .UseJobsDbContext<JobsDbContext>(options =>
-                            options.UseSqlite(connection).AddInterceptors(interceptor)
-                        )
-                );
+                jobs.UseSqlite(database.ConnectionString);
                 jobs.AddModule<CompensationTestModule>();
                 jobs.DisableBackgroundServices();
                 jobs.ConfigureScheduler(s =>
@@ -507,14 +487,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
             .AddSingleton<IJobsOwnerIdentity>(new _FixedOwnerIdentity("sqlite-clamp-node"))
             .BuildServiceProvider();
 
-        await using (
-            var db = await services
-                .GetRequiredService<IDbContextFactory<JobsDbContext>>()
-                .CreateDbContextAsync(AbortToken)
-        )
-        {
-            await db.Database.EnsureCreatedAsync(AbortToken);
-        }
+        await SqliteJobsFile.ApplySchemaAsync(services, AbortToken);
 
         var scheduler = services.GetRequiredService<IJobScheduler>();
         var store = services.GetRequiredService<IJobPersistenceProvider>();
@@ -543,8 +516,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
             .Should()
             .Be(JobCompensationArmOutcome.Armed);
 
-        // Register a dynamic undo and verify Request column is not selected while checking limits/replay.
-        sqlCommands.Clear();
+        // Register a dynamic undo.
         var reg = await store.RegisterWorkflowCompensationAsync(
             JobsCompensationScenarios.MakeRegistrationRequest(
                 wfId,
@@ -555,16 +527,6 @@ public sealed class JobWorkflowCompensationTests : TestBase
             AbortToken
         );
         reg.Outcome.Should().Be(JobCompensationRegistrationOutcome.Registered);
-        sqlCommands
-            .Where(static s =>
-                s.Contains("JobCompensationDescriptors", StringComparison.OrdinalIgnoreCase)
-                && s.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
-            )
-            .Should()
-            .AllSatisfy(sql =>
-                sql.Should().NotContain("\"Request\"", "limit and replay checks must not load Request blobs")
-            );
-
         // Fail step -> publish round 1 undo (u-dyn at ordinal 1, then u-short at ordinal 0).
         (
             await store.UpdateTimeJobAsync(
@@ -583,15 +545,14 @@ public sealed class JobWorkflowCompensationTests : TestBase
             .Be(1);
 
         Guid completionId;
-        await using (
-            var db = await services
-                .GetRequiredService<IDbContextFactory<JobsDbContext>>()
-                .CreateDbContextAsync(AbortToken)
-        )
+        await using (var db = JobsTestDb.For(services))
         {
             completionId = await db.Set<TimeJobEntity>()
                 .AsNoTracking()
-                .Where(x => x.WorkflowId == wfId && x.Function == JobContract.WorkflowCompletionFunction)
+                .Where(x =>
+                    x.WorkflowId == wfId
+                    && string.Equals(x.Function, JobContract.WorkflowCompletionFunction, StringComparison.Ordinal)
+                )
                 .Select(x => x.Id)
                 .SingleAsync(AbortToken);
         }
@@ -671,15 +632,14 @@ public sealed class JobWorkflowCompensationTests : TestBase
             .Should()
             .Be(1);
         Guid okCompId;
-        await using (
-            var db = await services
-                .GetRequiredService<IDbContextFactory<JobsDbContext>>()
-                .CreateDbContextAsync(AbortToken)
-        )
+        await using (var db = JobsTestDb.For(services))
         {
             okCompId = await db.Set<TimeJobEntity>()
                 .AsNoTracking()
-                .Where(x => x.WorkflowId == okWfId && x.Function == JobContract.WorkflowCompletionFunction)
+                .Where(x =>
+                    x.WorkflowId == okWfId
+                    && string.Equals(x.Function, JobContract.WorkflowCompletionFunction, StringComparison.Ordinal)
+                )
                 .Select(x => x.Id)
                 .SingleAsync(AbortToken);
         }
@@ -687,16 +647,14 @@ public sealed class JobWorkflowCompensationTests : TestBase
         await store.ReleaseWorkflowCompletionAsync(okWfId, AbortToken);
         var okCompClaim = (await store.AcquireImmediateTimeJobsAsync([okCompId], AbortToken)).Single();
 
-        sqlCommands.Clear();
+        // The descriptor table is gone, so a successful completion that read it would fail.
+        await database.DropTableAsync(services, tables => tables.CompensationDescriptors, AbortToken);
         var okComplete = await store.CompleteWorkflowAsync(
             JobsLeaseTables.TimeJob(okCompClaim.Id, okCompClaim.Lease.Generation),
             okWfId,
             AbortToken
         );
         okComplete.FinalStatus.Should().Be(JobWorkflowStatus.Succeeded);
-        sqlCommands
-            .Should()
-            .NotContain(s => s.Contains("JobCompensationDescriptors", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -770,30 +728,26 @@ public sealed class JobWorkflowCompensationTests : TestBase
     [Fact]
     public async Task relational_undo_timeout_overflow_beyond_200_preserves_frozen_retry_delay()
     {
-        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync(AbortToken);
+        using var database = new SqliteJobsFile();
 
         await using var services = new ServiceCollection()
             .AddLogging()
             .AddSingleton(Substitute.For<INodeMembership>())
             .AddHeadlessJobs(jobs =>
             {
-                jobs.UseEntityFramework(ef =>
-                    ef.UsePortableClaims(SqliteDialect.Instance)
-                        .UseJobsDbContext<JobsDbContext>(options => options.UseSqlite(connection))
-                );
+                jobs.UseSqlite(database.ConnectionString);
                 jobs.AddModule<CompensationTestModule>();
                 jobs.DisableBackgroundServices();
             })
             .AddSingleton<IJobsOwnerIdentity>(new _FixedOwnerIdentity("overflow-node"))
             .BuildServiceProvider();
 
-        var dbFactory = services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        var dbFactory = new JobsTestDbFactory(services);
         var store = services.GetRequiredService<IJobPersistenceProvider>();
+        await SqliteJobsFile.ApplySchemaAsync(services, AbortToken);
+
         await using (var db = await dbFactory.CreateDbContextAsync(AbortToken))
         {
-            await db.Database.EnsureCreatedAsync(AbortToken);
-
             // wall-clock: seeds expired rows relative to SQLite's built-in 'now' clock.
             var old = DateTimeOffset.UtcNow.AddMinutes(-10);
 
@@ -881,31 +835,6 @@ public sealed class JobWorkflowCompensationTests : TestBase
                     r.RetryCount.Should().Be(1);
                     r.ScheduledAt.Should().BeAfter(nowBeforeFirstPass.AddMinutes(30));
                 });
-        }
-    }
-
-    private sealed class _SqlCaptureInterceptor(List<string> commands)
-        : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
-    {
-        public override Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> ReaderExecuting(
-            System.Data.Common.DbCommand command,
-            Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
-            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result
-        )
-        {
-            commands.Add(command.CommandText);
-            return result;
-        }
-
-        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
-            System.Data.Common.DbCommand command,
-            Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
-            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result,
-            CancellationToken cancellationToken = default
-        )
-        {
-            commands.Add(command.CommandText);
-            return ValueTask.FromResult(result);
         }
     }
 

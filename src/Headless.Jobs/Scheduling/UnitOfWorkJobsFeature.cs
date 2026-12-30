@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Jobs.Managers;
+using Headless.MultiTenancy;
 using Headless.UnitOfWork;
 
 namespace Headless.Jobs;
@@ -18,6 +19,8 @@ internal sealed class UnitOfWorkJobsFeature(
     IJobsHostScheduler jobsHostScheduler,
     JobsRequestSerializationOptions serializationOptions,
     JobSchedulingPolicies policies,
+    IJobPersistenceProvider persistenceProvider,
+    ICurrentTenant? currentTenant = null,
     SchedulerOptionsBuilder? schedulerOptions = null
 ) : IUnitOfWorkJobs
 {
@@ -42,7 +45,9 @@ internal sealed class UnitOfWorkJobsFeature(
             jobsHostScheduler,
             serializationOptions,
             policies,
-            schedulerOptions
+            schedulerOptions,
+            persistenceProvider: persistenceProvider,
+            currentTenant: currentTenant
         );
 
     public ITimeJobManager BindTimeJobs(IUnitOfWork unitOfWork)
@@ -57,6 +62,15 @@ internal sealed class UnitOfWorkJobsFeature(
         Argument.IsNotNull(unitOfWork);
 
         return _Facade(unitOfWork);
+    }
+
+    public IJobInspector BindInspector(IUnitOfWork unitOfWork)
+    {
+        Argument.IsNotNull(unitOfWork);
+
+        return unitOfWork.GetOrAdd((Persistence: persistenceProvider, Tenant: currentTenant), static (unit, state) =>
+            new UnitOfWorkJobInspector(unit, state.Persistence, state.Tenant)
+        );
     }
 
     // One facade per unit serves all three receivers: it implements both manager interfaces and the scheduler

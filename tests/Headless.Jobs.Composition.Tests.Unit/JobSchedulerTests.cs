@@ -420,7 +420,7 @@ public sealed class JobSchedulerTests : TestBase
             .Where(static method => !Attribute.IsDefined(method, typeof(ObsoleteAttribute)))
             .ToArray();
 
-        methods.Should().HaveCount(40);
+        methods.Should().HaveCount(41);
         methods
             .Select(static method => method.Name)
             .Should()

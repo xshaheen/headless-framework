@@ -1,5 +1,6 @@
 using System.Reflection;
 using Headless.Jobs;
+using Headless.Jobs.Provider;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -42,6 +43,35 @@ public sealed class JobsOptionsBuilderTests
         {
             return Task.CompletedTask;
         }
+    }
+
+    [Fact]
+    public void should_refuse_a_second_durable_store_and_name_both()
+    {
+        var builder = new JobsOptionsBuilder(
+            new JobsExecutionContext(),
+            new SchedulerOptionsBuilder(),
+            new ServiceCollection()
+        );
+        var secondConfigured = false;
+        builder.RegisterDurableStorageProvider("UseFirstStore", static _ => { });
+
+        var register = () => builder.RegisterDurableStorageProvider("UseSecondStore", _ => secondConfigured = true);
+
+        register.Should().Throw<InvalidOperationException>().WithMessage("*UseFirstStore*UseSecondStore*");
+        builder.ExternalProviderConfigServiceAction!.Invoke(new ServiceCollection());
+        secondConfigured.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_use_the_in_memory_store_when_no_durable_store_is_registered()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessJobs(options => options.DisableBackgroundServices());
+        await using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<IJobPersistenceProvider>().Should().BeOfType<JobsInMemoryPersistenceProvider>();
     }
 
     [Fact]

@@ -110,7 +110,7 @@ The sandbox runs one node. A run on a second node needs `STORE=postgres` and a s
 stop it.
 
 `STORE=memory` (the default) forgets everything when the process stops. `STORE=postgres` keeps Jobs state in a
-per-checkout PostgreSQL volume, built with `EnsureCreated` instead of migrations; after a Jobs schema change, run
+per-checkout PostgreSQL volume, provisioned by `SchemaRunner` on startup; after a Jobs schema change, run
 `make sandbox-reset CONFIRM=1` to drop it. With `STORE=postgres` Messaging stores its rows there too; its transport is always in memory.
 
 The sandbox consumers' failures are deliberate, so a `FailOn<InvalidOperationException>()` default failure policy with no retries makes them terminal at once. Inbox operations such as Force reprocess act only on terminal generations. Five consumers differ, each for one state:

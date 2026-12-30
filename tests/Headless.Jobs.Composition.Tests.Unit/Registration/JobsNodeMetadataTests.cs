@@ -89,7 +89,7 @@ public sealed class JobsNodeMetadataTests : TestBase
         {
             jobs.AddModule<BillingJobsModule>().AddModule<OrdersJobsModule>();
             configure(jobs);
-            jobs.UseEntityFramework();
+            jobs.UseSqlite("Data Source=jobs.db");
         });
         using var provider = services.BuildServiceProvider();
 

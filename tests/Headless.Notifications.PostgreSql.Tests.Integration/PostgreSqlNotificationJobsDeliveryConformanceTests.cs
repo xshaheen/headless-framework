@@ -2,7 +2,6 @@
 
 using Headless.Coordination;
 using Headless.Jobs;
-using Microsoft.EntityFrameworkCore;
 
 namespace Tests;
 
@@ -10,14 +9,9 @@ namespace Tests;
 public sealed class PostgreSqlNotificationJobsDeliveryConformanceTests(PostgreSqlNotificationLedgerFixture fixture)
     : NotificationJobsDeliveryConformanceTests<PostgreSqlNotificationLedgerFixture>(fixture)
 {
-    protected override void ConfigureContext(DbContextOptionsBuilder options) =>
-        options.UseNpgsql(Fixture.PooledConnectionString);
+    protected override void ConfigureCoordination(HeadlessCoordinationSetupBuilder coordination) =>
+        coordination.UsePostgreSql(Fixture.PooledConnectionString);
 
-    protected override void ConfigureJobsStore(
-        JobsOptionsBuilder jobs,
-        Action<CoordinationOptions> configureCoordination
-    ) =>
-        jobs.UsePostgreSql<NotificationJobsDbContext>(coordination =>
-            coordination.ConfigureOptions(configureCoordination)
-        );
+    protected override void ConfigureJobsStore(JobsOptionsBuilder jobs) =>
+        jobs.UsePostgreSql(Fixture.PooledConnectionString);
 }

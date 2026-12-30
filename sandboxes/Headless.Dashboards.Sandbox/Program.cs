@@ -19,9 +19,7 @@ using Headless.Notifications;
 using Headless.RateLimiting;
 using Headless.Reliability;
 using Headless.Sequences;
-using Headless.Sql.PostgreSql;
 using Headless.UnitOfWork;
-using Microsoft.EntityFrameworkCore;
 
 // A local test host for the Headless dashboard, with its Jobs, Messaging, and (in Development) Dev inbox modules, started and stopped by the
 // project CLI (`make up`, `make down`). It binds to loopback only and exists so a person or
@@ -195,10 +193,7 @@ builder.Services.AddHeadlessJobs(options =>
 
     if (postgres is not null)
     {
-        options.UseEntityFramework(ef =>
-            ef.UsePortableClaims(PostgreSqlDialect.Instance)
-                .UseJobsDbContext<JobsDbContext>(db => db.UseNpgsql(postgres))
-        );
+        options.UsePostgreSql(postgres);
     }
 });
 
@@ -276,14 +271,6 @@ builder.Services.AddDeployStepsOnStartup();
 // Nothing seeds on its own, so this demo seeds as it starts; a deployed app runs `dotnet <app>.dll seed` instead.
 
 var app = builder.Build();
-
-if (postgres is not null)
-{
-    // The sandbox database is disposable: build the current model directly instead of carrying migrations.
-    // `make sandbox-reset` drops it when the model changes.
-    await using var scope = app.Services.CreateAsyncScope();
-    await scope.ServiceProvider.GetRequiredService<JobsDbContext>().Database.EnsureCreatedAsync();
-}
 
 app.MapGet("/healthz", () => Results.Text("ok"));
 

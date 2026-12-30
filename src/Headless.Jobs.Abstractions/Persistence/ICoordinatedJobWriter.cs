@@ -24,7 +24,7 @@ internal enum CoordinatedContextValidation
 
 /// <summary>
 /// Narrow seam for writing job rows inside the caller's active unit of work. It is deliberately separate from
-/// <see cref="IJobPersistenceProvider" />: only the relational (EF Core) provider implements
+/// <see cref="IJobPersistenceProvider" />: only the relational providers implement
 /// it, so the in-memory provider needs no throwing stub and the public persistence contract is unchanged. The
 /// manager discovers it by pattern-match (<c>persistenceProvider is ICoordinatedJobWriter</c>); a joinable
 /// relational unit of work active while the provider is <em>not</em> an
@@ -159,4 +159,75 @@ internal interface ICoordinatedJobWriter
     /// high-water marks and future change reads observe it.
     /// </summary>
     Task RestampWorkflowInstanceChangeAsync(Guid workflowId, CancellationToken cancellationToken);
+
+    // The reads behind unit.JobInspector. Each runs on the unit's connection and transaction, so it sees the rows that
+    // unit wrote. Defaults, so a store that only writes keeps compiling and fails loud when read.
+
+    /// <summary>Reads one run inside the unit's transaction.</summary>
+    Task<JobRunSummary?> ReadRunAsync(
+        Guid id,
+        IRelationalUnitOfWorkResource relationalResource,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw new NotSupportedException($"{GetType().Name} does not support enlisted Jobs reads.");
+    }
+
+    /// <summary>Reads one table's page of runs inside the unit's transaction.</summary>
+    Task<IReadOnlyList<JobRunSummary>> ReadRunRowsAsync(
+        JobRunKind kind,
+        JobRunQuery query,
+        JobRunPosition? after,
+        int maxCount,
+        IRelationalUnitOfWorkResource relationalResource,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw new NotSupportedException($"{GetType().Name} does not support enlisted Jobs reads.");
+    }
+
+    /// <summary>Counts one table's runs inside the unit's transaction, stopping at <paramref name="limit" />.</summary>
+    Task<int> CountRunRowsAsync(
+        JobRunKind kind,
+        JobRunQuery query,
+        int limit,
+        IRelationalUnitOfWorkResource relationalResource,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw new NotSupportedException($"{GetType().Name} does not support enlisted Jobs reads.");
+    }
+
+    /// <summary>Reads which runs are live inside the unit's transaction.</summary>
+    Task<IReadOnlySet<Guid>> ReadLiveJobIdsAsync(
+        IReadOnlyCollection<Guid> jobIds,
+        JobTenantFilter tenant,
+        IRelationalUnitOfWorkResource relationalResource,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw new NotSupportedException($"{GetType().Name} does not support enlisted Jobs reads.");
+    }
+
+    /// <summary>Reads which correlation ids have a live run inside the unit's transaction.</summary>
+    Task<IReadOnlySet<string>> ReadLiveCorrelationIdsAsync(
+        IReadOnlyCollection<string> correlationIds,
+        JobTenantFilter tenant,
+        IRelationalUnitOfWorkResource relationalResource,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw new NotSupportedException($"{GetType().Name} does not support enlisted Jobs reads.");
+    }
+
+    /// <summary>Reads the current generation of a keyed job inside the unit's transaction.</summary>
+    Task<KeyedJobSnapshot?> FindKeyedJobAsync(
+        JobKeyScope scope,
+        JobKey key,
+        IRelationalUnitOfWorkResource relationalResource,
+        CancellationToken cancellationToken = default
+    )
+    {
+        throw new NotSupportedException($"{GetType().Name} does not support enlisted Jobs reads.");
+    }
 }

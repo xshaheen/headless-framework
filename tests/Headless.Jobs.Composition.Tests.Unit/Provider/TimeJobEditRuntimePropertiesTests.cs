@@ -133,7 +133,20 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
 
         await provider.AddTimeJobsAsync([timeJob], AbortToken);
         await provider.InsertCronJobsAsync([cronJob], AbortToken);
+        var occurrence = new CronJobOccurrenceEntity
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = cronJob.Id,
+            ScheduledAt = _Now.AddMinutes(1),
+            CreatedAt = _Now,
+            UpdatedAt = _Now,
+        };
+        await provider.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
 
+        var loadedOccurrence = (await provider.GetCronJobOccurrenceByIdAsync(occurrence.Id, AbortToken))!;
+        var listedOccurrence = (
+            await provider.GetAllCronJobOccurrencesAsync(x => x.Id == occurrence.Id, AbortToken)
+        ).Single();
         var loadedTimeJob = (await provider.GetTimeJobByIdAsync(timeJob.Id, AbortToken))!;
         var loadedCronJob = (await provider.GetCronJobByIdAsync(cronJob.Id, AbortToken))!;
         var listedCronJob = (await provider.GetCronJobsAsync(x => x.Id == cronJob.Id, AbortToken)).Single();
@@ -143,6 +156,9 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
         var expressionCronJob = (await provider.GetAllCronJobExpressionsAsync(AbortToken)).Single(x =>
             x.Id == cronJob.Id
         );
+
+        loadedOccurrence.CronJob.IsSystemJob.Should().BeFalse("an occurrence read copies its definition");
+        listedOccurrence.CronJob.IsSystemJob.Should().BeFalse("an occurrence read copies its definition");
 
         loadedTimeJob.IsSystemJob.Should().BeFalse("IsSystemJob is a transient schedule-time flag ignored by EF Core");
         loadedCronJob.IsSystemJob.Should().BeFalse("IsSystemJob is a transient schedule-time flag ignored by EF Core");

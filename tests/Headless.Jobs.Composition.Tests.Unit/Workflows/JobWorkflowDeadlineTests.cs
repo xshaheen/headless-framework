@@ -4,14 +4,10 @@ using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using Headless.Coordination;
 using Headless.Jobs;
-using Headless.Jobs.Infrastructure;
 using Headless.Jobs.Internal;
 using Headless.Jobs.Provider;
-using Headless.Sql.Sqlite;
 using Headless.Testing;
 using Headless.Testing.Tests;
-using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
@@ -288,45 +284,29 @@ public sealed class JobWorkflowDeadlineTests : TestBase
     }
 
     [Fact]
-    public async Task sqlite_ef_core_provider_translates_all_workflow_deadline_queries_and_gates()
+    public async Task sqlite_store_applies_workflow_deadlines_across_peek_claim_renewal_and_settlement()
     {
-        // Starts FakeTimeProvider at SQLite's 'now' so FencedRows leases stay live, then advances FakeTimeProvider
-        // +6 minutes ahead to prove every SQLite deadline predicate binds TimeProvider instead of julianday('now').
-        // wall-clock: aligns FakeTimeProvider with SQLite's built-in 'now' clock before advancing past it.
-        var time = new FakeTimeProvider(TimeProvider.System.GetUtcNow());
-        await using var connection = new SqliteConnection("DataSource=:memory:");
-        await connection.OpenAsync(AbortToken);
+        // wall-clock: the SQLite store judges deadlines by its own 'now', which these instants are set around.
+        var now = TimeProvider.System.GetUtcNow();
+        using var database = new SqliteJobsFile();
 
         using var host = new HostBuilder()
             .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
-                services.AddSingleton<TimeProvider>(time);
                 services.AddSingleton(Substitute.For<INodeMembership>());
                 services.AddHeadlessJobs(jobs =>
                 {
                     jobs.AddModule<CompensationTestModule>();
                     jobs.DisableBackgroundServices();
                     jobs.SetWorkflowRetention(TimeSpan.FromDays(7));
-                    jobs.UseEntityFramework(ef =>
-                        ef.UsePortableClaims(SqliteDialect.Instance)
-                            .UseJobsDbContext<JobsDbContext>(db =>
-                                db.UseSqlite(connection).UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
-                            )
-                    );
+                    jobs.UseSqlite(database.ConnectionString);
                 });
                 services.AddSingleton<IJobsOwnerIdentity>(new _FixedOwnerIdentity("sqlite-dl-node"));
             })
             .Build();
 
-        await using (
-            var db = await host
-                .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
-                .CreateDbContextAsync(AbortToken)
-        )
-        {
-            await db.Database.EnsureCreatedAsync(AbortToken);
-        }
+        await SqliteJobsFile.ApplySchemaAsync(host.Services, AbortToken);
 
         var store = host.Services.GetRequiredService<IJobPersistenceProvider>();
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
@@ -336,11 +316,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         var futureWf = JobWorkflow
             .Named("sqlite-dl-future")
             .Deadline(TimeSpan.FromMinutes(10))
-            .Start(
-                new CompStepArgs(corrFuture, "s1", "ok"),
-                time.GetUtcNow().AddMinutes(30),
-                new JobOptions { Retries = 0 }
-            );
+            .Start(new CompStepArgs(corrFuture, "s1", "ok"), now.AddMinutes(30), new JobOptions { Retries = 0 });
         var futureId = await scheduler.EnqueueAsync(futureWf.Build(), AbortToken);
 
         var peekFuture = await store.GetNextWorkflowDeadlineAsync(AbortToken);
@@ -349,7 +325,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
 
         // 2. Expired absolute deadline (in the past): peek, claim, renewal, settle, cancel, and claim gates all translate.
         var corrExp = Guid.NewGuid().ToString("N");
-        var expiredInstant = time.GetUtcNow().AddSeconds(-10);
+        var expiredInstant = now.AddSeconds(-10);
         var expiredWf = JobWorkflow
             .Named("sqlite-dl-expired")
             .Deadline(expiredInstant)
@@ -367,7 +343,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         // Cancel past deadline returns false.
         (await scheduler.CancelWorkflowAsync(expiredId, AbortToken)).Should().BeFalse();
 
-        // Deadline peek + claim + CompleteWorkflowAsync translate and finalize cleanly on SQLite.
+        // Deadline peek + claim + CompleteWorkflowAsync finalize the expired workflow.
         var peekExp = await store.GetNextWorkflowDeadlineAsync(AbortToken);
         peekExp.HasDueExpired.Should().BeTrue();
 
@@ -385,11 +361,11 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         done.FinalStatus.Should().Be(JobWorkflowStatus.Failed);
         (await scheduler.GetWorkflowAsync(expiredId, AbortToken))!.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
 
-        // 3. RenewTimeJobLeaseAsync + SettleDeadlineExpiredMemberAsync translate on SQLite.
+        // 3. RenewTimeJobLeaseAsync + SettleDeadlineExpiredMemberAsync.
         var corrRenew = Guid.NewGuid().ToString("N");
         var renewWf = JobWorkflow
             .Named("sqlite-dl-renew")
-            .Deadline(time.GetUtcNow().AddMinutes(5))
+            .Deadline(now.AddMinutes(5))
             .Start(new CompStepArgs(corrRenew, "s1", "ok"), new JobOptions { Retries = 0 });
         var renewId = await scheduler.EnqueueAsync(renewWf.Build(), AbortToken);
         var claimedStep = (await store.AcquireImmediateTimeJobsAsync([renewId], AbortToken)).Single();
@@ -404,9 +380,13 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         activeRenewal.Renewed.Should().BeTrue();
         activeRenewal.DeadlineExpired.Should().BeFalse();
 
-        // Advance FakeTimeProvider +6 minutes ahead of SQLite's 'now' — no raw SQL mutation needed because SQLite
-        // binds TimeProvider across deadline claim gates, renewal, expired completion claims, and settlement.
-        time.Advance(TimeSpan.FromMinutes(6));
+        // Move the deadline into the past while the step still holds its lease.
+        await using (var db = JobsTestDb.For(host.Services))
+        {
+            await db.Set<JobWorkflowInstanceEntity>()
+                .Where(x => x.Id == renewId)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.DeadlineAt, now.AddSeconds(-1)), AbortToken);
+        }
 
         var expiredRenewal = await store.RenewTimeJobLeaseAsync(
             stepToken,
@@ -421,8 +401,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         settled.Should().Equal(claimedStep.Id);
         (await store.GetTimeJobByIdAsync(claimedStep.Id, AbortToken))!.Status.Should().Be(JobStatus.Cancelled);
 
-        // Complete renewId on SQLite and verify ExecutedAt was stamped with TimeProvider (not wall-clock 'now'),
-        // so EvaluateOutcome adjudicates Failed / Deadline rather than Cancelled / Cancellation.
+        // The settled member counts as ended by the deadline, not by a cancellation.
         var renewComp = (
             await store.ClaimExpiredWorkflowCompletionsAsync(10, AbortToken).ToArrayAsync(AbortToken)
         ).Single(j => j.WorkflowId == renewId);
@@ -434,23 +413,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         renewDone.FinalStatus.Should().Be(JobWorkflowStatus.Failed);
         (await scheduler.GetWorkflowAsync(renewId, AbortToken))!.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
 
-        // Even though SQLite's julianday('now') is still 6 minutes behind FakeTimeProvider, a newly enqueued workflow
-        // whose DeadlineAt is between julianday('now') and FakeTimeProvider is already refused by the claim gate.
-        var skewWf = JobWorkflow
-            .Named("sqlite-dl-skew-gate")
-            .Deadline(time.GetUtcNow().AddSeconds(-30))
-            .Start(
-                new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"),
-                time.GetUtcNow().AddMinutes(-10),
-                new JobOptions { Retries = 0 }
-            );
-        var skewId = await scheduler.EnqueueAsync(skewWf.Build(), AbortToken);
-        (await store.AcquireImmediateTimeJobsAsync([skewId], AbortToken)).Should().BeEmpty();
-        (await store.ClaimExpiredWorkflowCompletionsAsync(10, AbortToken).ToArrayAsync(AbortToken))
-            .Should()
-            .Contain(j => j.WorkflowId == skewId);
-
-        // Clean reference to futureId so compiler is happy.
+        // The workflow whose deadline is still ahead is untouched.
         (await scheduler.GetWorkflowAsync(futureId, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Running);
     }
 

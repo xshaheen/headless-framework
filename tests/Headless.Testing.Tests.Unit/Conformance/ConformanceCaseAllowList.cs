@@ -337,6 +337,26 @@ internal static class ConformanceCaseAllowList
             "Writer preference relies on a queued-writer marker that only the Redis provider keeps; the provider puts no such marker on a SQL Server application lock, so a new reader is granted while a writer waits."
         ),
         new(
+            "SqliteCronMaterializationTests",
+            "bulk_reads_definitions_once_after_ordered_locks",
+            "Observes or faults the provider's commands, and Microsoft.Data.Sqlite publishes no command events. The PostgreSQL and SQL Server classes run the case."
+        ),
+        new(
+            "SqliteCronMaterializationTests",
+            "empty_batch_issues_no_definition_commands",
+            "Observes or faults the provider's commands, and Microsoft.Data.Sqlite publishes no command events. The PostgreSQL and SQL Server classes run the case."
+        ),
+        new(
+            "SqliteCronMaterializationTests",
+            "retry_rebuilds_context_candidates_and_definition_snapshots",
+            "Observes or faults the provider's commands, and Microsoft.Data.Sqlite publishes no command events. The PostgreSQL and SQL Server classes run the case."
+        ),
+        new(
+            "SqliteCronMaterializationTests",
+            "definition_edit_waits_until_the_complete_snapshot_batch_commits",
+            "Observes or faults the provider's commands, and Microsoft.Data.Sqlite publishes no command events. The PostgreSQL and SQL Server classes run the case."
+        ),
+        new(
             "SqliteDialectConformanceTests",
             "should_retry_engine_chosen_deadlock_victims_and_apply_each_call_once",
             "SQLite begins every write transaction IMMEDIATE and admits one writer per database file, so two transactions never hold one row each and wait on the other: the engine cannot choose a deadlock victim."

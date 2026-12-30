@@ -11,7 +11,8 @@ namespace Headless.Jobs;
 
 /// <summary>
 /// Fluent builder for configuring the Jobs subsystem, returned by the operational-store registration
-/// extension (e.g., <c>UseEntityFramework</c>) and passed to optional add-ons such as <c>AddDashboard</c>.
+/// extension (<c>UsePostgreSql</c>, <c>UseSqlServer</c>, or <c>UseSqlite</c>) and passed to optional add-ons such as
+/// <c>AddDashboard</c>.
 /// The <c>[Job]</c> classes of a project arrive with <c>services.AddModule&lt;MyApp.OrdersModule&gt;()</c>, not here.
 /// </summary>
 public sealed class JobsOptionsBuilder : IJobsOptionsSeeding
@@ -489,6 +490,30 @@ public sealed class JobsOptionsBuilder : IJobsOptionsSeeding
     Func<IServiceProvider, Task>? IJobsOptionsSeeding.CronSeederAction => CronSeederAction;
 
     internal Action<IServiceCollection>? ExternalProviderConfigServiceAction { get; set; }
+
+    private string? _durableStorageProvider;
+
+    /// <summary>
+    /// Claims the one durable store slot for a provider's registration method. Without a claim, jobs stay in this
+    /// process's memory.
+    /// </summary>
+    internal void RegisterDurableStorageProvider(string providerName, Action<IServiceCollection> configureServices)
+    {
+        Argument.IsNotNullOrWhiteSpace(providerName);
+        Argument.IsNotNull(configureServices);
+
+        if (_durableStorageProvider is { } registered)
+        {
+            throw new InvalidOperationException(
+                $"Jobs takes one durable storage provider, and {registered}(...) is already registered; "
+                    + $"{providerName}(...) cannot be added. Remove one of the two calls."
+            );
+        }
+
+        _durableStorageProvider = providerName;
+        RequiresCoordinatedMembership = true;
+        ExternalProviderConfigServiceAction += configureServices;
+    }
 
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
     [field: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]

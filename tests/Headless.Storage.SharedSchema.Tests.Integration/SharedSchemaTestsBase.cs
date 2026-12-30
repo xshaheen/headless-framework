@@ -9,11 +9,7 @@ using Headless.Hosting.Schema;
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
-using Headless.Sql;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -26,15 +22,8 @@ namespace Tests;
 /// <see cref="HeadlessStorageDefaults.Schema" /> schema without name collisions, survives initializers racing the
 /// shared <c>CREATE SCHEMA</c> from concurrently starting hosts, and treats a later startup as a no-op.
 /// </summary>
-/// <remarks>
-/// Jobs is left out of the concurrent hosts on purpose: its tables come from EF Core's create script, which is not
-/// idempotent and which the consuming application owns, so it cannot take part in an initializer race.
-/// </remarks>
 public abstract class SharedSchemaTestsBase : TestBase
 {
-    /// <summary>The tables the Jobs EF Core model creates, in this provider's naming convention.</summary>
-    protected abstract string[] ExpectedJobsTables { get; }
-
     /// <summary>An object the catalog reports, with its schema and the provider's type code for it.</summary>
     protected sealed record CatalogObject(string Schema, string Name, string Type);
 
@@ -55,12 +44,6 @@ public abstract class SharedSchemaTestsBase : TestBase
 
     /// <summary>Selects this provider's messaging storage through the parameterless overload.</summary>
     protected abstract void UseMessagingStorage(MessagingSetupBuilder setup);
-
-    /// <summary>The SQL dialect for portable Jobs claims on this store.</summary>
-    protected abstract ISqlDialect JobsDialect { get; }
-
-    /// <summary>Points the Jobs EF Core store at the database.</summary>
-    protected abstract void UseJobsStore(DbContextOptionsBuilder db, string connectionString);
 
     /// <summary>Every framework-created object the catalog reports, in any non-system schema.</summary>
     protected abstract Task<IReadOnlyList<CatalogObject>> ReadCatalogAsync(
@@ -256,7 +239,7 @@ public abstract class SharedSchemaTestsBase : TestBase
     /// </summary>
     private SchemaRunner _BuildFullRunner(string connectionString, out ContributionOwners owners)
     {
-        var host = _BuildHost(connectionString, "node-runner", includeJobs: false);
+        var host = _BuildHost(connectionString, "node-runner");
         var messaging = _BuildMessaging(connectionString);
         owners = new ContributionOwners(host, messaging);
 
@@ -309,8 +292,8 @@ public abstract class SharedSchemaTestsBase : TestBase
 
     private async Task _RunScenarioAsync(string connectionString)
     {
-        using var hostA = _BuildHost(connectionString, "node-a", includeJobs: false);
-        using var hostB = _BuildHost(connectionString, "node-b", includeJobs: false);
+        using var hostA = _BuildHost(connectionString, "node-a");
+        using var hostB = _BuildHost(connectionString, "node-b");
         await using var messagingA = _BuildMessaging(connectionString);
         await using var messagingB = _BuildMessaging(connectionString);
 
@@ -325,26 +308,12 @@ public abstract class SharedSchemaTestsBase : TestBase
         // A fenced acquire from each host proves startup created the lock fence sequence it reads.
         await Task.WhenAll(_AcquireFencedLockAsync(hostA), _AcquireFencedLockAsync(hostB));
 
-        // then: every raw family's objects are in the shared schema, and Jobs has none yet
-        var rawObjects = await ReadCatalogAsync(connectionString, AbortToken);
-        _AssertExpectedObjects(rawObjects, includeJobs: false);
+        // then: every family's objects are in the shared schema
+        var objects = await ReadCatalogAsync(connectionString, AbortToken);
+        _AssertExpectedObjects(objects);
 
-        // when: the consumer creates the Jobs tables in the same schema, then a third host carrying every family
-        // starts against the populated database
-        using var hostC = _BuildHost(connectionString, "node-c", includeJobs: true);
-        await _CreateJobsTablesAsync(hostC);
-
-        var withJobs = await ReadCatalogAsync(connectionString, AbortToken);
-        _AssertExpectedObjects(withJobs, includeJobs: true);
-        withJobs.Should().Contain(rawObjects, "creating the Jobs tables must leave every other family's objects alone");
-
-        withJobs
-            .Except(rawObjects)
-            .Where(o => string.Equals(o.Type, TableType, StringComparison.Ordinal))
-            .Select(o => o.Name)
-            .Should()
-            .BeEquivalentTo(ExpectedJobsTables, "the consumer's create script adds only the Jobs model");
-
+        // when: a third host carrying every family starts against the populated database
+        using var hostC = _BuildHost(connectionString, "node-c");
         await using var messagingC = _BuildMessaging(connectionString);
         await hostC.StartAsync(AbortToken);
         await messagingC.GetRequiredService<SchemaRunner>().ApplyAsync(AbortToken);
@@ -352,7 +321,7 @@ public abstract class SharedSchemaTestsBase : TestBase
 
         // then: the restart created nothing
         var afterRestart = await ReadCatalogAsync(connectionString, AbortToken);
-        afterRestart.Should().BeEquivalentTo(withJobs, "a startup against an initialized schema must be a no-op");
+        afterRestart.Should().BeEquivalentTo(objects, "a startup against an initialized schema must be a no-op");
 
         var userSchemas = await ReadUserSchemasAsync(connectionString, AbortToken);
         userSchemas.Should().Equal([HeadlessStorageDefaults.Schema], "no feature may create objects elsewhere");
@@ -362,7 +331,7 @@ public abstract class SharedSchemaTestsBase : TestBase
         await hostA.StopAsync(AbortToken);
     }
 
-    private void _AssertExpectedObjects(IReadOnlyList<CatalogObject> objects, bool includeJobs)
+    private void _AssertExpectedObjects(IReadOnlyList<CatalogObject> objects)
     {
         objects
             .Should()
@@ -378,12 +347,6 @@ public abstract class SharedSchemaTestsBase : TestBase
             .ToList();
 
         var expectedTables = ExpectedRawTables.SelectMany(f => f.Value).ToList();
-
-        if (includeJobs)
-        {
-            expectedTables.AddRange(ExpectedJobsTables);
-        }
-
         var expectedSequences = ExpectedRawSequences.SelectMany(f => f.Value).ToList();
 
         // Every family creates with IF NOT EXISTS, so two families claiming one name would silently share an object;
@@ -408,14 +371,6 @@ public abstract class SharedSchemaTestsBase : TestBase
         await handle.ReleaseAsync();
     }
 
-    private static async Task _CreateJobsTablesAsync(IHost host)
-    {
-        await using var scope = host.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<JobsDbContext>();
-        var creator = (RelationalDatabaseCreator)db.GetService<IDatabaseCreator>();
-        await creator.CreateTablesAsync(AbortToken);
-    }
-
     private ServiceProvider _BuildMessaging(string connectionString)
     {
         var services = new ServiceCollection();
@@ -430,7 +385,7 @@ public abstract class SharedSchemaTestsBase : TestBase
         return services.BuildServiceProvider();
     }
 
-    private IHost _BuildHost(string connectionString, string nodeId, bool includeJobs)
+    private IHost _BuildHost(string connectionString, string nodeId)
     {
         var builder = Host.CreateApplicationBuilder(
             new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
@@ -450,19 +405,6 @@ public abstract class SharedSchemaTestsBase : TestBase
 
         AddSharedConnection(builder.Services, connectionString);
         AddRawFamilies(builder.Services);
-
-        if (includeJobs)
-        {
-            builder.Services.AddHeadlessJobs(options =>
-            {
-                options.DisableBackgroundServices();
-                options.UseEntityFramework(ef =>
-                    ef.UsePortableClaims(JobsDialect)
-                        .UseJobsDbContext<JobsDbContext>(db => UseJobsStore(db, connectionString))
-                );
-            });
-        }
-
         builder.Services.AddDeployStepsOnStartup();
         return builder.Build();
     }

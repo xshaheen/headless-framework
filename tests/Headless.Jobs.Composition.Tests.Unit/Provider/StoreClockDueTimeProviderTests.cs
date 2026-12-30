@@ -2,22 +2,16 @@
 
 using Headless;
 using Headless.Jobs;
-using Headless.Jobs.Infrastructure;
 using Headless.Jobs.Provider;
-using Headless.Sql.Sqlite;
 using Headless.Testing.Tests;
-using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Provider;
 
 /// <summary>
 /// A run-now time job is stamped by the store inside its write, from the store's own clock. The in-memory store's clock
-/// is its <see cref="TimeProvider"/>; the generic EF store on a backend with no statement clock (SQLite) falls back to
-/// the host's <see cref="TimeProvider"/>, which on an embedded database is the store clock.
+/// is its <see cref="TimeProvider"/>.
 /// </summary>
 public sealed class StoreClockDueTimeProviderTests : TestBase
 {
@@ -96,36 +90,6 @@ public sealed class StoreClockDueTimeProviderTests : TestBase
         (await store.GetTimeJobByIdAsync(loserId, AbortToken)).Should().BeNull();
     }
 
-    [Fact]
-    public async Task should_stamp_a_run_now_root_from_the_host_clock_when_the_ef_backend_has_no_statement_clock()
-    {
-        await using var connection = new SqliteConnection("DataSource=:memory:");
-        await connection.OpenAsync(AbortToken);
-        await using var services = new ServiceCollection()
-            .AddEntityFrameworkSqlite()
-            .AddSingleton(new JobsEfCoreOptionBuilder())
-            .AddSingleton(new JobsStorageOptions())
-            .AddSingleton(new JobsSqlDialect(SqliteDialect.Instance))
-            .BuildServiceProvider();
-        var options = new DbContextOptionsBuilder<JobsDbContext>()
-            .UseSqlite(connection)
-            .UseApplicationServiceProvider(services)
-            .Options;
-        await using (var schema = new JobsDbContext(options))
-        {
-            await schema.Database.EnsureCreatedAsync(AbortToken);
-        }
-
-        var hostClock = new FakeTimeProvider(_StoreNow);
-        var store = _SqliteStore(options, hostClock);
-        var job = _Job(null);
-
-        var result = await store.AddTimeJobsAsync([job], _RunNow(job.Id), AbortToken);
-
-        result.StoreNow.Should().Be(_StoreNow);
-        (await store.GetTimeJobByIdAsync(job.Id, AbortToken))!.ScheduledAt.Should().Be(_StoreNow);
-    }
-
     private static TimeJobDueTimeSeeder _RunNow(params Guid[] relativeRootIds)
     {
         return (root, storeNow) => relativeRootIds.Contains(root.Id) ? storeNow : null;
@@ -150,52 +114,5 @@ public sealed class StoreClockDueTimeProviderTests : TestBase
             .BuildServiceProvider();
 
         return new JobsInMemoryPersistenceProvider(services);
-    }
-
-    private static JobsEfCorePersistenceProvider<JobsDbContext> _SqliteStore(
-        DbContextOptions<JobsDbContext> options,
-        TimeProvider hostClock
-    )
-    {
-        var contexts = new OptionsDbContextFactory(options);
-        var ownerIdentity = new FixedOwnerIdentity();
-        var schedulerOptions = new SchedulerOptionsBuilder();
-        var guids = new SequentialGuidGenerator(SequentialGuidType.Version7);
-
-        return new(
-            contexts,
-            options,
-            hostClock,
-            guids,
-            ownerIdentity,
-            schedulerOptions,
-            cache: null,
-            new EfCoreCasJobsClaimStrategy<JobsDbContext>(contexts, hostClock, guids, ownerIdentity, schedulerOptions),
-            NullLogger.Instance
-        );
-    }
-
-    private sealed class OptionsDbContextFactory(DbContextOptions<JobsDbContext> options)
-        : IDbContextFactory<JobsDbContext>
-    {
-        public JobsDbContext CreateDbContext() => new(options);
-    }
-
-    private sealed class FixedOwnerIdentity : IJobsOwnerIdentity
-    {
-        public string DisplayOwner => "store-clock-node";
-
-        public CancellationToken MembershipLostToken => CancellationToken.None;
-
-        public CancellationToken GetMembershipLostToken(string? claimOwner) => MembershipLostToken;
-
-        public ValueTask<bool> WaitForMembershipAsync(CancellationToken cancellationToken) =>
-            ValueTask.FromResult(false);
-
-        public bool TryGetStampOwner([NotNullWhen(true)] out string? owner)
-        {
-            owner = DisplayOwner;
-            return true;
-        }
     }
 }

@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
-using Headless.Jobs.Infrastructure;
+using Headless.Jobs.Internal;
 using Headless.Testing.Tests;
 
 namespace Tests.Provider;
@@ -22,9 +22,9 @@ public sealed class JobsClaimConflictsTests : TestBase
     [Fact]
     public void should_count_nothing_when_claim_filled_its_budget()
     {
-        var candidates = _Candidates(JobsClaimStrategyDefaults.MaxClaimBatchSize + 50);
+        var candidates = _Candidates(JobsClaimDefaults.MaxClaimBatchSize + 50);
         var claimed = candidates
-            .Take(JobsClaimStrategyDefaults.MaxClaimBatchSize)
+            .Take(JobsClaimDefaults.MaxClaimBatchSize)
             .ToDictionary(x => x.Id, _ => DateTimeOffset.UnixEpoch);
 
         var lost = JobsClaimConflicts.CountLost(candidates, claimed, JobsRunFilter.All, JobsClusterConcurrency.None);

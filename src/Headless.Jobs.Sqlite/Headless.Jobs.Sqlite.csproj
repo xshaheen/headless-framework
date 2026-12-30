@@ -1,0 +1,18 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>SQLite store for Headless Jobs without Entity Framework Core, for several processes on one host that share a database file.</Description>
+    <PackageTags>headless;jobs;scheduling;database;sqlite;dotnet</PackageTags>
+    <RootNamespace>Headless.Jobs</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+    <ProjectReference Include="..\Headless.Jobs.Sql\Headless.Jobs.Sql.csproj" />
+    <ProjectReference Include="..\Headless.Sql.Sqlite\Headless.Sql.Sqlite.csproj" />
+  </ItemGroup>
+</Project>

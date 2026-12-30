@@ -2,6 +2,7 @@
 
 using System.Reflection;
 using Headless.Jobs;
+using Headless.Jobs.Internal;
 using Microsoft.Extensions.Logging;
 
 namespace Tests.Logging;
@@ -14,9 +15,10 @@ public sealed partial class JobsLoggerMessageEventIdTests
         typeof(JobAttribute).Assembly,
         typeof(JobFunctionRegistry).Assembly,
         typeof(SetupJobsDashboard).Assembly,
-        typeof(SetupJobsEntityFramework).Assembly,
-        typeof(SetupPostgreSqlJobsEntityFramework).Assembly,
-        typeof(SetupSqlServerJobsEntityFramework).Assembly,
+        typeof(JobsClaimConflicts).Assembly,
+        typeof(SetupJobsPostgreSql).Assembly,
+        typeof(SetupJobsSqlServer).Assembly,
+        typeof(SetupJobsSqlite).Assembly,
     ];
 
     [Fact]

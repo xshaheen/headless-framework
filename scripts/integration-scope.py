@@ -33,9 +33,9 @@ DEFAULT_WEIGHT = 15
 SHARD_SECONDS = 420
 WEIGHTS = {
     # This suite's own collections fill a runner, so it weighs a whole shard and little joins it in a full run.
-    "Headless.Jobs.EntityFramework.SqlServer": SHARD_SECONDS,
+    "Headless.Jobs.SqlServer": SHARD_SECONDS,
     "Headless.Testing.Testcontainers": 216,
-    "Headless.Jobs.EntityFramework.PostgreSql": 181,
+    "Headless.Jobs.PostgreSql": 181,
     "Headless.Caching.Redis": 83,
     "Headless.Tus.S3": 73,
     "Headless.Sequences.SqlServer": 71,

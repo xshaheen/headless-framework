@@ -45,6 +45,12 @@ public sealed record JobRunQuery
     /// <summary>Gets the one kind to read, or <see langword="null"/> for both.</summary>
     public JobRunKind? Kind { get; init; }
 
+    /// <summary>
+    /// Gets the tenant scope to read; <see langword="null"/> and <see cref="JobTenantFilter.Any"/> read every run.
+    /// <see cref="IJobInspector"/> resolves it against the ambient tenant.
+    /// </summary>
+    public JobTenantFilter? Tenant { get; init; }
+
     /// <summary>Gets the functions to read, compared ordinally; <see langword="null"/> or empty for every function.</summary>
     public IReadOnlyCollection<string>? Functions { get; init; }
 
@@ -504,6 +510,13 @@ public sealed record JobRunCursor
         add(query.FailureFingerprint);
         add(query.ActionableFailuresOnly ? "1" : null);
         add(string.IsNullOrEmpty(query.Text) ? null : query.Text);
+
+        // Written only for a narrowing filter, so an unset filter and Any digest alike.
+        if (query.Tenant is { IncludeAll: false } tenant)
+        {
+            add("tenant");
+            add(tenant.TenantId);
+        }
 
         var digest = SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString()));
 

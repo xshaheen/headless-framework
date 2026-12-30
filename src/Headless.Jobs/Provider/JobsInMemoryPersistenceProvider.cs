@@ -7476,7 +7476,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             TenantId = occurrence.TenantId,
             Culture = occurrence.Culture,
             UICulture = occurrence.UICulture,
-            CronJob = occurrence.CronJob,
+            CronJob = occurrence.CronJob is null ? null! : _CloneCronJob(occurrence.CronJob),
             CronJobId = occurrence.CronJobId,
             Status = occurrence.Status,
             RetryCount = occurrence.RetryCount,

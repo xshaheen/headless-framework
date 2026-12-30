@@ -4,9 +4,7 @@ using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
-using Headless.Sql.Sqlite;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
@@ -15,13 +13,13 @@ using Microsoft.Extensions.Options;
 namespace Tests.HealthChecks;
 
 /// <summary>
-/// A Jobs host's readiness reports whether it can run jobs: activation, shutdown, the scheduler loop, and the EF store.
+/// A Jobs host's readiness reports whether it can run jobs: activation, shutdown, the scheduler loop, and the job store.
 /// </summary>
 public sealed class JobsHealthCheckTests : TestBase
 {
     private const string _JobsCheck = "jobs";
     private const string _SchedulerCheck = "jobs-scheduler";
-    private static readonly string _StorageCheck = "jobs-storage-" + typeof(ProbeJobsDbContext).FullName;
+    private const string _StorageCheck = "jobs-storage-sqlite";
 
     [Fact]
     public async Task should_pass_the_check_command_of_a_host_that_was_never_started()
@@ -177,12 +175,7 @@ public sealed class JobsHealthCheckTests : TestBase
         services.AddLogging();
         services.AddSingleton(Substitute.For<INodeMembership>());
         services.RemoveHealthChecks(registration => registration.Tags.Contains(HeadlessHealthCheckTags.Jobs));
-        services.AddHeadlessJobs(jobs =>
-            jobs.UseEntityFramework(ef =>
-                ef.UsePortableClaims(SqliteDialect.Instance)
-                    .UseJobsDbContext<ProbeJobsDbContext>(db => db.UseSqlite(_InMemory))
-            )
-        );
+        services.AddHeadlessJobs(jobs => jobs.UseSqlite(_InMemory));
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -193,10 +186,10 @@ public sealed class JobsHealthCheckTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_ef_storage_healthy_when_the_store_can_connect()
+    public async Task should_report_storage_healthy_when_the_store_can_connect()
     {
         // given
-        await using var provider = _EfProvider(_InMemory);
+        await using var provider = _SqliteProvider(_InMemory);
 
         // when
         var entry = await _CheckAsync(provider, _StorageCheck);
@@ -214,11 +207,11 @@ public sealed class JobsHealthCheckTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_ef_storage_unhealthy_when_the_store_cannot_connect()
+    public async Task should_report_storage_unhealthy_when_the_store_cannot_connect()
     {
         // given - Mode=ReadOnly refuses to create the missing file, so the connection cannot open
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "missing.db");
-        await using var provider = _EfProvider($"Data Source={path};Mode=ReadOnly");
+        await using var provider = _SqliteProvider($"Data Source={path};Mode=ReadOnly");
 
         // when
         var entry = await _CheckAsync(provider, _StorageCheck);
@@ -231,18 +224,12 @@ public sealed class JobsHealthCheckTests : TestBase
 
     private const string _InMemory = "Data Source=:memory:";
 
-    private static ServiceProvider _EfProvider(string connectionString)
+    private static ServiceProvider _SqliteProvider(string connectionString)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(Substitute.For<INodeMembership>());
-        services.AddHeadlessJobs(jobs =>
-            jobs.DisableBackgroundServices()
-                .UseEntityFramework(ef =>
-                    ef.UsePortableClaims(SqliteDialect.Instance)
-                        .UseJobsDbContext<ProbeJobsDbContext>(db => db.UseSqlite(connectionString))
-                )
-        );
+        services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices().UseSqlite(connectionString));
 
         return services.BuildServiceProvider();
     }
@@ -300,8 +287,6 @@ public sealed class JobsHealthCheckTests : TestBase
             .GetRequiredService<IOptions<HealthCheckServiceOptions>>()
             .Value.Registrations.Single(r => string.Equals(r.Name, name, StringComparison.Ordinal));
     }
-
-    private sealed class ProbeJobsDbContext(DbContextOptions<ProbeJobsDbContext> options) : JobsDbContext(options);
 
     private sealed class BlockingStopService : IHostedService
     {

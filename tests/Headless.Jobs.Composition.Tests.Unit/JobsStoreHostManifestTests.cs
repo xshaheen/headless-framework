@@ -4,7 +4,6 @@ using System.Text.Json;
 using Headless.Coordination;
 using Headless.Jobs;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -33,8 +32,8 @@ public sealed class JobsStoreHostManifestTests : TestBase
             .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
-                services.AddDbContext<ApplicationContext>(db => db.UseNpgsql(_UnreachableDatabase));
-                services.AddHeadlessJobs(jobs => jobs.UsePostgreSql<ApplicationContext>(_ => { }));
+                services.AddHeadlessCoordination(setup => setup.UsePostgreSql(_UnreachableDatabase));
+                services.AddHeadlessJobs(jobs => jobs.UsePostgreSql(_UnreachableDatabase));
             })
             .Build();
 
@@ -64,6 +63,4 @@ public sealed class JobsStoreHostManifestTests : TestBase
             Console.SetOut(originalOut);
         }
     }
-
-    private sealed class ApplicationContext(DbContextOptions<ApplicationContext> options) : DbContext(options);
 }

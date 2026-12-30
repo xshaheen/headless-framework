@@ -1,18 +1,15 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
-using System.Data.Common;
 using Headless.Coordination;
 using Headless.Emails;
 using Headless.Hosting;
+using Headless.Hosting.Schema;
 using Headless.Jobs;
 using Headless.Notifications;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -28,12 +25,9 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
 {
     protected TFixture Fixture { get; } = fixture;
 
-    protected abstract void ConfigureContext(DbContextOptionsBuilder options);
+    protected abstract void ConfigureCoordination(HeadlessCoordinationSetupBuilder coordination);
 
-    protected abstract void ConfigureJobsStore(
-        JobsOptionsBuilder jobs,
-        Action<CoordinationOptions> configureCoordination
-    );
+    protected abstract void ConfigureJobsStore(JobsOptionsBuilder jobs);
 
     // The host scope runs as a system job. Each send fails its first attempt, so Jobs has to run it again.
     [Theory]
@@ -42,7 +36,8 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
     public async Task should_send_a_committed_dispatch_and_leave_nothing_of_a_rolled_back_one(string? tenantId)
     {
         using var host = _BuildHost();
-        await _EnsureJobsTablesAsync(host.Services);
+        // The job count below reads the store before the host start would provision it.
+        await new SchemaRunner(host.Services.GetServices<SchemaContribution>()).ApplyAsync(AbortToken);
         var jobs = await _CountJobsAsync(host.Services);
         await host.StartAsync(AbortToken);
 
@@ -82,11 +77,13 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
             new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
         );
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
-        builder.Services.AddDbContext<NotificationJobsDbContext>(ConfigureContext);
         builder.Services.AddUnitOfWork();
-        builder.Services.AddHeadlessJobs(jobs =>
-            ConfigureJobsStore(jobs, static coordination => coordination.ClusterName = "notification-jobs")
-        );
+        builder.Services.AddHeadlessCoordination(coordination =>
+        {
+            coordination.ConfigureOptions(options => options.ClusterName = "notification-jobs");
+            ConfigureCoordination(coordination);
+        });
+        builder.Services.AddHeadlessJobs(ConfigureJobsStore);
         builder.Services.AddHeadlessNotifications(setup =>
         {
             Fixture.ConfigureNotifications(setup);
@@ -101,31 +98,13 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
         return builder.Build();
     }
 
-    // The container database already exists, which makes EnsureCreated a no-op, and every test here shares it.
-    private async Task _EnsureJobsTablesAsync(IServiceProvider services)
-    {
-        try
-        {
-            await _CountJobsAsync(services);
-
-            return;
-        }
-        catch (DbException)
-        {
-            // No test has created them yet.
-        }
-
-        await using var scope = services.CreateAsyncScope();
-        var context = scope.ServiceProvider.GetRequiredService<NotificationJobsDbContext>();
-        await context.GetService<IRelationalDatabaseCreator>().CreateTablesAsync(AbortToken);
-    }
-
     private async Task<int> _CountJobsAsync(IServiceProvider services)
     {
-        await using var scope = services.CreateAsyncScope();
-        var context = scope.ServiceProvider.GetRequiredService<NotificationJobsDbContext>();
+        var count = await services
+            .GetRequiredService<IJobInspector>()
+            .CountRunsAsync(new JobRunQuery { Kind = JobRunKind.TimeJob }, cancellationToken: AbortToken);
 
-        return await context.Set<TimeJobEntity>().CountAsync(AbortToken);
+        return count.Count;
     }
 
     private async Task<Guid> _DispatchAsync(IServiceProvider services, string? tenantId, bool commit)
@@ -213,6 +192,3 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
         ) => ValueTask.FromResult(NotificationChannelSendResult.Sent($"resolved:{context.Destination!.Email}"));
     }
 }
-
-/// <summary>The application context that holds the Jobs tables.</summary>
-public sealed class NotificationJobsDbContext(DbContextOptions<NotificationJobsDbContext> options) : DbContext(options);

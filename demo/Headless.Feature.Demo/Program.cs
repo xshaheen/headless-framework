@@ -15,7 +15,6 @@ using Headless.Permissions;
 using Headless.Security;
 using Headless.Settings;
 using Headless.Sql;
-using Headless.Sql.Sqlite;
 using Headless.UnitOfWork;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
@@ -44,12 +43,7 @@ builder.Services.AddHeadlessPermissions(setup => setup.UseSqlite());
 builder.Services.AddHeadlessSettings(setup => setup.UseSqlite());
 
 builder.Services.AddHeadlessCoordination(setup => setup.UseSqlite());
-builder.Services.AddHeadlessJobs(jobs =>
-    jobs.UseEntityFramework(ef =>
-        ef.UsePortableClaims(SqliteDialect.Instance)
-            .UseApplicationDbContext<ShopDbContext>(ConfigurationType.UseModelCustomizer)
-    )
-);
+builder.Services.AddHeadlessJobs(jobs => jobs.UseSqlite());
 
 builder.Services.AddHeadlessMessaging(setup =>
 {

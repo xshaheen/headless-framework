@@ -233,7 +233,7 @@ builder.Services.AddSingleton<ExternalInvoiceMiddleware>();
   options.ConfigureRequestJsonOptions(json => json.TypeInfoResolverChain.Insert(0, JobArgsJsonContext.Default));
   ```
 
-- Use a store other than `Headless.Jobs.EntityFramework`. The EF package and its PostgreSQL and SQL Server packages are not AOT-compatible, because EF Core generates query code at run time.
+- The in-memory store and the PostgreSQL, SQL Server, and SQLite stores are AOT-compatible. For a database store, pass a connection string or an options callback. The parameterless and `IConfiguration` overloads of `UsePostgreSql`, `UseSqlServer`, and `UseSqlite` carry trimming warnings.
 - Leave `Headless.Jobs.Dashboard` out. Its endpoints rely on reflection.
 
 **Verify:** a native AOT publish reports no trim or AOT warning from the Jobs packages, and the published host starts.

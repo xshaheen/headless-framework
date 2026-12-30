@@ -35,7 +35,6 @@ public sealed partial class OutboxBridgeIntegrationTests
             options => options.ReplaceService<IExecutionStrategyFactory, RetryOnceStrategyFactory>(),
             includeJobs: true
         );
-        await _CreateJobsSchemaAsync(provider);
 
         await using (var scope = provider.CreateAsyncScope())
         {

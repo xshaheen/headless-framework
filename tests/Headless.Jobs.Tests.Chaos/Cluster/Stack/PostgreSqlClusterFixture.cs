@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using DotNet.Testcontainers.Containers;
 using Headless.Coordination;
@@ -10,7 +11,6 @@ using Headless.Sql;
 using Headless.Sql.PostgreSql;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Testcontainers.PostgreSql;
@@ -48,13 +48,16 @@ public sealed class PostgreSqlClusterFixture : ClusterStoreFixture
             ApplicationName = applicationName,
             // A cut route refuses at once; short timeouts keep a black-holed one from stalling a pool for long.
             Timeout = 5,
-            CommandTimeout = 15,
+            CommandTimeout = (int)CommandTimeout.TotalSeconds,
         }.ConnectionString;
 
-    public override void UseStore(DbContextOptionsBuilder db, string connectionString) =>
-        db.UseNpgsql(connectionString);
-
-    public override void UseClaims(JobsEfCoreOptionBuilder ef) => ef.UsePostgreSqlClaims();
+    public override void UseJobsStore(JobsOptionsBuilder jobs, string connectionString) =>
+        jobs.UsePostgreSql(options =>
+        {
+            options.ConnectionString = connectionString;
+            // The store sets this on each command, over whatever the connection string says.
+            options.CommandTimeout = CommandTimeout;
+        });
 
     public override void UseCoordination(HeadlessCoordinationSetupBuilder setup, string connectionString) =>
         setup.UsePostgreSql(connectionString);
@@ -86,22 +89,14 @@ public sealed class PostgreSqlClusterFixture : ClusterStoreFixture
 
         public StorageNamingStyle NamingStyle => StorageNamingStyle.SnakeCase;
 
-        public string QualifiedTimeJobsTable => "headless.time_jobs";
-
-        public string QualifiedCronJobsTable => "headless.cron_jobs";
-
-        public string QualifiedCronJobOccurrencesTable => "headless.cron_job_occurrences";
-
-        public string QualifyTable(string schema, string table) => $"{schema}.\"{table}\"";
-
         public string UtcNowSqlExpression => "now()";
 
         public string UtcNowOffsetSqlExpression(int seconds) =>
             string.Create(CultureInfo.InvariantCulture, $"(now() + interval '{seconds} seconds')");
 
-        public string EfTranslatedDatabaseClockSql => "now()";
-
         public string LeaseDatabaseClockSql => "clock_timestamp()";
+
+        public string TransactionClockSql => "now()";
 
         public string ResetSql => throw new NotSupportedException("A cluster run gets a fresh database instead.");
 
@@ -110,13 +105,28 @@ public sealed class PostgreSqlClusterFixture : ClusterStoreFixture
         public void ConfigureCoordination(HeadlessCoordinationSetupBuilder setup) =>
             setup.UsePostgreSql(connectionString);
 
-        public void ConfigureStore(DbContextOptionsBuilder db) => db.UseNpgsql(connectionString);
+        public void ConfigureJobsStore(JobsOptionsBuilder builder, JobsCommandInterceptor? interceptor = null) =>
+            builder.UsePostgreSql(connectionString);
 
         public ISqlDialect Dialect => PostgreSqlDialect.Instance;
 
-        public void ConfigureClaims(JobsEfCoreOptionBuilder builder) => builder.UsePostgreSqlClaims();
-
         public DbConnection CreateConnection() => new NpgsqlConnection(connectionString);
+
+        public DbConnection CreateOtherDatabaseConnection() => throw new NotSupportedException();
+
+        public Task<TResult> RunUnitAsync<TResult>(
+            IUnitOfWorkFactory factory,
+            DbConnection connection,
+            Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+            IsolationLevel isolationLevel,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
+        public Task RunReplayableUnitAsync(
+            IUnitOfWorkFactory factory,
+            Func<IUnitOfWork, CancellationToken, Task> operation,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
 
         public void ConfigureUnitOfWork(IServiceCollection services) => throw new NotSupportedException();
 

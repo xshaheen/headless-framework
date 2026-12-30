@@ -140,7 +140,7 @@ public sealed class CronRulesDigestTests : TestBase
                 jobs.ConfigureScheduler(scheduler => scheduler.SchedulerTimeZone = schedulerTimeZone);
             }
 
-            (backgroundServices ? jobs : jobs.DisableBackgroundServices()).UseEntityFramework();
+            (backgroundServices ? jobs : jobs.DisableBackgroundServices()).UseSqlite("Data Source=jobs.db");
         });
 
         using var provider = services.BuildServiceProvider();

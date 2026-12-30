@@ -4,7 +4,6 @@ using Headless.Context;
 using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Reliability;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -57,11 +56,7 @@ internal static class Program
                 scheduler.CancellationObservationInterval = TimeSpan.FromMilliseconds(100);
                 scheduler.FallbackIntervalChecker = TimeSpan.FromMilliseconds(100);
             });
-            options.UseEntityFramework(ef =>
-            {
-                ef.UseJobsDbContext<JobsDbContext>(db => db.UseNpgsql(connectionString));
-                ef.UsePostgreSqlClaims();
-            });
+            options.UsePostgreSql(connectionString);
         });
 
         builder.Services.AddDeployStepsOnStartup();

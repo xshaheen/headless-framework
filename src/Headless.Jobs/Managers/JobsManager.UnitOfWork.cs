@@ -74,7 +74,7 @@ internal sealed partial class JobsManager
         context.Relational.Validate();
         context.Writer.ValidateContext(context.Relational, context.Validation);
 
-        // Jobs writes use a separate context, so a replay cannot restore them from the retained tracker; they have
+        // Jobs writes bypass the caller's change tracker, so a replay cannot restore them from it; they have
         // to be re-run. Replay re-runs the block that owns the unit: an owned unit (a RunAsync block) is the
         // caller's block, which schedules again, so it stays replayable. An observed unit belongs to someone
         // else's commit edge — the EF save pipeline enlisting its own save — which replays without re-running the
@@ -141,8 +141,8 @@ internal sealed partial class JobsManager
         // the in-memory provider). This is a mis-wire, not a fallback — fail loud rather than insert non-atomically.
         throw new InvalidOperationException(
             "An active unit of work has a joinable relational resource but the configured job persistence provider "
-                + "does not support coordinated writes. The coordinated-enqueue path requires the EF Core "
-                + "operational store (UseEntityFramework)."
+                + "does not support coordinated writes. The coordinated-enqueue path requires a relational job "
+                + "store: UsePostgreSql(...), UseSqlServer(...), or UseSqlite(...)."
         );
     }
 

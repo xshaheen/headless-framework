@@ -2,8 +2,6 @@ using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Console.Demo;
-using Headless.Sql.PostgreSql;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -25,19 +23,7 @@ var host = Host.CreateDefaultBuilder(args)
             services.AddModule<DemoModule>();
 
             // Configure Jobs with a PostgreSQL operational store.
-            services.AddHeadlessJobs(options =>
-            {
-                options.UseEntityFramework(efOptions =>
-                {
-                    efOptions
-                        .UsePortableClaims(PostgreSqlDialect.Instance)
-                        .UseJobsDbContext<JobsDbContext>(dbOptions =>
-                            dbOptions.UseNpgsql(connectionString, npgsql =>
-                                npgsql.MigrationsAssembly("Headless.Jobs.Console.Demo")
-                            )
-                        );
-                });
-            });
+            services.AddHeadlessJobs(options => options.UsePostgreSql(connectionString));
 
             services.AddHostedService<SampleScheduler>();
 
@@ -47,12 +33,5 @@ var host = Host.CreateDefaultBuilder(args)
         }
     )
     .Build();
-
-// Apply the Jobs operational store migrations. The coordination tables are set up as the host starts.
-await using (var scope = host.Services.CreateAsyncScope())
-{
-    var db = scope.ServiceProvider.GetRequiredService<JobsDbContext>();
-    await db.Database.MigrateAsync();
-}
 
 await host.RunAsync();

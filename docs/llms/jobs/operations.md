@@ -5,7 +5,7 @@ packages: Jobs.Dashboard
 
 # Operate and observe jobs
 
-> Part of [Jobs](../jobs.md). Readiness checks, the `describe` host manifest, OpenTelemetry traces and metrics, finished-run retention, attempt history, failure fingerprints, and the Jobs dashboard module.
+> Part of [Jobs](../jobs.md). Readiness checks, the `describe` host manifest, OpenTelemetry traces and metrics, finished-run retention, attempt history, failure fingerprints, reading runs from code, payload erasure, and the Jobs dashboard module.
 
 ## Readiness and host manifest
 
@@ -17,7 +17,7 @@ Jobs registers its readiness checks itself. There is no `AddJobsHealthChecks()` 
 | --- | --- | --- | --- |
 | `jobs` | Background services run (no `DisableBackgroundServices()`) | `Unhealthy` | Activation has not finished (the cron fingerprint drain after start is still running or retrying a failure), or host shutdown has begun. The host stops claiming work at shutdown, so a load balancer stops routing to it before the drain |
 | `jobs-scheduler` | Background services run | `Degraded` | The scheduler loop is not running: someone called `IJobsHostScheduler.StopAsync`, or `StartMode = JobsStartMode.Manual` and nothing started it. The host stays in rotation while the check reports it dispatches nothing |
-| `jobs-storage-{DbContext full name}` | `UseEntityFramework` with a Jobs context; also tagged `database` | `Unhealthy` | `Database.CanConnectAsync` fails on a context from the store's own pool. The probe writes nothing |
+| `jobs-storage-postgresql`, `jobs-storage-sqlserver`, or `jobs-storage-sqlite` | `UsePostgreSql`, `UseSqlServer`, or `UseSqlite`; also tagged `database` | `Unhealthy` | The store cannot open a connection and run `SELECT 1`. The probe writes nothing. On the application's own database it [folds into](../utilities.md#health-checks) that database's `sql-*` or `dbcontext-*` check |
 
 A scheduling-only host (`DisableBackgroundServices()`) gets only the storage check. To make `jobs-scheduler` fail readiness, call `ConfigureHeadlessHealthCheck("jobs-scheduler", o => o.FailureStatus = HealthStatus.Unhealthy)`, before or after `AddHeadlessJobs`.
 
@@ -189,7 +189,7 @@ Tag values:
 | `headless.jobs.lease_loss.reason` | On `lease_lost` only, the first reason the run lost its row: `renewal_unmatched`, `renewal_timed_out`, `renewal_failed`, `membership_lost`, `row_not_owned`, `retry_write_unmatched`, `completion_rejected`, `release_unmatched`, `release_failed`, or `start_rejected` (the write that starts a chain child matched no row) |
 | `headless.jobs.retry.kind` | `in_process` (the failure policy retried inside the run) or `recovery` (a run claimed with attempts already spent) |
 | `headless.jobs.trigger` | `scheduled`, `recovery` (a missed-run recovery, whose lag spans the outage), or `run_now` |
-| `headless.jobs.claim.strategy` | `postgresql`, `sqlserver`, or `cas` |
+| `headless.jobs.claim.strategy` | `postgresql`, `sqlserver`, or `sqlite` |
 | `headless.jobs.skip_reason` | `overlap` or `missed_run` |
 | `headless.jobs.drop_reason` | `full` (the queue is at capacity) or `stopping` (the host is shutting down) |
 
@@ -264,7 +264,7 @@ When a cron occurrence window is set, it replaces the general window for occurre
 
 Every execution of a time job or cron occurrence is stored as an attempt, so a run's timeline shows each retry with its node, times, outcome, exception, and failure fingerprint. The run row keeps only the latest exception and a retry count.
 
-- **Tables.** `TimeJobAttempts` (`TimeJobAttemptEntity`) and `CronJobOccurrenceAttempts` (`CronJobOccurrenceAttemptEntity`), keyed by run id and `Number`. Deleting a run deletes its attempts.
+- **Tables.** `time_job_attempts` and `cron_job_occurrence_attempts` (`TimeJobAttempts` and `CronJobOccurrenceAttempts` on SQL Server), keyed by run id and `Number`. Deleting a run deletes its attempts.
 - **One attempt per handler invocation.** An in-process retry is a new attempt. `Number` counts from 1 and keeps counting after a requeue. Opening an attempt is best effort: a failed open is logged and the run continues.
 - **Outcomes** (`JobAttemptOutcome`):
   - `Succeeded`, including `DueDone`.
@@ -275,7 +275,6 @@ Every execution of a time job or cron occurrence is stored as an attempt, so a r
   - `Released` when a stopping node hands the run back.
 - **Times.** `StartedAt` and `EndedAt` are UTC. A close the store writes for a sweep has no known start, so `StartedAt` stays `null`, and the reason (`Node is not alive!`, `Lease lapsed while running!`, or the stop reason) is in `ExceptionMessage`.
 - **Reads.** `IJobPersistenceProvider.GetTimeJobAttemptsAsync(id)` and `GetCronJobOccurrenceAttemptsAsync(id)` return a run's attempts in number order, the open one last.
-- **Model.** The built-in model customizer and `JobsDbContext` map both tables. A model you manage maps them through `FinalizeJobsModel(this)`. A model without them has no attempt history, and the dashboard's late-run figure then reports none.
 
 ## Failure fingerprint
 
@@ -286,6 +285,120 @@ A failed time job or cron occurrence stores `FailureFingerprint`, a versioned ke
 - **Fixed causes.** A failure the store writes without an exception stores a constant from `JobFailureFingerprints`: `v1:node-not-alive` (dead-node sweep, `MarkFailed`), `v1:lease-lapsed` (lapsed-lease sweep, `MarkFailed`), `v1:interrupted-by-shutdown` (a graceful stop settled a `MarkFailed` run), `v1:retry-budget-exhausted-by-recovery`, `v1:wait-timed-out` (`JobFailureFingerprints.WaitTimedOut`, workflow wait timeout), `v1:compensation-attempt-timed-out` (`JobFailureFingerprints.CompensationAttemptTimedOut`, undo attempt exceeded `AttemptTimeout`), `v1:dispatch-grace-expired` (`JobFailureFingerprints.DispatchGraceExpired`, workflow member unclaimed past `WorkflowDispatchGrace`), or `v1:execution-timed-out` (`JobFailureFingerprints.ExecutionTimedOut`, per-job execution timeout elapsed).
 - **Versioned.** A change to the algorithm is a new prefix. Rows under an older version keep their groups until they age out.
 - **Bounds.** The column holds at most `JobFailureFingerprints.MaxLength` (64) characters. The stored exception text is JSON with the outer exception's type and message, its frames, and up to five inner exceptions, at most 4,096 characters, with the message capped at 1,024. The frames leave out the calls that only carry a run to the handler: the generated job invoker and the Jobs executor, retry, and middleware pipeline. Handler frames, your own middleware, and `Headless.Jobs` methods the handler calls stay. The fingerprint does not change. Cut text ends with `… [truncated]`. When `AddHeadlessRedaction()` registers a text redactor, the message and frames are masked before they are stored and truncated, and so are a terminated run's reason and the node's host exception that the dashboard shows.
+
+## Inspect runs from code
+
+`IJobInspector` reads job state and never writes it. Use it instead of querying the Jobs tables yourself.
+
+- **Inject `IJobInspector` to read committed state.** Each call opens its own connection.
+- **Read through `unit.JobInspector` to see the unit's own uncommitted writes.** It runs on the unit's connection and transaction and keeps the unit's isolation level. It needs an active unit with a live relational resource on the Jobs database, checks that on every read, and otherwise throws `InvalidOperationException`. It never falls back to a committed read.
+
+| Member | Returns |
+| --- | --- |
+| `GetRunAsync(id)` | The `JobRunSummary` of a time job or cron occurrence, or `null` |
+| `ListRunsAsync(query, after, pageSize)` | A keyset page of both kinds |
+| `CountRunsAsync(query, cap)` | A count that stops at the cap |
+| `GetLiveJobIdsAsync(jobIds)` | The ids whose run is `Idle`, `Queued`, or `InProgress` |
+| `GetLiveCorrelationIdsAsync(correlationIds)` | The correlation ids, compared ordinally, that a live run carries |
+| `FindByBusinessKeyAsync(scope, key)` | The `KeyedJobSnapshot` of the current keyed generation, terminal ones included |
+
+| Store | Committed reads and erasure | `unit.JobInspector` |
+| --- | --- | --- |
+| PostgreSQL, SQL Server, SQLite | Yes. SQLite stores no keyed jobs, so `FindByBusinessKeyAsync` returns `null` | Yes |
+| In-memory | Yes | No. It throws `InvalidOperationException` |
+
+`JobTenantFilter.Of(id)` throws `ArgumentException` for an id that no job can be stored under: blank, longer than `JobsTenancyOptions.TenantIdMaxLength`, with surrounding whitespace, or with a control character or unpaired surrogate. An ambient tenant of that kind makes every read throw the same exception.
+
+With an ambient tenant, every read is scoped to it. A `JobTenantFilter` or `JobKeyScope` naming another tenant, `Any`, or `System` throws `InvalidOperationException`, and `GetRunAsync` returns `null` for a run of another tenant or of the system. Without an ambient tenant, `null` reads every run, `JobTenantFilter.System` the runs without a tenant, and `JobTenantFilter.Of(id)` one tenant. Cron occurrences are system scoped. This rule applies whether or not `RejectCrossTenantEnqueue()` is set.
+
+### Consistency and locking
+
+`ListRunsAsync` reads time jobs and cron occurrences in separate statements. When both must reflect one view, read inside a unit at `IsolationLevel.RepeatableRead`:
+
+```csharp
+using System.Data;
+using Microsoft.EntityFrameworkCore;
+
+var page = await factory.RunAsync(
+    db,
+    async (unit, ct) => await unit.JobInspector.ListRunsAsync(new JobRunQuery(), cancellationToken: ct),
+    IsolationLevel.RepeatableRead,
+    cancellationToken
+);
+```
+
+On PostgreSQL, the two statements then share one snapshot. On SQL Server, repeatable read locks the rows it has read, but a row inserted between the two statements can still appear.
+
+On SQL Server, the injected `ListRunsAsync` and `CountRunsAsync` never wait for a lock, with `READ_COMMITTED_SNAPSHOT` on or off. They skip a row that another transaction has locked, so the page or the count can leave it out. The other reads, and every read inside a unit, do not skip rows. With the setting off, they wait for the writer. See [`READ_COMMITTED_SNAPSHOT`](storage.md#turn-on-read_committed_snapshot). PostgreSQL returns the last committed row and waits for no writer.
+
+### Recover after a lost commit reply
+
+`UnitOfWorkInDoubtException` means the commit may or may not have landed. To settle it, keep the job id that the block returned, and read the run through the injected `IJobInspector`, which opens a new connection:
+
+```csharp
+using Headless.UnitOfWork;
+using Microsoft.EntityFrameworkCore;
+
+var inspector = provider.GetRequiredService<IJobInspector>();
+var jobId = Guid.Empty;
+
+try
+{
+    await factory.RunAsync(
+        db,
+        async (unit, ct) => jobId = await unit.Jobs.EnqueueAsync(new ProcessOrder(orderId), cancellationToken: ct),
+        cancellationToken
+    );
+}
+catch (UnitOfWorkInDoubtException)
+{
+    var committed = await inspector.GetRunAsync(jobId, cancellationToken) is not null;
+}
+```
+
+A run means the unit committed, and your business writes committed with it. `null` means it did not, unless retention already deleted the run.
+
+## Erase stored payloads
+
+`IJobScheduler.ErasePayloadsAsync(query)` removes request data that finished work no longer needs and keeps the run rows, so counts and history stay. It covers four payload surfaces:
+
+| Surface | Result count |
+| --- | --- |
+| Time job requests | `TimeJobRequestsErased` |
+| Step results and checkpoints | `JobValuesDeleted` |
+| Compensation requests | `CompensationRequestsErased` |
+| Signal reply payloads | `SignalPayloadsErased` |
+
+It erases only finished work:
+
+- A standalone time job must be in a terminal status with no active lease.
+- A workflow must have ended `Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved` with no leased member. Only its terminal member rows are erased.
+- A held signal reply must belong to a finished workflow. A reply that no wait owns yet is removed whole: a workflow enqueued later never receives it, and sending it again stores it again. Set `CompletedBefore` to keep recent early replies.
+
+Live and leased runs, running, compensating, and compensation-failed workflows, and cron definitions and occurrences with their stored values are left alone. Erasure keeps `UpdatedAt`, so it does not extend retention or move a row past your cutoff. A requeued run whose request was erased runs without one.
+
+```csharp
+JobPayloadErasureResult result;
+
+do
+{
+    result = await scheduler.ErasePayloadsAsync(
+        new JobPayloadErasureQuery { CompletedBefore = timeProvider.GetUtcNow().AddDays(-30) },
+        cancellationToken
+    );
+} while (result.HasMore);
+```
+
+One call handles at most `BatchSize` jobs (1,000 by default, 4,000 at most). One job counts once, and signal replies share the batch. Call again while `HasMore` is `true`. Narrow a pass with these members:
+
+| Member | Effect |
+| --- | --- |
+| `CompletedBefore` | Exclusive |
+| `CorrelationId` | Ordinal |
+| `JobIds` | Time job or workflow ids. A workflow id covers all its jobs, and a member id only that member. `null` is no restriction, and an empty set matches nothing |
+| `Tenant` | The ambient tenant rule above applies |
+
+A reply that no wait owns has neither a correlation id nor a job id, so either filter skips it. The call commits on its own, even inside a unit: it has no `unit.Jobs` form.
 
 ---
 

@@ -5,7 +5,6 @@ using DotNet.Testcontainers.Containers;
 using Headless.Coordination;
 using Headless.Jobs;
 using Headless.Testing.Testcontainers;
-using Microsoft.EntityFrameworkCore;
 using Tests.Toxiproxy;
 
 namespace Tests.Cluster;
@@ -22,6 +21,9 @@ public abstract class ClusterStoreFixture : IAsyncLifetime
 {
     /// <summary>The most nodes a scenario runs.</summary>
     public const int MaxNodes = 3;
+
+    /// <summary>The command timeout of every route to the store, short so a black-holed route fails a call soon.</summary>
+    protected static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(15);
 
     private readonly RedisComponent _redis = new();
     private readonly List<ToxiproxyServer> _servers = [];
@@ -117,9 +119,8 @@ public abstract class ClusterStoreFixture : IAsyncLifetime
     /// </summary>
     public abstract string Proxied(string direct, ToxiproxyProxy route, string applicationName);
 
-    public abstract void UseStore(DbContextOptionsBuilder db, string connectionString);
-
-    public abstract void UseClaims(JobsEfCoreOptionBuilder ef);
+    /// <summary>Registers the raw-SQL Jobs store of this backend over <paramref name="connectionString"/>.</summary>
+    public abstract void UseJobsStore(JobsOptionsBuilder jobs, string connectionString);
 
     public abstract void UseCoordination(HeadlessCoordinationSetupBuilder setup, string connectionString);
 

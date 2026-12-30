@@ -16,8 +16,6 @@
     <InternalsVisibleTo Include="Headless.Idempotency.InMemory" />
     <InternalsVisibleTo Include="Headless.Idempotency.InMemory.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Idempotency.Tests.Harness" />
-    <InternalsVisibleTo Include="Headless.Jobs.EntityFramework" />
-    <InternalsVisibleTo Include="Headless.Jobs.EntityFramework.Tests.Harness" />
     <InternalsVisibleTo Include="Headless.Messaging" />
     <InternalsVisibleTo Include="Headless.Messaging.Testing" />
     <InternalsVisibleTo Include="Headless.Messaging.Testing.Tests.Unit" />

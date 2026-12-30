@@ -33,4 +33,8 @@ public interface IUnitOfWorkJobs : IUnitOfWorkFeature
     /// <summary>Returns a cron-job manager whose adds enlist in <paramref name="unitOfWork" />.</summary>
     /// <param name="unitOfWork">The unit whose transaction the job rows are written in.</param>
     ICronJobManager BindCronJobs(IUnitOfWork unitOfWork);
+
+    /// <summary>Returns an inspector whose reads run inside <paramref name="unitOfWork" />'s transaction.</summary>
+    /// <param name="unitOfWork">The unit whose transaction the job rows are read in.</param>
+    IJobInspector BindInspector(IUnitOfWork unitOfWork);
 }

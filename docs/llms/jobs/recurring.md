@@ -124,7 +124,7 @@ var recurringId = await scheduler.ScheduleRecurringAsync(
 
 - The call resolves the job's failure policy into the definition's stored retries when it creates the definition.
 - Through `unit.Jobs`, the definition commits with the unit ([atomic-enqueue.md](atomic-enqueue.md)). Through the injected scheduler it is its own commit.
-- `ICronJobManager.AddAsync` and `AddBatchAsync` also insert a new definition per call. On an EF backend other than PostgreSQL and SQL Server they throw `NotSupportedException` ([storage.md](storage.md#backend-support)).
+- `ICronJobManager.AddAsync` and `AddBatchAsync` also insert a new definition per call.
 - Change a definition's expression, zone, or policies through `ICronJobManager.UpdateAsync`. A schedule edit retires the pending occurrence and creates its replacement, which runs at the new schedule's next instant.
 
 **Verify:** the returned id resolves through `ICronJobManager` or the dashboard's Cron jobs view, with its next fire time.

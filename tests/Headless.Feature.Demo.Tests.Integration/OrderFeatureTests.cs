@@ -87,9 +87,7 @@ public sealed class OrderFeatureTests(DemoFixture fixture) : TestBase
 
         Messages.Published.Select(x => x.Message).OfType<OrderPlaced>().Should().NotContain(x => x.Quantity == 10);
         (await _ReadAsync(db => db.ProductSales.SingleAsync(AbortToken))).Quantity.Should().Be(101);
-        (await _ReadAsync(db => db.Set<TimeJobEntity>().CountAsync(x => x.TenantId == _tenant, AbortToken)))
-            .Should()
-            .Be(2);
+        (await _CountJobsAsync(new JobRunQuery { Kind = JobRunKind.TimeJob }, AbortToken)).Should().Be(2);
         (await _ReadAsync(db => db.OrderHistory.CountAsync(AbortToken))).Should().Be(2);
     }
 
@@ -152,10 +150,11 @@ public sealed class OrderFeatureTests(DemoFixture fixture) : TestBase
         var order = await _PlaceAsync(clerk, new PlaceOrder("A-1", "pen", 1));
         await _WaitUntilConfirmedAsync(order.Id);
         await Eventually.UntilAsync(
-            ct =>
-                _ReadAsync(db =>
-                    db.Set<TimeJobEntity>().AnyAsync(x => x.TenantId == _tenant && x.Status == JobStatus.Succeeded, ct)
-                ),
+            async ct =>
+                await _CountJobsAsync(
+                    new JobRunQuery { Kind = JobRunKind.TimeJob, Statuses = [JobStatus.Succeeded] },
+                    ct
+                ) > 0,
             cancellationToken: AbortToken
         );
 
@@ -298,6 +297,17 @@ public sealed class OrderFeatureTests(DemoFixture fixture) : TestBase
         Eventually.UntilAsync(
             ct => _ReadAsync(db => db.Orders.AnyAsync(x => x.Id == id && x.IsConfirmed, ct)),
             cancellationToken: AbortToken
+        );
+
+    private Task<int> _CountJobsAsync(JobRunQuery query, CancellationToken cancellationToken) =>
+        App.ExecuteScopeAsync(
+            async services =>
+            {
+                var inspector = services.GetRequiredService<IJobInspector>();
+
+                return (await inspector.CountRunsAsync(query, cancellationToken: cancellationToken)).Count;
+            },
+            _tenant
         );
 
     private Task<T> _ReadAsync<T>(Func<ShopDbContext, Task<T>> read) =>

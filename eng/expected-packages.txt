@@ -136,9 +136,10 @@ Headless.IpGeolocation.MaxMind
 Headless.Jobs
 Headless.Jobs.Abstractions
 Headless.Jobs.Dashboard
-Headless.Jobs.EntityFramework
-Headless.Jobs.EntityFramework.PostgreSql
-Headless.Jobs.EntityFramework.SqlServer
+Headless.Jobs.PostgreSql
+Headless.Jobs.Sql
+Headless.Jobs.SqlServer
+Headless.Jobs.Sqlite
 Headless.Jobs.Testing
 Headless.Leases.Dashboard
 Headless.Logging

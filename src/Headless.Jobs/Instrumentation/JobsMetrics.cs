@@ -112,7 +112,7 @@ internal sealed class JobsMetrics
     /// </summary>
     internal const string TagTrigger = "headless.jobs.trigger";
 
-    /// <summary>The claim strategy that lost the row: <c>postgresql</c>, <c>sqlserver</c>, or <c>cas</c>.</summary>
+    /// <summary>The claim strategy that lost the row: <c>postgresql</c>, <c>sqlserver</c>, <c>sqlite</c>, or <c>cas</c>.</summary>
     internal const string TagClaimStrategy = "headless.jobs.claim.strategy";
 
     /// <summary>Persisted workflow instances that reached a terminal status.</summary>
@@ -187,6 +187,8 @@ internal sealed class JobsMetrics
     internal const string ClaimStrategyPostgreSql = "postgresql";
 
     internal const string ClaimStrategySqlServer = "sqlserver";
+
+    internal const string ClaimStrategySqlite = "sqlite";
 
     internal const string ClaimStrategyCas = "cas";
 

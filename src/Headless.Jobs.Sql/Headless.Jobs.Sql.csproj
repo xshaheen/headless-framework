@@ -1,0 +1,28 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>The one relational job store shared by the Headless PostgreSQL, SQL Server, and SQLite Jobs providers, written against the Headless SQL dialect kit without Entity Framework Core.</Description>
+    <PackageTags>headless;jobs;scheduling;database;dotnet</PackageTags>
+    <RootNamespace>Headless.Jobs</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Jobs.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.Jobs.SqlServer" />
+    <InternalsVisibleTo Include="Headless.Jobs.Sqlite" />
+    <InternalsVisibleTo Include="Headless.Jobs.Sql.Tests.Harness" />
+    <InternalsVisibleTo Include="Headless.Jobs.PostgreSql.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Jobs.SqlServer.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Jobs.Sqlite.Tests.Integration" />
+    <InternalsVisibleTo Include="Headless.Jobs.Composition.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Jobs.Tests.Chaos" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Caching.Abstractions\Headless.Caching.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Fencing.Sql\Headless.Fencing.Sql.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+    <ProjectReference Include="..\Headless.Jobs\Headless.Jobs.csproj" />
+    <ProjectReference Include="..\Headless.Sql.Abstractions\Headless.Sql.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Sql\Headless.Sql.csproj" />
+    <ProjectReference Include="..\Headless.UnitOfWork\Headless.UnitOfWork.csproj" />
+  </ItemGroup>
+</Project>

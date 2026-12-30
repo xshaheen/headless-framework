@@ -1,16 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless;
 using Headless.Caching;
+using Headless.Coordination;
 using Headless.Jobs;
-using Headless.Jobs.Infrastructure;
 using Headless.Jobs.Internal;
-using Headless.Sql.Sqlite;
 using Headless.Testing.Tests;
 using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Tests.Caching;
 
@@ -110,11 +106,12 @@ public sealed class CronExpressionCacheTests : TestBase
         var cache = new CacheHarness(CacheBehavior.InvokeFactory);
         // The factory (DB load) itself throwing is a real load failure, not a cache-layer failure: factoryFailed
         // suppresses the fail-open path so the error surfaces rather than being masked as an empty cron set.
-        var sut = _CreateProviderWithoutDatabase(cache.Cache);
+        await using var unavailable = CronCacheFixture.Unavailable();
+        var sut = unavailable.CreateProvider(cache.Cache);
 
         var act = () => sut.GetAllCronJobExpressionsAsync(AbortToken);
 
-        await act.Should().ThrowAsync<InvalidOperationException>();
+        await act.Should().ThrowAsync<SqliteException>();
         cache.FactoryCalls.Should().Be(1);
     }
 
@@ -140,7 +137,8 @@ public sealed class CronExpressionCacheTests : TestBase
     public async Task get_all_cron_job_expressions_cache_failure_after_caller_cancellation_leaves_the_database_alone()
     {
         var cache = new CacheHarness(CacheBehavior.ThrowBeforeFactory);
-        var sut = _CreateProviderWithoutDatabase(cache.Cache);
+        await using var unavailable = CronCacheFixture.Unavailable();
+        var sut = unavailable.CreateProvider(cache.Cache);
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
@@ -220,7 +218,7 @@ public sealed class CronExpressionCacheTests : TestBase
                 AbortToken
             );
 
-        await act.Should().ThrowAsync<DbUpdateException>();
+        await act.Should().ThrowAsync<SqliteException>();
     }
 
     private static CronJobEntity _Cron(string function, string expression) =>
@@ -233,122 +231,62 @@ public sealed class CronExpressionCacheTests : TestBase
             Request = [],
         };
 
-    private static JobsEfCorePersistenceProvider<JobsDbContext> _CreateProviderWithoutDatabase(ICache cache)
+    private sealed class CronCacheFixture(SqliteJobsFile? database, string connectionString) : IAsyncDisposable
     {
-        var options = new DbContextOptionsBuilder<JobsDbContext>().UseSqlite("DataSource=:memory:").Options;
-        var dbContextFactory = Substitute.For<IDbContextFactory<JobsDbContext>>();
-        dbContextFactory.CreateDbContext().Returns(_ => throw new InvalidOperationException("database unavailable"));
-        dbContextFactory
-            .CreateDbContextAsync(AbortToken)
-            .ReturnsForAnyArgs<Task<JobsDbContext>>(_ => throw new InvalidOperationException("database unavailable"));
-
-        return _CreateProvider(dbContextFactory, options, cache);
-    }
-
-    private static JobsEfCorePersistenceProvider<JobsDbContext> _CreateProvider(
-        IDbContextFactory<JobsDbContext> dbContextFactory,
-        DbContextOptions<JobsDbContext> options,
-        ICache? cache = null
-    )
-    {
-        var ownerIdentity = new TestOwnerIdentity();
-        var schedulerOptions = new SchedulerOptionsBuilder();
-        var guidGenerator = new SequentialGuidGenerator(SequentialGuidType.Version7);
-
-        return new(
-            dbContextFactory,
-            options,
-            TimeProvider.System,
-            guidGenerator,
-            ownerIdentity,
-            schedulerOptions,
-            cache,
-            new EfCoreCasJobsClaimStrategy<JobsDbContext>(
-                dbContextFactory,
-                TimeProvider.System,
-                guidGenerator,
-                ownerIdentity,
-                schedulerOptions
-            ),
-            NullLogger.Instance
-        );
-    }
-
-    private sealed class CronCacheFixture : IDbContextFactory<JobsDbContext>, IAsyncDisposable
-    {
-        private readonly SqliteConnection _connection;
-        private readonly ServiceProvider _services;
-        private readonly DbContextOptions<JobsDbContext> _options;
-
-        private CronCacheFixture(
-            SqliteConnection connection,
-            ServiceProvider services,
-            DbContextOptions<JobsDbContext> options
-        )
-        {
-            _connection = connection;
-            _services = services;
-            _options = options;
-        }
+        private readonly List<ServiceProvider> _hosts = [];
 
         public static async Task<CronCacheFixture> CreateAsync()
         {
-            var connection = new SqliteConnection("DataSource=:memory:");
-            await connection.OpenAsync(AbortToken);
-
-            var services = new ServiceCollection()
-                .AddEntityFrameworkSqlite()
-                .AddSingleton(new JobsEfCoreOptionBuilder())
-                .AddSingleton(new JobsStorageOptions())
-                .AddSingleton(new JobsSqlDialect(SqliteDialect.Instance))
-                .BuildServiceProvider();
-
-            var options = new DbContextOptionsBuilder<JobsDbContext>()
-                .UseSqlite(connection)
-                .UseApplicationServiceProvider(services)
-                .Options;
-
-            var fixture = new CronCacheFixture(connection, services, options);
-            await using var dbContext = fixture.CreateDbContext();
-            await dbContext.Database.EnsureCreatedAsync(AbortToken);
+            var database = new SqliteJobsFile();
+            var fixture = new CronCacheFixture(database, database.ConnectionString);
+            var host = fixture._Host(cache: null);
+            await SqliteJobsFile.ApplySchemaAsync(host, AbortToken);
 
             return fixture;
         }
 
-        public JobsDbContext CreateDbContext() => new(_options);
+        // Mode=ReadOnly refuses to create the missing file, so every statement of this store fails to connect.
+        public static CronCacheFixture Unavailable()
+        {
+            var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "missing.db");
 
-        public JobsEfCorePersistenceProvider<JobsDbContext> CreateProvider(ICache? cache = null) =>
-            _CreateProvider(this, _options, cache);
+            return new CronCacheFixture(database: null, $"Data Source={path};Mode=ReadOnly");
+        }
+
+        public IJobPersistenceProvider CreateProvider(ICache? cache = null) =>
+            _Host(cache).GetRequiredService<IJobPersistenceProvider>();
 
         public async Task SeedCronJobsAsync(params CronJobEntity[] cronJobs)
         {
-            await using var dbContext = CreateDbContext();
-            await dbContext.Set<CronJobEntity>().AddRangeAsync(cronJobs, AbortToken);
-            await dbContext.SaveChangesAsync(AbortToken);
+            await using var db = JobsTestDb.For(_hosts[0]);
+            await db.Set<CronJobEntity>().AddRangeAsync(cronJobs, AbortToken);
+            await db.SaveChangesAsync(AbortToken);
         }
 
         public async ValueTask DisposeAsync()
         {
-            await _connection.DisposeAsync();
-            await _services.DisposeAsync();
+            foreach (var host in _hosts)
+            {
+                await host.DisposeAsync();
+            }
+
+            database?.Dispose();
         }
-    }
 
-    private sealed class TestOwnerIdentity : IJobsOwnerIdentity
-    {
-        public string DisplayOwner => "test-node";
-
-        public CancellationToken MembershipLostToken => CancellationToken.None;
-
-        public CancellationToken GetMembershipLostToken(string? claimOwner) => MembershipLostToken;
-
-        public ValueTask<bool> WaitForMembershipAsync(CancellationToken cancellationToken) =>
-            ValueTask.FromResult(false);
-
-        public bool TryGetStampOwner([NotNullWhen(true)] out string? owner)
+        private ServiceProvider _Host(ICache? cache)
         {
-            owner = DisplayOwner;
-            return true;
+            var services = new ServiceCollection().AddLogging().AddSingleton(Substitute.For<INodeMembership>());
+
+            if (cache is not null)
+            {
+                services.AddSingleton(cache);
+            }
+
+            services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices().UseSqlite(connectionString));
+            var host = services.BuildServiceProvider();
+            _hosts.Add(host);
+
+            return host;
         }
     }
 

@@ -15,6 +15,9 @@
     <PackageReference Include="OpenTelemetry.Api" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Jobs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
     <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
     <!-- TreatAsUsed: the storage and SMS providers use its validators through this package. -->

@@ -55,8 +55,8 @@ public static class SetupJobs
 
     /// <summary>
     /// Registers the Jobs subsystem: managers, the <c>IJobScheduler</c> facade, background services (unless disabled),
-    /// the in-memory persistence default (replaced by durable providers such as <c>UseEntityFramework</c>), and the
-    /// per-host <see cref="JobsRequestSerializationOptions"/> singleton. Generated modules added inside
+    /// the in-memory persistence default (replaced by <c>UsePostgreSql</c>, <c>UseSqlServer</c>, or <c>UseSqlite</c>),
+    /// and the per-host <see cref="JobsRequestSerializationOptions"/> singleton. Generated modules added inside
     /// <paramref name="optionsBuilder"/> with <c>AddModule</c>, or contributed with <c>services.ConfigureJobs(...)</c>
     /// before or after this call, register into this host's own catalog, which freezes when the host's job registry is
     /// first resolved.
@@ -303,6 +303,7 @@ public static class SetupJobs
             provider.GetRequiredService<JobsManager>()
         ));
         services.AddSingleton<IJobScheduler, JobScheduler>();
+        services.AddSingleton<IJobInspector, JobInspector>();
         services.AddSingleton<IUnitOfWorkJobs, UnitOfWorkJobsFeature>();
         services.AddSingleton<IInternalJobManager, InternalJobsManager>();
         // Default owner identity for the in-memory path + always-on instrumentation; the durable path overrides it.
@@ -716,7 +717,7 @@ public static class SetupJobs
         // register a NullNodeMembership fallback first and have coordination replace it. Inspect the LAST descriptor
         // — the one DI will actually resolve — not the first; FirstOrDefault would see the null fallback and reject a
         // valid config. A factory-registered NullNodeMembership cannot be detected pre-build, so AddHeadlessCoordination
-        // must be registered before AddHeadlessJobs(... UseEntityFramework(...)).
+        // must be registered before AddHeadlessJobs(...).
         var membershipDescriptor = services.LastOrDefault(descriptor =>
             descriptor.ServiceType == typeof(INodeMembership)
         );
@@ -729,7 +730,8 @@ public static class SetupJobs
         {
             throw new InvalidOperationException(
                 "The durable Jobs operational store requires a coordination provider. Register one with "
-                    + "AddHeadlessCoordination(...) before AddHeadlessJobs(... UseEntityFramework(...))."
+                    + "AddHeadlessCoordination(...) before AddHeadlessJobs(...) calls UsePostgreSql(...), "
+                    + "UseSqlServer(...), or UseSqlite(...)."
             );
         }
 

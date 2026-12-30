@@ -489,11 +489,7 @@ public sealed class JobsCluster : IAsyncDisposable
         {
             options.AddModule<ClusterJobsModule>();
             options.ConfigureScheduler(ClusterTimings.Configure);
-            options.UseEntityFramework(ef =>
-            {
-                ef.UseJobsDbContext<JobsDbContext>(db => Store.UseStore(db, jobsConnection));
-                Store.UseClaims(ef);
-            });
+            Store.UseJobsStore(options, jobsConnection);
         });
         services.AddSingleton(provider => new ClusterIncarnation(
             node,
@@ -542,11 +538,7 @@ public sealed class JobsCluster : IAsyncDisposable
             options.DisableStartupInitialization();
             options.AddModule<ClusterJobsModule>();
             options.ConfigureScheduler(ClusterTimings.Configure);
-            options.UseEntityFramework(ef =>
-            {
-                ef.UseJobsDbContext<JobsDbContext>(db => Store.UseStore(db, ConnectionString));
-                Store.UseClaims(ef);
-            });
+            Store.UseJobsStore(options, ConnectionString);
         });
 
         return builder.Build();
