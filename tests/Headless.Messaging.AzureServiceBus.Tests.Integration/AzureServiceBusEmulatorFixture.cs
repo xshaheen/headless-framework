@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
+using Azure.Messaging.ServiceBus.Administration;
 using Headless.Messaging;
 using Headless.Messaging.AzureServiceBus;
 using Headless.Messaging.Transport;
@@ -146,6 +147,54 @@ public sealed class AzureServiceBusEmulatorFixture : IAsyncLifetime
             enableSessions: options.RoutingAffinity,
             request: request,
             sessionOptions: options
+        );
+    }
+
+    /// <summary>
+    /// Opens a session on a queue created for it at run time, which its test may delete. The replacement session creates
+    /// the queue again when it is gone, as a deployment that restores it does.
+    /// </summary>
+    public async ValueTask<TransportConsumerConformanceSession> CreateDeletableQueueSessionAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        var connectionString = ConnectionString;
+        var administration = new ServiceBusAdministrationClient(AdministrationConnectionString);
+        var queueName = $"deletable-{Guid.NewGuid():N}";
+        var group = $"group-{Guid.NewGuid():N}";
+        await administration.CreateQueueAsync(queueName, cancellationToken);
+
+        return await AzureServiceBusFixture.CreateSessionAsync(
+            connectionString,
+            MessageLane.Queue,
+            queueName,
+            group,
+            AzureServiceBusMessagingOptions.DefaultTopicPath,
+            disposeEntity: async () =>
+            {
+                if (await administration.QueueExistsAsync(queueName, CancellationToken.None))
+                {
+                    await administration.DeleteQueueAsync(queueName, CancellationToken.None);
+                }
+            },
+            cancellationToken,
+            async replacementToken =>
+            {
+                if (!await administration.QueueExistsAsync(queueName, replacementToken))
+                {
+                    await administration.CreateQueueAsync(queueName, replacementToken);
+                }
+
+                return await AzureServiceBusFixture.CreateSessionAsync(
+                    connectionString,
+                    MessageLane.Queue,
+                    queueName,
+                    group,
+                    AzureServiceBusMessagingOptions.DefaultTopicPath,
+                    disposeEntity: null,
+                    replacementToken
+                );
+            }
         );
     }
 

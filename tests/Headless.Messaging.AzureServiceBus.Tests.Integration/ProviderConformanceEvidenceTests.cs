@@ -132,7 +132,8 @@ public sealed class ProviderConformanceEvidenceTests(AzureServiceBusFixture fixt
             ),
             .. ForBrokerFaults<AzureServiceBusEmulatorBrokerFaultTests>(
                 ConsumerPauseRecovery,
-                BrokerInterruptionRecovery
+                BrokerInterruptionRecovery,
+                ReadFaultEndsListening
             ),
             .. ForNetworkFaults<EmulatorNetworkFaults>(
                 (

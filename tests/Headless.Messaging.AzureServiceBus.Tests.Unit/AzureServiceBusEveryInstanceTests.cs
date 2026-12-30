@@ -290,6 +290,31 @@ public sealed class AzureServiceBusEveryInstanceTests : TestBase
     }
 
     [Fact]
+    public async Task should_keep_listening_when_its_own_subscription_is_missing()
+    {
+        // given
+        await using var factory = _CreateFactory();
+        await using var client = await factory.CreateAsync(_Request(_instanceId), AbortToken);
+        client.AttachCallbacks(onMessage: null, onLog: _ => { });
+        await client.SubscribeAsync(["PriceChanged"], AbortToken);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(5), stop.Token).AsTask();
+        await client.WaitUntilReadyAsync(AbortToken);
+
+        // when
+        _subscriptionExists = false;
+        await _RaiseProcessorErrorAsync(
+            client,
+            new ServiceBusException("gone", ServiceBusFailureReason.MessagingEntityNotFound)
+        );
+        await stop.CancelAsync();
+
+        // then: the client recreated the subscription, so listening ends only because it was stopped
+        await listening;
+        _subscriptionExists.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task should_not_report_a_gap_when_the_subscription_still_exists_after_a_missing_entity_error()
     {
         // given

@@ -249,12 +249,6 @@ public static class TransportConformanceManifest
         _AzureWorkflowIssueUrl
     );
 
-    /// <summary>The open issue that tracks a read-fault leaf for every transport besides Redis.</summary>
-    private const string _ReadFaultIssueUrl = "https://github.com/xshaheen/headless-framework/issues/1988";
-
-    private static ConformanceSupport _ReadFaultGap(string behavior) =>
-        ConformanceSupport.Unsupported(behavior, _ReadFaultIssueUrl);
-
     private static ConformanceSupport _NetworkFaultGap(string provider, string issueUrl) =>
         ConformanceSupport.Unsupported($"{provider} has no network-fault leaf yet.", issueUrl);
 
@@ -602,12 +596,7 @@ public static class TransportConformanceManifest
                     TransportConformanceScenario.UnacknowledgedDeliveryRecovery,
                     _NetworkFaultGap("Azure Service Bus", _AzureWorkflowIssueUrl)
                 )
-                .WithScenario(
-                    TransportConformanceScenario.ReadFaultEndsListening,
-                    _ReadFaultGap(
-                        "The SDK processor retries receive failures itself, so a queue or bus client never ends listening; an every-instance client recreates a deleted subscription."
-                    )
-                )
+                .WithScenario(TransportConformanceScenario.ReadFaultEndsListening, _AzureWorkflowGap)
                 .WithRequestReplyScenarios(
                     ConformanceSupport.Unsupported(
                         "The Azure Service Bus reply channel is not built yet, so the provider rejects request/reply at startup.",
@@ -1029,7 +1018,8 @@ public static class TransportConformanceManifest
 
     /// <summary>
     /// Gets the Azure Service Bus emulator's profile: the provider at its defaults, which only check the topology, on the
-    /// fixed entities its <c>Config.json</c> declares. A scenario that creates an entity at run time is not applicable here and stays the
+    /// fixed entities its <c>Config.json</c> declares. The read-fault leaf alone creates a queue, to delete it. A scenario
+    /// whose evidence is that the provider creates an entity at run time is not applicable here and stays the
     /// real namespace's to prove. Its leaves skip on any machine that has not accepted the emulator's license, and it has no
     /// routing-affinity evidence, so it does not count as a real broker leaf: no simulator cell or drift verdict rests on it.
     /// </summary>
@@ -1061,6 +1051,7 @@ public static class TransportConformanceManifest
             TransportConformanceScenario.ConnectionDropRecovery,
             TransportConformanceScenario.PublishDuringOutage,
             TransportConformanceScenario.UnacknowledgedDeliveryRecovery,
+            TransportConformanceScenario.ReadFaultEndsListening,
         ];
 
         TransportConformanceScenario[] provisioned =
@@ -1104,12 +1095,6 @@ public static class TransportConformanceManifest
             // has no reply channel yet; both are refused at bootstrap, before any connection opens.
             .WithScenario(TransportConformanceScenario.StartupRejectionBeforeSideEffects, ConformanceSupport.Supported)
             .WithScenario(TransportConformanceScenario.RequestReplyStartupRejection, ConformanceSupport.Supported)
-            .WithScenario(
-                TransportConformanceScenario.ReadFaultEndsListening,
-                ConformanceSupport.NotApplicable(
-                    "The emulator runs on the fixed entities Emulator/Config.json declares and cannot delete one at run time; the real-namespace profile owns the cell."
-                )
-            )
             .WithRequestReplyScenarios(
                 ConformanceSupport.Unsupported(
                     "The Azure Service Bus reply channel is not built yet, so the provider rejects request/reply at startup.",

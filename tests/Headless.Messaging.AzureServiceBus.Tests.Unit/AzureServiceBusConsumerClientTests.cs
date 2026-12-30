@@ -4,6 +4,7 @@ using System.Reflection;
 using Azure;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.AzureServiceBus;
 using Headless.Messaging.Transport;
@@ -576,6 +577,53 @@ public sealed class AzureServiceBusConsumerClientTests : TestBase
         reports.Should().OnlyContain(static type => type == MqLogType.ExceptionReceived);
         client.IsProbing.Should().BeFalse();
         _probedClient.DidNotReceiveWithAnyArgs().CreateReceiver("");
+    }
+
+    [Theory]
+    [InlineData(ServiceBusErrorSource.Receive)]
+    [InlineData(ServiceBusErrorSource.AcceptSession)]
+    public async Task should_end_listening_naming_resources_provision_when_the_entity_is_missing(
+        ServiceBusErrorSource errorSource
+    )
+    {
+        // given
+        var (client, _) = await _CreateConnectedQueueClientAsync();
+        await using var _ = client;
+        var gone = new ServiceBusException("Queue deleted", ServiceBusFailureReason.MessagingEntityNotFound);
+
+        // when
+        var thrown = await _ListenUntilEntityMissingAsync(client, (gone, errorSource));
+
+        // then: the type tells the core which deploy step is missing, so it rebuilds only this subscription
+        thrown.Message.Should().Match("*'test-topic/subscriptions/test-sub' does not exist*resources provision*");
+        thrown.InnerException.Should().BeSameAs(gone);
+    }
+
+    [Theory]
+    [InlineData(ServiceBusFailureReason.ServiceCommunicationProblem, ServiceBusErrorSource.Receive)]
+    [InlineData(ServiceBusFailureReason.MessagingEntityDisabled, ServiceBusErrorSource.Receive)]
+    [InlineData(ServiceBusFailureReason.ServiceBusy, ServiceBusErrorSource.AcceptSession)]
+    [InlineData(ServiceBusFailureReason.MessagingEntityNotFound, ServiceBusErrorSource.Complete)]
+    [InlineData(ServiceBusFailureReason.MessagingEntityNotFound, ServiceBusErrorSource.ProcessMessageCallback)]
+    public async Task should_keep_listening_when_the_processor_can_recover_from_the_error(
+        ServiceBusFailureReason reason,
+        ServiceBusErrorSource errorSource
+    )
+    {
+        // given
+        var (client, _) = await _CreateConnectedQueueClientAsync();
+        await using var _ = client;
+        var gone = new ServiceBusException("Queue deleted", ServiceBusFailureReason.MessagingEntityNotFound);
+
+        // when
+        var thrown = await _ListenUntilEntityMissingAsync(
+            client,
+            (new ServiceBusException("recoverable", reason), errorSource),
+            (gone, ServiceBusErrorSource.Receive)
+        );
+
+        // then: only the first ending error is thrown, so the later one surfacing proves the earlier error ended nothing
+        thrown.InnerException.Should().BeSameAs(gone);
     }
 
     [Fact]
@@ -1152,6 +1200,24 @@ public sealed class AzureServiceBusConsumerClientTests : TestBase
                     ),
                 ]
             )!;
+
+    private async Task<ResourceProvisioningException> _ListenUntilEntityMissingAsync(
+        AzureServiceBusConsumerClient client,
+        params (Exception Exception, ServiceBusErrorSource Source)[] errors
+    )
+    {
+        client.AttachCallbacks((_, _) => Task.CompletedTask, _ => { });
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
+        await client.WaitUntilReadyAsync(AbortToken);
+
+        foreach (var (exception, source) in errors)
+        {
+            await _RaiseProcessorErrorAsync(client, exception, source);
+        }
+
+        var act = () => listening.Bounded(TimeSpan.FromSeconds(10));
+        return (await act.Should().ThrowAsync<ResourceProvisioningException>()).Which;
+    }
 
     private static Task _DeliverAsync(AzureServiceBusConsumerClient client) =>
         _InvokeProcessMessageAsync(
