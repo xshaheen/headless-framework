@@ -523,6 +523,7 @@ internal sealed partial class InternalJobsManager(
         // definition per the provider contract), so the two are independent and overlap instead of serializing —
         // matching how GetNextJobs already overlaps its cron and time-job reads. Both are uncached by construction,
         // so serializing them would cost a guaranteed extra round trip on every wake on every node.
+        var pollStartedAt = timeProvider.GetUtcNow();
         var candidatesTask = _ReadSelectableCandidatesAsync(cancellationToken);
         var earliestOccurrenceTask = persistenceProvider.GetEarliestAvailableCronOccurrenceAsync([], cancellationToken);
 
@@ -531,8 +532,25 @@ internal sealed partial class InternalJobsManager(
         var candidates = await candidatesTask.ConfigureAwait(false);
         var earliestAvailableCronOccurrence = await earliestOccurrenceTask.ConfigureAwait(false);
 
-        return await _EarliestCronJobGroupAsync(candidates, earliestAvailableCronOccurrence, cancellationToken)
+        var group = await _EarliestCronJobGroupAsync(candidates, earliestAvailableCronOccurrence, cancellationToken)
             .ConfigureAwait(false);
+
+        if (
+            candidates?.StoreNow is not { } storeNow
+            || _nodeLocalSuppressions.NextHoldExpiry(pollStartedAt) is not { } until
+        )
+        {
+            return group;
+        }
+
+        // A held definition leaves the candidate read, so its retry has to bound the sleep or nothing wakes for it.
+        var remaining = until - timeProvider.GetUtcNow();
+        var retryAt = storeNow + (remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+
+        // A due group with items was already advanced and must still be claimed.
+        return group is { } found && (found.Next <= retryAt || (found.Items.Length > 0 && found.Next <= storeNow))
+            ? found
+            : (retryAt, storeNow, []);
     }
 
     /// <summary>
@@ -554,6 +572,11 @@ internal sealed partial class InternalJobsManager(
     private async Task<CronDispatchCandidates?> _ReadSelectableCandidatesAsync(CancellationToken cancellationToken)
     {
         CronDispatchCandidateCursor? after = null;
+        DateTimeOffset? storeNow = null;
+
+        // Still anchored when every definition is set aside, so a held one's retry can be measured on the store clock.
+        CronDispatchCandidates? _NoneSelectable() =>
+            storeNow is { } anchor ? new CronDispatchCandidates { Candidates = [], StoreNow = anchor } : null;
 
         while (true)
         {
@@ -565,9 +588,10 @@ internal sealed partial class InternalJobsManager(
 
             if (page is not { Candidates.Count: > 0 })
             {
-                return null;
+                return _NoneSelectable();
             }
 
+            storeNow = page.StoreNow;
             var selectable = _SelectableOnThisNode(page.Candidates);
 
             if (selectable is null)
@@ -586,7 +610,7 @@ internal sealed partial class InternalJobsManager(
             // one and this node genuinely has no cron work to wake for.
             if (page.Candidates.Count < _MaxCronDispatchCandidates)
             {
-                return null;
+                return _NoneSelectable();
             }
 
             var last = page.Candidates[^1];

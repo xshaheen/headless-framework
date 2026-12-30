@@ -43,6 +43,22 @@ internal sealed class NodeLocalCronSuppressions
         return _held.TryGetValue(cronJobId, out var held) && held.Revision == scheduleRevision && now < held.Until;
     }
 
+    /// <summary>The earliest instant after <paramref name="after"/> at which a hold lapses, or <see langword="null"/>.</summary>
+    public DateTimeOffset? NextHoldExpiry(DateTimeOffset after)
+    {
+        DateTimeOffset? earliest = null;
+
+        foreach (var (_, held) in _held)
+        {
+            if (held.Until > after && (earliest is null || held.Until < earliest))
+            {
+                earliest = held.Until;
+            }
+        }
+
+        return earliest;
+    }
+
     /// <summary>Forgets a hold once the definition can be evaluated again, so a later failure is logged again.</summary>
     public void Release(Guid cronJobId)
     {

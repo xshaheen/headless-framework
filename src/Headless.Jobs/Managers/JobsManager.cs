@@ -303,10 +303,16 @@ internal partial class JobsManager(
                 delay = await _AdmitAsync(entity, delay, coordinated, keyed: false, cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (JobSchedulePolicyRejectedException) when (idempotency is not null)
+            catch (Exception exception)
+                when (idempotency is not null
+                    && exception
+                        is JobSchedulePolicyRejectedException
+                            or JobSchedulePolicyNotFoundException
+                            or ArgumentException
+                )
             {
-                // A replay of accepted work must return that job, even once the window has closed. The read
-                // reserves nothing, so a first call that is refused still leaves the key free.
+                // A replay of accepted work must return that job, even once its policy would refuse it, is gone, or
+                // no longer compiles here. The read reserves nothing, so a refused first call leaves the key free.
                 var existing = coordinated is { } readContext
                     ? await readContext
                         .Writer.ReadIdempotentTimeJobIdAsync(

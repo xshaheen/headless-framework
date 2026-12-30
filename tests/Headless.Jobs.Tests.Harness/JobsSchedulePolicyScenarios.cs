@@ -232,6 +232,9 @@ public static class JobsSchedulePolicyScenarios
         // The refusal reserved nothing, so the same key still creates a job.
         var later = await scheduler.ScheduleAsync(new PolicyArgs(suffix), _Opening(today, days: 3), fresh, ct);
         later.Should().NotBe(acceptedId);
+
+        await scheduler.DeleteSchedulePolicyAsync(shifts, ct);
+        (await scheduler.ScheduleAsync(new PolicyArgs(suffix), asked, keyed, ct)).Should().Be(acceptedId);
     }
 
     public static async Task WorkflowAdmissionScenarioAsync(IServiceProvider services, CancellationToken ct)

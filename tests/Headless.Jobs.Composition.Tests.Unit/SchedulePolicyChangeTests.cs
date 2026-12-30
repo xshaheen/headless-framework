@@ -100,8 +100,10 @@ public sealed class SchedulePolicyChangeTests : TestBase
         time.SetUtcNow(new DateTimeOffset(2026, 11, 5, 12, 30, 1, TimeSpan.Zero));
         await manager.GetNextJobs(AbortToken);
         await manager.GetNextJobs(AbortToken);
+        var (wake, _) = await manager.GetNextJobs(AbortToken);
 
-        // then the healthy one is materialized and the broken one is not
+        // then the healthy one is materialized and the broken one is not, and the sleep ends in time to retry it
+        wake.Remaining.Should().BeLessThanOrEqualTo(TimeSpan.FromSeconds(30));
         (await store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == healthy, AbortToken)).Should().NotBeEmpty();
         (await store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == broken, AbortToken)).Should().BeEmpty();
     }
