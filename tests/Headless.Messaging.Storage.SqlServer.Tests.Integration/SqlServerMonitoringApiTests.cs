@@ -510,8 +510,9 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
         await using var transaction = await writer.BeginTransactionAsync(AbortToken);
 
         // when: the writer holds the row itself, the list waits for it holding the index row, and the writer then
-        // moves that index row
-        await updateRowAsync("Content = Content");
+        // moves that index row. The first update has to change the value, because SQL Server may let a read pass the lock
+        // of an update that changes nothing, and no index holds this column, so only the row is locked
+        await updateRowAsync("Content = CONCAT(Content, ' ')");
         var listing = _QueryMessagesAsync(MessageType.Subscribe, status: StatusName.Failed).AsTask();
         await Eventually.UntilAsync(
             async token =>

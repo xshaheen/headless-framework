@@ -37,7 +37,7 @@ public sealed class SqlServerSweepTests(SqlServerJobsCoordinationFixture fixture
         var purged = await SweepWhileLockedAsync(
             "[headless].[WorkflowInstances]",
             lockedId,
-            lockRow: "[Revision] = [Revision]",
+            lockRow: "[Revision] = [Revision] + 1",
             moveIndexEntry: "[Status] = 'Running', [PurgeAfter] = NULL",
             () => host.Persistence.PurgeExpiredWorkflowsAsync(50, ct),
             ct
@@ -59,7 +59,7 @@ public sealed class SqlServerSweepTests(SqlServerJobsCoordinationFixture fixture
         var purged = await SweepWhileLockedAsync(
             Fixture.QualifiedTimeJobsTable,
             lockedId,
-            lockRow: "[RetryCount] = [RetryCount]",
+            lockRow: "[RetryCount] = [RetryCount] + 1",
             moveIndexEntry: "[Status] = 'Idle', [ExecutedAt] = NULL",
             () => host.Persistence.PurgeFinishedJobsAsync(FinishedRuns, ct),
             ct
@@ -81,7 +81,7 @@ public sealed class SqlServerSweepTests(SqlServerJobsCoordinationFixture fixture
         var purged = await SweepWhileLockedAsync(
             Fixture.QualifiedCronJobOccurrencesTable,
             lockedId,
-            lockRow: "[RetryCount] = [RetryCount]",
+            lockRow: "[RetryCount] = [RetryCount] + 1",
             moveIndexEntry: "[Status] = 'Idle', [ExecutedAt] = NULL",
             () => host.Persistence.PurgeFinishedJobsAsync(FinishedRuns, ct),
             ct
@@ -102,7 +102,7 @@ public sealed class SqlServerSweepTests(SqlServerJobsCoordinationFixture fixture
         var purged = await SweepWhileLockedAsync(
             Fixture.QualifiedCronJobsTable,
             lockedDefinitionId,
-            lockRow: "[ScheduleRevision] = [ScheduleRevision]",
+            lockRow: "[ScheduleRevision] = [ScheduleRevision] + 1",
             moveIndexEntry: "[NextDueAt] = DATEADD(second, 1, [NextDueAt])",
             () => host.Persistence.PurgeFinishedJobsAsync(FinishedRuns, ct),
             ct
@@ -144,7 +144,7 @@ public sealed class SqlServerSweepTests(SqlServerJobsCoordinationFixture fixture
             SweepWhileLockedAsync(
                 table,
                 id,
-                lockRow: "[RetryCount] = [RetryCount]",
+                lockRow: "[RetryCount] = [RetryCount] + 1",
                 moveIndexEntry: "[Status] = 'Succeeded'",
                 () => host.Persistence.GetActiveOwnerIdsAsync(ct),
                 ct
@@ -164,7 +164,7 @@ public sealed class SqlServerSweepTests(SqlServerJobsCoordinationFixture fixture
         var owners = await SweepWhileLockedAsync(
             Fixture.QualifiedTimeJobsTable,
             jobId,
-            lockRow: "[RetryCount] = [RetryCount]",
+            lockRow: "[RetryCount] = [RetryCount] + 1",
             moveIndexEntry: "[Status] = 'Succeeded'",
             () =>
                 RunOnConnectionLeftAtAsync(
@@ -178,7 +178,7 @@ public sealed class SqlServerSweepTests(SqlServerJobsCoordinationFixture fixture
         var deleted = await SweepWhileLockedAsync(
             Tables.IdempotencyReservations.Sql,
             reservationId,
-            lockRow: "[UpdatedAt] = [UpdatedAt]",
+            lockRow: "[UpdatedAt] = DATEADD(second, 1, [UpdatedAt])",
             moveIndexEntry: "[ExpiresAt] = DATEADD(year, 90, [ExpiresAt])",
             () =>
                 RunOnConnectionLeftAtAsync(
@@ -231,7 +231,7 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
         var deleted = await SweepWhileLockedAsync(
             Tables.IdempotencyReservations.Sql,
             lockedId,
-            lockRow: "[UpdatedAt] = [UpdatedAt]",
+            lockRow: "[UpdatedAt] = DATEADD(second, 1, [UpdatedAt])",
             moveIndexEntry: "[ExpiresAt] = DATEADD(year, 90, [ExpiresAt])",
             () => host.Persistence.DeleteExpiredIdempotencyReservationsAsync(ct),
             ct,
@@ -253,7 +253,7 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
         var swept = await SweepWhileLockedAsync(
             Tables.SignalKeys.Sql,
             lockedId,
-            lockRow: "[PayloadVersion] = [PayloadVersion]",
+            lockRow: "[PayloadVersion] = N'locked'",
             moveIndexEntry: "[EarlyReplyExpiresAt] = DATEADD(year, 90, [EarlyReplyExpiresAt])",
             () => host.Persistence.SweepExpiredSignalKeysAsync(10, ct),
             ct
@@ -288,7 +288,7 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
         await SweepWhileLockedAsync(
             fixture.QualifiedTimeJobsTable,
             lockedId,
-            lockRow: "[RetryCount] = [RetryCount]",
+            lockRow: "[RetryCount] = [RetryCount] + 1",
             moveIndexEntry: "[Status] = 'Idle'",
             () => _SettleStrandedAsync(host, ct),
             ct
@@ -492,7 +492,7 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
         var deleted = await SweepWhileLockedAsync(
             Tables.IdempotencyReservations.Sql,
             first.JobId,
-            lockRow: "[UpdatedAt] = [UpdatedAt]",
+            lockRow: "[UpdatedAt] = DATEADD(second, 1, [UpdatedAt])",
             moveIndexEntry: "[ExpiresAt] = DATEADD(year, 90, [ExpiresAt])",
             () => host.Persistence.DeleteExpiredIdempotencyReservationsAsync(ct),
             ct,
@@ -751,6 +751,10 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
     /// Runs the sweep while an open transaction holds the row, and fails when the sweep waited for it. A sweep that waits
     /// meets the transaction's index write next, which is the deadlock.
     /// </summary>
+    /// <param name="lockRow">
+    /// The assignment that locks the row. It has to change the value, because SQL Server may let a read pass the lock of an
+    /// update that changes nothing, and it must name a column no index holds, so that only the row is locked.
+    /// </param>
     protected async Task<T> SweepWhileLockedAsync<T>(
         string table,
         Guid id,
