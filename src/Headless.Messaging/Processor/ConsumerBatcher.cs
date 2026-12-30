@@ -179,17 +179,27 @@ internal sealed class ConsumerBatcher
         }
 
         var consumer = _ConsumerOf(descriptor);
-        try
+        var row = new WaitingRow(message);
+        var watched = false;
+        if (!consumer.Room.Wait(0, CancellationToken.None))
         {
-            await consumer.Room.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            _ReleaseProbe(descriptor, message);
-            throw;
+            // The row is stored and unleased while it waits, so without a hold the retry pickup claims it once its grace
+            // passes, and the message runs from there as well.
+            _waiting.Add(row);
+            watched = true;
+            try
+            {
+                await consumer.Room.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                _waiting.Forget(row);
+                _ReleaseProbe(descriptor, message);
+                throw;
+            }
         }
 
-        if (_Buffer(consumer, message, descriptor))
+        if (_Buffer(consumer, row, watched, descriptor))
         {
             return true;
         }
@@ -232,7 +242,9 @@ internal sealed class ConsumerBatcher
             return ClaimedHandOver.NotTaken;
         }
 
-        return _Buffer(consumer, message, descriptor) ? ClaimedHandOver.Buffered : ClaimedHandOver.Stopped;
+        return _Buffer(consumer, new WaitingRow(message), watched: false, descriptor)
+            ? ClaimedHandOver.Buffered
+            : ClaimedHandOver.Stopped;
     }
 
     // Keyed by lane and identity, as the consumer's circuit is: every message type of the identity shares its slots and
@@ -245,14 +257,15 @@ internal sealed class ConsumerBatcher
         );
 
     /// <summary>
-    /// Puts <paramref name="message"/> in its batch, given the room it already took; <see langword="false"/> when the
-    /// batcher stopped first, with the room given back.
+    /// Puts <paramref name="row"/> in its batch, given the room it already took; <see langword="false"/> when the
+    /// batcher stopped first, with the room given back. A row already <paramref name="watched"/> while it waited for
+    /// room stays watched once buffered, and is let go otherwise.
     /// </summary>
-    private bool _Buffer(ConsumerBuffer consumer, MediumMessage message, ConsumerExecutorDescriptor descriptor)
+    private bool _Buffer(ConsumerBuffer consumer, WaitingRow row, bool watched, ConsumerExecutorDescriptor descriptor)
     {
+        var message = row.Message;
         var key = new GroupKey(descriptor, TenantContextScope.ResolveTenantId(message.Origin.Headers, _logger));
         var halfOpen = _circuitBreaker?.HoldsHalfOpenProbe(descriptor.CircuitBreakerKey, message.ProbeEpoch) == true;
-        var row = new WaitingRow(message);
         WaitingRow? replaced = null;
         WaitingRow? dropped = null;
         List<ClosedBatch>? starts;
@@ -260,6 +273,11 @@ internal sealed class ConsumerBatcher
         {
             if (_stopped)
             {
+                if (watched)
+                {
+                    _waiting.Forget(row);
+                }
+
                 consumer.Room.Release();
                 return false;
             }
@@ -342,7 +360,11 @@ internal sealed class ConsumerBatcher
                 _waiting.Forget(replaced);
             }
 
-            if (dropped is null)
+            if (dropped is not null && watched)
+            {
+                _waiting.Forget(row);
+            }
+            else if (dropped is null && !watched)
             {
                 _waiting.Add(row);
             }

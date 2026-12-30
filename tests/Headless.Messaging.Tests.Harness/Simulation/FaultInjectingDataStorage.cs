@@ -234,6 +234,30 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         );
     }
 
+    public ValueTask<IReadOnlyList<InboxAdmissionResult>> AdmitReceivedMessagesAsync(
+        string name,
+        string consumerIdentity,
+        string contractVersion,
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan? inboxRetention = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _RunAsync(
+            StorageOperation.AdmitReceivedMessages,
+            () =>
+                Inner.AdmitReceivedMessagesAsync(
+                    name,
+                    consumerIdentity,
+                    contractVersion,
+                    messages,
+                    inboxRetention,
+                    cancellationToken
+                ),
+            cancellationToken
+        );
+    }
+
     public ValueTask<bool> IsInboxMessageAdmittedAsync(
         string? tenantId,
         string messageId,

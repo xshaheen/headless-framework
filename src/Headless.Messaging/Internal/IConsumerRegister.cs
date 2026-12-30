@@ -1447,6 +1447,7 @@ internal sealed partial class ConsumerRegister(
                 Logger = _logger,
                 Cts = CancellationTokenSource.CreateLinkedTokenSource(_stoppingCts.Token),
                 SubscriptionName = handleName,
+                Admissions = new InboxAdmissionGatherer(_storage, _backoffClock, _logger),
                 Shape = shape,
                 Connectivity = connectivity,
                 MessageNames = messageNames,
@@ -2348,6 +2349,9 @@ internal sealed partial class ConsumerRegister(
         /// </summary>
         public long RecordDeliveryFailure() => Interlocked.Increment(ref _consecutiveDeliveryFailures);
 
+        /// <summary>The count <see cref="RecordDeliveryFailure"/> last returned, for a delivery whose failure another one counts.</summary>
+        public long DeliveryFailures => Interlocked.Read(ref _consecutiveDeliveryFailures);
+
         /// <summary>Starts the redelivery delay over once a delivery is taken in again.</summary>
         public void RecordDeliveryTakenIn() => Interlocked.Exchange(ref _consecutiveDeliveryFailures, 0);
 
@@ -2369,6 +2373,9 @@ internal sealed partial class ConsumerRegister(
         public required ILogger Logger { get; init; }
         public required CancellationTokenSource Cts { get; init; }
         public required string SubscriptionName { get; init; }
+
+        /// <summary>Gathers the inbox writes of the batch consumers this handle delivers to.</summary>
+        public required InboxAdmissionGatherer Admissions { get; init; }
 
         /// <summary>The group shape the clients were started for; a topology change rebuilds the handle when it differs.</summary>
         public required string Shape { get; init; }
@@ -2705,6 +2712,19 @@ internal static partial class ConsumerRegisterLog
         int retry,
         int retries,
         TimeSpan delay
+    );
+
+    [LoggerMessage(
+        EventId = 4170,
+        EventName = "InboxGroupAdmissionSplit",
+        Level = LogLevel.Warning,
+        Message = "The inbox write of {Count} messages for consumer '{ConsumerIdentity}' failed for a reason that is not an outage; each message is now stored on its own."
+    )]
+    internal static partial void InboxGroupAdmissionSplit(
+        this ILogger logger,
+        Exception exception,
+        int count,
+        string? consumerIdentity
     );
 
     [LoggerMessage(

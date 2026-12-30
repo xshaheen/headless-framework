@@ -8,6 +8,7 @@ namespace Tests.Simulation;
 public enum StorageOperation
 {
     AdmitReceivedMessage,
+    AdmitReceivedMessages,
     IsInboxMessageAdmitted,
     DeferReceivedInboxOrphan,
     DeferReceivedMissingSubscription,

@@ -184,7 +184,7 @@ public sealed class BatchConsumerPipelineTests : TestBase
     // callback runs, every one of them is in the batcher.
     private static async Task _WhenBufferedAsync(SimulationHost host, int count)
     {
-        await host.WaitForCallsAsync(StorageOperation.AdmitReceivedMessage, count, AbortToken);
+        await host.WaitForCallsAsync(StorageOperation.AdmitReceivedMessages, count, AbortToken);
         await host.WithinBoundAsync(host.Broker.WhenQuiescentAsync(AbortToken), AbortToken);
     }
 

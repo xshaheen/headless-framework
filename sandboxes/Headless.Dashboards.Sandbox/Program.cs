@@ -225,9 +225,10 @@ builder.Services.AddHeadlessMessaging(setup =>
         consumer.Concurrency(8).RateLimit(ConsumerRateLimit.FixedWindow(1, TimeSpan.FromSeconds(30)))
     );
     // Up to 500 stock movements per batch, or whatever arrived within 1 s, so a burst runs as a few large batches. The
-    // timing middleware gives the consumer details a batch middleware to list.
+    // timing middleware gives the consumer details a batch middleware to list. Movements may arrive in any order, so up to
+    // 50 of them share one inbox write.
     setup.Tune(SandboxConsumerIds.StockLevels, consumer =>
-        consumer.Batch(500, TimeSpan.FromSeconds(1)).UseBatchMiddleware<SandboxBatchTimingMiddleware>()
+        consumer.Batch(500, TimeSpan.FromSeconds(1)).Intake(50).UseBatchMiddleware<SandboxBatchTimingMiddleware>()
     );
     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
     // Messages stay on the in-memory transport; their storage follows the sandbox store, so with STORE=postgres the

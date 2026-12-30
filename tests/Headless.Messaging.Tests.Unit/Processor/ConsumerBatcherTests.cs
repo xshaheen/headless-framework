@@ -520,6 +520,52 @@ public sealed class ConsumerBatcherTests : TestBase
         _executor.Batches.Should().ContainSingle().Which.Messages.Should().Equal(messages);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_put_off_the_pickup_of_a_row_only_while_it_waits_for_room(bool cancelled)
+    {
+        // given: one slot running a slow batch, and a closed batch filling the buffer
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 1, concurrency: 1);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _executor.Behavior = (_, _) => new(release.Task);
+        await sut.EnqueueAsync(_Message("running"), consumer, AbortToken);
+        await _executor.NextAsync();
+        var buffered = _Message("buffered");
+        await sut.EnqueueAsync(buffered, consumer, AbortToken);
+
+        // when: one more row waits for room past two keeper passes, unless its hand-over is cancelled first
+        using var handOverCancellation = new CancellationTokenSource();
+        var waiting = _Message("waiting");
+        var handOver = sut.EnqueueAsync(waiting, consumer, handOverCancellation.Token).AsTask();
+        handOver.IsCompleted.Should().BeFalse("the buffer is full");
+        if (cancelled)
+        {
+            await handOverCancellation.CancelAsync();
+            await handOver.Awaiting(static task => task).Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        await _clock.WhenTimerCreated(_Tick).Bounded();
+        var nextPass = _clock.WatchForTimer(_Tick);
+        _clock.Advance(_Tick);
+        await nextPass.Bounded();
+        _clock.Advance(_Tick);
+        await _deferred.Reader.ReadAsync(AbortToken).AsTask().Bounded();
+
+        // then
+        Guid[] held = cancelled ? [buffered.StorageId] : [buffered.StorageId, waiting.StorageId];
+        _deferrals.Should().ContainSingle().Which.StorageIds.Should().BeEquivalentTo(held);
+        release.SetResult();
+        if (!cancelled)
+        {
+            (await handOver.Bounded()).Should().BeTrue();
+        }
+
+        await _StopAsync(sut);
+        _executor.Batches.Should().HaveCount(cancelled ? 2 : 3);
+    }
+
     [Fact]
     public async Task should_put_off_more_buffered_rows_than_the_largest_batch_in_batch_sized_calls()
     {

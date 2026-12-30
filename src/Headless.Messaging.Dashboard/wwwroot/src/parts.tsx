@@ -1160,9 +1160,10 @@ export interface MessagingConsumer {
   activeHost?: string
   /**
    * A batch consumer's limits: a batch runs once it holds `maxSize` messages or its oldest message has waited
-   * `maxWaitSeconds`. Missing when the consumer handles one message at a time.
+   * `maxWaitSeconds`, and `intake` is how many messages it takes in at once, which a host on an older version does not
+   * report. Missing when the consumer handles one message at a time.
    */
-  batch?: { maxSize: number; maxWaitSeconds: number }
+  batch?: { maxSize: number; maxWaitSeconds: number; intake?: number }
   inboxRetentionSeconds?: number
   rateLimit?:
     | { algorithm: 'token-bucket'; tokenLimit: number; tokensPerPeriod: number; replenishmentPeriodSeconds: number }

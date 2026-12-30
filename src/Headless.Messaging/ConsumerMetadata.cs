@@ -101,6 +101,13 @@ public sealed record ConsumerMetadata(
     internal TimeSpan BatchMaxWait { get; init; } = ConsumerTuningBuilder.DefaultBatchMaxWait;
 
     /// <summary>
+    /// The most messages a batch consumer takes in at once, from <c>Tune</c> or
+    /// <c>Headless:Messaging:Consumers:{identity}:Batch:Intake</c> configuration; <see langword="null"/> takes in as many
+    /// as <see cref="Concurrency"/>. Set only on a batch consumer.
+    /// </summary>
+    internal byte? BatchIntake { get; init; }
+
+    /// <summary>
     /// Batch middleware types that <c>Tune</c> attached to this batch consumer alone, in the order they run inside the
     /// lane-wide and per-message batch middleware.
     /// </summary>

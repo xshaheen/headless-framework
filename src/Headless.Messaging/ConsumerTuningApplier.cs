@@ -92,6 +92,7 @@ internal static class ConsumerTuningApplier
             Rehearse = tuning.Rehearse ?? metadata.Rehearse,
             BatchMaxSize = tuning.BatchMaxSize ?? metadata.BatchMaxSize,
             BatchMaxWait = tuning.BatchMaxWait ?? metadata.BatchMaxWait,
+            BatchIntake = tuning.BatchIntake ?? metadata.BatchIntake,
             BatchMiddleware = [.. metadata.BatchMiddleware.Union(tuning.BatchMiddleware)],
             TransportName = tuning.Transport is { } transport
                 ? MessagingSetupBuilder.IsDefaultTransport(transport)
@@ -207,6 +208,7 @@ internal static class ConsumerTuningApplier
             {
                 BatchMaxSize = settings.BatchMaxSize,
                 BatchMaxWait = settings.BatchMaxWait,
+                BatchIntake = settings.BatchIntake,
                 Rehearse = settings.Rehearse,
             };
 
@@ -295,6 +297,7 @@ internal static class ConsumerTuningApplier
         string? transport = null;
         int? batchMaxSize = null;
         TimeSpan? batchMaxWait = null;
+        byte? batchIntake = null;
 
         foreach (var setting in consumer.GetChildren())
         {
@@ -338,7 +341,7 @@ internal static class ConsumerTuningApplier
             }
             else if (string.Equals(setting.Key, "Batch", StringComparison.OrdinalIgnoreCase))
             {
-                (batchMaxSize, batchMaxWait) = _ReadBatch(setting, errors);
+                (batchMaxSize, batchMaxWait, batchIntake) = _ReadBatch(setting, errors);
             }
             else if (string.Equals(setting.Key, "Transport", StringComparison.OrdinalIgnoreCase))
             {
@@ -374,7 +377,8 @@ internal static class ConsumerTuningApplier
             rehearse,
             transport,
             batchMaxSize,
-            batchMaxWait
+            batchMaxWait,
+            batchIntake
         );
     }
 
@@ -390,20 +394,24 @@ internal static class ConsumerTuningApplier
         return null;
     }
 
-    // Each limit can be set alone; the other keeps the Tune value, or the default.
-    private static (int? MaxSize, TimeSpan? MaxWait) _ReadBatch(IConfigurationSection section, List<string> errors)
+    // Each limit can be set alone; the others keep the Tune value, or the default.
+    private static (int? MaxSize, TimeSpan? MaxWait, byte? Intake) _ReadBatch(
+        IConfigurationSection section,
+        List<string> errors
+    )
     {
         var settings = section.GetChildren().ToArray();
         if (settings.Length == 0 || section.Value is not null)
         {
             errors.Add(
-                $"Configuration '{section.Path}' must be a section containing at least one of MaxSize or MaxWait."
+                $"Configuration '{section.Path}' must be a section containing at least one of MaxSize, MaxWait, or Intake."
             );
-            return (null, null);
+            return (null, null, null);
         }
 
         int? maxSize = null;
         TimeSpan? maxWait = null;
+        byte? intake = null;
 
         foreach (var setting in settings)
         {
@@ -437,16 +445,30 @@ internal static class ConsumerTuningApplier
                     errors.Add($"Configuration '{setting.Path}' must be a positive duration such as '00:00:01'.");
                 }
             }
+            else if (string.Equals(setting.Key, "Intake", StringComparison.OrdinalIgnoreCase))
+            {
+                if (
+                    byte.TryParse(setting.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var messages)
+                    && messages > 0
+                )
+                {
+                    intake = messages;
+                }
+                else
+                {
+                    errors.Add($"Configuration '{setting.Path}' must be an integer from 1 to {byte.MaxValue}.");
+                }
+            }
             else
             {
                 errors.Add(
-                    $"Configuration '{setting.Path}' is not a batch setting. The supported settings are MaxSize and "
-                        + "MaxWait."
+                    $"Configuration '{setting.Path}' is not a batch setting. The supported settings are MaxSize, "
+                        + "MaxWait, and Intake."
                 );
             }
         }
 
-        return (maxSize, maxWait);
+        return (maxSize, maxWait, intake);
     }
 
     // The section names one algorithm, keyed like the ConsumerRateLimit factory that builds it, so a configured rate
@@ -706,7 +728,8 @@ internal static class ConsumerTuningApplier
         bool? Rehearse,
         string? Transport,
         int? BatchMaxSize,
-        TimeSpan? BatchMaxWait
+        TimeSpan? BatchMaxWait,
+        byte? BatchIntake
     )
     {
         public bool IsEmpty =>
@@ -719,7 +742,8 @@ internal static class ConsumerTuningApplier
             && Rehearse is null
             && Transport is null
             && BatchMaxSize is null
-            && BatchMaxWait is null;
+            && BatchMaxWait is null
+            && BatchIntake is null;
     }
 }
 

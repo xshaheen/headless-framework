@@ -235,7 +235,7 @@ public sealed class MethodMatcherCache(IConsumerServiceSelector selector)
             {
                 var candidates = item.ToList();
                 entries.Add(item.Key, candidates);
-                subscriptionConcurrent.Add(item.Key, candidates.Max(c => c.Concurrency));
+                subscriptionConcurrent.Add(item.Key, candidates.Max(c => c.Intake));
             }
 
             var laneEntries = new Dictionary<ConsumerSubscriptionKey, IReadOnlyList<ConsumerExecutorDescriptor>>();
@@ -252,7 +252,7 @@ public sealed class MethodMatcherCache(IConsumerServiceSelector selector)
             {
                 var candidates = item.ToList();
                 laneEntries.Add(item.Key, candidates);
-                laneSubscriptionConcurrent.Add(item.Key, candidates.Max(c => c.Concurrency));
+                laneSubscriptionConcurrent.Add(item.Key, candidates.Max(c => c.Intake));
             }
 
             var frozenLaneEntries = laneEntries.ToFrozenDictionary();

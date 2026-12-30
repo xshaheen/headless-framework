@@ -18,6 +18,18 @@ public sealed class PostgreSqlInboxStorageConformanceTests(PostgreSqlTestFixture
         setup.UsePostgreSql(fixture.ConnectionString);
     }
 
+    protected override async Task<int?> CountCommandBatchesAsync(Func<Task> call)
+    {
+        var (commands, _) = await PostgreSqlCommandCounter.CountAsync(async () =>
+        {
+            await call();
+
+            return true;
+        });
+
+        return commands.Count;
+    }
+
     protected override async Task<DateTimeOffset> GetStoreUtcNowAsync(IServiceProvider provider)
     {
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);

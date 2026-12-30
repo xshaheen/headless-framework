@@ -738,9 +738,71 @@ internal sealed partial class InMemoryDataStorage(
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        var key = _InboxRootKey(name, consumerIdentity, contractVersion, message, generation);
+        var retention = _ValidateInboxRetention(inboxRetention);
+
+        lock (_receivedUpsertLock)
+        {
+            return ValueTask.FromResult(_AdmitLocked(key, message, retention));
+        }
+    }
+
+    public ValueTask<IReadOnlyList<InboxAdmissionResult>> AdmitReceivedMessagesAsync(
+        string name,
+        string consumerIdentity,
+        string contractVersion,
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan? inboxRetention = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Argument.IsNotNull(messages);
+
+        // Every row is checked before the first is stored, so a refused group stores nothing.
+        var retention = _ValidateInboxRetention(inboxRetention);
+        var keys = new InboxKey[messages.Count];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            InboxAdmissionValidation.RefuseSequenceKey(messages[i]);
+            keys[i] = _InboxRootKey(name, consumerIdentity, contractVersion, messages[i], generation: 0);
+        }
+
+        var results = new InboxAdmissionResult[keys.Length];
+        lock (_receivedUpsertLock)
+        {
+            for (var i = 0; i < keys.Length; i++)
+            {
+                results[i] = _AdmitLocked(keys[i], messages[i], retention);
+            }
+        }
+
+        return ValueTask.FromResult<IReadOnlyList<InboxAdmissionResult>>(results);
+    }
+
+    private static InboxKey _InboxRootKey(
+        string name,
+        string consumerIdentity,
+        string contractVersion,
+        MediumMessage message,
+        long generation
+    )
+    {
         var tenantId = InboxAdmissionValidation.Validate(name, consumerIdentity, contractVersion, message, generation);
-        var messageId = message.Origin.Id;
-        var key = new InboxKey(tenantId, messageId, message.Lane, name, contractVersion, consumerIdentity, generation);
+
+        return new InboxKey(
+            tenantId,
+            message.Origin.Id,
+            message.Lane,
+            name,
+            contractVersion,
+            consumerIdentity,
+            generation
+        );
+    }
+
+    private static TimeSpan _ValidateInboxRetention(TimeSpan? inboxRetention)
+    {
         var retention = inboxRetention ?? TimeSpan.FromDays(30);
         if (
             retention <= TimeSpan.Zero
@@ -754,73 +816,76 @@ internal sealed partial class InMemoryDataStorage(
             );
         }
 
-        lock (_receivedUpsertLock)
+        return retention;
+    }
+
+    /// <summary>Admits one delivery; call under <see cref="_receivedUpsertLock"/>.</summary>
+    private InboxAdmissionResult _AdmitLocked(InboxKey key, MediumMessage message, TimeSpan retention)
+    {
+        if (
+            _inboxIdentityIndex.TryGetValue(key, out var existingId)
+            && ReceivedMessages.TryGetValue(existingId, out var existing)
+        )
         {
-            if (
-                _inboxIdentityIndex.TryGetValue(key, out var existingId)
-                && ReceivedMessages.TryGetValue(existingId, out var existing)
-            )
+            lock (existing)
             {
-                lock (existing)
+                var disposition = existing.StatusName switch
                 {
-                    var disposition = existing.StatusName switch
-                    {
-                        StatusName.Succeeded when existing.NextRetryAt is null =>
-                            InboxAdmissionDisposition.SucceededDuplicate,
-                        StatusName.Failed when existing.NextRetryAt is null =>
-                            InboxAdmissionDisposition.TerminalFailedDuplicate,
-                        _ => InboxAdmissionDisposition.InFlightDuplicate,
-                    };
+                    StatusName.Succeeded when existing.NextRetryAt is null =>
+                        InboxAdmissionDisposition.SucceededDuplicate,
+                    StatusName.Failed when existing.NextRetryAt is null =>
+                        InboxAdmissionDisposition.TerminalFailedDuplicate,
+                    _ => InboxAdmissionDisposition.InFlightDuplicate,
+                };
 
-                    return ValueTask.FromResult(new InboxAdmissionResult(disposition, _ToSnapshot(existing)));
-                }
+                return new InboxAdmissionResult(disposition, _ToSnapshot(existing));
             }
-
-            _inboxIdentityIndex.Remove(key);
-
-            var now = timeProvider.GetUtcNow();
-            var incarnationId = guidGenerator.Create();
-            var stored = new MemoryMessage
-            {
-                StorageId = guidGenerator.Create(),
-                Origin = _CloneOrigin(message.Origin),
-                Content = _ContentOf(message),
-                Lane = message.Lane,
-                Name = name,
-                ConsumerIdentity = consumerIdentity,
-                Added = now,
-                NextRetryAt = now.Add(messagingOptions.Value.RetryPolicy.InitialDispatchGrace),
-                StatusName = StatusName.Scheduled,
-                InboxKey = key,
-                InboxGeneration = new InboxGeneration(key.Generation, incarnationId),
-                LifecycleId = incarnationId,
-                InboxRetention = retention,
-                SequenceKey = message.SequenceKey,
-            };
-            if (message.FirstAttemptLease is { } firstLease)
-            {
-                stored.Lease = _GrantFirstAttempt(now, firstLease.Duration);
-                stored.InlineAttempts = 1;
-                stored.InboxAttemptFence = new InboxAttemptFence(
-                    stored.StorageId,
-                    stored.Lane,
-                    key.Generation,
-                    incarnationId,
-                    guidGenerator.Create(),
-                    stored.Lease.Generation
-                );
-            }
-
-            _StampChange(stored);
-
-            ReceivedMessages[stored.StorageId] = stored;
-            _inboxIdentityIndex[key] = stored.StorageId;
-
-            var admitted = _ToSnapshot(stored);
-            admitted.FirstAttemptLease = message.FirstAttemptLease;
-
-            return ValueTask.FromResult(new InboxAdmissionResult(InboxAdmissionDisposition.Winner, admitted));
         }
+
+        _inboxIdentityIndex.Remove(key);
+
+        var now = timeProvider.GetUtcNow();
+        var incarnationId = guidGenerator.Create();
+        var stored = new MemoryMessage
+        {
+            StorageId = guidGenerator.Create(),
+            Origin = _CloneOrigin(message.Origin),
+            Content = _ContentOf(message),
+            Lane = message.Lane,
+            Name = key.ContractIdentity,
+            ConsumerIdentity = key.ConsumerIdentity,
+            Added = now,
+            NextRetryAt = now.Add(messagingOptions.Value.RetryPolicy.InitialDispatchGrace),
+            StatusName = StatusName.Scheduled,
+            InboxKey = key,
+            InboxGeneration = new InboxGeneration(key.Generation, incarnationId),
+            LifecycleId = incarnationId,
+            InboxRetention = retention,
+            SequenceKey = message.SequenceKey,
+        };
+        if (message.FirstAttemptLease is { } firstLease)
+        {
+            stored.Lease = _GrantFirstAttempt(now, firstLease.Duration);
+            stored.InlineAttempts = 1;
+            stored.InboxAttemptFence = new InboxAttemptFence(
+                stored.StorageId,
+                stored.Lane,
+                key.Generation,
+                incarnationId,
+                guidGenerator.Create(),
+                stored.Lease.Generation
+            );
+        }
+
+        _StampChange(stored);
+
+        ReceivedMessages[stored.StorageId] = stored;
+        _inboxIdentityIndex[key] = stored.StorageId;
+
+        var admitted = _ToSnapshot(stored);
+        admitted.FirstAttemptLease = message.FirstAttemptLease;
+
+        return new InboxAdmissionResult(InboxAdmissionDisposition.Winner, admitted);
     }
 
     public ValueTask<bool> IsInboxMessageAdmittedAsync(
