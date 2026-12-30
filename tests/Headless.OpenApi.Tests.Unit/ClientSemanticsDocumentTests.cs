@@ -3,7 +3,10 @@
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.Loader;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Headless;
 using Headless.Api;
 using Headless.Api.Resources;
@@ -270,6 +273,55 @@ public sealed class ClientSemanticsDocumentTests : TestBase
         // A code declared on an endpoint joins even when its class is not named *ErrorCodes.
         table.Select(entry => (string?)entry!["code"]).Should().Contain(DraftFaults.Stale);
 
+        // Generated catalog entries carry their declared params JSON Schema; hand-written and endpoint-only codes omit it.
+        var invalidParamRow = table.Single(entry =>
+            string.Equals((string?)entry!["code"], GeneralErrors.Codes.InvalidParameterValue, StringComparison.Ordinal)
+        )!;
+        invalidParamRow["params"]
+            .ShouldBeJson(
+                """
+                {
+                  "type": "object",
+                  "properties": {
+                    "parameter": { "type": "string" }
+                  },
+                  "required": ["parameter"],
+                  "additionalProperties": true
+                }
+                """
+            );
+
+        var noParamGeneratedRow = table.Single(entry =>
+            string.Equals(
+                (string?)entry!["code"],
+                HttpIdempotencyErrors.Codes.IdempotencyKeyReused,
+                StringComparison.Ordinal
+            )
+        )!;
+        noParamGeneratedRow["params"]
+            .ShouldBeJson(
+                """
+                {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": true
+                }
+                """
+            );
+
+        table
+            .Single(entry =>
+                string.Equals((string?)entry!["code"], CommonErrorCodes.Conflict, StringComparison.Ordinal)
+            )!
+            .AsObject()
+            .Should()
+            .NotContainKey("params");
+        table
+            .Single(entry => string.Equals((string?)entry!["code"], DraftFaults.Stale, StringComparison.Ordinal))!
+            .AsObject()
+            .Should()
+            .NotContainKey("params");
+
         document["x-headless-headers"]!
             .AsArray()
             .Single(entry => string.Equals((string?)entry!["name"], "If-Match", StringComparison.Ordinal))
@@ -405,6 +457,267 @@ public sealed class ClientSemanticsDocumentTests : TestBase
 
         _Codes(document.Operation("/contract-codes", "post")).Should().Contain((423, "custom:contract_locked"));
         _ErrorCodeValues(document).Should().Contain("custom:contract_locked");
+    }
+
+    [Fact]
+    public async Task should_apply_http_json_serializer_options_to_error_code_params_schema()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder.Services.ConfigureHttpJsonOptions(options =>
+                    options.SerializerOptions.DictionaryKeyPolicy = JsonNamingPolicy.KebabCaseUpper
+                );
+                builder.Services.AddHeadlessOpenApi();
+            },
+            app => app.MapGet("/ping", () => TypedResults.Ok()).AllowAnonymous(),
+            "v1",
+            AbortToken
+        );
+
+        var row = document["x-headless-error-codes"]!
+            .AsArray()
+            .Single(entry =>
+                string.Equals(
+                    (string?)entry!["code"],
+                    GeneralErrors.Codes.InvalidParameterValue,
+                    StringComparison.Ordinal
+                )
+            )!;
+
+        row["params"]
+            .ShouldBeJson(
+                """
+                {
+                  "type": "object",
+                  "properties": {
+                    "PARAMETER": { "type": "string" }
+                  },
+                  "required": ["PARAMETER"],
+                  "additionalProperties": true
+                }
+                """
+            );
+    }
+
+    [Fact]
+    public void should_map_every_resource_catalog_param_type_and_nullability_to_json_schema()
+    {
+        WireErrorCode[] codes =
+        [
+            new(
+                "order:full_contract",
+                [new("order:full_contract", "Orders", "Orders.OrderErrors.Codes", "FullContract", "OrderErrors")],
+                [
+                    new("name", ResourceCatalogParamType.String),
+                    new("active", ResourceCatalogParamType.Bool),
+                    new("limit", ResourceCatalogParamType.Int),
+                    new("count", ResourceCatalogParamType.Long),
+                    new("amount", ResourceCatalogParamType.Decimal),
+                    new("ratio", ResourceCatalogParamType.Double),
+                    new("orderId", ResourceCatalogParamType.Guid),
+                    new("effectiveOn", ResourceCatalogParamType.DateOnly),
+                    new("expiresAt", ResourceCatalogParamType.DateTimeOffset, IsNullable: true),
+                    new("timeout", ResourceCatalogParamType.TimeSpan, IsNullable: true),
+                    new("nullableInt", ResourceCatalogParamType.Int, IsNullable: true),
+                    new("payload", ResourceCatalogParamType.Any),
+                ]
+            ),
+            new(
+                "order:empty_contract",
+                [new("order:empty_contract", "Orders", "Orders.OrderErrors.Codes", "EmptyContract", "OrderErrors")],
+                []
+            ),
+            new(
+                "order:unknown_contract",
+                [new("order:unknown_contract", "Orders", "Orders.OrderErrorCodes", "Unknown", "OrderErrorCodes")],
+                Params: null
+            ),
+        ];
+
+        // AllowReadingFromString is input-only and must not widen response schemas to strings.
+        var webOptions = new JsonSerializerOptions { NumberHandling = JsonNumberHandling.AllowReadingFromString };
+        var table = WireContractTransformer.BuildErrorCodes(codes, webOptions);
+
+        table[0]!
+            ["params"]
+            .ShouldBeJson(
+                """
+                {
+                  "type": "object",
+                  "properties": {
+                    "name": { "type": "string" },
+                    "active": { "type": "boolean" },
+                    "limit": { "type": "integer", "format": "int32" },
+                    "count": { "type": "integer", "format": "int64" },
+                    "amount": { "type": "number", "format": "decimal" },
+                    "ratio": { "type": "number", "format": "double" },
+                    "orderId": { "type": "string", "format": "uuid" },
+                    "effectiveOn": { "type": "string", "format": "date" },
+                    "expiresAt": { "type": ["string", "null"], "format": "date-time" },
+                    "timeout": { "type": ["string", "null"], "format": "time-span" },
+                    "nullableInt": { "type": ["integer", "null"], "format": "int32" },
+                    "payload": {}
+                  },
+                  "required": ["name", "active", "limit", "count", "amount", "ratio", "orderId", "effectiveOn"],
+                  "additionalProperties": true
+                }
+                """
+            );
+
+        table[1]!["params"].ShouldBeJson("""{ "type": "object", "properties": {}, "additionalProperties": true }""");
+        table[2]!.AsObject().Should().NotContainKey("params");
+    }
+
+    [Fact]
+    public void should_match_actual_serialized_problem_details_params_across_json_options()
+    {
+        WireErrorCode[] codes =
+        [
+            new(
+                "order:numbers",
+                [],
+                [
+                    new("maxRetries", ResourceCatalogParamType.Int),
+                    new("maxBytes", ResourceCatalogParamType.Long, IsNullable: true),
+                    new("unitPrice", ResourceCatalogParamType.Decimal),
+                    new("ratio", ResourceCatalogParamType.Double),
+                    new("timeout", ResourceCatalogParamType.TimeSpan),
+                ]
+            ),
+        ];
+
+        var sampleError = ProblemDetailsError.From(
+            new ConflictError(
+                "order:numbers",
+                "Numbers.",
+                ("maxRetries", 3),
+                ("maxBytes", 5L),
+                ("unitPrice", 12.50m),
+                ("ratio", 1.5d),
+                ("timeout", TimeSpan.FromSeconds(90))
+            )
+        );
+
+        // 1. Options WriteAsString + SnakeCaseLower: decimal pattern has no exponent, double allows exponent, wire writes strings.
+        var writeAsStringOptions = new JsonSerializerOptions
+        {
+            NumberHandling = JsonNumberHandling.WriteAsString,
+            DictionaryKeyPolicy = JsonNamingPolicy.SnakeCaseLower,
+        };
+        var writeAsStringWire = JsonSerializer.SerializeToNode(sampleError, writeAsStringOptions)!["Params"]!;
+        writeAsStringWire["max_retries"]!.GetValueKind().Should().Be(JsonValueKind.String);
+        writeAsStringWire["max_bytes"]!.GetValueKind().Should().Be(JsonValueKind.String);
+        writeAsStringWire["unit_price"]!.GetValueKind().Should().Be(JsonValueKind.String);
+        WireContractTransformer.BuildErrorCodes(codes, writeAsStringOptions)[0]!
+            ["params"]
+            .ShouldBeJson(
+                """
+                {
+                  "type": "object",
+                  "properties": {
+                    "max_retries": { "type": ["integer", "string"], "format": "int32", "pattern": "^-?(?:0|[1-9]\\d*)$" },
+                    "max_bytes": { "type": ["integer", "string", "null"], "format": "int64", "pattern": "^-?(?:0|[1-9]\\d*)$" },
+                    "unit_price": { "type": ["number", "string"], "format": "decimal", "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$" },
+                    "ratio": { "type": ["number", "string"], "format": "double", "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$" },
+                    "timeout": { "type": "string", "format": "time-span" }
+                  },
+                  "required": ["max_retries", "unit_price", "ratio", "timeout"],
+                  "additionalProperties": true
+                }
+                """
+            );
+
+        // 2. Boxed dictionary values ignore scalar typeInfo.NumberHandling (long WriteAsString writes a number; long Strict under options WriteAsString writes a string).
+        var longModifierIgnoredOptions = new JsonSerializerOptions
+        {
+            NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
+            TypeInfoResolver = new DefaultJsonTypeInfoResolver
+            {
+                Modifiers =
+                {
+                    typeInfo =>
+                    {
+                        if (typeInfo.Type == typeof(long))
+                        {
+                            typeInfo.NumberHandling = JsonNumberHandling.WriteAsString;
+                        }
+                    },
+                },
+            },
+        };
+        var longIgnoredWire = JsonSerializer.SerializeToNode(sampleError, longModifierIgnoredOptions)!["Params"]!;
+        longIgnoredWire["maxBytes"]!.GetValueKind().Should().Be(JsonValueKind.Number);
+        WireContractTransformer.BuildErrorCodes(codes, longModifierIgnoredOptions)[0]!
+            ["params"]
+            .ShouldBeJson(
+                """
+                {
+                  "type": "object",
+                  "properties": {
+                    "maxRetries": { "type": "integer", "format": "int32" },
+                    "maxBytes": { "type": ["integer", "null"], "format": "int64" },
+                    "unitPrice": { "type": "number", "format": "decimal" },
+                    "ratio": { "type": ["number", "string"], "format": "double" },
+                    "timeout": { "type": "string", "format": "time-span" }
+                  },
+                  "required": ["maxRetries", "unitPrice", "ratio", "timeout"],
+                  "additionalProperties": true
+                }
+                """
+            );
+
+        // 3. NumberHandling on ProblemDetailsError or IReadOnlyDictionary<string, object?> DOES control boxed dictionary values on the wire.
+        var dictModifierOptions = new JsonSerializerOptions
+        {
+            TypeInfoResolver = new DefaultJsonTypeInfoResolver
+            {
+                Modifiers =
+                {
+                    typeInfo =>
+                    {
+                        if (typeInfo.Type == typeof(IReadOnlyDictionary<string, object?>))
+                        {
+                            typeInfo.NumberHandling = JsonNumberHandling.WriteAsString;
+                        }
+                    },
+                },
+            },
+        };
+        var dictModifierWire = JsonSerializer.SerializeToNode(sampleError, dictModifierOptions)!["Params"]!;
+        dictModifierWire["maxBytes"]!.GetValueKind().Should().Be(JsonValueKind.String);
+        WireContractTransformer.BuildErrorCodes(codes, dictModifierOptions)[0]!["params"]!["properties"]![
+            "maxBytes"
+        ]!.ShouldBeJson(
+            """{ "type": ["integer", "string", "null"], "format": "int64", "pattern": "^-?(?:0|[1-9]\\d*)$" }"""
+        );
+
+        // 4. Custom scalar converters fall back to unconstrained {} because the wire format is converter-defined.
+        var customConverterOptions = new JsonSerializerOptions
+        {
+            Converters = { new LongAsStringConverter(), new TimeSpanAsSecondsConverter() },
+        };
+        var customWire = JsonSerializer.SerializeToNode(sampleError, customConverterOptions)!["Params"]!;
+        customWire["maxBytes"]!.GetValueKind().Should().Be(JsonValueKind.String);
+        customWire["timeout"]!.GetValueKind().Should().Be(JsonValueKind.Number);
+        WireContractTransformer.BuildErrorCodes(codes, customConverterOptions)[0]!
+            ["params"]
+            .ShouldBeJson(
+                """
+                {
+                  "type": "object",
+                  "properties": {
+                    "maxRetries": { "type": "integer", "format": "int32" },
+                    "maxBytes": {},
+                    "unitPrice": { "type": "number", "format": "decimal" },
+                    "ratio": { "type": "number", "format": "double" },
+                    "timeout": {}
+                  },
+                  "required": ["maxRetries", "unitPrice", "ratio", "timeout"],
+                  "additionalProperties": true
+                }
+                """
+            );
     }
 
     [Fact]
@@ -643,4 +956,22 @@ public sealed class MvcNotesController : ControllerBase
     [RequireIfMatch]
     [ProducesErrorCode(StatusCodes.Status409Conflict, NoteErrorCodes.Locked)]
     public ActionResult<NoteView> Update(Guid id, NoteBody body) => new NoteView(id, body.Text);
+}
+
+internal sealed class LongAsStringConverter : JsonConverter<long>
+{
+    public override long Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        long.Parse(reader.GetString()!, System.Globalization.CultureInfo.InvariantCulture);
+
+    public override void Write(Utf8JsonWriter writer, long value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+}
+
+internal sealed class TimeSpanAsSecondsConverter : JsonConverter<TimeSpan>
+{
+    public override TimeSpan Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        TimeSpan.FromSeconds(reader.GetDouble());
+
+    public override void Write(Utf8JsonWriter writer, TimeSpan value, JsonSerializerOptions options) =>
+        writer.WriteNumberValue(value.TotalSeconds);
 }

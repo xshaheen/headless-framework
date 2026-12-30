@@ -1480,4 +1480,91 @@ public sealed class WireOnlyErrorParamsTests : TestBase
             CultureInfo.CurrentCulture = CultureInfo.CurrentCulture;
         }
     }
+
+    [Fact]
+    public void should_emit_typed_param_metadata_in_assembly_resource_catalog()
+    {
+        const string enJson = """
+            {
+              "name": "Contract",
+              "prefix": "contract",
+              "namespace": "ContractCatalogDemo",
+              "errors": {
+                "conflict": {
+                  "no_params": "No params here.",
+                  "plain_only": "Plain {displayName} only.",
+                  "all_types": "Limit {@limit} on {@ratio} for {displayName}.",
+                  "@all_types": {
+                    "params": {
+                      "@limit": "int",
+                      "@ratio": "double",
+                      "@label": "string",
+                      "@enabled": "bool",
+                      "@total": "long",
+                      "@amount": "decimal",
+                      "@entityId": "Guid",
+                      "@effectiveOn": "DateOnly",
+                      "@expiresAt": "DateTimeOffset?",
+                      "@timeout": "TimeSpan?",
+                      "@payload": "any"
+                    }
+                  },
+                  "plural_with_wire": {
+                    "$plural": "@count",
+                    "one": "One item for {@owner}.",
+                    "other": "{@count} items for {@owner}."
+                  },
+                  "@plural_with_wire": {
+                    "params": {
+                      "@owner": "string",
+                      "@cursor": "Guid?"
+                    }
+                  }
+                }
+              },
+              "messages": {
+                "created": "Created {name}."
+              }
+            }
+            """;
+
+        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad(additionalFiles: [(_EnPath, enJson)]);
+
+        var catalogAttr = loaded
+            .Assembly.GetCustomAttributes(typeof(ResourceCatalogAttribute), inherit: false)
+            .Cast<ResourceCatalogAttribute>()
+            .Should()
+            .ContainSingle()
+            .Which;
+
+        var entries = catalogAttr.CreateCatalog().Entries.ToDictionary(e => e.Code, StringComparer.Ordinal);
+
+        entries["contract:no_params"].Params.Should().NotBeNull().And.BeEmpty();
+        entries["contract:plain_only"].Params.Should().NotBeNull().And.BeEmpty();
+        entries["contract:created"].Params.Should().BeNull();
+
+        entries["contract:all_types"]
+            .Params.Should()
+            .Equal(
+                new ResourceCatalogParam("limit", ResourceCatalogParamType.Int),
+                new ResourceCatalogParam("ratio", ResourceCatalogParamType.Double),
+                new ResourceCatalogParam("label", ResourceCatalogParamType.String),
+                new ResourceCatalogParam("enabled", ResourceCatalogParamType.Bool),
+                new ResourceCatalogParam("total", ResourceCatalogParamType.Long),
+                new ResourceCatalogParam("amount", ResourceCatalogParamType.Decimal),
+                new ResourceCatalogParam("entityId", ResourceCatalogParamType.Guid),
+                new ResourceCatalogParam("effectiveOn", ResourceCatalogParamType.DateOnly),
+                new ResourceCatalogParam("expiresAt", ResourceCatalogParamType.DateTimeOffset, IsNullable: true),
+                new ResourceCatalogParam("timeout", ResourceCatalogParamType.TimeSpan, IsNullable: true),
+                new ResourceCatalogParam("payload", ResourceCatalogParamType.Any)
+            );
+
+        entries["contract:plural_with_wire"]
+            .Params.Should()
+            .Equal(
+                new ResourceCatalogParam("count", ResourceCatalogParamType.Long),
+                new ResourceCatalogParam("owner", ResourceCatalogParamType.String),
+                new ResourceCatalogParam("cursor", ResourceCatalogParamType.Guid, IsNullable: true)
+            );
+    }
 }
