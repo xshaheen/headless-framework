@@ -589,17 +589,12 @@ public sealed class AzureServiceBusConsumerClientTests : TestBase
         // given
         var (client, _) = await _CreateConnectedQueueClientAsync();
         await using var _ = client;
-        client.AttachCallbacks((_, _) => Task.CompletedTask, _ => { });
-        var listening = client.ListeningAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
-        await client.WaitUntilReadyAsync(AbortToken);
         var gone = new ServiceBusException("Queue deleted", ServiceBusFailureReason.MessagingEntityNotFound);
 
         // when
-        await _RaiseProcessorErrorAsync(client, gone, errorSource);
+        var thrown = await _ListenUntilEntityMissingAsync(client, (gone, errorSource));
 
         // then: the type tells the core which deploy step is missing, so it rebuilds only this subscription
-        var act = () => listening.Bounded(TimeSpan.FromSeconds(10));
-        var thrown = (await act.Should().ThrowAsync<ResourceProvisioningException>()).Which;
         thrown.Message.Should().Match("*'test-topic/subscriptions/test-sub' does not exist*resources provision*");
         thrown.InnerException.Should().BeSameAs(gone);
     }
@@ -618,18 +613,17 @@ public sealed class AzureServiceBusConsumerClientTests : TestBase
         // given
         var (client, _) = await _CreateConnectedQueueClientAsync();
         await using var _ = client;
-        client.AttachCallbacks((_, _) => Task.CompletedTask, _ => { });
-        var listening = client.ListeningAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
-        await client.WaitUntilReadyAsync(AbortToken);
+        var gone = new ServiceBusException("Queue deleted", ServiceBusFailureReason.MessagingEntityNotFound);
 
         // when
-        await _RaiseProcessorErrorAsync(client, new ServiceBusException("recoverable", reason), errorSource);
+        var thrown = await _ListenUntilEntityMissingAsync(
+            client,
+            (new ServiceBusException("recoverable", reason), errorSource),
+            (gone, ServiceBusErrorSource.Receive)
+        );
 
-        // then: only the first ending error is thrown, so a later one that surfaces proves the earlier error ended nothing
-        var gone = new ServiceBusException("Queue deleted", ServiceBusFailureReason.MessagingEntityNotFound);
-        await _RaiseProcessorErrorAsync(client, gone, ServiceBusErrorSource.Receive);
-        var act = () => listening.Bounded(TimeSpan.FromSeconds(10));
-        (await act.Should().ThrowAsync<ResourceProvisioningException>()).Which.InnerException.Should().BeSameAs(gone);
+        // then: only the first ending error is thrown, so the later one surfacing proves the earlier error ended nothing
+        thrown.InnerException.Should().BeSameAs(gone);
     }
 
     [Fact]
@@ -1206,6 +1200,24 @@ public sealed class AzureServiceBusConsumerClientTests : TestBase
                     ),
                 ]
             )!;
+
+    private async Task<ResourceProvisioningException> _ListenUntilEntityMissingAsync(
+        AzureServiceBusConsumerClient client,
+        params (Exception Exception, ServiceBusErrorSource Source)[] errors
+    )
+    {
+        client.AttachCallbacks((_, _) => Task.CompletedTask, _ => { });
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
+        await client.WaitUntilReadyAsync(AbortToken);
+
+        foreach (var (exception, source) in errors)
+        {
+            await _RaiseProcessorErrorAsync(client, exception, source);
+        }
+
+        var act = () => listening.Bounded(TimeSpan.FromSeconds(10));
+        return (await act.Should().ThrowAsync<ResourceProvisioningException>()).Which;
+    }
 
     private static Task _DeliverAsync(AzureServiceBusConsumerClient client) =>
         _InvokeProcessMessageAsync(
