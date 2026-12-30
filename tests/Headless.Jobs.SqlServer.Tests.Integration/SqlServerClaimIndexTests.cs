@@ -619,18 +619,23 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         await connection.OpenAsync(ct);
         await using var command = connection.CreateCommand();
         // A parameterized statement is cached behind its parameter declarations, so it is matched by its end.
+        // The plan is read only for the chosen handle: reading it for another test's database while that database is
+        // being dropped fails with "in transition".
         command.CommandText = """
-            SELECT TOP (1) CAST(qp.query_plan AS nvarchar(max))
-            FROM sys.dm_exec_query_stats AS qs
-            CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
-            CROSS APPLY sys.dm_exec_query_plan(qs.plan_handle) AS qp
-            CROSS APPLY sys.dm_exec_plan_attributes(qs.plan_handle) AS pa
-            WHERE pa.attribute = 'dbid'
-              AND TRY_CAST(pa.value AS int) = DB_ID()
-              AND DATALENGTH(st.text) >= DATALENGTH(@statement)
-              AND SUBSTRING(st.text, (DATALENGTH(st.text) - DATALENGTH(@statement)) / 2 + 1, DATALENGTH(@statement) / 2)
-                  = @statement
-            ORDER BY qs.last_execution_time DESC;
+            SELECT CAST(qp.query_plan AS nvarchar(max))
+            FROM (
+                SELECT TOP (1) qs.plan_handle
+                FROM sys.dm_exec_query_stats AS qs
+                CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
+                CROSS APPLY sys.dm_exec_plan_attributes(qs.plan_handle) AS pa
+                WHERE pa.attribute = 'dbid'
+                  AND TRY_CAST(pa.value AS int) = DB_ID()
+                  AND DATALENGTH(st.text) >= DATALENGTH(@statement)
+                  AND SUBSTRING(st.text, (DATALENGTH(st.text) - DATALENGTH(@statement)) / 2 + 1, DATALENGTH(@statement) / 2)
+                      = @statement
+                ORDER BY qs.last_execution_time DESC
+            ) AS latest
+            CROSS APPLY sys.dm_exec_query_plan(latest.plan_handle) AS qp;
             """;
         var parameter = command.CreateParameter();
         parameter.ParameterName = "@statement";

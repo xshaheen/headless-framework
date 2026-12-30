@@ -623,8 +623,8 @@ public sealed class JobsOptionsBuilder : IJobsOptionsSeeding
     /// Code wins on the expression, zone, and arguments: when any of them differs from the stored definition, including
     /// after an operator edit, the next seed restores it, together with the job's current contract version, and resets
     /// the definition's schedule position without replaying missed runs. The description, retries, node-death policy,
-    /// correlation and causation ids, and the job's missed-run and overlap policies are written only when the
-    /// definition is created, and the seed never writes pause state.
+    /// correlation and causation ids, and the missed-run and overlap policies (from the options, else the job) are
+    /// written only when the definition is created, and the seed never writes pause state.
     /// </para>
     /// <para>
     /// The request is serialized when the seed runs, with the host's request serialization settings, as
@@ -680,6 +680,40 @@ public sealed class JobsOptionsBuilder : IJobsOptionsSeeding
         where TJob : IJob
     {
         _recurringJobDeclarations.Add(RecurringJobDeclaration.WithoutArguments<TJob>(key, cronExpression, options));
+        return this;
+    }
+
+    /// <summary>
+    /// Declares a recurring workflow: each firing starts a new workflow from <paramref name="workflow"/>. The seed
+    /// writes it as its own cron definition, identified by <paramref name="key"/>.
+    /// </summary>
+    /// <remarks>
+    /// The reconcile rules are those of <see cref="SeedRecurringJob{TArgs}(string, TArgs, string, RecurringJobOptions)"/>,
+    /// with the whole workflow in the place of the arguments: a changed step, payload, step option, compensation,
+    /// deadline duration, or maximum lateness rewrites the stored definition on the next seed. Keys share one namespace
+    /// with <c>SeedRecurringJob</c>. A retired declaration is deleted only once every workflow it started is final.
+    /// </remarks>
+    /// <param name="key">The declaration's key, unique within the app. It is hashed into the seeded row's id.</param>
+    /// <param name="workflow">The workflow each firing starts.</param>
+    /// <param name="cronExpression">
+    /// A six-field cron expression, or a <c>%name%</c> value that resolves from configuration as a <c>[Job(Cron)]</c>
+    /// value does.
+    /// </param>
+    /// <param name="options">
+    /// The zone, description, and other recurring options, or <see langword="null"/>. Retries, retry delays, and
+    /// node-death policy belong to each step's own options and are rejected here.
+    /// </param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/>, <paramref name="workflow"/>, or <paramref name="cronExpression"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="key"/> or <paramref name="cronExpression"/> is empty or whitespace.</exception>
+    public JobsOptionsBuilder SeedRecurringWorkflow(
+        string key,
+        JobWorkflow workflow,
+        string cronExpression,
+        RecurringJobOptions? options = null
+    )
+    {
+        _recurringJobDeclarations.Add(RecurringJobDeclaration.ForWorkflow(key, workflow, cronExpression, options));
         return this;
     }
 

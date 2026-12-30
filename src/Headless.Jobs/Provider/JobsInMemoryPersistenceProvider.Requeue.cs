@@ -106,6 +106,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider
             return Task.FromResult(JobRequeueOutcome.NotFound);
         }
 
+        if (
+            observed.IsWorkflowOccurrence
+            || (_cronJobs.TryGetValue(observed.CronJobId, out var owner) && owner.WorkflowTemplate is not null)
+        )
+        {
+            return Task.FromResult(JobRequeueOutcome.RecurringWorkflow);
+        }
+
         if (JobRequeueRules.RefuseCronJobOccurrence(observed.Status) is { } refused)
         {
             return Task.FromResult(refused);
@@ -136,6 +144,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider
             if (!_cronJobs.TryGetValue(cronJobId, out var definition))
             {
                 return Task.FromResult(JobRequeueOutcome.NotFound);
+            }
+
+            if (definition.WorkflowTemplate is not null)
+            {
+                return Task.FromResult(JobRequeueOutcome.RecurringWorkflow);
             }
 
             if (

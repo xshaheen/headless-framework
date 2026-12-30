@@ -786,11 +786,12 @@ public partial interface IJobPersistenceProvider
     /// another job than its entry is restored to the entry's job, payload, and contract version.
     /// <para>
     /// For each owned row missing from the set, delete Idle and Queued occurrences first. If an InProgress occurrence
-    /// remains, preserve the definition, running occurrences, and terminal history. Retire the definition by setting
+    /// remains, or a workflow the definition started is unfinished, preserve the definition, running occurrences, and
+    /// terminal history. Retire the definition by setting
     /// IsPaused to true, refreshing UpdatedAt, and changing its marker to
     /// <c>headless.jobs.seed:{owner}:retired:{kind}:{name}</c> without changing its id. Otherwise delete the definition
     /// and all remaining occurrences. Retired markers retain the owner prefix, so a later seed deletes retired rows
-    /// once no occurrence is InProgress. Re-declaring an entry whose row carries that entry's retired marker restores
+    /// once no occurrence is InProgress and no workflow is unfinished. Re-declaring an entry whose row carries that entry's retired marker restores
     /// the live marker and unpauses it through the full restore path, even without schedule or payload drift. That
     /// restore also retires pending occurrences. It does not unpause a normal live seeded row.
     /// </para>
@@ -1856,7 +1857,9 @@ public partial interface IJobPersistenceProvider
     /// <see cref="JobWorkflowEndReason.Failure"/>, no rollback jobs, and an absent or unexpired deadline on the store
     /// clock) by resetting the unhandled failure frontier, its causal descendants, and the workflow completion row,
     /// clearing <c>EndReason</c>, <c>CompletedAt</c>, and <c>PurgeAfter</c>, advancing <c>Revision</c> and the root
-    /// change token, and appending a <see cref="JobWorkflowEventKind.WorkflowRetried"/> event.
+    /// change token, and appending a <see cref="JobWorkflowEventKind.WorkflowRetried"/> event. A workflow that a
+    /// recurring definition started is refused while that definition forbids overlap and has another unfinished
+    /// occurrence or workflow; the definition is locked before the workflow instance.
     /// </summary>
     Task<WorkflowRepairResult> RetryWorkflowAsync(
         Guid workflowId,
@@ -2126,7 +2129,8 @@ public partial interface IJobPersistenceProvider
     /// <summary>
     /// Atomically resumes a paused definition and inserts its single replacement occurrence. The schedule revision
     /// fences stale callers. Returns the updated definition, or <see langword="null"/> when the transition loses the
-    /// fence.
+    /// fence. For a definition with a <c>WorkflowTemplate</c>, persist the schedule position from the factory result
+    /// but do not insert the returned occurrence, which would run the job alone.
     /// </summary>
     /// <param name="cronJobId">The cron-definition identifier.</param>
     /// <param name="expectedScheduleRevision">The exact durable revision the caller observed.</param>
@@ -2148,7 +2152,8 @@ public partial interface IJobPersistenceProvider
     /// <summary>
     /// Atomically applies a definition batch. Schedule-changing edits retire pending occurrences and insert their
     /// replacement occurrence while metadata-only edits preserve both the schedule revision and pending work.
-    /// Stored correlation and causation are preserved regardless of the supplied values.
+    /// Stored correlation and causation are preserved regardless of the supplied values. A definition with a
+    /// <c>WorkflowTemplate</c> takes its schedule position from the factory result and gets no inserted occurrence.
     /// </summary>
     /// <param name="updates">
     /// The definitions, expected revisions, and optional factories that derive active schedule replacements from the
@@ -2405,6 +2410,41 @@ public partial interface IJobPersistenceProvider
         CronJobOccurrenceEntity occurrence,
         CancellationToken cancellationToken = default
     );
+
+    /// <summary>
+    /// Starts a recurring workflow definition on demand: under the definition's lock, checks overlap and writes the
+    /// workflow with a succeeded occurrence that records the firing, all in one transaction.
+    /// </summary>
+    /// <param name="occurrence">
+    /// The occurrence to record, with <c>Id</c> and <c>CronJobId</c> set. The provider stamps its due and completion
+    /// times from the store clock.
+    /// </param>
+    /// <param name="workflow">The workflow built from the definition's template.</param>
+    /// <param name="expectedScheduleRevision">
+    /// The <see cref="CronJobEntity.ScheduleRevision"/> <paramref name="workflow"/> was built from.
+    /// </param>
+    /// <param name="cancellationToken">Token that aborts the write.</param>
+    /// <returns>What happened. Only <see cref="RecurringWorkflowRunNowOutcome.Started"/> writes anything.</returns>
+    /// <remarks>
+    /// The overlap rule is the same one the scheduled firing applies: with <see cref="CronOverlapPolicy.Skip"/>, any
+    /// workflow of this definition that is not final, or still has an unfinished job, refuses the start.
+    /// </remarks>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    Task<RecurringWorkflowRunNowResult> MaterializeRunNowRecurringWorkflowAsync(
+        CronJobOccurrenceEntity occurrence,
+        RecurringWorkflowRun workflow,
+        long expectedScheduleRevision,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Whether any workflow started by the definition is not final, or still has an unfinished job. A definition in
+    /// that state cannot be deleted, and under <see cref="CronOverlapPolicy.Skip"/> starts nothing new.
+    /// </summary>
+    /// <param name="cronJobId">Identifier of the recurring workflow definition.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    Task<bool> HasUnfinishedRecurringWorkflowAsync(Guid cronJobId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Deletes cron occurrence rows — the history-pruning path for the dashboard.

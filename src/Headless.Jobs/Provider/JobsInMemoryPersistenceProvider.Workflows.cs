@@ -84,6 +84,20 @@ internal sealed partial class JobsInMemoryPersistenceProvider
 
         cancellationToken.ThrowIfCancellationRequested();
 
+        return Task.FromResult(
+            _AddWorkflow(instance, root, completionJob, staticCompensations, deadlineDuration, seeder)
+        );
+    }
+
+    private TimeJobDueTimeSeedResult _AddWorkflow(
+        JobWorkflowInstanceEntity instance,
+        TimeJobEntity root,
+        TimeJobEntity completionJob,
+        IReadOnlyList<JobCompensationDescriptorEntity> staticCompensations,
+        TimeSpan? deadlineDuration,
+        TimeJobDueTimeSeeder? seeder
+    )
+    {
         lock (_keyedOperations)
         {
             JobIntentFingerprint.RejectOrdinaryMutation(root);
@@ -93,7 +107,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
 
             if (_workflowInstances.ContainsKey(instance.Id))
             {
-                return Task.FromResult<TimeJobDueTimeSeedResult>(default);
+                return default;
             }
 
             var seen = new HashSet<Guid>(flattened.Count);
@@ -124,7 +138,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
                 _RejectFanOutAttach(node, addedToStoredParent: false);
                 if (!seen.Add(node.Id) || _timeJobs.ContainsKey(node.Id))
                 {
-                    return Task.FromResult<TimeJobDueTimeSeedResult>(default);
+                    return default;
                 }
             }
 
@@ -152,14 +166,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider
             storedInstance.ChangedAt = _NextChangeMarker();
             if (!_workflowInstances.TryAdd(storedInstance.Id, storedInstance))
             {
-                return Task.FromResult<TimeJobDueTimeSeedResult>(default);
+                return default;
             }
 
             var committed = _CommitValidatedSubtrees(flattened);
             if (committed == 0)
             {
                 _workflowInstances.TryRemove(storedInstance.Id, out _);
-                return Task.FromResult<TimeJobDueTimeSeedResult>(default);
+                return default;
             }
 
             _SyncDeadlineIndex(storedInstance, storedInstance.Id);
@@ -186,15 +200,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider
                 now
             );
 
-            return Task.FromResult(
-                new TimeJobDueTimeSeedResult
-                {
-                    StoreNow = storeNow,
-                    AffectedRows = committed,
-                    ReplacedExpiredSignalReplies = replacedExpired.Count > 0 ? replacedExpired : null,
-                    WorkflowDeadlineAt = persistedDeadlineAt,
-                }
-            );
+            return new TimeJobDueTimeSeedResult
+            {
+                StoreNow = storeNow,
+                AffectedRows = committed,
+                ReplacedExpiredSignalReplies = replacedExpired.Count > 0 ? replacedExpired : null,
+                WorkflowDeadlineAt = persistedDeadlineAt,
+            };
         }
     }
 
@@ -321,6 +333,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
                 && !pastDeadline
                 && compensationStepCounts.Count == 0
                 && _PlanWorkflowRetryLocked(workflowId, instance, now, out _, out _).CanRetry
+                && !(instance.CronJobId is { } definitionId && _RetryWouldOverlap(definitionId))
             )
             {
                 actions |= JobWorkflowActions.Retry;
@@ -1198,11 +1211,70 @@ internal sealed partial class JobsInMemoryPersistenceProvider
             && instance.ChangedAt <= highWaterMark;
     }
 
+    // Takes _keyedOperations inside the definition lock. Nothing takes a definition lock while holding
+    // _keyedOperations, so the order cannot invert.
+    private bool _HasUnfinishedRecurringWorkflow(Guid cronJobId)
+    {
+        lock (_keyedOperations)
+        {
+            foreach (var instance in _workflowInstances.Values)
+            {
+                if (instance.CronJobId != cronJobId)
+                {
+                    continue;
+                }
+
+                if (!instance.Status.IsFinal())
+                {
+                    return true;
+                }
+
+                // A final workflow can still have a member finishing, such as one running when it was cancelled.
+                if (
+                    _workflowMembers.TryGetValue(instance.Id, out var memberIds)
+                    && memberIds.Keys.Any(id =>
+                        _timeJobs.TryGetValue(id, out var member) && !ChainRunConditionRules.IsTerminal(member.Status)
+                    )
+                )
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    // Caller holds the definition lock, so the workflow and its receipt publish under one materialization mutex.
+    private void _StartRecurringWorkflow(
+        CronJobOccurrenceEntity receipt,
+        RecurringWorkflowRun workflow,
+        DateTimeOffset storeNow
+    )
+    {
+        var seeded = _AddWorkflow(
+            workflow.Instance,
+            workflow.Root,
+            workflow.CompletionJob,
+            workflow.CompensationDescriptors,
+            workflow.DeadlineDuration,
+            workflow.Seeder
+        );
+
+        if (seeded.AffectedRows == 0)
+        {
+            throw new InvalidOperationException($"Workflow '{workflow.Instance.Id}' could not be stored.");
+        }
+
+        workflow.MarkReceipt(receipt, storeNow);
+    }
+
     private static JobWorkflowInstanceEntity _CloneWorkflowInstance(JobWorkflowInstanceEntity instance)
     {
         return new JobWorkflowInstanceEntity
         {
             Id = instance.Id,
+            CronJobId = instance.CronJobId,
             Name = instance.Name,
             RootFunction = instance.RootFunction,
             Status = instance.Status,

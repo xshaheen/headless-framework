@@ -77,6 +77,8 @@ public static class SandboxScenarios
             "Workflow whose root is due five minutes ago with a one-minute maximum lateness: Skipped (end reason MaxLateness) without running.",
         ["workflow-retry"] =
             "Retryable failed workflow whose second step fails after saving a checkpoint and succeeds when an operator retries it from the dashboard.",
+        ["cron-workflow"] =
+            "Recurring workflow every 30 s under the skip overlap policy: each firing starts a two-step workflow that its cron occurrence and run link to.",
         ["cron-no-overlap-failing"] =
             "Cron definition every 10 s under the skip overlap policy whose occurrences run 15 s, then fail: skipped and failed occurrences.",
         ["cron-paused"] = "Cron definition every 5 minutes, paused as soon as it is created.",
@@ -190,6 +192,7 @@ public static class SandboxScenarios
             "workflow-deadline" => await _RunWorkflowDeadlineAsync(jobs, services.Clock, cancellationToken),
             "workflow-lateness" => [await _RunWorkflowLatenessAsync(jobs, services.Clock, cancellationToken)],
             "workflow-retry" => [await _RunWorkflowRetryAsync(jobs, cancellationToken)],
+            "cron-workflow" => [_Id(await _AddRecurringWorkflowAsync(jobs, cancellationToken))],
             "cron-no-overlap-failing" => [_Id(await _AddNoOverlapFailingCronAsync(cronJobs, cancellationToken))],
             "cron-paused" => [_Id(await _AddPausedCronAsync(jobs, cancellationToken))],
             "cancel-stubborn" => [_Id(await jobs.EnqueueAsync<StubbornJob>(_NoRetries, cancellationToken))],
@@ -335,6 +338,24 @@ public static class SandboxScenarios
             .Join(new ChainStepArgs("ship order", Fails: false), JoinPolicy.AllCompleted, _NoRetries);
 
         return workflow.Build();
+    }
+
+    private static Task<Guid> _AddRecurringWorkflowAsync(IJobScheduler jobs, CancellationToken cancellationToken)
+    {
+        var workflow = JobWorkflow
+            .Named("nightly-settlement")
+            .Start(new ChainStepArgs("close ledger", Fails: false), _NoRetries);
+        workflow.Root.Then(
+            new ProgressJobArgs(Steps: 20, StepDelayMs: 500, FailAtStep: null, Label: "settlement"),
+            _NoRetries
+        );
+
+        return jobs.ScheduleRecurringAsync(
+            workflow.Build(),
+            "*/30 * * * * *",
+            new RecurringJobOptions { OnOverlap = CronOverlapPolicy.Skip },
+            cancellationToken
+        );
     }
 
     private static JobWorkflow _WorkflowDecision()

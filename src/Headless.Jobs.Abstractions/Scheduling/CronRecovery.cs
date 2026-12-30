@@ -79,6 +79,13 @@ public sealed record CronRecoveryRequest
 
     /// <summary>Observational timestamp for audit fields on rows this recovery touches.</summary>
     public required DateTimeOffset AuditAt { get; init; }
+
+    /// <summary>
+    /// The workflow a coalesced run starts; required exactly when the definition stores a
+    /// <see cref="CronJobEntity.WorkflowTemplate"/>. Its root is due at <see cref="RecoveredThrough"/>, so maximum
+    /// lateness measures the wait after recovery, not the length of the outage.
+    /// </summary>
+    public RecurringWorkflowRun? Workflow { get; init; }
 }
 
 /// <summary>What a recovery actually did, read back from the store.</summary>

@@ -13,6 +13,7 @@ import { useQuery, type QueryClient } from '@headless/dashboard-sdk/query'
 import { useNavigate } from '@headless/dashboard-sdk/router'
 import type { StreamChange } from '@headless/dashboard-sdk/stream'
 import { useState } from 'react'
+import type { WorkflowStatus } from './workflows.ts'
 
 const dashedGuidPattern = /^([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})$/i
 const undashedGuidPattern = /^([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/i
@@ -93,6 +94,10 @@ export interface Run {
   cronJobId?: string
   parentId?: string
   workflowId?: string
+  /** The workflow a recurring workflow's occurrence started. */
+  workflowInstanceId?: string
+  /** How that workflow stands now; absent once it has been removed. */
+  workflowStatus?: WorkflowStatus
   /** Forward step identifier when this run is a workflow compensation undo job. */
   compensationForStepId?: string
   compensationOrdinal?: number

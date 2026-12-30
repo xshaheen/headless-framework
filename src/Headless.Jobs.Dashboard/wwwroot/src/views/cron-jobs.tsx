@@ -24,8 +24,17 @@ import { RecurringIcon } from '@headless/dashboard-sdk/icons'
 import { useState } from 'react'
 import { CronPanel, deletedText, useCronJob } from '../cron-parts.tsx'
 import { cronJobsTopic, fetchCronJobs, type CronJob, type JobFunction } from '../cron.ts'
-import { CellText, JobsStats, StaleNotice, useLiveFunctions, useRefetchOnMount, useRunsReread } from '../parts.tsx'
+import {
+  CellText,
+  JobsStats,
+  StaleNotice,
+  useLiveFunctions,
+  useRefetchOnMount,
+  useRunsReread,
+  useWorkflowsReread,
+} from '../parts.tsx'
 import { normalizeGuid, readRunProjection, runStatusMark, viewOnlyReason, type RunProjectionFacts } from '../runs.ts'
+import { workflowStatusMark } from '../workflows.ts'
 import { CronJobForm } from './create.tsx'
 
 /**
@@ -69,6 +78,10 @@ export default function CronJobsView() {
   // can move one settles.
   useRunsReread(listKey(cronJobsTopic), (change) => movesLastRun(rows, change.id, readRunProjection(change.projection)))
 
+  useWorkflowsReread(listKey(cronJobsTopic), (change) =>
+    rows.some((row) => row.lastRun?.workflowInstanceId === change.id),
+  )
+
   /**
    * `Succeeded · 12 min. ago`: how the latest occurrence stands, opening its run, then when it ended. One in progress
    * has no end yet, so it shows its status alone.
@@ -80,11 +93,19 @@ export default function CronJobsView() {
       return undefined
     }
 
-    const mark = runStatusMark(run)
+    // A recurring workflow's occurrence only records the fire, so the workflow is what there is to open.
+    const workflow =
+      run.workflowInstanceId && run.workflowStatus
+        ? { id: run.workflowInstanceId, mark: workflowStatusMark(run.workflowStatus) }
+        : undefined
+    const mark = workflow?.mark ?? runStatusMark(run)
+    const to = workflow
+      ? `/jobs/workflows/${encodeURIComponent(workflow.id)}`
+      : `/jobs/runs/${encodeURIComponent(run.id)}`
 
     return (
       <CellText>
-        <Link to={`/jobs/runs/${encodeURIComponent(run.id)}`} aria-label={`Last run of ${row.function}: ${mark.label}`}>
+        <Link to={to} aria-label={`Last run of ${row.function}: ${mark.label}`}>
           <StatusMark {...mark} />
         </Link>
         {run.executedAt ? (
@@ -201,6 +222,7 @@ export default function CronJobsView() {
                 cell: (row) => (
                   <CellText title={row.function}>
                     <Mono>{row.function}</Mono>
+                    {row.startsWorkflow ? <Tag variant="pill">Workflow</Tag> : null}
                   </CellText>
                 ),
                 isRowHeader: true,

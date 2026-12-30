@@ -53,13 +53,17 @@ internal static class JobsSeedDrift
     /// <returns>
     /// <see langword="true"/> when the stored row names another job, whatever the entry: its payload and version then
     /// belong to that job's contract, so the seed restores the entry's job with the entry's own payload and version.
+    /// <see langword="true"/> also when the workflow template hash differs.
     /// Otherwise <see langword="false"/> for an entry without a request hash, whose payload the seed never rewrites,
     /// and <see langword="true"/> when the stored contract version differs, when the stored payload has no canonical
     /// form, or when its canonical hash differs from the entry's.
     /// </returns>
     public static bool PayloadDiffers(CronJobEntity stored, in CronSeedDefinition entry)
     {
-        if (!string.Equals(stored.Function, entry.Function, StringComparison.Ordinal))
+        if (
+            !string.Equals(stored.Function, entry.Function, StringComparison.Ordinal)
+            || !string.Equals(stored.WorkflowTemplateHash, entry.WorkflowTemplateHash, StringComparison.Ordinal)
+        )
         {
             return true;
         }

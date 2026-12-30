@@ -270,6 +270,8 @@ internal sealed record JobsRunView(
     Guid? CronJobId,
     Guid? ParentId,
     Guid? WorkflowId,
+    Guid? WorkflowInstanceId,
+    JobWorkflowStatus? WorkflowStatus,
     Guid? JoinId,
     JoinPolicy? JoinPolicy,
     string? DecisionPath,
@@ -328,6 +330,8 @@ internal sealed record JobsRunView(
             run.CronJobId,
             run.ParentId,
             run.WorkflowId,
+            run.WorkflowInstanceId,
+            run.WorkflowStatus,
             run.JoinId,
             run.JoinPolicy,
             run.DecisionPath,
@@ -443,6 +447,7 @@ internal sealed record JobsCronJobView(
     string? UICulture,
     bool IsPaused,
     bool DefinedInCode,
+    bool StartsWorkflow,
     CronOverlapPolicy OnOverlap,
     int Retries,
     DateTimeOffset NextDueAt,
@@ -469,12 +474,13 @@ internal sealed record JobsCronJobView(
             cronJob.UICulture,
             cronJob.IsPaused,
             JobsRules.IsDefinedInCode(cronJob),
+            cronJob.WorkflowTemplate is not null,
             cronJob.OnOverlap,
             cronJob.Retries,
             cronJob.NextDueAt,
             preview?.ValidationMessage,
             nextFires,
-            lastRun is null ? null : new JobsCronLastRunView(lastRun.OccurrenceId, lastRun.Status, lastRun.ExecutedAt),
+            lastRun is null ? null : JobsCronLastRunView.From(lastRun),
             cronJob.ChangedAt.UtcTicks.ToString(CultureInfo.InvariantCulture)
         );
 }
@@ -482,7 +488,17 @@ internal sealed record JobsCronJobView(
 /// <summary>A cron job's last run: the occurrence, how it stands, and when it ended.</summary>
 /// <param name="Id">The occurrence, which opens as a run.</param>
 /// <param name="ExecutedAt">When its last execution ended; left out while it is in progress.</param>
-internal sealed record JobsCronLastRunView(Guid Id, JobStatus Status, DateTimeOffset? ExecutedAt);
+internal sealed record JobsCronLastRunView(
+    Guid Id,
+    JobStatus Status,
+    DateTimeOffset? ExecutedAt,
+    Guid? WorkflowInstanceId,
+    JobWorkflowStatus? WorkflowStatus
+)
+{
+    public static JobsCronLastRunView From(CronJobLastRun run) =>
+        new(run.OccurrenceId, run.Status, run.ExecutedAt, run.WorkflowInstanceId, run.WorkflowStatus);
+}
 
 internal sealed record JobsCronJobList(IReadOnlyList<JobsCronJobView> Items);
 

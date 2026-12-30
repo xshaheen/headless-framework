@@ -372,7 +372,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
 
             var occurrences = _cronOccurrences.Values.Where(x => x.CronJobId == cronJobId).ToArray();
 
-            if (occurrences.Any(x => x.Status == JobStatus.InProgress))
+            if (occurrences.Any(x => x.Status == JobStatus.InProgress) || _HasUnfinishedRecurringWorkflow(cronJobId))
             {
                 return Task.FromResult<int?>(null);
             }
@@ -484,12 +484,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider
 
         IReadOnlyList<CronJobLastRun> rows =
         [
-            .. latest.Values.Select(static occurrence => new CronJobLastRun
+            .. latest.Values.Select(occurrence => new CronJobLastRun
             {
                 CronJobId = occurrence.CronJobId,
                 OccurrenceId = occurrence.Id,
                 Status = occurrence.Status,
                 ExecutedAt = occurrence.ExecutedAt,
+                WorkflowInstanceId = occurrence.WorkflowInstanceId,
+                WorkflowStatus = _WorkflowStatusOf(occurrence),
             }),
         ];
 
@@ -552,7 +554,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider
                 )
             ),
             (JobRunKind.CronJobOccurrence, JobOperationKind.Requeue) => runs.Where(run =>
-                run.ChangedAt <= scope.HighWaterMark && JobRequeueRules.RefuseCronJobOccurrence(run.Status) is null
+                run.ChangedAt <= scope.HighWaterMark
+                && !run.IsWorkflowOccurrence
+                && JobRequeueRules.RefuseCronJobOccurrence(run.Status) is null
             ),
             (JobRunKind.CronJobOccurrence, JobOperationKind.Delete) => runs.Where(run =>
                 run.ChangedAt <= scope.HighWaterMark && run.Status != JobStatus.InProgress
@@ -730,6 +734,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider
         };
     }
 
+    private JobWorkflowStatus? _WorkflowStatusOf(CronJobOccurrenceEntity occurrence)
+    {
+        return occurrence.WorkflowInstanceId is { } id && _workflowInstances.TryGetValue(id, out var instance)
+            ? instance.Status
+            : null;
+    }
+
     private JobRunSummary _Summary(CronJobOccurrenceEntity occurrence)
     {
         var cronJob = _cronJobs.GetValueOrDefault(occurrence.CronJobId);
@@ -765,6 +776,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider
             Culture = occurrence.Culture,
             UICulture = occurrence.UICulture,
             CronJobId = occurrence.CronJobId,
+            IsWorkflowOccurrence = occurrence.IsWorkflowOccurrence,
+            WorkflowInstanceId = occurrence.WorkflowInstanceId,
+            WorkflowStatus = _WorkflowStatusOf(occurrence),
         };
     }
 

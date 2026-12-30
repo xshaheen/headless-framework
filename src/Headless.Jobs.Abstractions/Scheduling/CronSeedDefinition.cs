@@ -100,6 +100,15 @@ public readonly record struct CronSeedDefinition(
 )
 {
     /// <summary>
+    /// The compiled workflow a <c>SeedRecurringWorkflow</c> declaration stores, or <see langword="null"/> for an entry
+    /// that runs one job. A declaration's workflow is restored whenever it differs, as its arguments are.
+    /// </summary>
+    public byte[]? WorkflowTemplate { get; internal init; }
+
+    /// <summary>Canonical hash of <see cref="WorkflowTemplate"/>, or <see langword="null"/> for an entry that runs one job.</summary>
+    public string? WorkflowTemplateHash { get; internal init; }
+
+    /// <summary>
     /// Builds the entry <paramref name="owner"/> seeds for the attribute cron of <paramref name="function"/>.
     /// </summary>
     internal static CronSeedDefinition ForCronFunction(

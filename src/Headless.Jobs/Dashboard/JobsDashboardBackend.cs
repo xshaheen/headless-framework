@@ -4,6 +4,7 @@ using Headless.Checks;
 using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs.Internal;
+using Headless.Jobs.Managers;
 using Headless.Jobs.Temps;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -315,6 +316,11 @@ internal sealed class JobsDashboardBackend(IServiceProvider services) : IJobsDas
     public async Task<CronJobEntity?> GetCronJobAsync(Guid id, CancellationToken cancellationToken)
     {
         return await Store.GetCronJobByIdAsync(id, cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task<bool> HasUnfinishedRecurringWorkflowAsync(Guid cronJobId, CancellationToken cancellationToken)
+    {
+        return Store.HasUnfinishedRecurringWorkflowAsync(cronJobId, cancellationToken);
     }
 
     public async Task<IReadOnlyDictionary<Guid, CronJobEntity>> GetCronJobsByIdsAsync(
@@ -774,6 +780,59 @@ internal sealed class JobsDashboardBackend(IServiceProvider services) : IJobsDas
     public Task<bool> ResumeCronJobAsync(Guid id, CancellationToken cancellationToken)
     {
         return Scheduling.ResumeCronAsync(id, cancellationToken);
+    }
+
+    public async Task<JobsDashboardWorkflowStart> RunRecurringWorkflowNowAsync(
+        Guid id,
+        CancellationToken cancellationToken
+    )
+    {
+        var definition = await Store.GetCronJobByIdAsync(id, cancellationToken).ConfigureAwait(false);
+
+        if (definition?.WorkflowTemplate is not { } bytes)
+        {
+            return new(RecurringWorkflowRunNowOutcome.DefinitionChanged);
+        }
+
+        using var activity = JobsDiagnostics.StartSchedule(JobType.TimeJob, definition.Function);
+        var time = _services.GetRequiredService<TimeProvider>();
+        var guidGenerator = _services.GetRequiredService<IGuidGenerator>();
+        var now = time.GetUtcNow();
+        var workflow = JobsManager.AssembleRecurringWorkflow(
+            definition,
+            RecurringWorkflowTemplate.Deserialize(bytes),
+            rootDueAt: null,
+            now,
+            JobTraceParent.Capture(activity),
+            guidGenerator,
+            SchedulerOptions.WorkflowRetentionSeconds
+        );
+        var occurrence = new CronJobOccurrenceEntity
+        {
+            Id = guidGenerator.Create(),
+            CronJobId = id,
+            TraceParent = workflow.Root.TraceParent,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        var result = await Store
+            .MaterializeRunNowRecurringWorkflowAsync(
+                occurrence,
+                workflow,
+                definition.ScheduleRevision,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (result.Outcome != RecurringWorkflowRunNowOutcome.Started)
+        {
+            return new(result.Outcome);
+        }
+
+        // The steps are ordinary time jobs due now; the scheduler picks them up.
+        HostScheduler.Restart();
+
+        return new(result.Outcome, occurrence.Id, workflow.Instance.Id);
     }
 
     public async Task<Guid> RunCronJobNowAsync(Guid id, CancellationToken cancellationToken)

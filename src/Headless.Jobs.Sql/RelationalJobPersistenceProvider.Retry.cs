@@ -95,6 +95,48 @@ internal sealed partial class RelationalJobPersistenceProvider
         return JobWorkflowOutcomeEvaluator.PlanRetry([.. members], signalStates).CanRetry;
     }
 
+    // Reopening a recurring workflow puts its definition back in flight, so Skip judges it like a firing. The
+    // definition is locked before the instance, in the order a firing takes them.
+    private async Task<bool> _RetryWouldOverlapAsync(
+        JobsSession session,
+        Guid workflowId,
+        bool holdDefinition,
+        CancellationToken cancellationToken
+    )
+    {
+        var instances = Tables.WorkflowInstances;
+        await using var command = session.Command(
+            $"SELECT {instances.CronJobId} FROM {instances.Sql} WHERE {instances.Id} = @id"
+        );
+        var owners = await command
+            .Guid("id", workflowId)
+            .ReadAsync(static reader => new JobsRowReader(reader).NullableGuid(), cancellationToken)
+            .ConfigureAwait(false);
+
+        if (owners.Count == 0 || owners[0] is not { } cronJobId)
+        {
+            return false;
+        }
+
+        if (
+            holdDefinition
+            && await _CronHoldDefinitionAsync(session, cronJobId, cancellationToken).ConfigureAwait(false) is null
+        )
+        {
+            return false;
+        }
+
+        var definition = await _CronReadByIdAsync(session, cronJobId, cancellationToken).ConfigureAwait(false);
+
+        return definition is not null
+            && CronOverlapRule.ForbidsOverlap(definition.OnOverlap)
+            && (
+                await _CronHasUnfinishedAsync(session, cronJobId, except: null, cancellationToken).ConfigureAwait(false)
+                || await _HasUnfinishedRecurringWorkflowAsync(session, cronJobId, cancellationToken)
+                    .ConfigureAwait(false)
+            );
+    }
+
     // Every refusal returns before the first write, so committing a refused attempt changes nothing.
     private async Task<WorkflowRepairResult> _RetryWorkflowAsync(
         JobsSession session,
@@ -106,6 +148,14 @@ internal sealed partial class RelationalJobPersistenceProvider
         CancellationToken cancellationToken
     )
     {
+        if (
+            await _RetryWouldOverlapAsync(session, workflowId, holdDefinition: true, cancellationToken)
+                .ConfigureAwait(false)
+        )
+        {
+            return WorkflowRepairResult.Refused;
+        }
+
         var instance = await session.LockInstanceAsync(workflowId, cancellationToken).ConfigureAwait(false);
 
         if (

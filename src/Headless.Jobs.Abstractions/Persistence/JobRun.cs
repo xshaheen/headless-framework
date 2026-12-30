@@ -209,6 +209,23 @@ public sealed record JobRunSummary
     /// <summary>Gets a cron occurrence's cron job.</summary>
     public Guid? CronJobId { get; init; }
 
+    /// <summary>
+    /// Gets a value indicating whether a cron occurrence belongs to a recurring workflow definition. Such an occurrence
+    /// runs no job of its own and cannot be requeued.
+    /// </summary>
+    public bool IsWorkflowOccurrence { get; init; }
+
+    /// <summary>
+    /// Gets the workflow a recurring workflow's occurrence started, or <see langword="null"/> when it started none.
+    /// </summary>
+    public Guid? WorkflowInstanceId { get; init; }
+
+    /// <summary>
+    /// Gets how the workflow in <see cref="WorkflowInstanceId"/> stands now, or <see langword="null"/> when the
+    /// occurrence started none or the workflow has since been removed.
+    /// </summary>
+    public JobWorkflowStatus? WorkflowStatus { get; init; }
+
     /// <summary>Gets a chain member's parent.</summary>
     public Guid? ParentId { get; init; }
 

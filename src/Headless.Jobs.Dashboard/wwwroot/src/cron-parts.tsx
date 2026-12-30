@@ -1,5 +1,5 @@
 import { useDashboard, useModule } from '@headless/dashboard-sdk'
-import { CommandAction, createCommandsApi, useAllowedActions } from '@headless/dashboard-sdk/commands'
+import { CommandAction, createCommandsApi, type RowResult, useAllowedActions } from '@headless/dashboard-sdk/commands'
 import {
   Button,
   DetailPanel,
@@ -14,7 +14,7 @@ import {
   Text,
   Timestamp,
 } from '@headless/dashboard-sdk/components'
-import { useDashboardKeysetList, useDashboardObject } from '@headless/dashboard-sdk/data'
+import { listKey, useDashboardKeysetList, useDashboardObject } from '@headless/dashboard-sdk/data'
 import { DeleteIcon, PauseIcon, PlayIcon, RecurringIcon, ResumeIcon } from '@headless/dashboard-sdk/icons'
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery } from '@headless/dashboard-sdk/query'
@@ -23,7 +23,15 @@ import { useStreamEvent } from '@headless/dashboard-sdk/stream'
 import { useEffect, useState } from 'react'
 import { cronJobsTopic, cronStatusMark, fetchCronJob, fetchPreview, usableTimeZone, type CronJob } from './cron.ts'
 import { useRunsPerDay } from './insight.tsx'
-import { firstLine, RunProgress, useRefetchOnMount, useRunRemovals, useRunsReread } from './parts.tsx'
+import {
+  firstLine,
+  RunProgress,
+  StartedWorkflow,
+  useRefetchOnMount,
+  useRunRemovals,
+  useRunsReread,
+  useWorkflowsReread,
+} from './parts.tsx'
 import {
   fetchRuns,
   readRunProjection,
@@ -329,7 +337,7 @@ export function CronActions({ cronJob, onDeleted }: { cronJob: CronJob; onDelete
   const format = useFormat()
   const commands = useJobsCommands()
   const refusal = useAllowedActions('cron-job', [cronJob])
-  const [newRun, setNewRun] = useState<string>()
+  const [started, setStarted] = useState<RowResult>()
   const [deleted, setDeleted] = useState<string>()
   const toggle = cronJob.isPaused ? commands.resume : commands.pause
   const listed = commands.all.find((command) => command.id === `${module.id}.delete-cron`)
@@ -342,7 +350,12 @@ export function CronActions({ cronJob, onDeleted }: { cronJob: CronJob; onDelete
 
   return (
     <>
-      {newRun ? <Link to={`/jobs/runs/${encodeURIComponent(newRun)}`}>Open the new run</Link> : null}
+      {/* A recurring workflow's occurrence only records that it started, so the workflow it created is the thing to open. */}
+      {started?.created?.kind === 'workflow' ? (
+        <Link to={`/jobs/workflows/${encodeURIComponent(started.created.id)}`}>Open the new workflow</Link>
+      ) : started?.reason ? (
+        <Link to={`/jobs/runs/${encodeURIComponent(started.reason)}`}>Open the new run</Link>
+      ) : null}
       {commands.runNow ? (
         <CommandAction
           module={module.id}
@@ -353,7 +366,7 @@ export function CronActions({ cronJob, onDeleted }: { cronJob: CronJob; onDelete
           icon={PlayIcon}
           commands={commands.all}
           disabledReason={refusal(commands.runNow.id)}
-          onDone={(rows) => setNewRun(rows.find((row) => row.outcome === 'done')?.reason)}
+          onDone={(rows) => setStarted(rows.find((row) => row.outcome === 'done'))}
         />
       ) : null}
       {toggle ? (
@@ -438,6 +451,7 @@ function CronOccurrences({ cronJob }: { cronJob: CronJob }) {
     fetchPage: (cursor) => fetchRuns(api, filter, cursor),
   })
   const rows = occurrences.rows
+  useWorkflowsReread(listKey(runsTopic), (change) => rows.some((run) => run.workflowInstanceId === change.id))
 
   if (occurrences.query.isError) {
     return <LoadError message={occurrences.query.error.message} onRetry={() => void occurrences.query.refetch()} />
@@ -472,7 +486,14 @@ function CronOccurrences({ cronJob }: { cronJob: CronJob }) {
                 ) : (
                   occurrenceNote(run)
                 ),
-              actions: <Link to={`/jobs/runs/${encodeURIComponent(run.id)}`}>Open run</Link>,
+              actions: (
+                <>
+                  {run.workflowInstanceId && run.workflowStatus ? (
+                    <StartedWorkflow id={run.workflowInstanceId} status={run.workflowStatus} />
+                  ) : null}
+                  <Link to={`/jobs/runs/${encodeURIComponent(run.id)}`}>Open run</Link>
+                </>
+              ),
             }))}
           />
           {occurrences.loadMoreError ? (

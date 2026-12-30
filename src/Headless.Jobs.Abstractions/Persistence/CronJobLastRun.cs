@@ -19,4 +19,14 @@ public sealed record CronJobLastRun
     /// Gets when the occurrence's last execution ended, or <see langword="null"/> while it is in progress.
     /// </summary>
     public DateTimeOffset? ExecutedAt { get; init; }
+
+    /// <summary>
+    /// Gets the workflow a recurring workflow's occurrence started, or <see langword="null"/> when it started none.
+    /// </summary>
+    public Guid? WorkflowInstanceId { get; init; }
+
+    /// <summary>
+    /// Gets how that workflow stands now, or <see langword="null"/> when there is none or it has been removed.
+    /// </summary>
+    public JobWorkflowStatus? WorkflowStatus { get; init; }
 }

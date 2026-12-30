@@ -40,4 +40,22 @@ public sealed record RecurringJobOptions
 
     /// <summary>Policy applied when the node executing an occurrence dies; null inherits configured defaults.</summary>
     public NodeDeathPolicy? OnNodeDeath { get; init; }
+
+    /// <summary>
+    /// What a firing does while an earlier one is unfinished. <see langword="null"/> takes the root job's
+    /// <c>[Job]</c> value, else the scheduler default. Applied only when the definition is created.
+    /// </summary>
+    public CronOverlapPolicy? OnOverlap { get; init; }
+
+    /// <summary>
+    /// What happens to instants missed while no node could run them. <see langword="null"/> takes the root job's
+    /// <c>[Job]</c> value, else the scheduler default. Applied only when the definition is created.
+    /// </summary>
+    public MissedRunPolicy? OnMissedRun { get; init; }
+
+    /// <summary>
+    /// How late, in seconds, a firing may be before it counts as missed. <see langword="null"/> takes the root job's
+    /// <c>[Job]</c> value, else the scheduler default. Applied only when the definition is created.
+    /// </summary>
+    public int? MissedRunGraceSeconds { get; init; }
 }

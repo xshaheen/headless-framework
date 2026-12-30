@@ -28,6 +28,7 @@ internal static class JobsRules
         "Part of a workflow — delete the workflow from its root step after it finishes";
     public const string RunningWorkflowDelete = "Workflow is still running — cancel or wait for it to finish first";
     public const string Paused = "Paused — resume first";
+    public const string DefinitionChanged = "The cron job changed meanwhile — try again";
     public const string OverlapForbidden = "Running — this cron job does not allow overlapping runs";
     public const string AlreadyPaused = "Already paused";
     public const string NotPaused = "Not paused";
@@ -56,9 +57,11 @@ internal static class JobsRules
     public const string CancelFirst = "Cancel first";
     public const string ChainForceDelete = "Part of a chain — chain steps are not deleted one by one";
     public const string RunningCronDelete = "Running — wait or cancel the occurrence";
+    public const string UnfinishedWorkflowCronDelete = "Its workflow is unfinished — cancel it or wait for it first";
     public const string CompensationJobMutation =
         "Compensation undo jobs are owned by workflow rollback and cannot be mutated individually";
     public const string ActiveWorkflowDelete = "Workflow is still running, compensating, or awaiting repair";
+    public const string RecurringWorkflowRequeue = "Part of a recurring workflow — retry the workflow or run it again";
     public const string FanOutMemberDelete =
         "Part of a fan-out — delete the job that fans out, which removes the whole group";
 
@@ -67,6 +70,11 @@ internal static class JobsRules
         if (run.IsCompensationJob)
         {
             return CompensationJobMutation;
+        }
+
+        if (run.IsWorkflowOccurrence)
+        {
+            return RecurringWorkflowRequeue;
         }
 
         if (run.Status is JobStatus.InProgress or JobStatus.Queued)
@@ -284,7 +292,12 @@ internal static class JobsRules
             return DefinedInCode;
         }
 
-        return hasRunningOccurrence ? RunningCronDelete : null;
+        if (!hasRunningOccurrence)
+        {
+            return null;
+        }
+
+        return cronJob.WorkflowTemplate is null ? RunningCronDelete : UnfinishedWorkflowCronDelete;
     }
 
     // JobRunSummary carries no generation flag: a keyed run in the run list is assumed current, and the store's own

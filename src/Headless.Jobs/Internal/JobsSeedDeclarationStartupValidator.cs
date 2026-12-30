@@ -33,6 +33,7 @@ internal sealed class JobsSeedDeclarationStartupValidator(IServiceProvider servi
         var registry = services.GetRequiredService<JobFunctionRegistry>();
         var policies = services.GetRequiredService<JobSchedulingPolicies>();
         var scheduleCache = services.GetRequiredService<CronScheduleCache>();
+        var schedulerOptions = services.GetRequiredService<SchedulerOptionsBuilder>();
         var configuration = services.GetService<IConfiguration>();
         var utcNow = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
         var keys = new HashSet<string>(StringComparer.Ordinal);
@@ -53,24 +54,55 @@ internal sealed class JobsSeedDeclarationStartupValidator(IServiceProvider servi
                 continue;
             }
 
-            var descriptor = declaration.TryResolve(registry, out var error);
+            JobFunctionDescriptor? descriptor = null;
 
-            if (descriptor is null)
+            if (declaration.Workflow is null)
             {
-                errors.Add(error!);
-                continue;
+                descriptor = declaration.TryResolve(registry, out var error);
+
+                if (descriptor is null)
+                {
+                    errors.Add(error!);
+                    continue;
+                }
             }
 
             try
             {
-                _ = policies.ResolveRecurring(descriptor, declaration.Options);
+                string function;
+
+                if (declaration.Workflow is { } workflow)
+                {
+                    function = services
+                        .GetRequiredService<JobScheduler>()
+                        .CompileRecurringWorkflow(workflow, declaration.Options)
+                        .Root.Function;
+                }
+                else
+                {
+                    _ = policies.ResolveRecurring(descriptor!, declaration.Options);
+                    function = descriptor!.FunctionName;
+                }
+
+                _ = CronCreationPolicies.Resolve(
+                    function,
+                    registry.Functions.GetValueOrDefault(function),
+                    declaration.Options,
+                    schedulerOptions
+                );
                 _ = JobCultureValidation.ResolveForSchedule(
                     declaration.Options?.Culture,
                     declaration.Options?.UICulture,
                     captureAmbient: false
                 );
             }
-            catch (Exception ex) when (ex is ArgumentException or JobValidationException)
+            catch (Exception ex)
+                when (ex
+                        is ArgumentException
+                            or JobValidationException
+                            or InvalidOperationException
+                            or JobFunctionNotFoundException
+                )
             {
                 errors.Add($"Recurring job declaration '{declaration.Key}' has invalid options: {ex.Message}");
             }

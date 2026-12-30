@@ -788,6 +788,7 @@ internal sealed partial class RelationalJobPersistenceProvider
 
         var o = Tables.CronJobOccurrences;
         var d = Tables.CronJobs;
+        var w = Tables.WorkflowInstances;
 
         // An occurrence retries on its cron job's settings; it stores none of its own. The join is outer so that a
         // definition another writer holds never removes its occurrences from the page.
@@ -797,9 +798,11 @@ internal sealed partial class RelationalJobPersistenceProvider
                 r.{o.LeaseState}, r.{o.ExceptionMessage}, r.{o.FailureFingerprint}, r.{o.SkippedReason},
                 r.{o.ProgressPercent}, r.{o.ProgressMessage}, r.{o.ProgressUpdatedAt}, COALESCE(d.{d.Retries}, 0),
                 d.{d.RetryDelays}, r.{o.CorrelationId}, r.{o.CausationId}, r.{o.TraceParent}, r.{o.TenantId},
-                r.{o.Culture}, r.{o.UICulture}, r.{o.CronJobId}
+                r.{o.Culture}, r.{o.UICulture}, r.{o.CronJobId}, r.{o.IsWorkflowOccurrence}, r.{o.WorkflowInstanceId},
+                w.{w.Status}
             FROM {_DashboardSource(o, "r", withoutWaiting)}
             LEFT JOIN {_DashboardSource(d, "d", withoutWaiting)} ON d.{d.Id} = r.{o.CronJobId}
+            LEFT JOIN {_DashboardSource(w, "w", withoutWaiting)} ON w.{w.Id} = r.{o.WorkflowInstanceId}
             """;
     }
 
@@ -842,6 +845,9 @@ internal sealed partial class RelationalJobPersistenceProvider
         return run with
         {
             CronJobId = row.Guid(),
+            IsWorkflowOccurrence = row.Boolean(),
+            WorkflowInstanceId = row.NullableGuid(),
+            WorkflowStatus = row.NullableEnum<JobWorkflowStatus>(),
         };
     }
 
@@ -1305,6 +1311,7 @@ internal sealed partial class RelationalJobPersistenceProvider
     {
         var definitions = Tables.CronJobs;
         var table = Tables.CronJobOccurrences;
+        var instances = Tables.WorkflowInstances;
 
         return _runner.ReadAsync<IReadOnlyList<CronJobLastRun>>(
             "jobs.cron-last-runs",
@@ -1314,7 +1321,8 @@ internal sealed partial class RelationalJobPersistenceProvider
                 // order, so a cron job with none yields no row.
                 await using var command = session.Command(
                     $"""
-                    SELECT o.{table.CronJobId}, o.{table.Id}, o.{table.Status}, o.{table.ExecutedAt}
+                    SELECT o.{table.CronJobId}, o.{table.Id}, o.{table.Status}, o.{table.ExecutedAt},
+                        o.{table.WorkflowInstanceId}, w.{instances.Status}
                     FROM {_DashboardSource(definitions, "d", withoutWaiting: true)}
                     JOIN {_DashboardSource(table, "o", withoutWaiting: true)} ON o.{table.Id} = (
                         SELECT i.{table.Id}
@@ -1322,6 +1330,8 @@ internal sealed partial class RelationalJobPersistenceProvider
                         WHERE i.{table.CronJobId} = d.{definitions.Id}
                           AND i.{table.Status} NOT IN ({_Literal(JobStatus.Idle)}, {_Literal(JobStatus.Queued)})
                         ORDER BY i.{table.ScheduledAt} DESC, i.{table.Id} DESC {Dialect.Limit("dashOne")})
+                    LEFT JOIN {_DashboardSource(instances, "w", withoutWaiting: true)}
+                        ON w.{instances.Id} = o.{table.WorkflowInstanceId}
                     """
                 );
 
@@ -1338,6 +1348,8 @@ internal sealed partial class RelationalJobPersistenceProvider
                                 OccurrenceId = row.Guid(),
                                 Status = row.Enum<JobStatus>(),
                                 ExecutedAt = row.NullableInstant(),
+                                WorkflowInstanceId = row.NullableGuid(),
+                                WorkflowStatus = row.NullableEnum<JobWorkflowStatus>(),
                             };
                         },
                         ct
@@ -1576,6 +1588,10 @@ internal sealed partial class RelationalJobPersistenceProvider
                 if (isTimeJob)
                 {
                     _DashboardWhereStandalone(filter, withoutWaiting: false);
+                }
+                else
+                {
+                    filter.Where($"r.{occurrences.IsWorkflowOccurrence} = {Tables.False}");
                 }
 
                 break;

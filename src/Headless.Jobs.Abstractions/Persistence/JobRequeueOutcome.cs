@@ -43,4 +43,10 @@ public enum JobRequeueOutcome
     /// The row changed while the request ran, or another live occurrence already holds the occurrence's instant.
     /// </summary>
     Conflict = 6,
+
+    /// <summary>
+    /// The occurrence belongs to a recurring workflow definition, so running it again would run the root step alone.
+    /// Retry the workflow it started, or run the definition now.
+    /// </summary>
+    RecurringWorkflow = 7,
 }

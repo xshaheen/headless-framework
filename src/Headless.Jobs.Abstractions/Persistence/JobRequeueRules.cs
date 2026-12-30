@@ -153,7 +153,9 @@ public static class JobRequeueRules
     /// <returns>A predicate a query provider can translate.</returns>
     public static Expression<Func<CronJobOccurrenceEntity, bool>> RequeueableCronJobOccurrence()
     {
-        return x => x.Status == JobStatus.Failed || x.Status == JobStatus.Cancelled || x.Status == JobStatus.Skipped;
+        return x =>
+            !x.IsWorkflowOccurrence
+            && (x.Status == JobStatus.Failed || x.Status == JobStatus.Cancelled || x.Status == JobStatus.Skipped);
     }
 
     /// <summary>

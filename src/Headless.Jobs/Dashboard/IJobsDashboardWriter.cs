@@ -68,6 +68,12 @@ internal interface IJobsDashboardWriter
     /// <returns>The new occurrence's id.</returns>
     Task<Guid> RunCronJobNowAsync(Guid id, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Starts a recurring workflow definition now, recording the firing as an occurrence in the same write.
+    /// </summary>
+    /// <returns>What happened; only a started workflow carries the occurrence and workflow ids.</returns>
+    Task<JobsDashboardWorkflowStart> RunRecurringWorkflowNowAsync(Guid id, CancellationToken cancellationToken);
+
     /// <summary>Changes a cron job's expression and zone; the error message when the manager refused the edit.</summary>
     Task<string?> UpdateCronScheduleAsync(
         Guid id,
@@ -163,3 +169,10 @@ internal sealed record JobsDashboardTimeJobEdit
 
     public TimeSpan[]? RetryDelays { get; init; }
 }
+
+/// <summary>Result of starting a recurring workflow from the dashboard.</summary>
+internal sealed record JobsDashboardWorkflowStart(
+    RecurringWorkflowRunNowOutcome Outcome,
+    Guid OccurrenceId = default,
+    Guid WorkflowInstanceId = default
+);

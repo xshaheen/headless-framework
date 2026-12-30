@@ -146,6 +146,9 @@ internal interface IJobsDashboardReader
 
     Task<CronJobEntity?> GetCronJobAsync(Guid id, CancellationToken cancellationToken);
 
+    /// <summary>Returns whether a workflow the definition started is still unfinished.</summary>
+    Task<bool> HasUnfinishedRecurringWorkflowAsync(Guid cronJobId, CancellationToken cancellationToken);
+
     /// <summary>Returns the cron jobs matching <paramref name="ids"/>, keyed by identifier.</summary>
     Task<IReadOnlyDictionary<Guid, CronJobEntity>> GetCronJobsByIdsAsync(
         IReadOnlyCollection<Guid> ids,

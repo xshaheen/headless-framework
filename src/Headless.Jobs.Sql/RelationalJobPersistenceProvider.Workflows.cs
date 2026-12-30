@@ -725,7 +725,7 @@ internal sealed partial class RelationalJobPersistenceProvider
         await using var insert = session.Command(
             $"INSERT INTO {table.Sql} ({table.ColumnList}) VALUES (@id, @name, @rootFunction, @status, @revision, "
                 + "@endReason, @deadlineAt, @round, @tenantId, @correlationId, @retentionSeconds, @purgeAfter, "
-                + $"@createdAt, @completedAt, {SqlDialectTokens.Now})"
+                + $"@createdAt, @completedAt, {SqlDialectTokens.Now}, @cronJobId)"
         );
         await insert
             .Guid("id", instance.Id)
@@ -742,6 +742,7 @@ internal sealed partial class RelationalJobPersistenceProvider
             .Instant("purgeAfter", instance.PurgeAfter)
             .Instant("createdAt", instance.CreatedAt)
             .Instant("completedAt", instance.CompletedAt)
+            .Guid("cronJobId", instance.CronJobId)
             .ExecuteAsync(cancellationToken)
             .ConfigureAwait(false);
     }
@@ -889,7 +890,9 @@ internal sealed partial class RelationalJobPersistenceProvider
             && !unfinished
             && undoCounts.Count == 0
             && !armedOrStarted
-            && await CanOfferWorkflowRetryAsync(session, instance.Id, cancellationToken).ConfigureAwait(false);
+            && await CanOfferWorkflowRetryAsync(session, instance.Id, cancellationToken).ConfigureAwait(false)
+            && !await _RetryWouldOverlapAsync(session, instance.Id, holdDefinition: false, cancellationToken)
+                .ConfigureAwait(false);
         var actions = instance.Status switch
         {
             JobWorkflowStatus.Running when instance.EndReason is null && !pastDeadline && unfinished =>

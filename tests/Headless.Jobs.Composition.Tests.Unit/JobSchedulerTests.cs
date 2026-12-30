@@ -420,7 +420,7 @@ public sealed class JobSchedulerTests : TestBase
             .Where(static method => !Attribute.IsDefined(method, typeof(ObsoleteAttribute)))
             .ToArray();
 
-        methods.Should().HaveCount(41);
+        methods.Should().HaveCount(43);
         methods
             .Select(static method => method.Name)
             .Should()
@@ -456,7 +456,7 @@ public sealed class JobSchedulerTests : TestBase
             .OnlyContain(method =>
                 method.GetParameters().Any(static parameter => parameter.ParameterType == typeof(DateTimeOffset))
             );
-        methods.Count(static method => method.ReturnType == typeof(Task<Guid>)).Should().Be(17);
+        methods.Count(static method => method.ReturnType == typeof(Task<Guid>)).Should().Be(19);
 
         void AssertSingleArgMethod<TReturn>(string name, Type argType, bool nonGenericOnly = false)
         {
@@ -542,7 +542,10 @@ public sealed class JobSchedulerTests : TestBase
                 nameof(RecurringJobOptions.Description),
                 nameof(RecurringJobOptions.Retries),
                 nameof(RecurringJobOptions.RetryDelays),
-                nameof(RecurringJobOptions.OnNodeDeath)
+                nameof(RecurringJobOptions.OnNodeDeath),
+                nameof(RecurringJobOptions.OnOverlap),
+                nameof(RecurringJobOptions.OnMissedRun),
+                nameof(RecurringJobOptions.MissedRunGraceSeconds)
             );
     }
 

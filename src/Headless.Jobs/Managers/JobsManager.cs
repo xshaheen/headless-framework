@@ -887,6 +887,11 @@ internal partial class JobsManager(
                 return new JobResult<CronJobEntity>(cronJob, affectedRows: 0);
             }
 
+            if (_CarryWorkflowTemplate(current, cronJob) is { } templateError)
+            {
+                return new JobResult<CronJobEntity>(templateError);
+            }
+
             var scheduleChanged =
                 !string.Equals(current.Expression, cronJob.Expression, StringComparison.Ordinal)
                 || !string.Equals(current.TimeZoneId, cronJob.TimeZoneId, StringComparison.Ordinal);
@@ -2157,6 +2162,12 @@ internal partial class JobsManager(
                 if (!currentById.TryGetValue(cronJob.Id, out var current))
                 {
                     errors.Add(new JobValidationException($"Cannot find cron job with id {cronJob.Id}"));
+                    continue;
+                }
+
+                if (_CarryWorkflowTemplate(current, cronJob) is { } templateError)
+                {
+                    errors.Add(templateError);
                     continue;
                 }
 

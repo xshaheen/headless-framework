@@ -45,6 +45,31 @@ internal sealed class RecurringJobDeclaration
     /// <summary>The declared recurring options, or <see langword="null"/> for the configured defaults.</summary>
     public RecurringJobOptions? Options { get; }
 
+    /// <summary>The workflow each firing starts, or <see langword="null"/> for a declaration that runs one job.</summary>
+    public JobWorkflow? Workflow { get; private init; }
+
+    public static RecurringJobDeclaration ForWorkflow(
+        string key,
+        JobWorkflow workflow,
+        string cronExpression,
+        RecurringJobOptions? options
+    )
+    {
+        Argument.IsNotNull(workflow);
+
+        return new(
+            Argument.IsNotNullOrWhiteSpace(key),
+            typeof(JobWorkflow),
+            takesArguments: false,
+            serializeRequest: null,
+            Argument.IsNotNullOrWhiteSpace(cronExpression),
+            options
+        )
+        {
+            Workflow = workflow,
+        };
+    }
+
     public static RecurringJobDeclaration WithArguments<TArgs>(
         string key,
         TArgs request,

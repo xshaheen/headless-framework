@@ -182,6 +182,17 @@ internal sealed partial class RelationalJobPersistenceProvider
                     cron.Function = entry.Function;
                     cron.Request = entry.Request ?? [];
                     cron.ContractVersion = entry.ContractVersion;
+
+                    // A workflow's retry columns mirror its root step, so they follow the declaration.
+                    if (entry.WorkflowTemplate is not null)
+                    {
+                        cron.Retries = entry.Retries;
+                        cron.RetryDelays = entry.RetryDelays?.ToArray();
+                        cron.OnNodeDeath = entry.OnNodeDeath;
+                    }
+
+                    cron.WorkflowTemplate = entry.WorkflowTemplate?.ToArray();
+                    cron.WorkflowTemplateHash = entry.WorkflowTemplateHash;
                 }
 
                 cron.ScheduleRevision++;
@@ -273,6 +284,18 @@ internal sealed partial class RelationalJobPersistenceProvider
                 .ConfigureAwait(false);
         }
 
+        foreach (var workflowOwner in owned.Where(x => x.WorkflowTemplate is not null && removedIds.Contains(x.Id)))
+        {
+            if (
+                !runningIds.Contains(workflowOwner.Id)
+                && await _HasUnfinishedRecurringWorkflowAsync(session, workflowOwner.Id, cancellationToken)
+                    .ConfigureAwait(false)
+            )
+            {
+                runningIds.Add(workflowOwner.Id);
+            }
+        }
+
         foreach (var retired in owned.Where(x => runningIds.Contains(x.Id)))
         {
             await using var retire = session.Command(
@@ -334,6 +357,8 @@ internal sealed partial class RelationalJobPersistenceProvider
             OnNodeDeath = entry.OnNodeDeath,
             Description = entry.Description,
             EvaluationFingerprint = entry.EvaluationFingerprint,
+            WorkflowTemplate = entry.WorkflowTemplate?.ToArray(),
+            WorkflowTemplateHash = entry.WorkflowTemplateHash,
         };
     }
 
@@ -855,10 +880,12 @@ internal sealed partial class RelationalJobPersistenceProvider
             return new CronScheduleMaterializationResult { Outcome = CronScheduleMaterializationOutcome.NotDue };
         }
 
+        var write = materialization.Workflow is { } workflow ? _PrepareRecurringWorkflowWrite(workflow) : null;
+
         return await _runner
             .TransactionAsync(
                 "jobs.cron-materialize",
-                (session, ct) => _CronMaterializeAsync(session, materialization, state.StoreNow, ct),
+                (session, ct) => _CronMaterializeAsync(session, materialization, write, state.StoreNow, ct),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -867,6 +894,7 @@ internal sealed partial class RelationalJobPersistenceProvider
     private async Task<CronScheduleMaterializationResult> _CronMaterializeAsync(
         JobsSession session,
         CronScheduleMaterialization materialization,
+        WorkflowWrite? write,
         DateTimeOffset storeNow,
         CancellationToken cancellationToken
     )
@@ -882,6 +910,8 @@ internal sealed partial class RelationalJobPersistenceProvider
 
         var definition = await _CronReadByIdAsync(session, advance.CronJobId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The advanced cron definition no longer exists.");
+        var workflow = materialization.Workflow;
+        RecurringWorkflowRun.EnsureMatches(definition, workflow);
         var forbidsOverlap = CronOverlapRule.ForbidsOverlap(definition.OnOverlap);
         var rowsAtInstant = await _CronReadInstantAsync(
                 session,
@@ -911,8 +941,15 @@ internal sealed partial class RelationalJobPersistenceProvider
         {
             var skipForOverlap =
                 forbidsOverlap
-                && await _CronHasUnfinishedAsync(session, advance.CronJobId, except: null, cancellationToken)
-                    .ConfigureAwait(false);
+                && (
+                    await _CronHasUnfinishedAsync(session, advance.CronJobId, except: null, cancellationToken)
+                        .ConfigureAwait(false)
+                    || (
+                        workflow is not null
+                        && await _HasUnfinishedRecurringWorkflowAsync(session, advance.CronJobId, cancellationToken)
+                            .ConfigureAwait(false)
+                    )
+                );
             var now = timeProvider.GetUtcNow();
             var created = new CronJobOccurrenceEntity
             {
@@ -933,6 +970,12 @@ internal sealed partial class RelationalJobPersistenceProvider
             }
 
             created.SnapshotContract(definition);
+            created.IsWorkflowOccurrence = workflow is not null;
+
+            if (!skipForOverlap && workflow is not null)
+            {
+                workflow!.MarkReceipt(created, storeNow);
+            }
 
             if (
                 await JobsCronOccurrenceInsert
@@ -946,13 +989,21 @@ internal sealed partial class RelationalJobPersistenceProvider
                     .ConfigureAwait(false)
             )
             {
+                if (!skipForOverlap && write is not null)
+                {
+                    await _StartRecurringWorkflowAsync(session, write, cancellationToken).ConfigureAwait(false);
+                }
+
                 return Result(
                     skipForOverlap
                         ? CronScheduleMaterializationOutcome.OccurrenceSkippedForOverlap
                         : CronScheduleMaterializationOutcome.OccurrenceCreated,
                     created.Id,
                     created.CreatedAt
-                );
+                ) with
+                {
+                    WorkflowInstanceId = created.WorkflowInstanceId,
+                };
             }
 
             // Another writer took the instant between the read and the insert, so judge its row instead.
@@ -1004,9 +1055,11 @@ internal sealed partial class RelationalJobPersistenceProvider
         CancellationToken cancellationToken = default
     )
     {
+        var write = request.Workflow is { } workflow ? _PrepareRecurringWorkflowWrite(workflow) : null;
+
         return _runner.TransactionAsync(
             "jobs.cron-recovery",
-            (session, ct) => _CronRecoverAsync(session, request, ct),
+            (session, ct) => _CronRecoverAsync(session, request, write, ct),
             cancellationToken
         );
     }
@@ -1014,6 +1067,7 @@ internal sealed partial class RelationalJobPersistenceProvider
     private async Task<CronRecoveryResult?> _CronRecoverAsync(
         JobsSession session,
         CronRecoveryRequest request,
+        WorkflowWrite? write,
         CancellationToken cancellationToken
     )
     {
@@ -1193,11 +1247,20 @@ internal sealed partial class RelationalJobPersistenceProvider
         {
             var definition = await _CronReadByIdAsync(session, cronJobId, cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("The recovered cron definition no longer exists.");
+            var workflow = request.Workflow;
+            RecurringWorkflowRun.EnsureMatches(definition, workflow);
 
             if (
                 CronOverlapRule.ForbidsOverlap(definition.OnOverlap)
-                && await _CronHasUnfinishedAsync(session, cronJobId, coalescedRun.Id, cancellationToken)
-                    .ConfigureAwait(false)
+                && (
+                    await _CronHasUnfinishedAsync(session, cronJobId, coalescedRun.Id, cancellationToken)
+                        .ConfigureAwait(false)
+                    || (
+                        workflow is not null
+                        && await _HasUnfinishedRecurringWorkflowAsync(session, cronJobId, cancellationToken)
+                            .ConfigureAwait(false)
+                    )
+                )
             )
             {
                 var set = JobsRowSet
@@ -1206,6 +1269,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                     .Value(table.ExecutedAt, (command, name) => command.Instant(name, request.AuditAt))
                     .Value(table.UpdatedAt, (command, name) => command.Instant(name, request.AuditAt))
                     .Value(table.SkippedReason, (command, name) => command.Text(name, CronOverlapRule.SkippedReason))
+                    .Value(table.IsWorkflowOccurrence, (command, name) => command.Bool(name, workflow is not null))
                     .Value(table.Disposition, (command, name) =>
                         command.Enum(name, CronOccurrenceDisposition.Accounted)
                     );
@@ -1217,7 +1281,39 @@ internal sealed partial class RelationalJobPersistenceProvider
 
                 if (await skip.Guid("id", coalescedRun.Id).ExecuteAsync(cancellationToken).ConfigureAwait(false) > 0)
                 {
+                    coalescedRun.IsWorkflowOccurrence = workflow is not null;
                     overlapSkippedRun = coalescedRun;
+                    coalescedRun = null;
+                }
+            }
+            else if (workflow is not null)
+            {
+                // Started last: a workflow cannot be taken back, so the backlog and the overlap rule are settled first.
+                var now = await _StoreNowAsync(session, cancellationToken).ConfigureAwait(false);
+                workflow!.MarkReceipt(coalescedRun, now);
+                var receipt = coalescedRun;
+                const bool isWorkflowReceipt = true;
+
+                var set = JobsRowSet
+                    .For(Tables, table)
+                    .Expression(table.Status, _Literal(JobStatus.Succeeded))
+                    .Value(table.ExecutedAt, (command, name) => command.Instant(name, now))
+                    .Value(table.UpdatedAt, (command, name) => command.Instant(name, now))
+                    .Value(table.CorrelationId, (command, name) => command.Text(name, receipt.CorrelationId))
+                    .Value(table.IsWorkflowOccurrence, (command, name) => command.Bool(name, isWorkflowReceipt))
+                    .Value(table.WorkflowInstanceId, (command, name) => command.Guid(name, workflow.Instance.Id));
+
+                await using var start = session.Command(
+                    $"UPDATE {table.Sql} SET {set.Assignments()} WHERE {table.Id} = @id AND {table.Status} = {_Literal(JobStatus.Idle)}"
+                );
+                set.Bind(start);
+
+                if (await start.Guid("id", receipt.Id).ExecuteAsync(cancellationToken).ConfigureAwait(false) > 0)
+                {
+                    await _StartRecurringWorkflowAsync(session, write!, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
                     coalescedRun = null;
                 }
             }
@@ -1381,10 +1477,15 @@ internal sealed partial class RelationalJobPersistenceProvider
                     var definition = await _CronReadByIdAsync(session, cronJobId, ct).ConfigureAwait(false)
                         ?? throw new InvalidOperationException("The resumed cron definition no longer exists.");
 
-                    // An unfinished run of a definition that forbids overlap leaves the replacement to the scheduler.
+                    // An unfinished run of a definition that forbids overlap leaves the replacement to the scheduler. A
+                    // workflow definition owes no row at all: an ordinary one would run the root step alone.
                     if (
-                        !CronOverlapRule.ForbidsOverlap(definition.OnOverlap)
-                        || !await _CronHasUnfinishedAsync(session, cronJobId, except: null, ct).ConfigureAwait(false)
+                        definition.WorkflowTemplate is null
+                        && (
+                            !CronOverlapRule.ForbidsOverlap(definition.OnOverlap)
+                            || !await _CronHasUnfinishedAsync(session, cronJobId, except: null, ct)
+                                .ConfigureAwait(false)
+                        )
                     )
                     {
                         next.SnapshotContract(definition);
@@ -1564,6 +1665,7 @@ internal sealed partial class RelationalJobPersistenceProvider
 
             if (
                 replacement is null
+                || current.WorkflowTemplate is not null
                 || (
                     CronOverlapRule.ForbidsOverlap(definition.OnOverlap)
                     && await _CronHasUnfinishedAsync(session, current.Id, except: null, cancellationToken)
@@ -1916,6 +2018,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                                 ct
                             )
                             .ConfigureAwait(false)
+                        || await _HasUnfinishedRecurringWorkflowAsync(session, cronJobId, ct).ConfigureAwait(false)
                     )
                     {
                         return null;
@@ -2187,7 +2290,8 @@ internal sealed partial class RelationalJobPersistenceProvider
 
         return $"{table.Id}, {table.Function}, {table.Expression}, {table.TimeZoneId}, {table.ScheduleRevision}, "
             + $"{table.ReconciledThrough}, {table.NextDueAt}, {table.Retries}, {table.RetryDelays}, "
-            + $"{table.OnNodeDeath}, {table.MissedRunGraceSeconds}, {table.OnMissedRun}, {table.EvaluationFingerprint}";
+            + $"{table.OnNodeDeath}, {table.MissedRunGraceSeconds}, {table.OnMissedRun}, {table.EvaluationFingerprint}, "
+            + table.WorkflowTemplateHash;
     }
 
     private (CronDispatchCandidate Candidate, DateTimeOffset StoreNow) _CronReadCandidate(
@@ -2209,6 +2313,7 @@ internal sealed partial class RelationalJobPersistenceProvider
         var grace = row.Int32();
         var onMissedRun = row.Enum<MissedRunPolicy>();
         var fingerprint = row.NullableString();
+        var workflowHash = row.NullableString();
         var failureCount = withFailureState ? row.Int32() : 0;
         var retryAfter = withFailureState ? row.NullableInstant() : null;
 
@@ -2227,6 +2332,7 @@ internal sealed partial class RelationalJobPersistenceProvider
             MissedRunGraceSeconds = grace,
             OnMissedRun = onMissedRun,
             EvaluationFingerprint = fingerprint,
+            IsWorkflow = workflowHash is not null,
             FingerprintFailureCount = failureCount,
             FingerprintRetryAfter = retryAfter,
         };
@@ -2362,12 +2468,15 @@ internal sealed partial class RelationalJobPersistenceProvider
     )
     {
         var table = Tables.CronJobs;
-        var marker = writeInitIdentifier ? $"{table.InitIdentifier} = @marker," : string.Empty;
+        // Only seeding rewrites the columns that say what a definition is: its owner marker and its workflow.
+        var seeded = writeInitIdentifier
+            ? $"{table.InitIdentifier} = @marker, {table.WorkflowTemplate} = @template, {table.WorkflowTemplateHash} = @templateHash,"
+            : string.Empty;
 
         await using var command = session.Command(
             $"""
             UPDATE {table.Sql}
-            SET {marker}
+            SET {seeded}
                 {table.Function} = @function, {table.ContractVersion} = @contractVersion,
                 {table.Description} = @description, {table.TenantId} = @tenantId, {table.Expression} = @expression,
                 {table.TimeZoneId} = @timeZoneId, {table.Culture} = @culture, {table.UICulture} = @uiCulture,
@@ -2387,7 +2496,10 @@ internal sealed partial class RelationalJobPersistenceProvider
 
         if (writeInitIdentifier)
         {
-            command.Text("marker", job.InitIdentifier);
+            command
+                .Text("marker", job.InitIdentifier)
+                .Binary("template", job.WorkflowTemplate)
+                .Text("templateHash", job.WorkflowTemplateHash);
         }
 
         return await command.ExecuteAsync(cancellationToken).ConfigureAwait(false);

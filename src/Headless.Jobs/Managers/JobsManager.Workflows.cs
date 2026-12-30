@@ -514,24 +514,7 @@ internal partial class JobsManager
                 descriptors.Add(descriptor);
             }
 
-            var completionJob = new TimeJobEntity
-            {
-                Id = guidGenerator.Create(),
-                Function = JobContract.WorkflowCompletionFunction,
-                ContractVersion = JobContract.InitialVersion,
-                WorkflowId = workflowId,
-                TenantId = root.TenantId,
-                Culture = root.Culture,
-                UICulture = root.UICulture,
-                CorrelationId = root.CorrelationId,
-                TraceParent = traceParent,
-                ParentId = null,
-                OnNodeDeath = NodeDeathPolicy.Retry,
-                Retries = 0,
-                CreatedAt = now,
-                UpdatedAt = now,
-                ScheduledAt = root.ScheduledAt,
-            };
+            var completionJob = _CreateWorkflowCompletionJob(root, guidGenerator.Create(), traceParent, now);
 
             if (completionJob.ScheduledAt is null)
             {

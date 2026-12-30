@@ -195,7 +195,12 @@ internal sealed class JobsSeeder(
         (int Retries, TimeSpan[]? RetryDelays) flattenedFailurePolicy
     )
     {
-        var (onMissedRun, graceSeconds, onOverlap) = _ResolveCreationPolicies(function, registration, schedulerOptions);
+        var (onMissedRun, graceSeconds, onOverlap) = CronCreationPolicies.Resolve(
+            function,
+            registration,
+            options: null,
+            schedulerOptions
+        );
         var (culture, uiCulture) = JobCultureValidation.ResolveForSchedule(
             registration.Culture,
             registration.UICulture,
@@ -221,8 +226,7 @@ internal sealed class JobsSeeder(
 
     /// <summary>
     /// Builds one entry per declaration. The declaration's own recurring options win, as they do for a
-    /// <c>ScheduleRecurringAsync</c> call; the missed-run and overlap policies come from the job, as for its attribute
-    /// cron.
+    /// <c>ScheduleRecurringAsync</c> call, over the job's <c>[Job]</c> values and the scheduler defaults.
     /// </summary>
     /// <exception cref="InvalidOperationException">A declaration names a job this host does not register.</exception>
     private CronSeedDefinition[] _ToDeclarationSeeds(
@@ -246,12 +250,27 @@ internal sealed class JobsSeeder(
         for (var i = 0; i < declarations.Count; i++)
         {
             var declaration = declarations[i];
+
+            if (declaration.Workflow is { } workflow)
+            {
+                seeds[i] = _ToWorkflowSeed(
+                    seedOwner,
+                    declaration,
+                    workflow,
+                    schedulerOptions,
+                    scopedProvider,
+                    configuration
+                );
+                continue;
+            }
+
             var descriptor = declaration.TryResolve(functionRegistry, out var error)
                 ?? throw new InvalidOperationException(error);
             var function = descriptor.FunctionName;
-            var (onMissedRun, graceSeconds, onOverlap) = _ResolveCreationPolicies(
+            var (onMissedRun, graceSeconds, onOverlap) = CronCreationPolicies.Resolve(
                 function,
                 functionRegistry.Functions.GetValueOrDefault(function),
+                declaration.Options,
                 schedulerOptions
             );
             var resolved = policies.ResolveRecurring(descriptor, declaration.Options);
@@ -298,50 +317,52 @@ internal sealed class JobsSeeder(
         return seeds;
     }
 
-    private static (
-        MissedRunPolicy OnMissedRun,
-        int GraceSeconds,
-        CronOverlapPolicy OnOverlap
-    ) _ResolveCreationPolicies(
-        string function,
-        JobFunctionRegistration? registration,
-        SchedulerOptionsBuilder schedulerOptions
+    private CronSeedDefinition _ToWorkflowSeed(
+        string seedOwner,
+        RecurringJobDeclaration declaration,
+        JobWorkflow workflow,
+        SchedulerOptionsBuilder schedulerOptions,
+        IServiceProvider scopedProvider,
+        IConfiguration? configuration
     )
     {
-        var onMissedRun = registration?.OnMissedRun ?? schedulerOptions.DefaultMissedRunPolicy;
-        var graceSeconds = registration?.MissedRunGraceSeconds ?? schedulerOptions.DefaultMissedRunGraceSeconds;
-        var onOverlap = registration?.OnOverlap ?? schedulerOptions.DefaultOverlapPolicy;
+        var options = declaration.Options;
+        var compiled = scopedProvider.GetRequiredService<JobScheduler>().CompileRecurringWorkflow(workflow, options);
+        var root = compiled.Root;
+        var (onMissedRun, graceSeconds, onOverlap) = CronCreationPolicies.Resolve(
+            root.Function,
+            functionRegistry.Functions.GetValueOrDefault(root.Function),
+            options,
+            schedulerOptions
+        );
+        // A root without arguments stores no payload; the empty payload hashes like any other.
+        var requestHash = RecurringWorkflowTemplateHash.Of(root.Request ?? [])!;
 
-        if (!Enum.IsDefined(onMissedRun))
+        return CronSeedDefinition.ForDeclaration(
+            seedOwner,
+            declaration.Key,
+            root.Function,
+            JobFunctionRegistryBuilder.ResolveCronExpression(declaration.CronExpression, configuration),
+            onMissedRun,
+            graceSeconds,
+            onOverlap,
+            requestHash,
+            scopedProvider.GetRequiredService<CronScheduleCache>().ComputeEvaluationFingerprint(options?.TimeZoneId),
+            root.ContractVersion,
+            options?.TimeZoneId,
+            root.Retries,
+            root.RetryDelays,
+            root.Request,
+            options?.Description,
+            root.OnNodeDeath,
+            root.CorrelationId,
+            root.CausationId,
+            root.Culture,
+            root.UICulture
+        ) with
         {
-            throw new JobValidationException(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"Missed-run policy value '{(int)onMissedRun}' is not defined for function '{function}'."
-                )
-            );
-        }
-
-        if (graceSeconds <= 0)
-        {
-            throw new JobValidationException(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"Missed-run grace must be greater than zero seconds for function '{function}' but was {graceSeconds}."
-                )
-            );
-        }
-
-        if (!Enum.IsDefined(onOverlap))
-        {
-            throw new JobValidationException(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"Overlap policy value '{(int)onOverlap}' is not defined for function '{function}'."
-                )
-            );
-        }
-
-        return (onMissedRun, graceSeconds, onOverlap);
+            WorkflowTemplate = compiled.Template,
+            WorkflowTemplateHash = compiled.Hash,
+        };
     }
 }

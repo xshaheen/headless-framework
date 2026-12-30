@@ -61,7 +61,7 @@ builder.Services.AddHeadlessJobs(options =>
 ```
 
 - `SeedRecurringJob<TArgs>(key, request, cronExpression, options?)` addresses the job that accepts `TArgs`. `SeedRecurringJob<TJob>(key, cronExpression, options?)` addresses a job without arguments by its class.
-- `RecurringJobOptions` carries the zone, culture (`Culture`, `UICulture`), description, retries, retry delays, node-death policy, and correlation and causation ids. The missed-run and overlap policies come from the job. Cron definitions never capture ambient culture (neither during `seed` nor at run time); declare `[Job(Culture = ..., UICulture = ...)]` or pass `RecurringJobOptions` when a recurring job needs a fixed culture. Each generated occurrence snapshots the definition's `Culture` and `UICulture`.
+- `RecurringJobOptions` carries the zone, culture (`Culture`, `UICulture`), description, retries, retry delays, node-death policy, correlation and causation ids, and the missed-run and overlap policies (`OnOverlap`, `OnMissedRun`, `MissedRunGraceSeconds`). For each policy the options win over the job's `[Job]` value, and the scheduler default applies when neither sets it. Cron definitions never capture ambient culture (neither during `seed` nor at run time); declare `[Job(Culture = ..., UICulture = ...)]` or pass `RecurringJobOptions` when a recurring job needs a fixed culture. Each generated occurrence snapshots the definition's `Culture` and `UICulture`.
 - The request is serialized when the seed runs, with the host's request serialization settings.
 - The builder rejects a blank key or expression at once. Startup validation, which the `seed` verb runs before writing anything, rejects: two declarations with one key (ordinal comparison), a job the host does not register, `SeedRecurringJob<TJob>` on a job that takes arguments, invalid options, and a cron that cannot fire (not six fields, no future occurrence, an unset `%name%` key, or a zone the host cannot resolve). The cron check matters because the seed restores the declared expression over the stored one, so a typo would replace a working schedule with one that never runs.
 
@@ -90,7 +90,7 @@ Each seed applies these rules to the rows of its own seed owner:
 - **Code wins on job, expression, zone, culture, and arguments.** When the stored expression, zone, or culture differs, the seed restores it. When a declaration's stored arguments or contract version differ, the seed rewrites both. When a seeded row was pointed at another job, the seed restores the declared job with its arguments and contract version. This overrides values an operator changed through the dashboard or `ICronJobManager.UpdateAsync`. A schedule, job, or argument restore resets the schedule position without replaying missed runs; a culture-only change updates `Culture` and `UICulture` in place without bumping `ScheduleRevision` or resetting the schedule position. Arguments compare by a hash of their canonical JSON, so hosts that serialize the same arguments differently, or with and without GZip, do not rewrite each other's row. An attribute cron's arguments and contract version are never rewritten.
 - **Policies are written at creation only.** Missed-run, overlap, retry, node-death, description, and lineage values are set when the seed creates the definition. Later code changes do not reach it, and operator edits stay. Change them through `ICronJobManager`.
 - **An operator's pause survives.** A live seeded definition stays paused across seeds. Re-declaring a retired definition unpauses it.
-- **Removed definitions stop without deleting running work.** For each owned definition missing from the set, the seed deletes its `Idle` and `Queued` occurrences. If an occurrence is still `InProgress`, the seed retires the definition: it pauses the row and marks it retired, keeping the definition, running occurrences, and history so workers can finish. A later seed deletes the retired definition once nothing runs. Without a running occurrence, removal deletes the definition and all its occurrences at once. Renaming a key retires or deletes the old definition and creates a new one with a fresh schedule position.
+- **Removed definitions stop without deleting running work.** For each owned definition missing from the set, the seed deletes its `Idle` and `Queued` occurrences. If an occurrence is still `InProgress`, or a [recurring workflow](#recurring-workflows) it started is unfinished, the seed retires the definition: it pauses the row and marks it retired, keeping the definition, running occurrences, and history so workers can finish. A later seed deletes the retired definition once nothing runs. Without a running occurrence, removal deletes the definition and all its occurrences at once. Renaming a key retires or deletes the old definition and creates a new one with a fresh schedule position.
 - **Concurrent seeds converge.** Seeds of the same set from several hosts at once leave one row per declaration. On the EF store each reconcile runs in one transaction.
 - **Nothing else is touched.** Rows created at run time (`ScheduleRecurringAsync`, `ICronJobManager.AddAsync`, the dashboard) and rows another owner seeded are never matched, rewritten, or deleted, even when they run the same function.
 
@@ -128,6 +128,39 @@ var recurringId = await scheduler.ScheduleRecurringAsync(
 - Change a definition's expression, zone, or policies through `ICronJobManager.UpdateAsync`. A schedule edit retires the pending occurrence and creates its replacement, which runs at the new schedule's next instant.
 
 **Verify:** the returned id resolves through `ICronJobManager` or the dashboard's Cron jobs view, with its next fire time.
+
+## Recurring workflows
+
+A cron definition can start a whole [job workflow](scheduling.md#typed-job-workflows) on each fire instead of one job. Declare it at startup, keyed like `SeedRecurringJob`, or create it at run time:
+
+```csharp
+var workflow = JobWorkflow.Named("nightly-close").Start(new CloseLedger("eu"));
+workflow.Root.Then(new SendStatements("eu")); // runs when CloseLedger succeeds
+var nightly = workflow.Build();
+
+builder.Services.AddHeadlessJobs(options =>
+    options.SeedRecurringWorkflow(
+        "nightly-close",
+        nightly,
+        "0 0 2 * * *",
+        new RecurringJobOptions { OnOverlap = CronOverlapPolicy.Skip }
+    )
+);
+
+var id = await scheduler.ScheduleRecurringAsync(nightly, "0 0 2 * * *", cancellationToken: ct);
+```
+
+- **The stored definition holds the whole workflow.** Every step, payload, step option, compensation, deadline duration, and maximum lateness is resolved when the definition is written, so any node can start it. Changing a seeded workflow in code rewrites the stored definition on the next seed; a run-time definition keeps the workflow it was created with. To change it, delete the definition and create a new one.
+- **A fire records a receipt.** One transaction writes the workflow and a cron occurrence that is already `Succeeded` and points at it. The occurrence's status says the workflow started, not how it went: read the workflow for that.
+- **What a recurring workflow cannot hold.** A step that waits for a signal, a step with an absolute scheduled time, a tenant, an absolute deadline, and `Retries`, `RetryDelays`, or `OnNodeDeath` in `RecurringJobOptions` are each rejected with `JobValidationException`. Set retries and node-death policy on each step's own options.
+- **Overlap covers the whole workflow.** Under `CronOverlapPolicy.Skip`, a fire is skipped while an earlier workflow of the definition is `Running`, `Compensating`, or `CompensationFailed`, or while any of its steps is unfinished. A `CompensationFailed` workflow therefore blocks the schedule until you repair or resolve it.
+- **Keep finished workflows bounded.** The overlap check reads the retained workflows of the definition on every fire, and retention is off by default. Set `SetWorkflowRetention` for a definition that forbids overlap and fires often.
+- **Requeue does not apply.** `RequeueOccurrenceAsync` returns `JobRequeueOutcome.RecurringWorkflow` for any occurrence of a recurring workflow. Retry the workflow with `RetryWorkflowAsync`, or run the definition again. Under `CronOverlapPolicy.Skip`, a retry is refused while another workflow of the definition is unfinished.
+- **Missed runs.** A recovery under `MissedRunPolicy.Coalesce` starts one workflow, due at the recovery instant, so a step's maximum lateness counts from then.
+- **Removing a definition.** A removed seeded declaration is retired, not deleted, while one of its workflows is unfinished, and the dashboard refuses to delete such a definition. `ICronJobManager.DeleteAsync` deletes it; workflows it already started keep running.
+- **Dashboard.** "Run now" starts a new workflow, and is refused while overlap is forbidden and one is unfinished. The cron job list, occurrence list, and run panel show the live workflow status and open the workflow.
+
+**Verify:** after a fire, the occurrence names a workflow in the dashboard, and `GetWorkflowAsync` returns it.
 
 ## Publish a message from a recurring job
 
@@ -257,7 +290,7 @@ A cron definition's overlap policy decides what happens when an occurrence falls
 | `Allow` (default) | Occurrences run on schedule whether or not an earlier one is unfinished |
 | `Skip` | The due occurrence is written as `Skipped` instead of running. The instant counts as handled, so recovery never replays it |
 
-An earlier occurrence is unfinished while it is `Idle`, `Queued`, or `InProgress`. That includes an occurrence waiting to re-run after its node died, an `InProgress` occurrence whose lease lapsed but has not been reclaimed, and an occurrence waiting in `Queued` for a `MaxConcurrency` slot or as `Idle` for a cluster slot.
+For a [recurring workflow](#recurring-workflows) the policy also counts the workflows the definition started. An earlier occurrence is unfinished while it is `Idle`, `Queued`, or `InProgress`. That includes an occurrence waiting to re-run after its node died, an `InProgress` occurrence whose lease lapsed but has not been reclaimed, and an occurrence waiting in `Queued` for a `MaxConcurrency` slot or as `Idle` for a cluster slot.
 
 Example, an hourly definition with `Skip`: the 02:00 occurrence is still `InProgress` at 03:00. The 03:00 occurrence is written as `Skipped` with the reason `"Skipped by overlap policy: an earlier occurrence was still unfinished"`. If the 02:00 run finishes at 03:40, the 04:00 occurrence runs.
 
@@ -275,8 +308,9 @@ options.ConfigureScheduler(scheduler => scheduler.DefaultOverlapPolicy = CronOve
 
 - **Cluster-wide.** The policy is checked when the occurrence falls due, under a lock on the definition row, so two nodes cannot both decide an instant is free. Do not check for a running sibling inside the job: that check sees only the current node.
 - **Covers** ordinary ticks, the one run a missed-run recovery produces, and occurrences that schedule edits and resumes create.
-- **Not covered.** A dashboard "Run now" is an explicit operator action and is not subject to the policy, but it counts as unfinished for the next scheduled instant. Cancelling the running occurrence in favor of the new one is not offered.
-- **Configuration** follows the missed-run policy: the attribute sets it at creation, `DefaultOverlapPolicy` applies when the attribute leaves it unset, and the stored `OnOverlap` value wins. A change through `ICronJobManager.UpdateAsync` applies to the next occurrence.
+- **Run now.** The dashboard refuses "Run now" while an earlier run is unfinished. A run it starts counts as unfinished for the next scheduled instant.
+- **Not covered.** Cancelling the running occurrence in favor of the new one is not offered.
+- **Configuration** follows the missed-run policy: `RecurringJobOptions.OnOverlap` or else the attribute sets it at creation, `DefaultOverlapPolicy` applies when both leave it unset, and the stored `OnOverlap` value wins. A change through `ICronJobManager.UpdateAsync` applies to the next occurrence.
 
 **Verify:** a skipped occurrence stays visible as a `Skipped` row with the overlap reason. `headless.jobs.cron.occurrences.skipped` counts it with `headless.jobs.skip_reason` = `overlap`, and each skip logs at `Information` with event id 3242.
 

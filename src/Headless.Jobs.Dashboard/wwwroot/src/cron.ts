@@ -2,6 +2,7 @@ import type { DashboardStateRole } from '@headless/dashboard-sdk'
 import type { DashboardApi } from '@headless/dashboard-sdk/data'
 import { isTimeZone } from '@headless/dashboard-sdk/locale'
 import type { RunStatus } from './runs.ts'
+import type { WorkflowStatus } from './workflows.ts'
 
 /** A cron job's latest occurrence that started or ended, as the server picks it by due time. */
 export interface CronLastRun {
@@ -10,6 +11,10 @@ export interface CronLastRun {
   status: RunStatus
   /** When its last execution ended; absent while it is in progress. */
   executedAt?: string
+  /** The workflow the occurrence started. */
+  workflowInstanceId?: string
+  /** How that workflow stands now; absent once it has been removed. */
+  workflowStatus?: WorkflowStatus
 }
 
 /**
@@ -29,6 +34,8 @@ export interface CronJob {
   uiCulture?: string
   isPaused: boolean
   definedInCode: boolean
+  /** Whether each fire starts a workflow rather than one run. */
+  startsWorkflow: boolean
   onOverlap: 'Allow' | 'Skip'
   retries: number
   nextDueAt: string

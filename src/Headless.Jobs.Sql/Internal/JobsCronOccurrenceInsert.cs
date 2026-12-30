@@ -77,6 +77,8 @@ internal static class JobsCronOccurrenceInsert
 
         // The change marker is the database clock on every engine.
         values.Add(SqlDialectTokens.Now);
+        _Add((command, name) => command.Guid(name, occurrence.WorkflowInstanceId));
+        _Add((command, name) => command.Bool(name, occurrence.IsWorkflowOccurrence));
 
         // Only a live row occupies an instant, so a finished row may be written beside one.
         var taken =

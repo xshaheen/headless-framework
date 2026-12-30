@@ -464,6 +464,8 @@ internal sealed class CronJobsTable : JobsTable
         Retries = Column(nameof(Retries));
         RetryDelays = Column(nameof(RetryDelays));
         OnNodeDeath = Column(nameof(OnNodeDeath));
+        WorkflowTemplate = Column(nameof(WorkflowTemplate));
+        WorkflowTemplateHash = Column(nameof(WorkflowTemplateHash));
 
         NextDueIndex = Index("IsPaused", "NextDueAt");
         EvaluationFingerprintIndex = Index("EvaluationFingerprint");
@@ -502,6 +504,8 @@ internal sealed class CronJobsTable : JobsTable
     public string Retries { get; }
     public string RetryDelays { get; }
     public string OnNodeDeath { get; }
+    public string WorkflowTemplate { get; }
+    public string WorkflowTemplateHash { get; }
 
     public string NextDueIndex { get; }
     public string EvaluationFingerprintIndex { get; }
@@ -549,6 +553,8 @@ internal sealed class CronJobOccurrencesTable : JobsTable, IJobsLeasedTable
         CreatedAt = Column(nameof(CreatedAt));
         UpdatedAt = Column(nameof(UpdatedAt));
         ChangedAt = Column(nameof(ChangedAt));
+        WorkflowInstanceId = Column(nameof(WorkflowInstanceId));
+        IsWorkflowOccurrence = Column(nameof(IsWorkflowOccurrence));
 
         CronJobForeignKey = Constraint("FK", "CronJobs", "CronJobId");
         CronJobScheduledAtIndex = Index("CronJobId", "ScheduledAt", "Id");
@@ -598,6 +604,8 @@ internal sealed class CronJobOccurrencesTable : JobsTable, IJobsLeasedTable
     public string CreatedAt { get; }
     public string UpdatedAt { get; }
     public string ChangedAt { get; }
+    public string WorkflowInstanceId { get; }
+    public string IsWorkflowOccurrence { get; }
 
     public string CronJobForeignKey { get; }
     public string CronJobScheduledAtIndex { get; }
@@ -693,8 +701,10 @@ internal sealed class WorkflowInstancesTable : JobsTable
         CreatedAt = Column(nameof(CreatedAt));
         CompletedAt = Column(nameof(CompletedAt));
         ChangedAt = Column(nameof(ChangedAt));
+        CronJobId = Column(nameof(CronJobId));
 
         StatusIndex = Index("Status", "CreatedAt");
+        CronJobIdIndex = Index("CronJobId", "Status");
         DeadlineIndex = Index("DeadlineAt", "Id");
         PurgeAfterIndex = Index("PurgeAfter");
         ChangedAtIndex = Index("ChangedAt", "Id");
@@ -715,8 +725,10 @@ internal sealed class WorkflowInstancesTable : JobsTable
     public string CreatedAt { get; }
     public string CompletedAt { get; }
     public string ChangedAt { get; }
+    public string CronJobId { get; }
 
     public string StatusIndex { get; }
+    public string CronJobIdIndex { get; }
     public string DeadlineIndex { get; }
     public string PurgeAfterIndex { get; }
     public string ChangedAtIndex { get; }

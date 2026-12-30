@@ -183,7 +183,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                 {
                     await using var query = session.Command(
                         $"""
-                        SELECT {table.Status}, {table.CronJobId}, {table.ScheduledAt}, {table.ChangedAt}
+                        SELECT {table.Status}, {table.CronJobId}, {table.ScheduledAt}, {table.ChangedAt}, {table.IsWorkflowOccurrence}
                         FROM {table.Sql}
                         WHERE {table.Id} = @id
                         """
@@ -200,7 +200,8 @@ internal sealed partial class RelationalJobPersistenceProvider
                                     Status: row.Enum<JobStatus>(),
                                     CronJobId: row.Guid(),
                                     ScheduledAt: row.Instant(),
-                                    ChangedAt: row.Instant()
+                                    ChangedAt: row.Instant(),
+                                    IsWorkflow: row.Boolean()
                                 );
                             },
                             ct
@@ -216,7 +217,13 @@ internal sealed partial class RelationalJobPersistenceProvider
             return JobRequeueOutcome.NotFound;
         }
 
-        var (status, cronJobId, scheduledAt, changedAt) = observed[0];
+        var (status, cronJobId, scheduledAt, changedAt, isWorkflow) = observed[0];
+
+        // Requeueing would run the root step alone; a workflow is retried as a whole or run again.
+        if (isWorkflow)
+        {
+            return JobRequeueOutcome.RecurringWorkflow;
+        }
 
         if (JobRequeueRules.RefuseCronJobOccurrence(status) is { } refused)
         {
@@ -257,15 +264,29 @@ internal sealed partial class RelationalJobPersistenceProvider
 
                     await using (
                         var query = session.Command(
-                            $"SELECT {definitions.OnOverlap} FROM {definitions.Sql} WHERE {definitions.Id} = @id"
+                            $"SELECT {definitions.OnOverlap}, {definitions.WorkflowTemplateHash} FROM {definitions.Sql} WHERE {definitions.Id} = @id"
                         )
                     )
                     {
                         var policies = await query
                             .Guid("id", cronJobId)
-                            .ReadAsync(static reader => new JobsRowReader(reader).Enum<CronOverlapPolicy>(), ct)
+                            .ReadAsync(
+                                static reader =>
+                                {
+                                    var row = new JobsRowReader(reader);
+
+                                    return (Overlap: row.Enum<CronOverlapPolicy>(), Workflow: row.NullableString());
+                                },
+                                ct
+                            )
                             .ConfigureAwait(false);
-                        onOverlap = policies[0];
+
+                        if (policies[0].Workflow is not null)
+                        {
+                            return JobRequeueOutcome.RecurringWorkflow;
+                        }
+
+                        onOverlap = policies[0].Overlap;
                     }
 
                     List<DateTimeOffset> siblings;

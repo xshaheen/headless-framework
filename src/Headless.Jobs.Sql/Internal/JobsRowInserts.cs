@@ -183,6 +183,8 @@ internal static class JobsRowInserts
         row.Int32(job.Retries);
         row.Delays(job.RetryDelays);
         row.Enum<NodeDeathPolicy>(job.OnNodeDeath);
+        row.Binary(job.WorkflowTemplate);
+        row.Text(job.WorkflowTemplateHash);
     }
 
     private static void _CronJobOccurrenceValues(RowValues row, CronJobOccurrenceEntity occurrence)
@@ -220,6 +222,8 @@ internal static class JobsRowInserts
         row.Instant(occurrence.CreatedAt);
         row.Instant(occurrence.UpdatedAt);
         row.DatabaseNow();
+        row.Guid(occurrence.WorkflowInstanceId);
+        row.Bool(occurrence.IsWorkflowOccurrence);
     }
 
     // The placeholders of one row's tuple, with the bindings that fill them once the command exists.
