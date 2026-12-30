@@ -186,6 +186,36 @@ public sealed class RelationalFaultsTests : TestBase
     }
 
     [Fact]
+    public void should_recognize_a_database_exception_that_wraps_a_timeout()
+    {
+        var driver = new FakeDbException(inner: new TimeoutException("Timeout during reading attempt"));
+
+        RelationalFaults.IsClientTimeout(driver).Should().BeTrue();
+        RelationalFaults.IsClientTimeout(new InvalidOperationException("save failed", driver)).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(-2, true)]
+    [InlineData(1222, false)]
+    [InlineData(1205, false)]
+    public void should_recognize_a_client_timeout_in_every_sql_server_error(int number, bool expected)
+    {
+        var exception = new Microsoft.Data.SqlClient.SqlException(3621, furtherNumbers: [number]);
+
+        RelationalFaults.IsClientTimeout(exception).Should().Be(expected);
+        RelationalFaults.IsClientTimeout(new FakeDbException(number: number)).Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_not_read_a_client_timeout_from_other_failures()
+    {
+        // 57014 is also what a cancelled query reports
+        RelationalFaults.IsClientTimeout(new FakeDbException(sqlState: "57014")).Should().BeFalse();
+        RelationalFaults.IsClientTimeout(new FakeDbException(inner: new IOException("reset"))).Should().BeFalse();
+        RelationalFaults.IsClientTimeout(new TimeoutException("lost reply")).Should().BeFalse();
+    }
+
+    [Fact]
     public void should_not_classify_an_io_failure_as_a_known_conflict()
     {
         RelationalFaults.IsConcurrencyConflict(new IOException("lost commit reply")).Should().BeFalse();
@@ -359,6 +389,7 @@ public sealed class RelationalFaultsTests : TestBase
         var named = () => RelationalFaults.IsUniqueViolation(null!, out _);
         var conflict = () => RelationalFaults.IsConcurrencyConflict(null!);
         var locked = () => RelationalFaults.IsLockNotAvailable(null!);
+        var timedOut = () => RelationalFaults.IsClientTimeout(null!);
 
         find.Should().Throw<ArgumentNullException>();
         numbers.Should().Throw<ArgumentNullException>();
@@ -366,6 +397,7 @@ public sealed class RelationalFaultsTests : TestBase
         named.Should().Throw<ArgumentNullException>();
         conflict.Should().Throw<ArgumentNullException>();
         locked.Should().Throw<ArgumentNullException>();
+        timedOut.Should().Throw<ArgumentNullException>();
     }
 
     private sealed class FakeDbException(string? sqlState = null, int number = 0, Exception? inner = null)

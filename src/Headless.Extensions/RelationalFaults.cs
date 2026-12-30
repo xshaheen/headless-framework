@@ -521,6 +521,36 @@ public static class RelationalFaults
             );
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="exception" /> reports that the client stopped waiting for the database: a
+    /// <see cref="DbException" /> directly wrapping a <see cref="TimeoutException" />, as Npgsql throws, or error -2 in
+    /// any error of a SQL Server <c>SqlException</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The statement may still have run, and a commit that timed out may have committed, so send a write again only when
+    /// repeating it is safe.
+    /// </para>
+    /// <para>
+    /// PostgreSQL's own <c>statement_timeout</c> does not count: it reports SQLSTATE <c>57014</c>, the same as a
+    /// cancelled query. Neither does an exhausted SqlClient connection pool, which throws an
+    /// <see cref="InvalidOperationException" />, nor a <see cref="TimeoutException" /> outside a database exception.
+    /// </para>
+    /// </remarks>
+    /// <param name="exception">The failure, as thrown, or the database exception itself.</param>
+    /// <returns><see langword="true" /> when the wait for the database ran out on the client.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="exception" /> is <see langword="null" />.</exception>
+    public static bool IsClientTimeout(Exception exception)
+    {
+        Argument.IsNotNull(exception);
+
+        return FindDatabaseException(exception) is { } fault
+            && (
+                fault.InnerException is TimeoutException
+                || GetSqlServerErrorNumbers(fault).Contains(SqlErrorCodes.SqlServer.ClientTimeout)
+            );
+    }
+
     private static bool _IsUniqueViolation(DbException exception)
     {
         if (string.Equals(exception.SqlState, SqlErrorCodes.PostgreSql.UniqueViolation, StringComparison.Ordinal))

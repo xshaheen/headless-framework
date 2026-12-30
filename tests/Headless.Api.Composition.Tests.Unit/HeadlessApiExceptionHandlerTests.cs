@@ -877,6 +877,65 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5004 && e.Level == LogLevel.Warning);
     }
 
+    // Neither driver throws a TimeoutException: Npgsql wraps one, and SqlClient reports error -2.
+    [Theory]
+    [InlineData("postgresql", false)]
+    [InlineData("postgresql", true)]
+    [InlineData("sqlserver", false)]
+    [InlineData("sqlserver", true)]
+    public async Task should_answer_a_database_timeout_as_a_timeout_exception(string provider, bool duringSave)
+    {
+        // given
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        var exception = _CreateDatabaseTimeout(provider);
+        if (duringSave)
+        {
+            exception = new DbUpdateException("save failed", exception);
+        }
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
+
+        // then
+        result.Should().BeTrue();
+        _AssertWrittenProblem(harness, httpContext, StatusCodes.Status503ServiceUnavailable);
+        httpContext.Response.Headers.RetryAfter.Should().BeEmpty();
+        harness.Logger.Entries.Should().ContainSingle(e => e.EventId.Id == 5004 && e.Level == LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task should_keep_the_application_mapping_of_an_exception_that_wraps_a_database_timeout()
+    {
+        // given
+        var mappings = new HeadlessProblemDetailsOptions().MapException<LedgerException>(
+            StatusCodes.Status402PaymentRequired
+        );
+        var harness = _CreateHarness(mappings: mappings);
+        var httpContext = new DefaultHttpContext();
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(
+            httpContext,
+            new LedgerException(_CreateDatabaseTimeout("postgresql")),
+            AbortToken
+        );
+
+        // then
+        result.Should().BeTrue();
+        _AssertWrittenProblem(harness, httpContext, StatusCodes.Status402PaymentRequired);
+    }
+
+    private static Exception _CreateDatabaseTimeout(string provider)
+    {
+        return provider switch
+        {
+            "postgresql" => new Tests.Fakes.TimedOutDbException(),
+            "sqlserver" => new Microsoft.Data.SqlClient.SqlException(-2),
+            _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, message: null),
+        };
+    }
+
     [Theory]
     [InlineData(StatusCodes.Status400BadRequest, HeadlessProblemDetailsConstants.Titles.BadRequest)]
     [InlineData(StatusCodes.Status413PayloadTooLarge, HeadlessProblemDetailsConstants.Titles.PayloadTooLarge)]

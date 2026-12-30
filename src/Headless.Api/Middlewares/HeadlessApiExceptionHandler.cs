@@ -244,6 +244,14 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
+                // A database driver reports its timeout as its own exception, not a TimeoutException, so it gets the
+                // answer of that case here. It follows the application's mappings for the same reason as above.
+                case not null when RelationalFaults.IsClientTimeout(exception):
+                    _LogRequestTimeoutException(logger, exception);
+                    problemDetails = problemDetailsCreator.ServiceUnavailable();
+                    statusCode = StatusCodes.Status503ServiceUnavailable;
+                    break;
+
                 default:
                     return false;
             }

@@ -9,6 +9,10 @@ namespace Tests.Fakes
     {
         public override string SqlState { get; } = sqlState;
     }
+
+    /// <summary>Stands in for the <c>NpgsqlException</c> a timeout throws: no SQLSTATE, and the timeout as its cause.</summary>
+    internal sealed class TimedOutDbException()
+        : DbException("Exception while reading from stream", new TimeoutException("Timeout during reading attempt"));
 }
 
 namespace Microsoft.Data.SqlClient
