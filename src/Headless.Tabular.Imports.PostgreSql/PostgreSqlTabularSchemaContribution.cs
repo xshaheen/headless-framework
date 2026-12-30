@@ -17,6 +17,7 @@ internal static class PostgreSqlTabularSchemaContribution
     public const string RowResultsStepVersion = "2";
     public const string RetentionIndexStepVersion = "3";
     public const string SweepRetryAndOwnerCollationStepVersion = "4";
+    public const string WorkflowCapabilitiesStepVersion = "5";
 
     public static SchemaContribution Create(RelationalTabularOptions options, TabularStorageOptions storageOptions)
     {
@@ -148,6 +149,56 @@ internal static class PostgreSqlTabularSchemaContribution
             $headless$;
             """;
 
+        var issueIndexCheck = dialect.Name("CK_TabularImportRowResults_IssueIndex");
+        var rowResultsPk = dialect.Name("PK_TabularImportRowResults");
+        var workflowCapabilitiesSql = $"""
+            ALTER TABLE {t.Table}
+                ADD COLUMN IF NOT EXISTS {t.ConfirmedBy} varchar({TabularImportFieldLimits.ConfirmedByMaxLength}) COLLATE "C" NULL;
+
+            ALTER TABLE {t.Table}
+                ADD COLUMN IF NOT EXISTS {t.MetadataJson} text NULL;
+
+            CREATE INDEX IF NOT EXISTS {name("IX_TabularImportRuns_Tenant_Type_ContentSha256")}
+                ON {t.Table} ({t.TenantId}, {t.ImportType}, {t.ContentSha256}, {t.CreatedAt} DESC, {t.ImportId} DESC);
+
+            ALTER TABLE {t.RowResultsTable}
+                ADD COLUMN IF NOT EXISTS {t.IssueIndex} integer NOT NULL DEFAULT 0;
+
+            ALTER TABLE {t.RowResultsTable}
+                ADD COLUMN IF NOT EXISTS {t.ColumnName} varchar({TabularImportFieldLimits.RowResultColumnMaxLength}) NULL;
+
+            ALTER TABLE {t.RowResultsTable}
+                ADD COLUMN IF NOT EXISTS {t.IsPreview} boolean NOT NULL DEFAULT FALSE;
+
+            DO $headless$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1
+                    FROM pg_constraint
+                    WHERE conname = '{issueIndexCheck}'
+                      AND conrelid = '{t.RowResultsTable}'::regclass
+                ) THEN
+                    ALTER TABLE {t.RowResultsTable}
+                        ADD CONSTRAINT {dialect.Quote(issueIndexCheck)} CHECK ({t.IssueIndex} >= 0);
+                END IF;
+
+                IF EXISTS (
+                    SELECT 1
+                    FROM pg_constraint c
+                    WHERE c.conname = '{rowResultsPk}'
+                      AND c.conrelid = '{t.RowResultsTable}'::regclass
+                      AND array_length(c.conkey, 1) < 4
+                ) THEN
+                    ALTER TABLE {t.RowResultsTable}
+                        DROP CONSTRAINT {dialect.Quote(rowResultsPk)};
+                    ALTER TABLE {t.RowResultsTable}
+                        ADD CONSTRAINT {dialect.Quote(rowResultsPk)}
+                            PRIMARY KEY ({t.TenantId}, {t.ImportId}, {t.RowNumber}, {t.IssueIndex});
+                END IF;
+            END
+            $headless$;
+            """;
+
         return new SchemaContribution(
             feature: "Tabular",
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -174,6 +225,11 @@ internal static class PostgreSqlTabularSchemaContribution
                     SweepRetryAndOwnerCollationStepVersion,
                     "Apply binary C collation to owner_id and add blob_delete_attempts for non-starving sweep retries.",
                     sweepRetryAndOwnerCollationSql
+                ),
+                new SchemaStep(
+                    WorkflowCapabilitiesStepVersion,
+                    "Add confirmed_by, metadata_json, content_sha256 index, and multi-issue/column/preview row result columns.",
+                    workflowCapabilitiesSql
                 ),
             ],
             objects:

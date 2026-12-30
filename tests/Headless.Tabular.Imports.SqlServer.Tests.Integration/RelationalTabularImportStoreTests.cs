@@ -64,7 +64,11 @@ public sealed class RelationalTabularImportStoreTests : TestBase
         await using var sp = services.BuildServiceProvider();
         var store = ActivatorUtilities.CreateInstance<RelationalTabularImportStore>(sp);
 
-        _ = await store.ClaimExpiredForSweepAsync(batchSize: 10, includeCompleted: false, AbortToken);
+        _ = await store.ClaimExpiredForSweepAsync(
+            batchSize: 10,
+            includeCompleted: false,
+            cancellationToken: AbortToken
+        );
 
         capturedSql.Should().NotBeNull();
         capturedSql.Should().Contain("UPDLOCK").And.Contain("READPAST").And.Contain("ROWLOCK");
@@ -110,7 +114,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
                     new string('a', 64),
                     TabularConfirmMode.Job,
                     allowInvalidRows: false,
-                    cts.Token
+                    cancellationToken: cts.Token
                 )
                 .AsTask();
 

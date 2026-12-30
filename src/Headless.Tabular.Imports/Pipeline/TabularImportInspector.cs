@@ -36,6 +36,15 @@ internal sealed class TabularImportInspector(ITabularImportStore store, TabularR
             );
         }
 
+        if (effective.ContentSha256 is { Length: > 0 })
+        {
+            var normalizedSha = TabularRequestResolver.NormalizeAndValidateSha256(
+                effective.ContentSha256,
+                nameof(TabularImportQuery.ContentSha256)
+            );
+            effective = effective with { ContentSha256 = normalizedSha };
+        }
+
         return store.ListAsync(tenantId, effective, cancellationToken);
     }
 

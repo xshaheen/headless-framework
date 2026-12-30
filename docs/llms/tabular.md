@@ -23,7 +23,7 @@ The tabular packages split cleanly into two independent layers:
 - Keep `TabularWriteOptions.FormulaInjection` at its default (`TabularFormulaInjectionPolicy.Escape`) for CSV exports meant for spreadsheets. Do not prefix `'` in `.xlsx` cells: plain `TabularCellValue.FromText(...)` cells are emitted as `inlineStr` and never write `<f>` elements; only explicit opt-in `TabularCellValue.Formula(...)` emits `<f>` for calculated template columns.
 - Use `ITabularWorkbookReader` when reading multiple worksheets from the same `.xlsx` (for example, a hidden `_meta` sheet followed by a main data sheet) so the zip archive is validated and opened once. Set `TabularReadOptions.HeaderRowIndex` and `StartRow` for templates with grouped banner rows; `.xlsx` `TabularRow.RowNumber` always reports the actual 1-based Excel row number (matching what users see in Excel even when blank rows are skipped).
 - Enlist chunk checkpoints in the same transaction as your domain writes by calling `await chunk.CommitCheckpointAsync(unit, ct)` (or `await unit.Tabular.RecordChunkCheckpointAsync(chunk.Checkpoint, ct)`) inside `IUnitOfWorkFactory.RunAsync(...)`. A crash after chunk N then resumes at chunk N + 1 with zero duplicate rows.
-- Report a row your commit refused or skipped with `chunk.Report(row.RowNumber, TabularRowOutcome.Invalid, "product:duplicate_sku")` before you commit the checkpoint. Do not throw for one bad row: an exception stops the import at that chunk. Pass a stable code, never a value from the file, because the code is stored. `Report` throws `InvalidOperationException` once the checkpoint is recorded.
+- Report a row your commit refused or skipped with `chunk.Report(row.RowNumber, TabularRowOutcome.Invalid, "product:duplicate_sku")` (or pass the optional `column` overload `chunk.Report(row.RowNumber, TabularRowOutcome.Invalid, "product:duplicate_sku", "sku")`, callable multiple times per row for the same `Skip`/`Invalid` outcome) before you commit the checkpoint. Do not throw for one bad row: an exception stops the import at that chunk. Pass a stable code, never a value from the file, because the code is stored. `Report` throws `InvalidOperationException` once the checkpoint is recorded.
 - Call `chunk.ClearReports()` first inside a `RunAsync` block that can replay. Reports live on the chunk, so without it a replay keeps the reports of the failed attempt, and `Report` throws.
 - Leave `TabularImportPreviewRequest.IncludeCellValues` and `TabularReadOptions.IncludeCellValues` off unless the caller may read the file. They return raw cell text, whole malformed records, and match keys, which can hold personal data.
 - Let a `TabularException` escape an HTTP handler. It carries an `Error`, so the API exception handler answers it: 400 for a file the caller has to fix (an unsupported format, a size limit, a missing sheet), 404 for an unknown import id, and 409 for an import whose state refuses the call. An import type no handler is registered for answers 400 when the request names it. When a stored run names it, the host is misconfigured and the call throws `InvalidOperationException`.
@@ -50,14 +50,14 @@ The tabular packages split cleanly into two independent layers:
 ### Preview-then-confirm import pipeline (`Headless.Tabular.Imports`)
 
 1. **Stage (`StageAsync`).** Validates `ImportType`, `ImportId`, `OwnerId`, `FileName` (<= 256 UTF-16 characters, no NUL or unpaired surrogates), and `Culture` (non-null, name <= 64 characters) before reading or uploading bytes, streams the upload through `SizeLimitedReadStream`, computes its SHA-256 digest, uploads it to `IBlobStorage`, and records a `Staged` run with its owner, explicit parse culture, and preview expiry (`ExpiresAt`).
-2. **Preview (`PreviewAsync`).** Runs a validate-only pass through your `ITabularImportHandler<TRow>` (`ParseAndValidateAsync` + `ClassifyBatchAsync`), classifying every row into `New`, `Update`, `Skip`, or `Invalid` and collecting errors with `RowNumber`, `Column`, `Code`, and `Message`. A row the reader reports an error for, such as an `.xlsx` formula error cell, is `Invalid` once however many cells failed, and its handler never sees it. Set `IncludeCellValues` on the request to also get `RawValue` and each sample row's `Key`. Writes no domain data.
-3. **Confirm (`ConfirmAsync`).** Verifies `ExpectedContentSha256` (`g:tabular_import_hash_mismatch`), rejects expired previews (`g:tabular_import_expired`) and previews with invalid rows unless `AllowInvalidRows = true` (`g:tabular_import_has_invalid_rows`), and atomically transitions `Previewed -> Confirming`. Repeating `ConfirmAsync` with the same SHA-256 is idempotent (`NewlyConfirmed = false`): if a call without a unit of work fails while dispatching, repeat `ConfirmAsync` with the same digest to re-dispatch using the run's stored confirm mode (or continue an unleased `Inline` run). Dispatches inline (`Inline`), as a Headless Job (`Job`), or through the Messaging outbox queue (`Outbox`).
-4. **Chunked execution & crash resume (`ExecuteConfirmAsync`).** Acquires a fenced row lease (`FencedRows`, `LeaseTakeover.Allowed`) under a unique per-execution holder, streams the staged blob skipping rows `<= LastCommittedRow`, excludes rows classified `Invalid` from `chunk.Rows`, commits chunks through `CommitChunkAsync`, updates `LastCommittedRow` and outcome counts while renewing the lease atomically in the same statement, and settles the run as `Completed` (or `Failed` on coded file/format `TabularException`, stripping NULs and unpaired surrogates before truncating `FailureCode` and `FailureMessage`). Each checkpoint also stores the chunk's skipped and invalid rows, in the same transaction. On cancellation, an unexpected failure, or when the executing host does not register the run's handler (`InvalidOperationException`), the pipeline releases the lease so another worker can resume immediately without waiting for lease expiry; post-commit autonomous checkpoints and terminal completion settle with `CancellationToken.None`.
-5. **Multi-part blob exports (`ITabularBlobExportService`), expiry sweep (`ITabularImportSweeper`), and inspection (`ITabularImportInspector`).** Splits large exports into numbered parts with repeated headers and optional presigned download URLs, validates `PathPrefix` (refusing slash-only prefixes and invalid blob paths) and `DownloadFileName` (refusing empty stems, directory separators, and control characters) before enumerating rows, and deletes already-uploaded parts best-effort on failure or cancellation. The expiry sweep cleans up expired and cancelled staged uploads (and remaining blobs of completed runs when `DeleteStagedBlobOnComplete` is enabled), rotating failed blob deletes behind fresh candidates so poison blobs cannot starve newer runs. Inspection exposes tenant-scoped run queries with ordinal `OwnerId` matching across all providers.
+2. **Preview (`PreviewAsync`).** Runs `ValidateHeadersAsync(headers, ct)` on your `ITabularImportHandler<TRow>` before reading data rows (including for 0-row files; returning a non-null `Error` throws `TabularException` without marking the run `Previewed`), then runs a validate-only pass (`ParseAndValidateAsync` + `ClassifyBatchAsync`), classifying every row into `New`, `Update`, `Skip`, or `Invalid` and collecting errors with `RowNumber`, `Column`, `Code`, and `Message`. Preview-stage `Skip` and `Invalid` row results (preserving every issue's `Column`, `Code`, and `IssueIndex`, never cell values) are persisted so `ITabularImportInspector.ListRowResultsAsync` serves `Previewed` and `Confirming` runs too. A row the reader reports an error for, such as an `.xlsx` formula error cell, is `Invalid` once however many cells failed, and its handler never sees it. Set `IncludeCellValues` on the request to also get `RawValue` and each sample row's `Key`. Writes no domain data.
+3. **Confirm (`ConfirmAsync`).** Verifies `ExpectedContentSha256` (`g:tabular_import_hash_mismatch`), rejects expired previews (`g:tabular_import_expired`) and previews with invalid rows unless `AllowInvalidRows = true` (`g:tabular_import_has_invalid_rows`), optionally records `ConfirmedBy` and opaque PII-free `Metadata` on the winning transition, and atomically transitions `Previewed -> Confirming`. Repeating `ConfirmAsync` with the same SHA-256 is idempotent (`NewlyConfirmed = false`): if a call without a unit of work fails while dispatching, repeat `ConfirmAsync` with the same digest to re-dispatch using the run's stored confirm mode (or continue an unleased `Inline` run). Dispatches inline (`Inline`), as a Headless Job (`Job`), or through the Messaging outbox queue (`Outbox`).
+4. **Chunked execution, hooks, & crash resume (`ExecuteConfirmAsync`).** Acquires a fenced row lease (`FencedRows`, `LeaseTakeover.Allowed`) under a unique per-execution holder, runs registered `ITabularImportExecutionHook`s (and the handler itself if it implements `ITabularImportExecutionHook`) around execution (`OnExecuteConfirmAsync` establishes ambient context such as `ICurrentPrincipalAccessor` so `AsyncLocal<T>` flows into every chunk commit and terminal callback), runs `ValidateHeadersAsync`, streams the staged blob skipping rows `<= LastCommittedRow`, excludes rows classified `Invalid` from `chunk.Rows`, commits chunks through `CommitChunkAsync`, updates `LastCommittedRow` and outcome counts while renewing the lease atomically in the same statement, replaces preview row results for the committed range with authoritative chunk results, and settles the run as `Completed` (or `Failed` on coded file/format `TabularException`, stripping NULs and unpaired surrogates before truncating `FailureCode` and `FailureMessage`), invoking `OnCompletedAsync` or `OnFailedAsync` after durable settlement. On cancellation, an unexpected failure, or when the executing host does not register the run's handler (`InvalidOperationException`), the pipeline releases the lease so another worker can resume immediately without waiting for lease expiry; post-commit autonomous checkpoints and terminal completion settle with `CancellationToken.None`.
+5. **Multi-part blob exports (`ITabularBlobExportService`), expiry sweep (`ITabularImportSweeper`), and inspection (`ITabularImportInspector`).** Splits large exports into numbered parts with repeated headers and optional presigned download URLs, validates `PathPrefix` (refusing slash-only prefixes and invalid blob paths) and `DownloadFileName` (refusing empty stems, directory separators, and control characters) before enumerating rows, and deletes already-uploaded parts best-effort on failure or cancellation. The expiry sweep cleans up expired and cancelled staged uploads (plus stalled unleased `Confirming` runs past `StalledConfirmTimeout` when configured, and remaining blobs of completed runs when `DeleteStagedBlobOnComplete` is enabled), rotating failed blob deletes behind fresh candidates so poison blobs cannot starve newer runs. Inspection exposes tenant-scoped run queries with ordinal `OwnerId` and indexed `ContentSha256` filtering across all providers.
 
 ### Read what happened to each row
 
-`ITabularImportInspector.ListRowResultsAsync` lists the rows a confirmed import did not write: rows classified `Skip`, rows that failed parsing or validation, malformed CSV records, rows with `.xlsx` formula errors, and rows your handler reported. Each result holds the row number, the outcome, and a code. It never holds a cell value. Rows that were written are not listed.
+`ITabularImportInspector.ListRowResultsAsync` lists the rows a previewed, confirming, or completed import did not write: rows classified `Skip`, rows that failed parsing or validation, malformed CSV records, rows with `.xlsx` formula errors, and rows your handler reported. Each entry holds `RowNumber`, `IssueIndex` (0-based within a row so multi-issue rows keep every issue), `Outcome`, optional `Column`, and optional `Code`. It never holds a cell value. Rows that were written are not listed. Preview-stage row results are replaced per chunk as confirmation commits and cleared of any remaining preview entries on completion.
 
 ```csharp
 public async ValueTask CommitChunkAsync(TabularImportChunk<ProductImportRow> chunk, CancellationToken cancellationToken)
@@ -89,13 +89,19 @@ public async ValueTask CommitChunkAsync(TabularImportChunk<ProductImportRow> chu
 ```csharp
 var page = await inspector.ListRowResultsAsync(
     importId,
-    new TabularImportRowResultQuery { Outcome = TabularRowOutcome.Invalid, AfterRowNumber = lastRowNumber },
+    new TabularImportRowResultQuery
+    {
+        Outcome = TabularRowOutcome.Invalid,
+        AfterRowNumber = lastItem.RowNumber,
+        AfterIssueIndex = lastItem.IssueIndex,
+    },
     cancellationToken
 );
 ```
 
-- The committed counts follow your reports. Reporting a `New` row as `Invalid` lowers `CommittedNewCount` and raises `CommittedInvalidCount`.
-- `Code` is the reported code, or the first error code of a row that failed parsing or validation, cut to 128 characters. It is `null` when `ClassifyBatchAsync` alone returned `Skip` or `Invalid`.
+- The committed counts follow your reports. Reporting a `New` row as `Invalid` lowers `CommittedNewCount` and raises `CommittedInvalidCount`; reporting multiple issues for the same row keeps every issue ordered by `IssueIndex` while counting the row once.
+- `Column` and `Code` preserve every reported or validation issue (cut to 128 characters). Both are `null` when `ClassifyBatchAsync` alone returned `Skip` or `Invalid`.
+- Pass both `AfterRowNumber` and `AfterIssueIndex` from the last returned item for lossless pagination across multi-issue rows; omitting `AfterIssueIndex` advances strictly past `AfterRowNumber`.
 - Reporting a row after `CommitCheckpointAsync` throws `InvalidOperationException` when `CommitChunkAsync` returns, because nothing would store the report.
 - A chunk is the unit of resume. If your handler saves rows in transactions of its own and the process stops halfway through the chunk, the resumed import runs `ClassifyBatchAsync` on the whole chunk again. Return `Skip` there for a row that is already saved.
 
@@ -163,6 +169,7 @@ builder.Services.AddHeadlessTabularImports(tabular =>
     });
     tabular.ConfigureFormats(formats => formats.Limits.MaxRows = 100_000);
     tabular.AddImportHandler<ProductImportHandler, ProductImportRow>("catalog.products");
+    tabular.AddExecutionHook<AuditPrincipalImportHook>();
 });
 ```
 
@@ -201,6 +208,7 @@ Set `TabularImportsOptions` with `tabular.ConfigureOptions()` (binding `Headless
 | `SweepBatchSize` | 100 | Maximum expired runs processed per sweep pass |
 | `BlobStoreName` | `null` | Optional named `IBlobStorage` key |
 | `DeleteStagedBlobOnComplete` | `false` | Deletes the staged blob after confirmation completes; when enabled, the sweep also deletes remaining blobs from completed imports, including ones that completed before the option was turned on |
+| `StalledConfirmTimeout` | `null` | Opt-in timeout after which `ITabularImportSweeper` transitions unleased `Confirming` runs (never leased, released without resuming, or whose lease expired past this timeout) to `Expired` and deletes their staged blobs (`null` disables; positive, at most 3,650 days when set) |
 | `Retention.Window` | `null` | Opt-in retention window for terminal runs (`Completed`, `Failed`, `Cancelled`, `Expired`). `null` disables row deletion |
 | `Retention.BatchSize` | `500` | Maximum runs deleted per retention batch (`1..4_000`) |
 | `Retention.MaxBatchesPerRun` | `20` | Maximum batches executed per retention pass (`1..1_000`) |
@@ -245,6 +253,7 @@ builder.Services.AddHeadlessTabularImports(tabular =>
 {
     tabular.UseInMemory();
     tabular.AddImportHandler<ProductImportHandler, ProductImportRow>("catalog.products");
+    tabular.AddExecutionHook<AuditPrincipalImportHook>();
 });
 ```
 
@@ -264,6 +273,7 @@ builder.Services.AddHeadlessTabularImports(tabular =>
 {
     tabular.UsePostgreSql();
     tabular.AddImportHandler<ProductImportHandler, ProductImportRow>("catalog.products");
+    tabular.AddExecutionHook<AuditPrincipalImportHook>();
 });
 ```
 
@@ -285,6 +295,7 @@ builder.Services.AddHeadlessTabularImports(tabular =>
 {
     tabular.UseSqlServer();
     tabular.AddImportHandler<ProductImportHandler, ProductImportRow>("catalog.products");
+    tabular.AddExecutionHook<AuditPrincipalImportHook>();
 });
 ```
 
