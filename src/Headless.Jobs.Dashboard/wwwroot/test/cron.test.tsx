@@ -384,6 +384,40 @@ describe('jobs recurring jobs list', () => {
     expect(row.textContent).toContain('Workflow')
   })
 
+  it('offers the workflow that Run now on a recurring workflow started', async () => {
+    const actor = user()
+    const job = cronJob({ startsWorkflow: true })
+    const occurrence = '0c000000-0000-0000-0000-000000000005'
+    const workflow = 'f0000000-0000-0000-0000-000000000002'
+    open(
+      {
+        cronJobs: [job],
+        extra: (request) =>
+          request.method === 'POST' && request.path === 'jobs/commands/jobs.run-now'
+            ? {
+                rows: [
+                  {
+                    id: job.id,
+                    outcome: 'done',
+                    reason: occurrence,
+                    created: { module: 'jobs', kind: 'workflow', id: workflow },
+                  },
+                ],
+              }
+            : undefined,
+      },
+      { path: `cron-jobs/${job.id}` },
+    )
+
+    const runNow = await screen.findByRole('button', { name: 'Run now' })
+    await waitFor(() => expect(runNow.getAttribute('aria-disabled')).toBeNull())
+    await actor.click(runNow)
+
+    const link = await screen.findByRole('link', { name: 'Open the new workflow' })
+    expect(link.getAttribute('href')).toBe(`/jobs/workflows/${workflow}`)
+    expect(screen.queryByRole('link', { name: 'Open the new run' })).toBeNull()
+  })
+
   it('leaves the last run blank for a job that never ran', async () => {
     open({ cronJobs: [cronJob()] }, { path: 'cron-jobs' })
 

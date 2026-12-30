@@ -1,5 +1,5 @@
 import { useDashboard, useModule } from '@headless/dashboard-sdk'
-import { CommandAction, createCommandsApi, useAllowedActions } from '@headless/dashboard-sdk/commands'
+import { CommandAction, createCommandsApi, type RowResult, useAllowedActions } from '@headless/dashboard-sdk/commands'
 import {
   Button,
   DetailPanel,
@@ -337,7 +337,7 @@ export function CronActions({ cronJob, onDeleted }: { cronJob: CronJob; onDelete
   const format = useFormat()
   const commands = useJobsCommands()
   const refusal = useAllowedActions('cron-job', [cronJob])
-  const [newRun, setNewRun] = useState<string>()
+  const [started, setStarted] = useState<RowResult>()
   const [deleted, setDeleted] = useState<string>()
   const toggle = cronJob.isPaused ? commands.resume : commands.pause
   const listed = commands.all.find((command) => command.id === `${module.id}.delete-cron`)
@@ -350,7 +350,12 @@ export function CronActions({ cronJob, onDeleted }: { cronJob: CronJob; onDelete
 
   return (
     <>
-      {newRun ? <Link to={`/jobs/runs/${encodeURIComponent(newRun)}`}>Open the new run</Link> : null}
+      {/* A recurring workflow's occurrence only records that it started, so the workflow it created is the thing to open. */}
+      {started?.created?.kind === 'workflow' ? (
+        <Link to={`/jobs/workflows/${encodeURIComponent(started.created.id)}`}>Open the new workflow</Link>
+      ) : started?.reason ? (
+        <Link to={`/jobs/runs/${encodeURIComponent(started.reason)}`}>Open the new run</Link>
+      ) : null}
       {commands.runNow ? (
         <CommandAction
           module={module.id}
@@ -361,7 +366,7 @@ export function CronActions({ cronJob, onDeleted }: { cronJob: CronJob; onDelete
           icon={PlayIcon}
           commands={commands.all}
           disabledReason={refusal(commands.runNow.id)}
-          onDone={(rows) => setNewRun(rows.find((row) => row.outcome === 'done')?.reason)}
+          onDone={(rows) => setStarted(rows.find((row) => row.outcome === 'done'))}
         />
       ) : null}
       {toggle ? (
