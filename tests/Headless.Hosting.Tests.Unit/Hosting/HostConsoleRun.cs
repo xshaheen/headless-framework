@@ -23,10 +23,39 @@ internal sealed record HostConsoleRun(int ExitCode, string StandardOutput, strin
     /// <paramref name="args" /> while the console streams point at in-memory writers. The streams are swapped before
     /// the host is built because a logging provider may capture the console writer when it is constructed.
     /// </summary>
-    public static async Task<HostConsoleRun> RunAsync(
+    public static Task<HostConsoleRun> RunAsync(
         Action<HostApplicationBuilder> configure,
         string[] args,
         CancellationToken cancellationToken
+    )
+    {
+        return _CaptureAsync(configure, host => host.RunHeadlessAsync(args, cancellationToken));
+    }
+
+    /// <summary>
+    /// Starts the host first, then runs it, so <paramref name="whileWaiting" /> is called once the run is already
+    /// waiting for the host to stop. A start that completes at once leaves nothing for the run to await before that wait.
+    /// </summary>
+    public static Task<HostConsoleRun> RunStartedAsync(
+        Action<HostApplicationBuilder> configure,
+        Action<IHost> whileWaiting,
+        CancellationToken cancellationToken,
+        CancellationToken runToken
+    )
+    {
+        return _CaptureAsync(configure, async host =>
+        {
+            await host.StartAsync(cancellationToken);
+            var run = new StartedHost(host).RunHeadlessAsync([], runToken);
+            whileWaiting(host);
+
+            return await run.Bounded();
+        });
+    }
+
+    private static async Task<HostConsoleRun> _CaptureAsync(
+        Action<HostApplicationBuilder> configure,
+        Func<IHost, Task<int>> run
     )
     {
         var originalOut = Console.Out;
@@ -42,7 +71,7 @@ internal sealed record HostConsoleRun(int ExitCode, string StandardOutput, strin
             configure(builder);
             var host = builder.Build();
 
-            var exitCode = await host.RunHeadlessAsync(args, cancellationToken);
+            var exitCode = await run(host);
 
             return new HostConsoleRun(exitCode, stdout.ToString(), stderr.ToString());
         }
@@ -72,6 +101,20 @@ internal sealed record HostConsoleRun(int ExitCode, string StandardOutput, strin
     public string[] StandardOutputLines() => StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries);
 
     public JsonDocument ParseStandardOutput() => JsonDocument.Parse(StandardOutput);
+}
+
+/// <summary>A host that is already running, so its start completes at once.</summary>
+internal sealed class StartedHost(IHost host) : IHost, IAsyncDisposable
+{
+    public IServiceProvider Services => host.Services;
+
+    public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+    public Task StopAsync(CancellationToken cancellationToken = default) => host.StopAsync(cancellationToken);
+
+    public void Dispose() => host.Dispose();
+
+    public ValueTask DisposeAsync() => ((IAsyncDisposable)host).DisposeAsync();
 }
 
 /// <summary>A section that writes a fixed section and records whether it ran.</summary>
