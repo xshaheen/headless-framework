@@ -41,7 +41,7 @@ public static partial class BillingErrors
     public static global::Headless.Primitives.ConflictError LimitExceeded<TLimit>(TLimit limit, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
     {
         var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
-        var __fmt = formatCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
+        var __fmt = formatCulture ?? uiCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
         var __message = __ui.TwoLetterISOLanguageName switch
         {
             "ar" => string.Create(__fmt, $"تم تجاوز الحد {limit}."),

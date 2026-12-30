@@ -3585,7 +3585,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 
 ## HRESX001
 
-**Error.** A resource catalog file is not valid JSON (including nesting deeper than 64, unpaired UTF-16 surrogates, or non-ASCII digits), duplicates a culture file in the same catalog group, uses an invalid `visibility` value, or has a value with the wrong shape: a section must be an object, and a key must be a string, a plural object, or a nested object. The only root properties are `errors`, `messages`, `text`, `name`, `prefix`, `namespace`, `visibility`, `separator`, and `$schema`.
+**Error.** A resource catalog file is not valid JSON (including nesting deeper than 64, unpaired UTF-16 surrogates, or non-ASCII digits), duplicates a culture file in the same catalog group, uses an invalid `visibility` value, uses an unsupported or misplaced `$`-prefixed directive key (keys starting with `$` are reserved; only `$schema` at root and `$plural` inside a plural object are supported), or has a value with the wrong shape: a section must be an object, and a key must be a string, a plural object, or a nested object. The only root properties are `errors`, `messages`, `text`, `name`, `prefix`, `namespace`, `visibility`, `separator`, and `$schema`.
 
 **Wrong**
 
@@ -3720,7 +3720,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 
 ## HRESX006
 
-**Error.** A placeholder is malformed: positional (`{0}`), empty, underscore-only (`{_}`), unclosed, colliding with another placeholder after camelCase normalization (`{Name}` and `{name}`), or with a bad alignment or format. Use named placeholders and write a literal brace as `{{` or `}}`.
+**Error.** A placeholder is malformed: positional (`{0}`), empty, underscore-only (`{_}`), unclosed, colliding with another placeholder after camelCase normalization (`{Name}` and `{name}`), with a bad alignment or format, or using a fractional or scaling format specifier (such as `{count:N1}`, `{count:0.0}`, or `{count:P}`) on a `$plural` count where CLDR plural selection is integer-only. Use named placeholders, integer formats like `{count:N0}` or `{count:D}` on plural counts, and write a literal brace as `{{` or `}}`.
 
 **Wrong**
 
@@ -3780,7 +3780,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 
 ## HRESX009
 
-**Error.** A plural entry is invalid: `$plural` must name a parameter, the categories are `zero`, `one`, `two`, `few`, `many`, and `other`, each category must be supported by the locale's CLDR rule (with `zero` allowed on every locale as an exact-`0` override), each value must be a string, and `other` is required.
+**Error.** A plural entry is invalid: `$plural` must name a parameter, the locale must have a built-in Unicode CLDR 48 cardinal plural rule, the categories are `zero`, `one`, `two`, `few`, `many`, and `other`, each category must be supported by the locale's CLDR rule (with `zero` allowed on every locale as an exact-`0` override), each value must be a string, and `other` is required.
 
 **Wrong**
 
@@ -4073,6 +4073,46 @@ The kind is not part of the wire code or the generated member, so adding it chan
 ```
 
 **Suppress:** never. An entry whose own metadata is invalid gets no method. An orphan, misplaced, or translation metadata block is ignored, and its entry is still generated.
+
+## HRESX020
+
+**Warning.** A plural entry omits one or more CLDR cardinal plural categories expected for its locale, so counts in those categories fall back to `other` and read grammatically wrong (for example, an Arabic plural with only `one` and `other` falls back to `other` for `2`–`99`). Exact-`0` `zero` forms and millions-only `many` forms (French, Portuguese, Spanish, Italian, Catalan, Breton, Ladin, Sicilian, Venetian) are exempt; Latvian `zero` is required because it matches `10`–`20`, `30`, `100`, and similar counts.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "text": { "items": { "$plural": "count", "one": "1 item.", "other": "{count} items." } } }
+```
+
+```json
+// Orders.ar.res.json
+{ "text": { "items": { "one": "عنصر واحد.", "other": "{count} عنصر." } } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "text": { "items": { "$plural": "count", "one": "1 item.", "other": "{count} items." } } }
+```
+
+```json
+// Orders.ar.res.json
+{
+  "text": {
+    "items": {
+      "one": "عنصر واحد.",
+      "two": "عنصران.",
+      "few": "{count} عناصر.",
+      "many": "{count} عنصراً.",
+      "other": "{count} عنصر."
+    }
+  }
+}
+```
+
+**Suppress:** only if the phrasing is intentionally identical to `other` for the omitted categories; otherwise add the missing forms.
 
 ## HRESX100
 

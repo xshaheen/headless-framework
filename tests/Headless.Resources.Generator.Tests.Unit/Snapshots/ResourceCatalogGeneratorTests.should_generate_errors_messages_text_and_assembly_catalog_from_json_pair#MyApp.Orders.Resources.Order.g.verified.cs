@@ -46,7 +46,7 @@ public static partial class OrderErrors
         public static global::Headless.Primitives.RateLimitedError RetryLimitExceeded<TMaxAttempts, TWait>(TMaxAttempts maxAttempts, TWait wait, global::System.TimeSpan retryAfter, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
         {
             var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
-            var __fmt = formatCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
+            var __fmt = formatCulture ?? uiCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
             var __message = __ui.TwoLetterISOLanguageName switch
             {
                 "ar" => string.Create(__fmt, $"تجاوزت الحد المسموح ({maxAttempts}). حاول مرة أخرى بعد {wait}."),
@@ -90,7 +90,7 @@ public static partial class OrderText
     public static string ReceiptSms<TOrderNumber, TAmount>(TOrderNumber orderNumber, TAmount amount, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
     {
         var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
-        var __fmt = formatCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
+        var __fmt = formatCulture ?? uiCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
         return __ui.TwoLetterISOLanguageName switch
         {
             "ar" => string.Create(__fmt, $"تم تأكيد الطلب {orderNumber} بمبلغ {amount:N2}."),

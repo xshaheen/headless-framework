@@ -59,7 +59,17 @@ public sealed class CatalogErrorKindTests : TestBase
             }
             """;
         const string ar = """
-            { "errors": { "limit": { "one": "عنصر واحد.", "other": "{@count} عناصر." } } }
+            {
+              "errors": {
+                "limit": {
+                  "one": "عنصر واحد.",
+                  "two": "عنصران.",
+                  "few": "{@count} عناصر.",
+                  "many": "{@count} عنصراً.",
+                  "other": "{@count} عنصر."
+                }
+              }
+            }
             """;
 
         var result = _Build((_EnPath, en), (_ArPath, ar));
@@ -104,7 +114,18 @@ public sealed class CatalogErrorKindTests : TestBase
             }
             """;
         const string ar = """
-            { "errors": { "invalid_request": "غير صالح.", "conflict": { "one": "واحد.", "other": "{count}." } } }
+            {
+              "errors": {
+                "invalid_request": "غير صالح.",
+                "conflict": {
+                  "one": "واحد.",
+                  "two": "اثنان.",
+                  "few": "{count} عناصر.",
+                  "many": "{count} عنصراً.",
+                  "other": "{count}."
+                }
+              }
+            }
             """;
 
         var result = _Build((_EnPath, en), (_ArPath, ar));
@@ -221,7 +242,10 @@ public sealed class CatalogErrorKindTests : TestBase
 
     [Theory]
     [InlineData("\"Conflict.\"", "\"تعارض.\"")]
-    [InlineData("""{ "$plural": "count", "other": "{count}." }""", """{ "other": "{count}." }""")]
+    [InlineData(
+        """{ "$plural": "count", "one": "1.", "other": "{count}." }""",
+        """{ "one": "1.", "two": "2.", "few": "{count}.", "many": "{count}.", "other": "{count}." }"""
+    )]
     public void should_report_HRESX018_when_the_entry_is_named_like_its_kind(string en, string ar)
     {
         var diagnostic = _RunSingle(
@@ -239,12 +263,22 @@ public sealed class CatalogErrorKindTests : TestBase
             {
               "name": "Order",
               "errors": {
-                "conflict": { "conflict": { "$plural": "count", "other": "{count}." }, "other": "Other." }
+                "conflict": {
+                  "conflict": { "$plural": "count", "one": "1.", "other": "{count}." },
+                  "other": "Other."
+                }
               }
             }
             """;
         const string ar = """
-            { "errors": { "conflict": { "conflict": { "other": "{count}." }, "other": "أخرى." } } }
+            {
+              "errors": {
+                "conflict": {
+                  "conflict": { "one": "1.", "two": "2.", "few": "{count}.", "many": "{count}.", "other": "{count}." },
+                  "other": "أخرى."
+                }
+              }
+            }
             """;
 
         var diagnostic = _RunSingle((_EnPath, en), (_ArPath, ar));
@@ -258,7 +292,12 @@ public sealed class CatalogErrorKindTests : TestBase
         const string en = """
             {
               "name": "Order",
-              "errors": { "conflict": { "conflict": { "$plural": "count", "other": "{count}." }, "late": "Late." } }
+              "errors": {
+                "conflict": {
+                  "conflict": { "$plural": "count", "one": "1.", "other": "{count}." },
+                  "late": "Late."
+                }
+              }
             }
             """;
 
@@ -282,7 +321,7 @@ public sealed class CatalogErrorKindTests : TestBase
                     """
                     {
                       "name": "Order",
-                      "errors": { "conflict": { "conflict": { "$plural": "count", "other": "{count}." } } }
+                      "errors": { "conflict": { "conflict": { "$plural": "count", "one": "1.", "other": "{count}." } } }
                     }
                     """
                 ),
