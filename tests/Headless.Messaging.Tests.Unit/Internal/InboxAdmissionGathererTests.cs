@@ -8,6 +8,7 @@ using Headless.Messaging.Persistence;
 using Headless.Messaging.Transport;
 using Headless.Testing;
 using Headless.Testing.Tests;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging.Abstractions;
 using MessagingHeaders = Headless.Messaging.Headers;
 
@@ -30,6 +31,7 @@ public sealed class InboxAdmissionGathererTests : TestBase
     private readonly InboxAdmissionGatherer _sut;
 
     private CancellationToken _hostShutdownToken = CancellationToken.None;
+    private long _failuresInARow;
 
     // Runs inside each write, before it answers.
     private Func<string[], Task> _onWrite = static _ => Task.CompletedTask;
@@ -47,7 +49,7 @@ public sealed class InboxAdmissionGathererTests : TestBase
                 Arg.Any<CancellationToken>()
             )
             .Returns(call => _WriteAsync(call.Arg<IReadOnlyList<MediumMessage>>()));
-        _sut = new InboxAdmissionGatherer(storage, _clock, NullLogger.Instance);
+        _sut = _CreateSut(storage);
     }
 
     [Fact]
@@ -185,7 +187,9 @@ public sealed class InboxAdmissionGathererTests : TestBase
         // then
         outcomes[0].Result!.Message.Origin.Id.Should().Be("m-2");
         outcomes[2].Result!.Message.Origin.Id.Should().Be("m-4");
-        outcomes.Should().HaveElementAt(1, new GatheredAdmission(Result: null, refused, Reports: true));
+        outcomes
+            .Should()
+            .HaveElementAt(1, new GatheredAdmission(Result: null, refused, Reports: true, FailuresInARow: 1));
         _writes.TakeLast(3).Should().BeEquivalentTo([new[] { "m-2" }, ["m-3"], ["m-4"]], o => o.WithStrictOrdering());
     }
 
@@ -272,9 +276,9 @@ public sealed class InboxAdmissionGathererTests : TestBase
         // given
         var storage = Substitute.For<IDataStorage>();
         storage
-            .AdmitReceivedMessagesAsync(null!, null!, null!, null!, cancellationToken: AbortToken)
+            .AdmitReceivedMessagesAsync(null!, null!, null!, null!, null, AbortToken)
             .ReturnsForAnyArgs(ValueTask.FromResult<IReadOnlyList<InboxAdmissionResult>>([]));
-        var sut = new InboxAdmissionGatherer(storage, _clock, NullLogger.Instance);
+        var sut = _CreateSut(storage);
 
         // when
         var admission = sut.AdmitAsync(_Key, _Message("m-1", contentLength: 2), AbortToken).AsTask();
@@ -283,6 +287,148 @@ public sealed class InboxAdmissionGathererTests : TestBase
         // then: never taken for stored
         (await admission).Failure.Should().BeOfType<InvalidOperationException>();
     }
+
+    [Fact]
+    public async Task should_report_once_when_a_row_is_refused_and_the_store_then_goes_away()
+    {
+        // given: the group is refused, then m-2 is refused alone, then the store goes away at m-3
+        var waiting = await _GatherThreeAsync(static ids =>
+            Task.FromException(
+                string.Equals(ids[0], "m-3", StringComparison.Ordinal)
+                    ? new TimeoutException("store away")
+                    : new InvalidOperationException("refused")
+            )
+        );
+
+        // when
+        var outcomes = await _RunRetriesAsync(waiting);
+
+        // then: no row got in, so both faults are one failure of the store
+        outcomes.Should().OnlyContain(static outcome => outcome.Result == null);
+        outcomes.Count(static outcome => outcome.Reports).Should().Be(1);
+        outcomes[0].Failure.Should().BeOfType<InvalidOperationException>();
+        outcomes[2].Failure.Should().BeOfType<TimeoutException>();
+        _writes.Last().Should().Equal("m-3");
+    }
+
+    [Fact]
+    public async Task should_try_one_row_only_when_a_sql_server_command_times_out()
+    {
+        // given: SqlClient reports its command timeout as error -2, which is not transient
+        var waiting = await _GatherThreeAsync(static _ => Task.FromException(new SqlException(-2)));
+
+        // when
+        var outcomes = await _RunRetriesAsync(waiting);
+
+        // then: the group is split, and the first row's timeout answers for the rest
+        _writes.Skip(1 + 1 + RedeliveryBackoff.AdmissionRetries).Should().ContainSingle().Which.Should().Equal("m-2");
+        outcomes.Should().OnlyContain(static outcome => outcome.Failure is SqlException);
+        outcomes.Count(static outcome => outcome.Reports).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_fail_the_deliveries_behind_a_group_that_an_outage_failed_without_writing_them()
+    {
+        // given: a group in its retries, and one more delivery behind it
+        var waiting = await _GatherThreeAsync(static _ => Task.FromException(new TimeoutException("store away")));
+        await _clock.WhenTimersCreated(1).Bounded();
+        var behind = _AdmitAsync("m-5");
+
+        // when
+        var outcomes = await _RunRetriesAsync([.. waiting, behind]);
+
+        // then: every delivery waits as long before its redelivery, for one counted failure
+        _writes.Should().NotContain(static write => write.Contains("m-5"));
+        outcomes.Should().OnlyContain(static outcome => outcome.Failure is TimeoutException);
+        outcomes.Should().OnlyContain(static outcome => outcome.FailuresInARow == 1);
+        outcomes.Count(static outcome => outcome.Reports).Should().Be(1);
+        _failuresInARow.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_still_write_the_deliveries_behind_a_group_the_store_refused()
+    {
+        // given
+        var waiting = await _GatherThreeAsync(static ids =>
+            ids.Contains("m-3")
+                ? Task.FromException(new InvalidOperationException("m-3 cannot be stored"))
+                : Task.CompletedTask
+        );
+        await _clock.WhenTimersCreated(1).Bounded();
+        var behind = _AdmitAsync("m-5");
+
+        // when
+        var outcomes = await _RunRetriesAsync([.. waiting, behind]);
+
+        // then
+        outcomes[^1].Failure.Should().BeNull();
+        _writes.Last().Should().Equal("m-5");
+    }
+
+    [Fact]
+    public async Task should_hand_back_the_deliveries_behind_a_failed_group_when_the_host_stops()
+    {
+        // given: a refused group waiting for its first retry, and one more delivery behind it
+        using var stopping = new CancellationTokenSource();
+        _hostShutdownToken = stopping.Token;
+        var waiting = await _GatherThreeAsync(static _ => Task.FromException(new InvalidOperationException("refused")));
+        await _clock.WaitForTimerAsync(AbortToken).Bounded();
+        var behind = _AdmitAsync("m-5");
+
+        // when
+        await stopping.CancelAsync();
+
+        // then
+        await Task.WhenAll(waiting).Bounded();
+        (await behind.Bounded()).Failure.Should().BeAssignableTo<OperationCanceledException>();
+        _writes.Should().NotContain(static write => write.Contains("m-5"));
+    }
+
+    [Fact]
+    public async Task should_stop_trying_rows_one_by_one_when_the_host_stops()
+    {
+        // given: the host stops while the first row of a refused group is stored alone
+        using var stopping = new CancellationTokenSource();
+        _hostShutdownToken = stopping.Token;
+        var waiting = await _GatherThreeAsync(ids =>
+            ids.Length > 1 ? Task.FromException(new InvalidOperationException("refused")) : stopping.CancelAsync()
+        );
+
+        // when
+        var outcomes = await _RunRetriesAsync(waiting);
+
+        // then: the row that was stored keeps its result
+        outcomes[0].Result!.Message.Origin.Id.Should().Be("m-2");
+        outcomes.Skip(1).Should().OnlyContain(static outcome => outcome.Failure is OperationCanceledException);
+        _writes.Last().Should().Equal("m-2");
+    }
+
+    [Fact]
+    public async Task should_refuse_an_invalid_delivery_before_it_joins_a_group()
+    {
+        // given
+        var release = _HoldFirstWrite();
+        var first = _AdmitAsync("m-1");
+        await _NextWriteAsync();
+        var invalid = _Message("m-2", contentLength: 2);
+        invalid.Origin.Headers[MessagingHeaders.TenantId] = new string('t', MessageOptions.TenantIdMaxLength + 1);
+
+        // when
+        var refused = _sut.AdmitAsync(_Key, invalid, _hostShutdownToken).AsTask();
+        var valid = _AdmitAsync("m-3");
+
+        // then: it is answered at once, and its neighbour is stored at the first attempt
+        var outcome = await refused.Bounded();
+        outcome.Failure.Should().BeAssignableTo<ArgumentException>();
+        outcome.Reports.Should().BeTrue();
+        outcome.FailuresInARow.Should().Be(1);
+        release.SetResult();
+        await Task.WhenAll(first, valid).Bounded();
+        _writes.Should().BeEquivalentTo([new[] { "m-1" }, ["m-3"]], options => options.WithStrictOrdering());
+    }
+
+    private InboxAdmissionGatherer _CreateSut(IDataStorage storage) =>
+        new(storage, _clock, NullLogger.Instance, () => Interlocked.Increment(ref _failuresInARow));
 
     /// <summary>Lets one write through, and has <c>m-2</c> to <c>m-4</c> wait behind it as the next group.</summary>
     private async Task<Task<GatheredAdmission>[]> _GatherThreeAsync(Func<string[], Task> onGroupWrite)

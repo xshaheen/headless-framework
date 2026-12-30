@@ -64,7 +64,7 @@ services.AddMessagingProviderCapabilities(
 
 `AdmitReceivedMessagesAsync(name, consumerIdentity, contractVersion, messages, inboxRetention, cancellationToken)` is a required member with no default implementation. Core calls it for the deliveries a [batch consumer](consumers.md#concurrency-and-intake) receives together, up to 255 in one call, and settles each delivery on its own result when the call returns. Every rule of `AdmitReceivedMessageAsync` holds for each message, with generation `0`. A group adds these:
 
-- **One result for each message, in the order of `messages`.** Core fails the whole group when the count differs. An empty list returns an empty list.
+- **One result for each message, in the order of `messages`.** Core fails the whole group when the count differs. An empty list returns an empty list, whatever the other arguments are.
 - **A copy inside the group is a duplicate.** When two messages have the same key, insert one row. The first message gets the row's outcome, and each later one returns the same row with a duplicate disposition.
 - **All or nothing.** Commit every winner before you return. When you throw, commit none of them. Core then retries the group, and after a failure that is not an outage it calls the member again with each message alone.
 - **One round trip.** Send the group in one command batch. A loop over the single-message member is correct, but a batch consumer then gains nothing from a wider intake.

@@ -49,8 +49,8 @@ public abstract class AbstractDataStorage : IDataStorage
         string consumerIdentity,
         string contractVersion,
         IReadOnlyList<MediumMessage> messages,
-        TimeSpan? inboxRetention = null,
-        CancellationToken cancellationToken = default
+        TimeSpan? inboxRetention,
+        CancellationToken cancellationToken
     );
 
     public abstract ValueTask<bool> IsInboxMessageAdmittedAsync(

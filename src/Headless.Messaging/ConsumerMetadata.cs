@@ -107,6 +107,9 @@ public sealed record ConsumerMetadata(
     /// </summary>
     internal byte? BatchIntake { get; init; }
 
+    /// <summary>The most messages this consumer takes in at once.</summary>
+    internal byte Intake => BatchIntake ?? Concurrency;
+
     /// <summary>
     /// Batch middleware types that <c>Tune</c> attached to this batch consumer alone, in the order they run inside the
     /// lane-wide and per-message batch middleware.

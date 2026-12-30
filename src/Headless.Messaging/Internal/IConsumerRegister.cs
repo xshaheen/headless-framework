@@ -1447,12 +1447,17 @@ internal sealed partial class ConsumerRegister(
                 Logger = _logger,
                 Cts = CancellationTokenSource.CreateLinkedTokenSource(_stoppingCts.Token),
                 SubscriptionName = handleName,
-                Admissions = new InboxAdmissionGatherer(_storage, _backoffClock, _logger),
                 Shape = shape,
                 Connectivity = connectivity,
                 MessageNames = messageNames,
                 CircuitKeys = circuitKeys,
             };
+            handle.Admissions = new InboxAdmissionGatherer(
+                _storage,
+                _backoffClock,
+                _logger,
+                handle.RecordDeliveryFailure
+            );
 
             _subscriptionHandles[handleName] = handle;
         }
@@ -2349,9 +2354,6 @@ internal sealed partial class ConsumerRegister(
         /// </summary>
         public long RecordDeliveryFailure() => Interlocked.Increment(ref _consecutiveDeliveryFailures);
 
-        /// <summary>The count <see cref="RecordDeliveryFailure"/> last returned, for a delivery whose failure another one counts.</summary>
-        public long DeliveryFailures => Interlocked.Read(ref _consecutiveDeliveryFailures);
-
         /// <summary>Starts the redelivery delay over once a delivery is taken in again.</summary>
         public void RecordDeliveryTakenIn() => Interlocked.Exchange(ref _consecutiveDeliveryFailures, 0);
 
@@ -2375,7 +2377,8 @@ internal sealed partial class ConsumerRegister(
         public required string SubscriptionName { get; init; }
 
         /// <summary>Gathers the inbox writes of the batch consumers this handle delivers to.</summary>
-        public required InboxAdmissionGatherer Admissions { get; init; }
+        // Set right after construction, because it counts its failures on this handle.
+        public InboxAdmissionGatherer Admissions { get; set; } = null!;
 
         /// <summary>The group shape the clients were started for; a topology change rebuilds the handle when it differs.</summary>
         public required string Shape { get; init; }

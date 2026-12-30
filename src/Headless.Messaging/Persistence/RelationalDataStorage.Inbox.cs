@@ -123,8 +123,8 @@ internal sealed partial class RelationalDataStorage
         string consumerIdentity,
         string contractVersion,
         IReadOnlyList<MediumMessage> messages,
-        TimeSpan? inboxRetention = null,
-        CancellationToken cancellationToken = default
+        TimeSpan? inboxRetention,
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(messages);

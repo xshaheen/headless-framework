@@ -239,8 +239,8 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         string consumerIdentity,
         string contractVersion,
         IReadOnlyList<MediumMessage> messages,
-        TimeSpan? inboxRetention = null,
-        CancellationToken cancellationToken = default
+        TimeSpan? inboxRetention,
+        CancellationToken cancellationToken
     )
     {
         return _RunAsync(

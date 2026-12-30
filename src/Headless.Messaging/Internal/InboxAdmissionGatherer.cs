@@ -2,6 +2,7 @@
 
 using System.Runtime.InteropServices;
 using Headless.Messaging.Persistence;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Messaging.Internal;
@@ -21,7 +22,18 @@ namespace Headless.Messaging.Internal;
 /// runs detached from a delivery.
 /// </para>
 /// </remarks>
-internal sealed class InboxAdmissionGatherer(IDataStorage storage, TimeProvider backoffClock, ILogger logger)
+/// <param name="storage">The store that admits the groups.</param>
+/// <param name="backoffClock">Times the in-process retries of a failed write.</param>
+/// <param name="logger">Logs the retries and the groups that are split.</param>
+/// <param name="recordDeliveryFailure">
+/// Counts one failure of the subscription and returns its failures in a row, which set the redelivery delay.
+/// </param>
+internal sealed class InboxAdmissionGatherer(
+    IDataStorage storage,
+    TimeProvider backoffClock,
+    ILogger logger,
+    Func<long> recordDeliveryFailure
+)
 {
     /// <summary>The most deliveries one write admits: what one client can have in admission at once.</summary>
     public const int MaxGroupSize = byte.MaxValue;
@@ -43,6 +55,22 @@ internal sealed class InboxAdmissionGatherer(IDataStorage storage, TimeProvider 
         CancellationToken hostShutdownToken
     )
     {
+        // The store refuses a whole group for one invalid delivery, so such a delivery never joins one.
+        try
+        {
+            InboxAdmissionValidation.Validate(
+                key.MessageName,
+                key.ConsumerIdentity,
+                key.ContractVersion,
+                message,
+                generation: 0
+            );
+        }
+        catch (ArgumentException exception)
+        {
+            return new GatheredAdmission(Result: null, exception, Reports: true, recordDeliveryFailure());
+        }
+
         var own = new PendingAdmission(message);
         bool leads;
         lock (_sync)
@@ -63,6 +91,16 @@ internal sealed class InboxAdmissionGatherer(IDataStorage storage, TimeProvider 
         try
         {
             var outcomes = await _AdmitGroupAsync(key, group, hostShutdownToken).ConfigureAwait(false);
+            _RecordFailures(outcomes);
+            if (
+                outcomes[^1] is { Failure: { } failure } last
+                && (hostShutdownToken.IsCancellationRequested || _IsOutage(failure))
+            )
+            {
+                // The deliveries behind this group would each wait out the same failure, one group after another.
+                _FailWaiting(key, last with { Reports = false });
+            }
+
             for (var i = 1; i < group.Count; i++)
             {
                 group[i].Outcome.SetResult(outcomes[i]);
@@ -99,6 +137,20 @@ internal sealed class InboxAdmissionGatherer(IDataStorage storage, TimeProvider 
             waiting.RemoveRange(0, count);
 
             return group;
+        }
+    }
+
+    private void _FailWaiting(InboxAdmissionGroupKey key, GatheredAdmission outcome)
+    {
+        lock (_sync)
+        {
+            var waiting = _running[key];
+            foreach (var pending in waiting)
+            {
+                pending.Outcome.SetResult(outcome);
+            }
+
+            waiting.Clear();
         }
     }
 
@@ -154,16 +206,19 @@ internal sealed class InboxAdmissionGatherer(IDataStorage storage, TimeProvider 
                 return _FailAll(messages.Count, exception);
             }
 
+            // A SQL Server command timeout is not transient, so it splits the group: a group too heavy for the
+            // timeout still gets in row by row, and a stalled store ends the split at its first row.
             logger.InboxGroupAdmissionSplit(exception, messages.Count, LogSanitizer.Sanitize(key.ConsumerIdentity));
 
-            return await _AdmitOneByOneAsync(key, messages).ConfigureAwait(false);
+            return await _AdmitOneByOneAsync(key, messages, hostShutdownToken).ConfigureAwait(false);
         }
     }
 
     /// <summary>Admits each row of a refused group alone, once, in order, so only the rows at fault fail.</summary>
     private async ValueTask<GatheredAdmission[]> _AdmitOneByOneAsync(
         InboxAdmissionGroupKey key,
-        List<MediumMessage> messages
+        List<MediumMessage> messages,
+        CancellationToken hostShutdownToken
     )
     {
         var outcomes = new GatheredAdmission[messages.Count];
@@ -172,6 +227,7 @@ internal sealed class InboxAdmissionGatherer(IDataStorage storage, TimeProvider 
         {
             try
             {
+                hostShutdownToken.ThrowIfCancellationRequested();
                 var result = (await _WriteAsync(key, [messages[i]]).ConfigureAwait(false))[0];
                 outcomes[i] = new GatheredAdmission(result, Failure: null, Reports: false);
                 stored = true;
@@ -180,9 +236,10 @@ internal sealed class InboxAdmissionGatherer(IDataStorage storage, TimeProvider 
             catch (Exception exception)
 #pragma warning restore CA1031
             {
-                if (CircuitBreakerDefaults.IsTransient(exception))
+                if (hostShutdownToken.IsCancellationRequested || _IsOutage(exception))
                 {
-                    // The store went away meanwhile. Trying the rest would wait out one timeout per row.
+                    // The store went away meanwhile, so trying the rest would wait out one timeout per row; or the host
+                    // stops, which has no time for them.
                     _FailAll(outcomes.Length - i, exception).CopyTo(outcomes, i);
                     if (!stored)
                     {
@@ -203,6 +260,33 @@ internal sealed class InboxAdmissionGatherer(IDataStorage storage, TimeProvider 
         }
 
         return outcomes;
+    }
+
+    private static bool _IsOutage(Exception exception) =>
+        CircuitBreakerDefaults.IsTransient(exception) || RelationalFaults.IsClientTimeout(exception);
+
+    /// <summary>
+    /// Counts the reported failures before any delivery hears of them, so every failed one waits as long before its
+    /// redelivery.
+    /// </summary>
+    private void _RecordFailures(GatheredAdmission[] outcomes)
+    {
+        var failuresInARow = 0L;
+        foreach (var outcome in outcomes)
+        {
+            if (outcome.Reports)
+            {
+                failuresInARow = recordDeliveryFailure();
+            }
+        }
+
+        for (var i = 0; i < outcomes.Length; i++)
+        {
+            if (outcomes[i].Failure is not null)
+            {
+                outcomes[i] = outcomes[i] with { FailuresInARow = failuresInARow };
+            }
+        }
     }
 
     private static void _Silence(Span<GatheredAdmission> outcomes)
@@ -280,7 +364,15 @@ internal readonly record struct InboxAdmissionGroupKey(
 /// <param name="Result">The delivery's admission; <see langword="null"/> when it failed.</param>
 /// <param name="Failure">Why the delivery was not admitted.</param>
 /// <param name="Reports">
-/// Whether this delivery reports the failure to the circuit and the redelivery delay. A write that failed for a whole
-/// group is one failure, so one member reports it.
+/// Whether this delivery reports the failure to the circuit. A write that failed for a whole group is one failure, so one
+/// member reports it.
 /// </param>
-internal readonly record struct GatheredAdmission(InboxAdmissionResult? Result, Exception? Failure, bool Reports);
+/// <param name="FailuresInARow">
+/// The subscription's failures in a row, this one included, which set the redelivery delay; zero for an admitted delivery.
+/// </param>
+internal readonly record struct GatheredAdmission(
+    InboxAdmissionResult? Result,
+    Exception? Failure,
+    bool Reports,
+    long FailuresInARow = 0
+);

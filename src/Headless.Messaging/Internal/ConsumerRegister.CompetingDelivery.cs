@@ -36,8 +36,9 @@ internal sealed partial class ConsumerRegister
         var admissionEpoch = 0L;
         var probeOutcomeTransferred = false;
         var transportSettled = false;
-        // One inbox write that fails for a whole group is one failure, so one of its deliveries counts it.
-        var countsFailure = true;
+        // One inbox write that fails for a whole group is one failure, so one of its deliveries reports it.
+        var reportsFailure = true;
+        long? failuresInARow = null;
         MessagingTraceHandle traceHandle = default;
 
         // Exactly one consume outcome (success or error) may be recorded per message: the trace handle is an
@@ -634,7 +635,8 @@ internal sealed partial class ConsumerRegister
                         .ConfigureAwait(false);
                     if (gathered.Failure is { } failure)
                     {
-                        countsFailure = gathered.Reports;
+                        reportsFailure = gathered.Reports;
+                        failuresInARow = gathered.FailuresInARow;
                         ExceptionDispatchInfo.Throw(failure);
                     }
 
@@ -754,7 +756,7 @@ internal sealed partial class ConsumerRegister
                     // dependency is known yet, so a non-transient failure only releases a half-open probe rather than
                     // closing the circuit; either way the report owns the probe.
                     if (
-                        countsFailure
+                        reportsFailure
                         && !probeOutcomeTransferred
                         && _circuitBreakerStateManager is not null
                         && circuitKey is not null
@@ -770,7 +772,7 @@ internal sealed partial class ConsumerRegister
                     // The broker would hand the delivery straight back and spend its delivery limit within a short
                     // outage, so the redelivery waits longer for each delivery in a row the client could not take in.
                     var redeliveryDelay = RedeliveryBackoff.RedeliveryDelay(
-                        countsFailure ? clientHandle.RecordDeliveryFailure() : clientHandle.DeliveryFailures,
+                        failuresInARow ?? clientHandle.RecordDeliveryFailure(),
                         Random.Shared
                     );
 

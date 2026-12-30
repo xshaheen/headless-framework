@@ -84,8 +84,9 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
     /// </summary>
     /// <remarks>
     /// Above 1, messages are taken in side by side, so a batch may not hold them in the order the transport delivered
-    /// them. The transport also holds up to <paramref name="maxMessages"/> unacknowledged messages for each host. Tuning a
-    /// consumer that does not implement <see cref="IConsumeBatch{TMessage}"/> fails startup.
+    /// them. The limit applies to each client the host opens for the subscription, as many as
+    /// <see cref="MessagingOptions.ConsumerThreadCount"/>, and a transport may fetch more ahead of it: RabbitMQ holds four
+    /// times as many unacknowledged messages by default. Tuning a consumer that does not implement <see cref="IConsumeBatch{TMessage}"/> fails startup.
     /// </remarks>
     /// <param name="maxMessages">The most messages taken in at once; must be greater than zero.</param>
     /// <returns>This builder, for chaining.</returns>

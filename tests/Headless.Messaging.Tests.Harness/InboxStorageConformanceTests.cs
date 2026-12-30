@@ -1,8 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using Headless.Fencing;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Sql;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Guarantees;
@@ -877,6 +880,25 @@ public abstract class InboxStorageConformanceTests : TestBase
         var messages = Enumerable.Range(0, 40).Select(static _ => _CreateMessage(MessageLane.Bus)).ToArray();
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        // A deadlock is replayed and still ends with one winner, so only the attempts of each call show the lock order.
+        var attempts = new ConcurrentQueue<object?>();
+        using var trace = new Activity("opposite-order-groups").SetIdFormat(ActivityIdFormat.W3C).Start();
+        var traceId = trace.TraceId;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = static source =>
+                string.Equals(source.Name, SqlDiagnostics.SourceName, StringComparison.Ordinal),
+            Sample = static (ref _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.TraceId == traceId)
+                {
+                    attempts.Enqueue(activity.GetTagItem("headless.sql.attempts"));
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
         var groups = Enumerable
             .Range(0, 4)
             .Select(async index =>
@@ -893,6 +915,7 @@ public abstract class InboxStorageConformanceTests : TestBase
         var results = (await Task.WhenAll(groups)).SelectMany(static group => group).ToArray();
 
         results.Should().HaveCount(160);
+        attempts.Should().OnlyContain(static count => Equals(count, 1), "no call met a deadlock");
         foreach (var copies in results.GroupBy(_MessageId))
         {
             copies.Count(static result => result.Disposition is InboxAdmissionDisposition.Winner).Should().Be(1);
@@ -931,6 +954,31 @@ public abstract class InboxStorageConformanceTests : TestBase
         var storage = provider.GetRequiredService<IDataStorage>();
 
         (await _AdmitManyAsync(storage, [])).Should().BeEmpty();
+
+        // The other arguments are not checked either, so every storage answers an empty group alike.
+        var unvalidated = await storage.AdmitReceivedMessagesAsync(
+            "orders.created",
+            "orders.consumer",
+            "v1",
+            [],
+            TimeSpan.FromSeconds(-1),
+            new CancellationToken(canceled: true)
+        );
+        unvalidated.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_admit_two_ids_of_one_group_that_differ_only_by_a_trailing_space()
+    {
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var (exact, padded) = (_CreateMessage(MessageLane.Bus), _CreateMessage(MessageLane.Bus));
+        padded.Origin.Headers[Headers.MessageId] = exact.Origin.Id + " ";
+
+        var results = await _AdmitManyAsync(storage, [exact, padded]);
+
+        results.Should().OnlyContain(static result => result.Disposition == InboxAdmissionDisposition.Winner);
+        results.Should().OnlyHaveUniqueItems(static result => result.Message.StorageId);
     }
 
     private static string _MessageId(InboxAdmissionResult result) => result.Message.InboxKey!.MessageId;
@@ -944,7 +992,8 @@ public abstract class InboxStorageConformanceTests : TestBase
             "orders.consumer",
             "v1",
             messages,
-            cancellationToken: AbortToken
+            inboxRetention: null,
+            AbortToken
         );
 
     private ServiceProvider _CreateProvider(Action<MessagingOptions>? configure = null)

@@ -327,7 +327,7 @@ internal sealed class MessagingHostManifestSection(ConsumerRegistry registry, IS
             writer.WriteStartObject("batch");
             writer.WriteNumber("maxSize", first.BatchMaxSize);
             writer.WriteNumber("maxWaitSeconds", first.BatchMaxWait.TotalSeconds);
-            writer.WriteNumber("intake", first.BatchIntake ?? first.Concurrency);
+            writer.WriteNumber("intake", first.Intake);
             writer.WriteEndObject();
         }
 

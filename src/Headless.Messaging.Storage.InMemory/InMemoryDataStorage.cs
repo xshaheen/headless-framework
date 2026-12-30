@@ -752,12 +752,17 @@ internal sealed partial class InMemoryDataStorage(
         string consumerIdentity,
         string contractVersion,
         IReadOnlyList<MediumMessage> messages,
-        TimeSpan? inboxRetention = null,
-        CancellationToken cancellationToken = default
+        TimeSpan? inboxRetention,
+        CancellationToken cancellationToken
     )
     {
-        cancellationToken.ThrowIfCancellationRequested();
         Argument.IsNotNull(messages);
+        if (messages.Count == 0)
+        {
+            return ValueTask.FromResult<IReadOnlyList<InboxAdmissionResult>>([]);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Every row is checked before the first is stored, so a refused group stores nothing.
         var retention = _ValidateInboxRetention(inboxRetention);

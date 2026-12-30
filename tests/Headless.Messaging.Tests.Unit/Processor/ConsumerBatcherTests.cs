@@ -567,6 +567,51 @@ public sealed class ConsumerBatcherTests : TestBase
     }
 
     [Fact]
+    public async Task should_let_go_of_a_copy_that_waited_for_room_when_its_row_is_already_buffered()
+    {
+        // given: one slot running a slow batch, and two tenants' rows filling the buffer
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 2, concurrency: 1, maxWait: TimeSpan.FromSeconds(35));
+        var (first, second) = (
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        );
+        _executor.Behavior = (_, _) => new(_executor.Batches.Count == 1 ? first.Task : second.Task);
+        await sut.EnqueueAsync(_Message("r-1"), consumer, AbortToken);
+        await sut.EnqueueAsync(_Message("r-2"), consumer, AbortToken);
+        await _executor.NextAsync();
+        await sut.EnqueueAsync(_Message("other", "tenant-b"), consumer, AbortToken);
+        var buffered = _Message("m-1");
+        await sut.EnqueueAsync(buffered, consumer, AbortToken);
+
+        // when: a copy of the buffered row waits for room, and gets it once the other tenant's batch starts
+        var copy = _Message("m-1");
+        copy.StorageId = buffered.StorageId;
+        var handOver = sut.EnqueueAsync(copy, consumer, AbortToken).AsTask();
+        handOver.IsCompleted.Should().BeFalse("the buffer is full");
+        first.SetResult();
+        (await _executor.NextAsync()).TenantId.Should().Be("tenant-b");
+        (await handOver.Bounded()).Should().BeTrue();
+
+        // and: the row runs, and an unrelated one is buffered after it
+        second.SetResult();
+        await sut.FlushAsync().Bounded();
+        (await _executor.NextAsync()).Messages.Should().Equal(buffered);
+        var last = _Message("last");
+        await sut.EnqueueAsync(last, consumer, AbortToken);
+
+        // then: only the unrelated row is held back from the pickup; the copy was let go and not left behind
+        await _clock.WhenTimerCreated(_Tick).Bounded();
+        var nextPass = _clock.WatchForTimer(_Tick);
+        _clock.Advance(_Tick);
+        await nextPass.Bounded();
+        _clock.Advance(_Tick);
+        await _deferred.Reader.ReadAsync(AbortToken).AsTask().Bounded();
+        _deferrals.Should().ContainSingle().Which.StorageIds.Should().Equal(last.StorageId);
+        await _StopAsync(sut);
+    }
+
+    [Fact]
     public async Task should_put_off_more_buffered_rows_than_the_largest_batch_in_batch_sized_calls()
     {
         // given: two tenants' open groups that together buffer one row more than the largest batch

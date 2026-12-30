@@ -86,21 +86,21 @@ public interface IDataStorage
     /// </para>
     /// <para>
     /// Results come back in the order of <paramref name="messages"/>. When the group carries one key more than once,
-    /// the first copy is admitted and every later copy reports <see cref="InboxAdmissionDisposition.InFlightDuplicate"/>
-    /// with the first copy's row. Two groups that share keys may be admitted at once in any order, so an implementation
+    /// the first copy is admitted and every later copy reports the duplicate disposition of the first copy's row:
+    /// <see cref="InboxAdmissionDisposition.InFlightDuplicate"/> when the group stored it. Two groups that share keys may be admitted at once in any order, so an implementation
     /// that locks per key must take its locks in one order.
     /// </para>
     /// <para>
     /// The number of round trips must not grow with the group: an implementation that loops over the single admission
     /// gives a batch consumer no gain. The framework sends at most 255 messages in one call. An empty group returns an
-    /// empty list without reaching the store.
+    /// empty list without reaching the store or checking the other arguments.
     /// </para>
     /// </remarks>
     /// <param name="name">The message name every delivery of the group was received under.</param>
     /// <param name="consumerIdentity">The consumer that admits the group.</param>
     /// <param name="contractVersion">The contract version every delivery of the group carries.</param>
     /// <param name="messages">The deliveries. None may carry a <see cref="MediumMessage.SequenceKey"/>.</param>
-    /// <param name="inboxRetention">How long the rows are kept once they end; the default when it is omitted.</param>
+    /// <param name="inboxRetention">How long the rows are kept once they end; the default when it is <see langword="null"/>.</param>
     /// <param name="cancellationToken">Cancels the call before its commit.</param>
     /// <returns>One result per message, in the order given.</returns>
     /// <exception cref="ArgumentException">
@@ -111,8 +111,8 @@ public interface IDataStorage
         string consumerIdentity,
         string contractVersion,
         IReadOnlyList<MediumMessage> messages,
-        TimeSpan? inboxRetention = null,
-        CancellationToken cancellationToken = default
+        TimeSpan? inboxRetention,
+        CancellationToken cancellationToken
     );
 
     /// <summary>
