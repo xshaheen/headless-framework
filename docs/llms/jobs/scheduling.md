@@ -195,8 +195,8 @@ services.AddHeadlessJobs(jobs =>
 
 ```csharp
 await scheduler.ScheduleAsync(
-    reminder,
-    at,
+    new OrderReminderRequest(orderId),
+    DateTimeOffset.UtcNow.AddDays(1),
     options => options.WithSchedulePolicy("office-hours", SchedulePolicyViolationAction.MoveForward),
     ct
 );

@@ -549,14 +549,18 @@ export function SkippedFires({
 }) {
   const format = useFormat()
 
+  // The visible caption keeps this list from reading as more fire times under the ones above it.
   return skipped?.length ? (
-    <ol aria-label="Skipped by the schedule policy">
-      {skipped.map((skip) => (
-        <li key={skip.at}>
-          <Mono>{zone ? format.zonedTime(skip.at, zone) : format.exactTime(skip.at)}</Mono> {skip.reason}
-        </li>
-      ))}
-    </ol>
+    <>
+      <strong>Skipped by the schedule policy</strong>
+      <ol aria-label="Skipped by the schedule policy">
+        {skipped.map((skip) => (
+          <li key={skip.at}>
+            <Mono>{zone ? format.zonedTime(skip.at, zone) : format.exactTime(skip.at)}</Mono> {skip.reason}
+          </li>
+        ))}
+      </ol>
+    </>
   ) : null
 }
 

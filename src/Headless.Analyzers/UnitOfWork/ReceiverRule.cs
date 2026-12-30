@@ -92,6 +92,8 @@ internal sealed record ReceiverRule(
                 "SkipCompensationAsync",
                 "ResolveWorkflowAsync",
                 "RetryWorkflowAsync",
+                "UpsertSchedulePolicyAsync",
+                "DeleteSchedulePolicyAsync",
                 "PauseCronAsync",
                 "ResumeCronAsync",
                 "RequeueAsync",
