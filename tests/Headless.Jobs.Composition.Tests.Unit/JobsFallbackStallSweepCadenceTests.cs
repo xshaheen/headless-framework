@@ -199,6 +199,69 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
     }
 
     [Fact]
+    public async Task should_wait_for_a_request_when_the_long_running_backlog_refused_the_whole_pass()
+    {
+        // given: the only slot is busy and both waiting places are taken, and the timed-out job is long-running
+        var manager = _Manager(drainingPasses: 0);
+        manager
+            .RunTimedOutTickers(Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<JobExecutionState[]>([_LongRunningJob()]));
+        var clock = new TimerSignalingFakeTimeProvider();
+        var wake = new JobsFallbackWake();
+        await using var harness = _Service(manager, clock, wake: wake);
+        var release = await _FillLongRunningBacklogAsync(harness.TaskScheduler);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            // when, then: the pass hands the job back and waits a whole period instead of claiming it again at once
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
+            await manager
+                .Received(1)
+                .ReleaseAcquiredResources(Arg.Any<JobExecutionState[]?>(), Arg.Any<CancellationToken>());
+
+            // and: a request starts one more pass
+            wake.Request();
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            await manager.Received(2).RunTimedOutTickers(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            release.SetResult();
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task should_keep_draining_ordinary_work_when_the_same_pass_had_a_refused_long_running_job()
+    {
+        var manager = _Manager(drainingPasses: 0);
+        manager
+            .RunTimedOutTickers(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+                Task.FromResult<JobExecutionState[]>([
+                    _LongRunningJob(),
+                    new JobExecutionState { JobId = Guid.NewGuid(), FunctionName = "timed-out" },
+                ])
+            );
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var harness = _Service(manager, clock);
+        var release = await _FillLongRunningBacklogAsync(harness.TaskScheduler);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
+        }
+        finally
+        {
+            release.SetResult();
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task should_not_purge_finished_jobs_unless_a_retention_window_is_set()
     {
         var manager = _Manager(drainingPasses: 0);
@@ -623,6 +686,36 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         return manager;
     }
 
+    private static JobExecutionState _LongRunningJob() =>
+        new()
+        {
+            JobId = Guid.NewGuid(),
+            FunctionName = "timed-out-long-running",
+            CachedPriority = JobPriority.LongRunning,
+        };
+
+    // Takes the only long-running slot and both waiting places. All three jobs end when the result is set.
+    private static async Task<TaskCompletionSource> _FillLongRunningBacklogAsync(JobsTaskScheduler taskScheduler)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await taskScheduler.QueueAsync(
+            _ =>
+            {
+                started.SetResult();
+                return release.Task;
+            },
+            JobPriority.LongRunning,
+            AbortToken
+        );
+        await started.Task.WaitAsync(AbortToken);
+        await taskScheduler.QueueAsync(_ => release.Task, JobPriority.LongRunning, AbortToken);
+        await taskScheduler.QueueAsync(_ => release.Task, JobPriority.LongRunning, AbortToken);
+
+        return release;
+    }
+
     private static FallbackServiceHarness _Service(
         IInternalJobManager manager,
         TimeProvider clock,
@@ -677,10 +770,12 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
     {
         public JobsFallbackBackgroundService Service { get; } = service;
 
+        public JobsTaskScheduler TaskScheduler { get; } = taskScheduler;
+
         public async ValueTask DisposeAsync()
         {
             Service.Dispose();
-            await taskScheduler.DisposeAsync().ConfigureAwait(false);
+            await TaskScheduler.DisposeAsync().ConfigureAwait(false);
             await serviceProvider.DisposeAsync().ConfigureAwait(false);
         }
     }

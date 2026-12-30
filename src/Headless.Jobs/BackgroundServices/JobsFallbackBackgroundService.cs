@@ -189,6 +189,8 @@ internal sealed class JobsFallbackBackgroundService(
 
                     var ordered = functions.OrderBy(x => x.CachedPriority.DispatchRank()).ToArray();
                     var queued = 0;
+                    var refused = false;
+                    var queuedOrdinary = false;
 
                     try
                     {
@@ -208,7 +210,7 @@ internal sealed class JobsFallbackBackgroundService(
                                 // the job off instead of letting the scheduler drain it within the stop budget.
                                 // Membership loss still reaches a running job as lease loss through the handler's own
                                 // MembershipLostToken registration.
-                                await jobsTaskScheduler
+                                var accepted = await jobsTaskScheduler
                                     .QueueAsync(
                                         JobsAdmissionWorkItem.Create(
                                             jobsTaskScheduler,
@@ -226,6 +228,8 @@ internal sealed class JobsFallbackBackgroundService(
                                         claim: function
                                     )
                                     .ConfigureAwait(false);
+                                refused |= !accepted;
+                                queuedOrdinary |= function.CachedPriority != JobPriority.LongRunning;
                             }
                             catch (InvalidOperationException)
                                 when (jobsTaskScheduler.IsFrozen || jobsTaskScheduler.IsDisposed)
@@ -247,7 +251,17 @@ internal sealed class JobsFallbackBackgroundService(
                         }
                     }
 
-                    await timeProvider.Delay(TimeSpan.FromMilliseconds(10), loopToken).ConfigureAwait(false);
+                    // A full long-running backlog refuses the same rows again, so repeating at once would only claim
+                    // and release them in a loop. The pool wakes this loop when the backlog has room. Ordinary jobs may
+                    // have more timed-out work behind them, so a pass that queued any goes on.
+                    if (refused && !queuedOrdinary)
+                    {
+                        await _WaitForNextPassAsync(loopToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await timeProvider.Delay(TimeSpan.FromMilliseconds(10), loopToken).ConfigureAwait(false);
+                    }
                 }
                 else
                 {
@@ -327,7 +341,7 @@ internal sealed class JobsFallbackBackgroundService(
     }
 
     // The wait between passes, after a failed one too: one period, or less when the scheduler's poll lands too late for
-    // its own peek and requests a pass for the rows that aged out of it.
+    // its own peek and requests a pass for the rows that aged out of it, or when refused long-running jobs have room.
     private Task _WaitForNextPassAsync(CancellationToken cancellationToken)
     {
         return wake is null

@@ -10,6 +10,7 @@ namespace Headless.Jobs.BackgroundServices;
 /// the wake it slept toward (a starved thread pool, a GC pause, a slow poll, a dispatch that waited for a worker) has
 /// let the rows it woke for age out of the peek, and without this signal they wait up to a whole
 /// <see cref="SchedulerOptionsBuilder.FallbackIntervalChecker"/>.
+/// Long-running jobs refused at a full backlog use the same signal once the backlog has room.
 /// </summary>
 internal sealed class JobsFallbackWake
 {

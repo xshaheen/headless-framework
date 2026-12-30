@@ -557,6 +557,89 @@ public sealed class JobsTaskSchedulerTests : TestBase
     }
 
     [Fact]
+    public async Task a_burst_of_refused_long_running_jobs_signals_room_once_when_the_backlog_has_room()
+    {
+        // given: one slot is busy, two jobs wait, and the backlog refuses three more
+        await using var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
+        var signals = 0;
+        var room = _Signal();
+        scheduler.OnLongRunningRoom = () =>
+        {
+            Interlocked.Increment(ref signals);
+            room.TrySetResult();
+        };
+        var release = await _BlockSlotAsync(scheduler, JobPriority.LongRunning);
+        var (firstWaiting, releaseFirst) = await _QueueBlockerAsync(scheduler, JobPriority.LongRunning);
+        var (_, releaseSecond) = await _QueueBlockerAsync(scheduler, JobPriority.LongRunning);
+
+        for (var i = 0; i < 3; i++)
+        {
+            (await _TryQueueLongRunningAsync(scheduler)).Should().BeFalse();
+        }
+
+        Volatile.Read(ref signals).Should().Be(0, "waking a job while the backlog is full only refuses it again");
+
+        // when: the first waiting job takes the slot, which leaves one waiting job for it
+        release.SetResult();
+        await _AwaitAsync(firstWaiting);
+        await _AwaitAsync(room);
+
+        // then: the rest of the backlog drains without another signal
+        releaseFirst.SetResult();
+        releaseSecond.SetResult();
+        await _DrainAsync(scheduler);
+        Volatile.Read(ref signals).Should().Be(1);
+
+        // and: a backlog that refused nothing signals nothing
+        (await _TryQueueLongRunningAsync(scheduler)).Should().BeTrue();
+        await _DrainAsync(scheduler);
+        Volatile.Read(ref signals).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task room_that_frees_while_a_refused_job_is_handed_back_is_signaled_after_the_hand_back()
+    {
+        // given: a refused job whose row is still being handed back
+        await using var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
+        var handedBack = false;
+        var handedBackAtSignal = _Signal<bool>();
+        scheduler.OnLongRunningRoom = () => handedBackAtSignal.TrySetResult(Volatile.Read(ref handedBack));
+        var release = await _BlockSlotAsync(scheduler, JobPriority.LongRunning);
+        await _QueueSignalAsync(scheduler, JobPriority.LongRunning);
+        await _QueueSignalAsync(scheduler, JobPriority.LongRunning);
+
+        // when: the whole backlog drains during the hand-back, so no later change can report the room
+        await _TryQueueLongRunningAsync(scheduler, async () =>
+        {
+            release.SetResult();
+            await _DrainAsync(scheduler);
+            handedBackAtSignal.Task.IsCompleted.Should().BeFalse();
+            Volatile.Write(ref handedBack, true);
+        });
+
+        // then
+        (await _AwaitAsync(handedBackAtSignal)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task a_frozen_pool_signals_no_room_for_a_refused_long_running_job()
+    {
+        await using var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
+        var signals = 0;
+        scheduler.OnLongRunningRoom = () => Interlocked.Increment(ref signals);
+        var release = await _BlockSlotAsync(scheduler, JobPriority.LongRunning);
+        await _QueueSignalAsync(scheduler, JobPriority.LongRunning);
+        await _QueueSignalAsync(scheduler, JobPriority.LongRunning);
+        (await _TryQueueLongRunningAsync(scheduler)).Should().BeFalse();
+
+        scheduler.Freeze();
+        release.SetResult();
+        await _DrainAsync(scheduler);
+
+        Volatile.Read(ref signals).Should().Be(0, "a frozen pool accepts no work");
+    }
+
+    [Fact]
     public async Task the_caller_of_a_replaced_long_running_claim_cannot_end_the_wait_of_the_newer_one()
     {
         await using var scheduler = _Create(maxConcurrency: 2, maxLongRunningConcurrency: 1);
@@ -879,6 +962,15 @@ public sealed class JobsTaskSchedulerTests : TestBase
             },
             priority,
             cancellationToken ?? AbortToken
+        );
+
+    private static Task<bool> _TryQueueLongRunningAsync(JobsTaskScheduler scheduler, Func<Task>? notAdmitted = null) =>
+        scheduler.QueueAsync(
+            _ => Task.CompletedTask,
+            JobPriority.LongRunning,
+            AbortToken,
+            AbortToken,
+            notAdmitted: notAdmitted
         );
 
     private static Task _QueueClaimAsync(
