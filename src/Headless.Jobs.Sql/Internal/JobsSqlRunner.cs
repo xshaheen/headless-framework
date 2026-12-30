@@ -137,14 +137,25 @@ internal sealed class JobsSqlRunner(RelationalJobsStorage storage)
 
                         return result;
                     }
-                    catch (Exception) when (budget is { IsCancellationRequested: true } && !ct.IsCancellationRequested)
+                    catch (Exception exception)
+                        when (!attempt.CommitStarted
+                            && budget is { IsCancellationRequested: true }
+                            && !ct.IsCancellationRequested
+                            && (
+                                exception is OperationCanceledException
+                                || SqlCancellation.IsCancellation(exception, budget.Token)
+                            )
+                        )
                     {
                         attempt.MarkCommitStarted();
                         lastFault!.Throw();
 
                         throw;
                     }
-                    catch (Exception exception) when (!SqlCancellation.IsCancellation(exception, ct))
+                    catch (Exception exception)
+                        when (exception is not OperationCanceledException
+                            && !SqlCancellation.IsCancellation(exception, ct)
+                        )
                     {
                         lastFault = ExceptionDispatchInfo.Capture(exception);
 

@@ -389,6 +389,8 @@ internal static class SqliteJobsSchemaContribution
                 CONSTRAINT {t.Identifier(t.RunForeignKey)} FOREIGN KEY ({t.RunId})
                     REFERENCES {runs.Sql} ({runId}) ON DELETE CASCADE
             );
+
+            {_Index(t, t.StartedAtIndex, $"{t.StartedAt}, {t.RunId}", $"{t.StartedAt} IS NOT NULL")}
             """;
     }
 

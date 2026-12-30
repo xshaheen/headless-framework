@@ -219,7 +219,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                 Tables.CronJobOccurrences,
                 row,
                 functionContext,
-                JobsExecutionWrites.CronOccurrence(Tables, functionContext),
+                JobsExecutionWrites.CronOccurrence(Tables, functionContext, _SqliteStoreNow()),
                 ct
             );
 
@@ -273,7 +273,7 @@ internal sealed partial class RelationalJobPersistenceProvider
             rows,
             functionContext,
             Tables.CronJobOccurrences,
-            () => JobsExecutionWrites.CronOccurrence(Tables, functionContext),
+            () => JobsExecutionWrites.CronOccurrence(Tables, functionContext, _SqliteStoreNow()),
             startGuard: _LockUnpausedDefinitionsAsync,
             onApplied: null,
             cancellationToken

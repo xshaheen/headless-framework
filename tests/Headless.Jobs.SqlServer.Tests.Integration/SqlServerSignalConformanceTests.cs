@@ -122,12 +122,14 @@ public sealed class SqlServerSignalConformanceTests(SqlServerJobsCoordinationFix
                     .Be(JobSignalOutcome.Stored);
 #pragma warning restore HF2002
 
-                // A duplicate key (2627) would read as a permanent fault; the caller must be told to retry.
+                // A duplicate key (2627) would read as a permanent fault; the caller must get a transient conflict
+                // that unit-of-work replay policies automatically retry.
                 var staleSend = () => unit.Jobs.SignalAsync(key, $"snapshot-2-{corr}", receipt, ct);
                 var error = (await staleSend.Should().ThrowAsync<Exception>()).Which;
-                var conflict =
-                    error is DBConcurrencyException || error.GetBaseException() is SqlException { Number: 3960 };
-                conflict.Should().BeTrue($"a stale snapshot must raise a retryable conflict, not {error}");
+                RelationalTransientFaults
+                    .IsTransient(error, ct)
+                    .Should()
+                    .BeTrue($"a stale snapshot must raise a transient retryable conflict, not {error}");
 
                 await unit.RollbackAsync();
             },

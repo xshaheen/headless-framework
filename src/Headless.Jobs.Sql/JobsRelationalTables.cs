@@ -656,6 +656,7 @@ internal sealed class JobAttemptsTable : JobsTable
         ExceptionMessage = Column(nameof(ExceptionMessage));
         FailureFingerprint = Column(nameof(FailureFingerprint));
         RunForeignKey = Constraint("FK", pascalRunTable, "RunId");
+        StartedAtIndex = Index("StartedAt");
     }
 
     public string RunId { get; }
@@ -667,6 +668,7 @@ internal sealed class JobAttemptsTable : JobsTable
     public string ExceptionMessage { get; }
     public string FailureFingerprint { get; }
     public string RunForeignKey { get; }
+    public string StartedAtIndex { get; }
 }
 
 internal sealed class WorkflowInstancesTable : JobsTable

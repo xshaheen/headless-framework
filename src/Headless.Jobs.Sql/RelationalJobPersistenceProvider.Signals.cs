@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Runtime.InteropServices;
 using Headless.Checks;
 using Headless.Fencing;
@@ -237,7 +238,7 @@ internal sealed partial class RelationalJobPersistenceProvider
     // The bucket row makes two early replies of one signal write the same row, so engines that validate writes at
     // commit still see them conflict. A caller whose snapshot hides a committed bucket gets a retryable conflict
     // instead of a duplicate key.
-    private Task _TouchSignalQuotaBucketAsync(
+    private async Task _TouchSignalQuotaBucketAsync(
         JobsSession session,
         SignalKeyName key,
         CancellationToken cancellationToken
@@ -245,19 +246,34 @@ internal sealed partial class RelationalJobPersistenceProvider
     {
         var table = Tables.SignalQuotaBuckets;
 
-        return SqlScopeHold.TakeAsync(
-            Dialect,
-            session.Connection,
-            session.Transaction!,
-            table.Sql,
-            [(table.ScopeKey, _ScopeKeyLength), (table.SignalName, JobContract.NameMaxLength)],
-            table.Revision,
-            [
-                [key.ScopeKey, key.SignalName],
-            ],
-            session.CommandTimeoutSeconds,
-            cancellationToken
-        );
+        try
+        {
+            await SqlCancellation
+                .ObserveAsync(
+                    SqlScopeHold.TakeAsync(
+                        Dialect,
+                        session.Connection,
+                        session.Transaction!,
+                        table.Sql,
+                        [(table.ScopeKey, _ScopeKeyLength), (table.SignalName, JobContract.NameMaxLength)],
+                        table.Revision,
+                        [
+                            [key.ScopeKey, key.SignalName],
+                        ],
+                        session.CommandTimeoutSeconds,
+                        cancellationToken
+                    ),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (DBConcurrencyException exception)
+        {
+            throw new JobsSnapshotConflictException(
+                "The signal quota scope was written after the transaction's snapshot began.",
+                exception
+            );
+        }
     }
 
     private async Task _RejectFullSignalQuotaAsync(

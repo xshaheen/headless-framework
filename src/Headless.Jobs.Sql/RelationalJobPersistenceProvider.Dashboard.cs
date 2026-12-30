@@ -1204,25 +1204,31 @@ internal sealed partial class RelationalJobPersistenceProvider
                 var latest = due.Parameter((c, name) => c.Instant(name, latestDue));
                 due.Where($"{scheduledAt} < {latest}");
                 var startedFrom = due.Parameter((c, name) => c.Instant(name, from));
-                // A run that ended before the window cannot have first started inside it, so its attempts are not
-                // probed. No status filter: a retried or requeued run can still have started in the window.
-                due.Where($"({executedAt} IS NULL OR {executedAt} >= {startedFrom})");
                 var startedBefore = due.Parameter((c, name) => c.Instant(name, to));
                 var threshold =
                     lateAfter == TimeSpan.Zero
                         ? "runs.JobsDue"
                         : Dialect.ShiftByDuration("runs.JobsDue", due.Name((c, name) => c.Duration(name, lateAfter)));
 
+                // Drive from attempts whose StartedAt falls in [from, to) (all on the same StartedAt clock, avoiding
+                // cross-clock ExecutedAt pruning), then compute each candidate run's first attempt across its history.
                 // The CASE keeps an engine from shifting a row the range excludes, which could overflow.
                 await using var late = session.Command(
                     $"""
                     SELECT COUNT(*)
                     FROM (
-                        SELECT {scheduledAt} AS JobsDue,
-                            (SELECT MIN(a.{attempts.StartedAt})
-                             FROM {_DashboardSource(attempts, "a", withoutWaiting: true)}
-                             WHERE a.{attempts.RunId} = {id}) AS JobsStarted
-                        FROM {_DashboardRunSource(kind, withoutWaiting: true)}
+                        SELECT {scheduledAt} AS JobsDue, started.JobsStarted
+                        FROM (
+                            SELECT a.{attempts.RunId} AS JobsRunId, MIN(a.{attempts.StartedAt}) AS JobsStarted
+                            FROM {_DashboardSource(attempts, "a", withoutWaiting: true)}
+                            WHERE a.{attempts.RunId} IN (
+                                SELECT e.{attempts.RunId}
+                                FROM {_DashboardSource(attempts, "e", withoutWaiting: true)}
+                                WHERE e.{attempts.StartedAt} >= {startedFrom} AND e.{attempts.StartedAt} < {startedBefore}
+                            )
+                            GROUP BY a.{attempts.RunId}
+                        ) AS started
+                        INNER JOIN {_DashboardRunSource(kind, withoutWaiting: true)} ON {id} = started.JobsRunId
                         {due.Clause}
                     ) AS runs
                     WHERE runs.JobsStarted >= {startedFrom} AND runs.JobsStarted < {startedBefore}

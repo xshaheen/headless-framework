@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.SqlTypes;
 using Headless.Checks;
 using Headless.Context;
 using Headless.Jobs.Internal;
@@ -326,15 +327,16 @@ internal sealed partial class RelationalJobPersistenceProvider
         var replyTargets = replies.Take(room).ToList();
 
         // Instance locks come before job and signal-key locks, the order every workflow writer takes them in. A locked
-        // instance that is still finished cannot be reopened until this batch commits.
-        Guid[] workflowIds =
-        [
-            .. targets
-                .Select(static x => x.WorkflowId)
-                .Concat(replyTargets.Select(static x => x.WorkflowId))
-                .OfType<Guid>()
-                .Distinct(),
-        ];
+        // instance that is still finished cannot be reopened until this batch commits. Sort in the engine's key order so
+        // concurrent multi-workflow erasures lock instances in one deterministic order.
+        var distinctWorkflowIds = targets
+            .Select(static x => x.WorkflowId)
+            .Concat(replyTargets.Select(static x => x.WorkflowId))
+            .OfType<Guid>()
+            .Distinct();
+        Guid[] workflowIds = Tables.IsSqlServer
+            ? [.. distinctWorkflowIds.OrderBy(static id => new SqlGuid(id))]
+            : [.. distinctWorkflowIds.Order()];
         var finished = await _InspectorLockFinishedWorkflowsAsync(session, workflowIds, cancellationToken)
             .ConfigureAwait(false);
 
@@ -569,17 +571,40 @@ internal sealed partial class RelationalJobPersistenceProvider
         var table = Tables.WorkflowInstances;
         var hint = Tables.IsSqlServer ? " WITH (UPDLOCK, ROWLOCK, FORCESEEK)" : "";
         var lockClause = Tables.IsPostgreSql ? " FOR UPDATE" : "";
+        // Predicate Status directly on the locked row (never a self-subquery) so PostgreSQL EvalPlanQual and SQL Server
+        // RCSI evaluate the live committed status after acquiring the lock rather than a pre-lock snapshot.
         await using var command = session.Command(
             $"SELECT i.{table.Id} FROM {table.Sql} AS i{hint} "
                 + $"WHERE {Dialect.InList($"i.{table.Id}", "ids", SqlColumnType.Guid)} "
-                + $"AND {_InspectorFinishedWorkflow($"i.{table.Id}")} ORDER BY i.{table.Id}{lockClause}"
+                + $"AND i.{table.Status} IN ({_DashboardFinalWorkflowStatuses}) ORDER BY i.{table.Id}{lockClause}"
         );
-        var finished = await command
+        var locked = await command
             .Ids("ids", workflowIds)
             .ReadAsync(static reader => reader.GetGuid(0), cancellationToken)
             .ConfigureAwait(false);
 
-        return [.. finished];
+        if (locked.Count == 0)
+        {
+            return [];
+        }
+
+        // Check active member leases in a follow-up statement after the instance locks are held, so the check runs on a
+        // post-lock snapshot and cannot race with a concurrent reopen.
+        var jobs = Tables.TimeJobs;
+        Guid[] lockedIds = [.. locked];
+        await using var active = session.Command(
+            $"SELECT DISTINCT m.{jobs.WorkflowId} FROM {jobs.Sql} AS m "
+                + $"WHERE {Dialect.InList($"m.{jobs.WorkflowId}", "ids", SqlColumnType.Guid)} "
+                + $"AND m.{jobs.LeaseState} = {_ActiveLease} AND m.{jobs.LeaseExpiresAt} > {{now}}"
+        );
+        var leased = (
+            await active
+                .Ids("ids", lockedIds)
+                .ReadAsync(static reader => reader.GetGuid(0), cancellationToken)
+                .ConfigureAwait(false)
+        ).ToHashSet();
+
+        return leased.Count == 0 ? lockedIds : [.. lockedIds.Where(id => !leased.Contains(id))];
     }
 
     // Judges the chosen jobs again under their row locks, so none changes before its payloads are gone.

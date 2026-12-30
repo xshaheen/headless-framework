@@ -5,10 +5,15 @@ namespace Headless.Jobs.Internal;
 /// <summary>Renders the columns an execution state writes onto its row.</summary>
 internal static class JobsExecutionWrites
 {
-    public static JobsRowSet CronOccurrence(JobsRelationalTables tables, JobExecutionState state)
+    public static JobsRowSet CronOccurrence(
+        JobsRelationalTables tables,
+        JobExecutionState state,
+        DateTimeOffset? sqliteStoreNow = null
+    )
     {
         var table = tables.CronJobOccurrences;
         var set = JobsRowSet.For(tables, table);
+        var boundSqliteNow = tables.IsSqlite ? sqliteStoreNow : null;
         var changed = state.PropertiesToUpdate;
 
         if (changed.Contains(nameof(JobExecutionState.Status)))
@@ -39,7 +44,7 @@ internal static class JobsExecutionWrites
                 table.ProgressMessage,
                 table.ProgressUpdatedAt
             ),
-            boundSqliteNow: null
+            boundSqliteNow
         );
 
         if (changed.Contains(nameof(JobExecutionState.ScheduledAt)))
@@ -47,9 +52,16 @@ internal static class JobsExecutionWrites
             set.Value(table.ScheduledAt, (command, name) => command.Instant(name, state.ScheduledAt));
         }
 
-        // Every write stamps UpdatedAt from the database clock; an occurrence's UpdatedAt otherwise freezes at its last
+        // Every write stamps UpdatedAt from the store clock; an occurrence's UpdatedAt otherwise freezes at its last
         // claim for the whole run.
-        set.Now(table.UpdatedAt);
+        if (boundSqliteNow is { } updatedAt)
+        {
+            set.Value(table.UpdatedAt, (command, name) => command.Instant(name, updatedAt));
+        }
+        else
+        {
+            set.Now(table.UpdatedAt);
+        }
 
         return set;
     }
