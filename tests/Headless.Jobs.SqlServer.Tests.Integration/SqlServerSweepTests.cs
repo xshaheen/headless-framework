@@ -340,13 +340,14 @@ public abstract class SqlServerSweepTestsBase<TFixture>(TFixture fixture) : Test
         await using var lockParent = writer.CreateCommand();
         lockParent.Transaction = transaction;
 
-        // Locked after the sweep has read the parent, as a retry that takes the parent before the child would.
+        // Locked after the sweep has read the parent, as a retry that takes the parent before the child would. The value
+        // has to change: SQL Server may let a read pass the lock of an update that changes nothing.
         provider.OnBeforeSettleStrandedUntimedChildrenAsync = async () =>
         {
             provider.OnBeforeSettleStrandedUntimedChildrenAsync = null;
 #pragma warning disable CA2100 // Test SQL built from a fixture-qualified table name with a parameterized id.
             lockParent.CommandText =
-                $"UPDATE {fixture.QualifiedTimeJobsTable} SET [RetryCount] = [RetryCount] WHERE [Id] = @id;";
+                $"UPDATE {fixture.QualifiedTimeJobsTable} SET [RetryCount] = [RetryCount] + 1 WHERE [Id] = @id;";
 #pragma warning restore CA2100
             lockParent.Parameters.AddWithValue("@id", parentId);
             await lockParent.ExecuteNonQueryAsync(ct);

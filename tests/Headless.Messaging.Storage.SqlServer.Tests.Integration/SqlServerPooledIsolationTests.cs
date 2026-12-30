@@ -106,9 +106,10 @@ public sealed class SqlServerPooledIsolationTests(SqlServerTestFixture fixture) 
                     IsolationLevel.ReadCommitted,
                     AbortToken
                 );
+                // The value has to change: SQL Server may let a read pass the lock of an update that changes nothing.
                 await _ExecAsync(
                     locker,
-                    "UPDATE headless.MessagingPublished WITH (ROWLOCK) SET Content=Content WHERE Id=@Id;",
+                    "UPDATE headless.MessagingPublished WITH (ROWLOCK) SET Retries=Retries+1 WHERE Id=@Id;",
                     new { Id = lockedId },
                     lockedTransaction
                 );

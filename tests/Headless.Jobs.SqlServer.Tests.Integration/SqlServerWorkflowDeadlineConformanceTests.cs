@@ -146,9 +146,10 @@ public abstract class SqlServerWorkflowDeadlineConformanceTestsBase<TFixture>(TF
 
     private static SqlCommand _TouchWorkflowInstance(SqlConnection connection, Guid workflowId)
     {
+        // The value has to change: SQL Server may let a read pass the lock of an update that changes nothing.
         var command = connection.CreateCommand();
         command.CommandText = """
-            UPDATE [headless].[WorkflowInstances] SET [Revision] = [Revision] WHERE [Id] = @id;
+            UPDATE [headless].[WorkflowInstances] SET [Revision] = [Revision] + 1 WHERE [Id] = @id;
             SELECT @@SPID;
             """;
         command.Parameters.AddWithValue("@id", workflowId);

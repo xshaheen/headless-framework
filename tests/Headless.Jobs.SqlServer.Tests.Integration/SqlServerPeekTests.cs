@@ -33,11 +33,12 @@ public abstract class SqlServerPeekTestsBase<TFixture>(TFixture fixture, bool re
     private const string _Limited = JobsCoordinationFixtureExtensions.CoordinatedFunctionName;
     private readonly TFixture _fixture = fixture;
 
+    // The value has to change: SQL Server may let a read pass the lock of an update that changes nothing.
     private string _TouchTimeJobSql =>
-        $"UPDATE {_fixture.QualifiedTimeJobsTable} SET [RetryCount] = [RetryCount] WHERE [Id] = @id;";
+        $"UPDATE {_fixture.QualifiedTimeJobsTable} SET [RetryCount] = [RetryCount] + 1 WHERE [Id] = @id;";
 
     private string _TouchCronOccurrenceSql =>
-        $"UPDATE {_fixture.QualifiedCronJobOccurrencesTable} SET [RetryCount] = [RetryCount] WHERE [Id] = @id;";
+        $"UPDATE {_fixture.QualifiedCronJobOccurrencesTable} SET [RetryCount] = [RetryCount] + 1 WHERE [Id] = @id;";
 
     [Fact]
     public async Task time_job_peek_does_not_wait_for_a_row_another_transaction_has_locked()
@@ -102,7 +103,7 @@ public abstract class SqlServerPeekTestsBase<TFixture>(TFixture fixture, bool re
         await _EnqueueWithDeadlineAsync(host, _Due.AddHours(1), ct);
 
         var peek = await _PeekWhileLockedAsync(
-            $"UPDATE {_fixture.QualifiedTimeJobsTable} SET [RetryCount] = [RetryCount] "
+            $"UPDATE {_fixture.QualifiedTimeJobsTable} SET [RetryCount] = [RetryCount] + 1 "
                 + $"WHERE [WorkflowId] = @id AND [Function] = '{JobContract.WorkflowCompletionFunction}';",
             lockedId,
             () => host.Persistence.GetNextWorkflowDeadlineAsync(ct),
