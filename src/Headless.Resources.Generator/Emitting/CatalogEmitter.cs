@@ -286,7 +286,7 @@ internal static class CatalogEmitter
             }
 
             // Can localize parameterized errors when every template parameter is captured via {@param} (available in error.Params).
-            // Wire-only $params never appear in the localized message, so pass default(object?) without requiring them in error.Params.
+            // Wire-only params never appear in the localized message, so pass default(object?) without requiring them in error.Params.
             if (entry.Parameters.All(p => p.IsParam))
             {
                 var hasFormattedParameters = entry.Parameters.Any(p => !p.IsWireOnly);

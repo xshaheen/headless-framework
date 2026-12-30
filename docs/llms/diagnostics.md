@@ -3585,7 +3585,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 
 ## HRESX001
 
-**Error.** A resource catalog file is not valid JSON (including nesting deeper than 64, unpaired UTF-16 surrogates, or non-ASCII digits), duplicates a culture file in the same catalog group, uses an invalid `visibility` value, or has a value with the wrong shape: a section must be an object, and a key must be a string, a plural object, a `$params` error object, or a nested object. The only root properties are `errors`, `messages`, `text`, `name`, `prefix`, `namespace`, `visibility`, `separator`, and `$schema`.
+**Error.** A resource catalog file is not valid JSON (including nesting deeper than 64, unpaired UTF-16 surrogates, or non-ASCII digits), duplicates a culture file in the same catalog group, uses an invalid `visibility` value, or has a value with the wrong shape: a section must be an object, and a key must be a string, a plural object, or a nested object. The only root properties are `errors`, `messages`, `text`, `name`, `prefix`, `namespace`, `visibility`, `separator`, and `$schema`.
 
 **Wrong**
 
@@ -3988,7 +3988,7 @@ The kind is not part of the wire code or the generated member, so adding it chan
 
 ## HRESX017
 
-**Error.** An error kind contains a group, another kind, or a structured entry without `"$plural"` or `"$params"`. A kind holds entries only, so it goes inside the group.
+**Error.** An error kind contains a group, another kind, or a plural entry without `"$plural"`. A kind holds entries only, so it goes inside the group.
 
 **Wrong**
 
@@ -4038,7 +4038,7 @@ The kind is not part of the wire code or the generated member, so adding it chan
 
 ## HRESX019
 
-**Error.** A wire-only `$params` declaration is invalid: `$params` is supported only in the neutral catalog's `errors` section, must be a non-empty array of valid identifier strings without `@`, must pair with a string `message` (or with `$plural` categories, never both), and cannot duplicate or collide case-insensitively with another `$params` entry, a template placeholder, or a `$plural` parameter. Translation files omit `$params` and use plain strings or plural objects.
+**Error.** An `@<key>` metadata block is invalid: `@<key>` is supported only beside its matching sibling entry inside an error kind in the neutral catalog's `errors` section, must be a JSON object with a non-empty `params` array of valid identifier strings without `@`, and cannot duplicate or collide case-insensitively with another `params` entry, a template placeholder, or a `$plural` parameter. Translation files omit `@<key>` blocks.
 
 **Wrong**
 
@@ -4047,9 +4047,9 @@ The kind is not part of the wire code or the generated member, so adding it chan
 {
   "errors": {
     "conflict": {
-      "duplicate_reference": {
-        "$params": ["@existingOrderId"],
-        "message": "An order with this reference already exists."
+      "duplicate_reference": "An order with this reference already exists.",
+      "@duplicate_reference": {
+        "params": ["@existingOrderId"]
       }
     }
   }
@@ -4063,16 +4063,16 @@ The kind is not part of the wire code or the generated member, so adding it chan
 {
   "errors": {
     "conflict": {
-      "duplicate_reference": {
-        "$params": ["existingOrderId"],
-        "message": "An order with this reference already exists."
+      "duplicate_reference": "An order with this reference already exists.",
+      "@duplicate_reference": {
+        "params": ["existingOrderId"]
       }
     }
   }
 }
 ```
 
-**Suppress:** never. The entry is skipped: a neutral entry gets no method, and a locale entry gets no translation.
+**Suppress:** never. An entry whose own metadata is invalid gets no method. An orphan, misplaced, or translation metadata block is ignored, and its entry is still generated.
 
 ## HRESX100
 

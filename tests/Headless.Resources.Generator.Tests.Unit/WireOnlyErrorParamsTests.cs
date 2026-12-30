@@ -10,7 +10,7 @@ using Tests.Helpers;
 
 namespace Tests;
 
-/// <summary>Covers structured wire-only <c>$params</c> declarations on neutral error catalog entries.</summary>
+/// <summary>Covers ARB-style sibling <c>@&lt;key&gt;</c> metadata and wire-only <c>params</c> on neutral error catalog entries.</summary>
 public sealed class WireOnlyErrorParamsTests : TestBase
 {
     private const string _EnPath = "/proj/Orders.en.res.json";
@@ -27,9 +27,21 @@ public sealed class WireOnlyErrorParamsTests : TestBase
               "namespace": "WireOnlyDemo",
               "errors": {
                 "conflict": {
-                  "duplicate_reference": {
-                    "$params": ["existingOrderId"],
-                    "message": "An order with this reference already exists."
+                  "duplicate_reference": "An order with this reference already exists.",
+                  "@duplicate_reference": {
+                    "params": ["existingOrderId"]
+                  },
+                  "@metadata_first": {
+                    "params": ["reference"]
+                  },
+                  "metadata_first": "Metadata declared before its entry."
+                },
+                "payment": {
+                  "conflict": {
+                    "duplicate_charge": "A charge with this key already exists.",
+                    "@duplicate_charge": {
+                      "params": ["existingChargeId"]
+                    }
                   }
                 }
               }
@@ -39,7 +51,11 @@ public sealed class WireOnlyErrorParamsTests : TestBase
         const string arJson = """
             {
               "errors": {
-                "duplicate_reference": "يوجد طلب بهذا المرجع بالفعل."
+                "duplicate_reference": "يوجد طلب بهذا المرجع بالفعل.",
+                "metadata_first": "بيانات قبل المدخل.",
+                "payment": {
+                  "duplicate_charge": "يوجد خصم بهذا المفتاح بالفعل."
+                }
               }
             }
             """;
@@ -88,6 +104,25 @@ public sealed class WireOnlyErrorParamsTests : TestBase
         var arEgError = (ConflictError)closed.Invoke(null, [existingId, CultureInfo.GetCultureInfo("ar-EG")])!;
         arEgError.Message.Should().Be("في طلب بنفس المرجع موجود فعلاً.");
         arEgError.Params.Should().ContainKey("existingOrderId").WhoseValue.Should().Be(existingId);
+
+        // @<key> declared before <key> works identically.
+        var metadataFirst = orderErrors
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => string.Equals(m.Name, "MetadataFirst", StringComparison.Ordinal))
+            .MakeGenericMethod(typeof(string));
+        var firstErr = (ConflictError)metadataFirst.Invoke(null, ["REF-1", CultureInfo.GetCultureInfo("en")])!;
+        firstErr.Params!["reference"].Should().Be("REF-1");
+
+        // Nested group error with @<key> metadata.
+        var payment = orderErrors.GetNestedType("Payment", BindingFlags.Public)!;
+        var chargeMethod = payment
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => string.Equals(m.Name, "DuplicateCharge", StringComparison.Ordinal))
+            .MakeGenericMethod(typeof(string));
+        var chargeErr = (ConflictError)chargeMethod.Invoke(null, ["chg-1", CultureInfo.GetCultureInfo("ar")])!;
+        chargeErr.Code.Should().Be("order:payment:duplicate_charge");
+        chargeErr.Message.Should().Be("يوجد خصم بهذا المفتاح بالفعل.");
+        chargeErr.Params!["existingChargeId"].Should().Be("chg-1");
     }
 
     [Fact]
@@ -100,15 +135,15 @@ public sealed class WireOnlyErrorParamsTests : TestBase
               "namespace": "CombinedDemo",
               "errors": {
                 "conflict": {
-                  "quota_exceeded": {
-                    "$params": ["existing_order_id", "tier"],
-                    "message": "Limit {@limit} exceeded for {scope}."
+                  "quota_exceeded": "Limit {@limit} exceeded for {scope}.",
+                  "@quota_exceeded": {
+                    "params": ["existing_order_id", "tier"]
                   }
                 },
                 "rate_limited": {
-                  "throttled_client": {
-                    "$params": ["clientId"],
-                    "message": "Too many requests."
+                  "throttled_client": "Too many requests.",
+                  "@throttled_client": {
+                    "params": ["clientId"]
                   }
                 }
               }
@@ -130,7 +165,7 @@ public sealed class WireOnlyErrorParamsTests : TestBase
 
         var orderErrors = loaded.Assembly.GetType("CombinedDemo.OrderErrors", throwOnError: true)!;
 
-        // Template placeholders first (limit, scope), then wire-only $params (existingOrderId, tier), then uiCulture, formatCulture.
+        // Template placeholders first (limit, scope), then wire-only params (existingOrderId, tier), then uiCulture, formatCulture.
         var quotaMethod = orderErrors
             .GetMethods(BindingFlags.Public | BindingFlags.Static)
             .Single(m => string.Equals(m.Name, "QuotaExceeded", StringComparison.Ordinal));
@@ -185,9 +220,11 @@ public sealed class WireOnlyErrorParamsTests : TestBase
                 "validation": {
                   "too_many_items": {
                     "$plural": "@count",
-                    "$params": ["orderId", "maxAllowed"],
                     "one": "Only 1 item is allowed for {category}.",
                     "other": "At most {@count} items are allowed for {category}."
+                  },
+                  "@too_many_items": {
+                    "params": ["orderId", "maxAllowed"]
                   }
                 }
               }
@@ -253,13 +290,13 @@ public sealed class WireOnlyErrorParamsTests : TestBase
               "namespace": "EscapedWireDemo",
               "errors": {
                 "rate_limited": {
-                  "reserved": {
-                    "$params": ["uiCulture", "retryAfter", "event"],
-                    "message": "Reserved."
+                  "reserved": "Reserved.",
+                  "@reserved": {
+                    "params": ["uiCulture", "retryAfter", "event"]
                   },
-                  "reserved_with_format": {
-                    "$params": ["formatCulture"],
-                    "message": "Wait {wait}."
+                  "reserved_with_format": "Wait {wait}.",
+                  "@reserved_with_format": {
+                    "params": ["formatCulture"]
                   }
                 }
               }
@@ -324,29 +361,31 @@ public sealed class WireOnlyErrorParamsTests : TestBase
               "namespace": "LocalizerWireDemo",
               "errors": {
                 "conflict": {
-                  "duplicate_reference": {
-                    "$params": ["existingOrderId"],
-                    "message": "An order with this reference already exists."
+                  "duplicate_reference": "An order with this reference already exists.",
+                  "@duplicate_reference": {
+                    "params": ["existingOrderId"]
                   },
-                  "limit_reached": {
-                    "$params": ["existingOrderId"],
-                    "message": "Limit {@limit} reached."
+                  "limit_reached": "Limit {@limit} reached.",
+                  "@limit_reached": {
+                    "params": ["existingOrderId"]
                   },
-                  "uncaptured_with_wire": {
-                    "$params": ["existingOrderId"],
-                    "message": "Uncaptured {scope}."
+                  "uncaptured_with_wire": "Uncaptured {scope}.",
+                  "@uncaptured_with_wire": {
+                    "params": ["existingOrderId"]
                   }
                 },
                 "rate_limited": {
-                  "throttled": {
-                    "$params": ["clientId"],
-                    "message": "Rate limited."
+                  "throttled": "Rate limited.",
+                  "@throttled": {
+                    "params": ["clientId"]
                   },
                   "throttled_plural": {
                     "$plural": "@attempts",
-                    "$params": ["clientId"],
                     "one": "1 attempt made.",
                     "other": "{@attempts} attempts made."
+                  },
+                  "@throttled_plural": {
+                    "params": ["clientId"]
                   }
                 }
               }
@@ -404,7 +443,7 @@ public sealed class WireOnlyErrorParamsTests : TestBase
                 .Should()
                 .Be("تم تقييد المعدل.");
 
-            // Hybrid rate-limited plural entry with {@attempts} + wire-only $params localizes without clientId in Params.
+            // Hybrid rate-limited plural entry with {@attempts} + wire-only params localizes without clientId in Params.
             localizer
                 .Localize(
                     new RateLimitedError(
@@ -440,58 +479,79 @@ public sealed class WireOnlyErrorParamsTests : TestBase
     }
 
     [Theory]
-    [InlineData("""{ "$params": "id", "message": "Dup." }""", "non-empty array of parameter name strings")]
-    [InlineData("""{ "$params": [], "message": "Dup." }""", "non-empty array of parameter name strings")]
-    [InlineData("""{ "$params": [123], "message": "Dup." }""", "'$params' elements must be strings.")]
-    [InlineData("""{ "$params": [""], "message": "Dup." }""", "is not a valid identifier.")]
-    [InlineData("""{ "$params": ["123bad"], "message": "Dup." }""", "is not a valid identifier.")]
-    [InlineData("""{ "$params": ["_"], "message": "Dup." }""", "is not a valid identifier.")]
-    [InlineData("""{ "$params": ["@orderId"], "message": "Dup." }""", "Remove '@' from '@orderId'")]
-    [InlineData("""{ "$params": ["orderId", "orderId"], "message": "Dup." }""", "Duplicate parameter 'orderId'")]
+    [InlineData("\"Dup.\"", "42", "must be a JSON object.")]
+    [InlineData("\"Dup.\"", "[]", "must be a JSON object.")]
+    [InlineData("\"Dup.\"", "{}", "must define a non-empty 'params' array.")]
+    [InlineData("\"Dup.\"", """{ "extra": true, "params": ["id"] }""", "Unknown property 'extra'")]
+    [InlineData("\"Dup.\"", """{ "$params": ["id"] }""", "Unknown property '$params'")]
+    [InlineData("\"Dup.\"", """{ "params": "id" }""", "non-empty array of parameter name strings")]
+    [InlineData("\"Dup.\"", """{ "params": [] }""", "non-empty array of parameter name strings")]
+    [InlineData("\"Dup.\"", """{ "params": [123] }""", "'params' elements must be strings.")]
+    [InlineData("\"Dup.\"", """{ "params": [""] }""", "is not a valid identifier.")]
+    [InlineData("\"Dup.\"", """{ "params": ["123bad"] }""", "is not a valid identifier.")]
+    [InlineData("\"Dup.\"", """{ "params": ["_"] }""", "is not a valid identifier.")]
+    [InlineData("\"Dup.\"", """{ "params": ["@orderId"] }""", "Remove '@' from '@orderId'")]
+    [InlineData("\"Dup.\"", """{ "params": ["orderId", "orderId"] }""", "Duplicate parameter 'orderId'")]
+    [InlineData("\"Dup.\"", """{ "params": ["order_id", "orderId"] }""", "collide on wire parameter name 'orderId'")]
+    [InlineData("\"Dup.\"", """{ "params": ["orderid", "orderId"] }""", "collide on wire parameter name 'orderId'")]
+    [InlineData("\"Limit {limit} reached.\"", """{ "params": ["limit"] }""", "use '{@limit}' in the message instead")]
+    [InlineData("\"Limit {@limit} reached.\"", """{ "params": ["limit"] }""", "already captured by '{@limit}'")]
+    [InlineData("\"Order {orderId}.\"", """{ "params": ["orderid"] }""", "use '{@orderId}' in the message instead")]
     [InlineData(
-        """{ "$params": ["order_id", "orderId"], "message": "Dup." }""",
-        "collide on wire parameter name 'orderId'"
-    )]
-    [InlineData(
-        """{ "$params": ["orderid", "orderId"], "message": "Dup." }""",
-        "collide on wire parameter name 'orderId'"
-    )]
-    [InlineData(
-        """{ "$params": ["limit"], "message": "Limit {limit} reached." }""",
-        "use '{@limit}' in the message instead"
-    )]
-    [InlineData("""{ "$params": ["limit"], "message": "Limit {@limit} reached." }""", "already captured by '{@limit}'")]
-    [InlineData(
-        """{ "$params": ["orderid"], "message": "Order {orderId}." }""",
-        "use '{@orderId}' in the message instead"
-    )]
-    [InlineData("""{ "$params": ["id"] }""", "must define a string 'message' property")]
-    [InlineData("""{ "$params": ["id"], "message": 42 }""", "'message' must be a string.")]
-    [InlineData("""{ "$params": ["id"], "message": "Dup.", "extra": "bad" }""", "Unknown property 'extra'")]
-    [InlineData(
-        """{ "$plural": "count", "$params": ["count"], "other": "{count}." }""",
+        """{ "$plural": "count", "other": "{count}." }""",
+        """{ "params": ["count"] }""",
         "use '\"$plural\": \"@count\"' instead"
     )]
     [InlineData(
-        """{ "$plural": "@count", "$params": ["count"], "other": "{@count}." }""",
+        """{ "$plural": "@count", "other": "{@count}." }""",
+        """{ "params": ["count"] }""",
         "already captured by '$plural' ('@count')"
     )]
     [InlineData(
-        """{ "$plural": "count", "$params": ["id"], "message": "Bad.", "other": "{count}." }""",
-        "'message' cannot be combined with '$plural'"
-    )]
-    [InlineData(
-        """{ "$plural": "count", "$params": ["item"], "one": "One {item}.", "other": "{count} items." }""",
+        """{ "$plural": "count", "one": "One {item}.", "other": "{count} items." }""",
+        """{ "params": ["item"] }""",
         "use '{@item}' in the message instead"
     )]
-    public void should_report_HRESX019_for_invalid_params_declarations(string entryJson, string expectedMessage)
+    public void should_report_HRESX019_for_invalid_entry_metadata_and_params(
+        string entryJson,
+        string metadataJson,
+        string expectedMessage
+    )
     {
         var enJson = $$"""
             {
               "name": "Order",
               "errors": {
                 "conflict": {
-                  "duplicate_reference": {{entryJson}}
+                  "duplicate_reference": {{entryJson}},
+                  "@duplicate_reference": {{metadataJson}}
+                }
+              }
+            }
+            """;
+
+        var (driver, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(additionalFiles: [(_EnPath, enJson)]);
+
+        var diagnostic = diagnostics.Should().ContainSingle().Which;
+        diagnostic.Id.Should().Be("HRESX019");
+        diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
+        diagnostic.Location.GetLineSpan().Path.Should().Be(_EnPath);
+        diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain(expectedMessage);
+        driver.GetRunResult().Results.Single().GeneratedSources.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_report_HRESX019_for_orphan_bare_or_misplaced_metadata_keys()
+    {
+        const string enJson = """
+            {
+              "name": "Order",
+              "errors": {
+                "@outside_kind": { "params": ["id"] },
+                "conflict": {
+                  "duplicate_reference": "Duplicate.",
+                  "@missing_entry": { "params": ["id"] },
+                  "@": { "params": ["id"] }
                 }
               }
             }
@@ -499,43 +559,40 @@ public sealed class WireOnlyErrorParamsTests : TestBase
 
         var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(additionalFiles: [(_EnPath, enJson)]);
 
-        diagnostics
+        diagnostics.Select(d => d.Id).Should().Equal("HRESX019", "HRESX019", "HRESX019");
+        var messages = diagnostics.Select(d => d.GetMessage(CultureInfo.InvariantCulture)).ToList();
+        messages.Should().Contain(m => m.Contains("inside an error kind object", StringComparison.Ordinal));
+        messages
             .Should()
-            .Contain(d => string.Equals(d.Id, "HRESX019", StringComparison.Ordinal))
-            .Which.GetMessage(CultureInfo.InvariantCulture)
-            .Should()
-            .Contain(expectedMessage);
-        diagnostics
-            .Where(d => string.Equals(d.Id, "HRESX019", StringComparison.Ordinal))
-            .Should()
-            .AllSatisfy(d => d.Severity.Should().Be(DiagnosticSeverity.Error));
+            .Contain(m => m.Contains("no matching sibling entry 'missing_entry'", StringComparison.Ordinal));
+        messages.Should().Contain(m => m.Contains("must name a sibling entry", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void should_report_HRESX019_when_params_is_used_outside_errors_section()
+    public void should_report_HRESX019_when_metadata_is_used_outside_errors_section()
     {
         const string enJson = """
             {
               "name": "Order",
               "messages": {
-                "saved": {
-                  "$params": ["orderId"],
-                  "message": "Saved."
-                }
+                "saved": "Saved.",
+                "@saved": { "params": ["orderId"] }
               },
               "text": {
-                "items": {
-                  "$plural": "count",
-                  "$params": ["orderId"],
-                  "other": "{count} items."
-                }
+                "items": "Items.",
+                "@items": { "params": ["orderId"] }
               }
             }
             """;
 
         var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(additionalFiles: [(_EnPath, enJson)]);
 
-        diagnostics.Where(d => string.Equals(d.Id, "HRESX019", StringComparison.Ordinal)).Should().HaveCount(2);
+        diagnostics.Select(d => d.Id).Should().Equal("HRESX019", "HRESX019");
+        diagnostics
+            .Should()
+            .AllSatisfy(d =>
+                d.GetMessage(CultureInfo.InvariantCulture).Should().Contain("only supported in the 'errors' section")
+            );
 
         const string validNeutral = """
             {
@@ -544,26 +601,19 @@ public sealed class WireOnlyErrorParamsTests : TestBase
                 "saved": "Saved."
               },
               "text": {
-                "items": {
-                  "$plural": "count",
-                  "other": "{count} items."
-                }
+                "items": "Items."
               }
             }
             """;
         const string badSibling = """
             {
               "messages": {
-                "saved": {
-                  "$params": ["orderId"],
-                  "message": "تم الحفظ."
-                }
+                "saved": "تم الحفظ.",
+                "@saved": { "params": ["orderId"] }
               },
               "text": {
-                "items": {
-                  "$params": ["orderId"],
-                  "other": "{count} عناصر."
-                }
+                "items": "عناصر.",
+                "@items": { "params": ["orderId"] }
               }
             }
             """;
@@ -580,22 +630,20 @@ public sealed class WireOnlyErrorParamsTests : TestBase
     }
 
     [Fact]
-    public void should_report_HRESX019_when_translation_declares_params()
+    public void should_report_HRESX019_when_translation_declares_metadata_without_reporting_HRESX004()
     {
         const string enJson = """
             {
               "name": "Order",
               "errors": {
                 "conflict": {
-                  "duplicate_reference": {
-                    "$params": ["existingOrderId"],
-                    "message": "An order with this reference already exists."
-                  },
+                  "duplicate_reference": "An order with this reference already exists.",
+                  "@duplicate_reference": { "params": ["existingOrderId"] },
                   "too_many": {
                     "$plural": "@count",
-                    "$params": ["orderId"],
                     "other": "{@count} items."
-                  }
+                  },
+                  "@too_many": { "params": ["orderId"] }
                 }
               }
             }
@@ -604,14 +652,12 @@ public sealed class WireOnlyErrorParamsTests : TestBase
         const string arJson = """
             {
               "errors": {
-                "duplicate_reference": {
-                  "$params": ["existingOrderId"],
-                  "message": "يوجد طلب بالفعل."
-                },
+                "duplicate_reference": "يوجد طلب بالفعل.",
+                "@duplicate_reference": { "params": ["existingOrderId"] },
                 "too_many": {
-                  "$params": ["orderId"],
                   "other": "{@count} عناصر."
-                }
+                },
+                "@too_many": { "params": ["orderId"] }
               }
             }
             """;
@@ -621,6 +667,11 @@ public sealed class WireOnlyErrorParamsTests : TestBase
         );
 
         diagnostics.Select(d => d.Id).Should().Equal("HRESX019", "HRESX019");
+        diagnostics
+            .Should()
+            .AllSatisfy(d =>
+                d.GetMessage(CultureInfo.InvariantCulture).Should().Contain("only in the neutral catalog")
+            );
     }
 
     [Fact]
@@ -631,15 +682,13 @@ public sealed class WireOnlyErrorParamsTests : TestBase
               "name": "Order",
               "errors": {
                 "conflict": {
-                  "duplicate_reference": {
-                    "$params": ["existingOrderId"],
-                    "message": "An order with this reference already exists."
-                  },
+                  "duplicate_reference": "An order with this reference already exists.",
+                  "@duplicate_reference": { "params": ["existingOrderId"] },
                   "too_many": {
                     "$plural": "@count",
-                    "$params": ["orderId"],
                     "other": "{@count} items."
-                  }
+                  },
+                  "@too_many": { "params": ["orderId"] }
                 }
               }
             }
@@ -664,53 +713,54 @@ public sealed class WireOnlyErrorParamsTests : TestBase
     }
 
     [Fact]
-    public void should_report_HRESX016_for_params_entry_without_error_kind_and_avoid_orphan_warning_on_invalid_params()
+    public void should_avoid_orphan_warning_on_invalid_metadata_and_support_kind_named_entries()
     {
-        const string missingKindEn = """
-            {
-              "name": "Order",
-              "errors": {
-                "duplicate_reference": {
-                  "$params": ["existingOrderId"],
-                  "message": "Duplicate."
-                }
-              }
-            }
-            """;
-
-        var (_, _, missingKindDiags) = ResourceGeneratorTestHarness.RunGenerator(
-            additionalFiles:
-            [
-                (_EnPath, missingKindEn),
-                (_ArPath, """{ "errors": { "duplicate_reference": "مكرر." } }"""),
-            ]
-        );
-
-        missingKindDiags.Select(d => d.Id).Should().Equal("HRESX016");
-
-        const string invalidParamsEn = """
+        const string invalidMetadataEn = """
             {
               "name": "Order",
               "errors": {
                 "conflict": {
-                  "duplicate_reference": {
-                    "$params": [],
-                    "message": "Duplicate."
-                  }
+                  "duplicate_reference": "Duplicate.",
+                  "@duplicate_reference": { "params": [] }
                 }
               }
             }
             """;
 
-        var (_, _, invalidParamsDiags) = ResourceGeneratorTestHarness.RunGenerator(
+        var (_, _, invalidDiags) = ResourceGeneratorTestHarness.RunGenerator(
             additionalFiles:
             [
-                (_EnPath, invalidParamsEn),
+                (_EnPath, invalidMetadataEn),
                 (_ArPath, """{ "errors": { "duplicate_reference": "مكرر." } }"""),
             ]
         );
+        invalidDiags.Select(d => d.Id).Should().Equal("HRESX019");
 
-        invalidParamsDiags.Select(d => d.Id).Should().Equal("HRESX019");
+        const string kindNamedEn = """
+            {
+              "name": "Order",
+              "errors": {
+                "conflict": {
+                  "conflict": "Conflict.",
+                  "@conflict": { "params": ["existingOrderId"] }
+                }
+              }
+            }
+            """;
+
+        var (_, _, validDiags) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [(_EnPath, kindNamedEn), (_ArPath, """{ "errors": { "conflict": "تعارض." } }""")]
+        );
+        validDiags.Should().BeEmpty();
+
+        var (_, _, repeatedKindDiags) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles:
+            [
+                (_EnPath, kindNamedEn),
+                (_ArPath, """{ "errors": { "conflict": { "conflict": "تعارض." } } }"""),
+            ]
+        );
+        repeatedKindDiags.Select(d => d.Id).Should().Equal("HRESX018");
     }
 
     [Fact]
@@ -723,9 +773,9 @@ public sealed class WireOnlyErrorParamsTests : TestBase
               "namespace": "OverrideWireDemo",
               "errors": {
                 "conflict": {
-                  "duplicate_reference": {
-                    "$params": ["existingOrderId"],
-                    "message": "An order with this reference already exists."
+                  "duplicate_reference": "An order with this reference already exists.",
+                  "@duplicate_reference": {
+                    "params": ["existingOrderId"]
                   }
                 }
               }
@@ -761,111 +811,25 @@ public sealed class WireOnlyErrorParamsTests : TestBase
     }
 
     [Fact]
-    public void should_handle_kind_named_entry_with_params_and_distinguish_HRESX018_from_HRESX019()
+    public void should_report_existing_message_diagnostics_for_entries_with_metadata()
     {
         const string enJson = """
             {
               "name": "Order",
               "errors": {
                 "conflict": {
-                  "conflict": {
-                    "$params": ["existingOrderId"],
-                    "message": "Conflict."
-                  }
+                  "empty_msg": "   ",
+                  "@empty_msg": { "params": ["existingOrderId"] },
+                  "bad_placeholder": "Bad {0}.",
+                  "@bad_placeholder": { "params": ["existingOrderId"] }
                 }
               }
             }
             """;
 
-        var (_, _, validDiags) = ResourceGeneratorTestHarness.RunGenerator(
-            additionalFiles: [(_EnPath, enJson), (_ArPath, """{ "errors": { "conflict": "تعارض." } }""")]
-        );
-        validDiags.Should().BeEmpty();
+        var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(additionalFiles: [(_EnPath, enJson)]);
 
-        var (_, _, repeatedKindDiags) = ResourceGeneratorTestHarness.RunGenerator(
-            additionalFiles:
-            [
-                (_EnPath, enJson),
-                (_ArPath, """{ "errors": { "conflict": { "conflict": "تعارض." } } }"""),
-            ]
-        );
-        repeatedKindDiags.Select(d => d.Id).Should().Equal("HRESX018");
-
-        var (_, _, translationParamsDiags) = ResourceGeneratorTestHarness.RunGenerator(
-            additionalFiles:
-            [
-                (_EnPath, enJson),
-                (_ArPath, """{ "errors": { "conflict": { "$params": ["existingOrderId"], "message": "تعارض." } } }"""),
-            ]
-        );
-        translationParamsDiags.Select(d => d.Id).Should().Equal("HRESX019");
-
-        var (_, _, strippedParamsDiags) = ResourceGeneratorTestHarness.RunGenerator(
-            additionalFiles: [(_EnPath, enJson), (_ArPath, """{ "errors": { "conflict": { "message": "تعارض." } } }""")]
-        );
-        strippedParamsDiags.Select(d => d.Id).Should().Equal("HRESX001");
-    }
-
-    [Fact]
-    public void should_keep_plain_message_and_params_groups_valid_in_messages_and_text_sections()
-    {
-        const string enJson = """
-            {
-              "name": "Order",
-              "namespace": "PlainGroupDemo",
-              "messages": {
-                "email": {
-                  "message": "Sent.",
-                  "params": "Configured."
-                }
-              },
-              "text": {
-                "email": {
-                  "message": "Body text",
-                  "params": "Parameters"
-                }
-              }
-            }
-            """;
-
-        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad(additionalFiles: [(_EnPath, enJson)]);
-
-        var msgEmail = loaded.Assembly.GetType("PlainGroupDemo.OrderMessages+Email", throwOnError: true)!;
-        var textEmail = loaded.Assembly.GetType("PlainGroupDemo.OrderText+Email", throwOnError: true)!;
-
-        ((MessageDescriptor)msgEmail.GetMethod("Message")!.Invoke(null, [null])!).Description.Should().Be("Sent.");
-        ((MessageDescriptor)msgEmail.GetMethod("Params")!.Invoke(null, [null])!).Description.Should().Be("Configured.");
-        ((string)textEmail.GetMethod("Message")!.Invoke(null, [null])!).Should().Be("Body text");
-        ((string)textEmail.GetMethod("Params")!.Invoke(null, [null])!).Should().Be("Parameters");
-    }
-
-    [Fact]
-    public void should_report_existing_message_diagnostics_inside_params_entry_and_HRESX017_without_dollar_params()
-    {
-        const string emptyMsgEn = """
-            {
-              "name": "Order",
-              "errors": {
-                "conflict": {
-                  "empty_msg": {
-                    "$params": ["existingOrderId"],
-                    "message": "   "
-                  },
-                  "bad_placeholder": {
-                    "$params": ["existingOrderId"],
-                    "message": "Bad {0}."
-                  },
-                  "missing_directive": {
-                    "message": "Missing directive."
-                  }
-                }
-              }
-            }
-            """;
-
-        var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(additionalFiles: [(_EnPath, emptyMsgEn)]);
-
-        diagnostics.Select(d => d.Id).Should().BeEquivalentTo("HRESX007", "HRESX006", "HRESX017");
+        diagnostics.Select(d => d.Id).Should().BeEquivalentTo("HRESX007", "HRESX006");
     }
 
     [Fact]
@@ -880,14 +844,18 @@ public sealed class WireOnlyErrorParamsTests : TestBase
                 "validation": {
                   "captured_plural": {
                     "$plural": "@count",
-                    "$params": ["orderId"],
                     "one": "Only 1 item allowed.",
                     "other": "Only {@count} items allowed."
                   },
+                  "@captured_plural": {
+                    "params": ["orderId"]
+                  },
                   "uncaptured_plural": {
                     "$plural": "count",
-                    "$params": ["orderId"],
                     "other": "Only {count} items allowed."
+                  },
+                  "@uncaptured_plural": {
+                    "params": ["orderId"]
                   }
                 }
               }
@@ -946,6 +914,222 @@ public sealed class WireOnlyErrorParamsTests : TestBase
         {
             CultureInfo.CurrentUICulture = originalUi;
             CultureInfo.CurrentCulture = originalCulture;
+        }
+    }
+
+    [Theory]
+    [InlineData("""{ "dup": "D.", "@dup": { "params": ["id"] } }""")]
+    [InlineData("""{ "conflic": { "dup": "D.", "@dup": { "params": ["id"] } } }""")]
+    [InlineData("""{ "payment": { "dup": "D.", "@dup": { "params": ["id"] } } }""")]
+    public void should_report_only_HRESX016_when_a_misplaced_entry_also_has_metadata(string errorsJson)
+    {
+        var enJson = $$"""{ "name": "Order", "errors": {{errorsJson}} }""";
+
+        var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(additionalFiles: [(_EnPath, enJson)]);
+
+        diagnostics.Select(d => d.Id).Should().Equal("HRESX016");
+    }
+
+    [Fact]
+    public void should_report_HRESX009_when_metadata_is_nested_inside_a_translated_plural_including_kind_named_entries()
+    {
+        const string enJson = """
+            {
+              "name": "Order",
+              "errors": {
+                "conflict": {
+                  "conflict": { "$plural": "@n", "other": "{@n}." },
+                  "items": { "$plural": "@n", "other": "{@n}." }
+                }
+              }
+            }
+            """;
+
+        const string arJson = """
+            {
+              "errors": {
+                "conflict": { "other": "{@n}.", "@conflict": { "params": ["id"] } },
+                "items": { "other": "{@n}.", "@items": { "params": ["id"] } }
+              }
+            }
+            """;
+
+        var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [(_EnPath, enJson), (_ArPath, arJson)]
+        );
+
+        diagnostics.Select(d => d.Id).Should().Equal("HRESX009", "HRESX009");
+    }
+
+    [Fact]
+    public void should_not_add_extra_HRESX019_when_metadata_targets_a_rejected_entry_and_handle_repeated_kinds_with_metadata()
+    {
+        const string badValueEn = """
+            { "name": "Order", "errors": { "conflict": { "limit": 5, "@limit": { "params": ["id"] } } } }
+            """;
+        var (_, _, badValueDiags) = ResourceGeneratorTestHarness.RunGenerator(additionalFiles: [(_EnPath, badValueEn)]);
+        badValueDiags.Select(d => d.Id).Should().Equal("HRESX001");
+
+        const string groupInKindEn = """
+            {
+              "name": "Order",
+              "errors": {
+                "conflict": {
+                  "payment": { "declined": "Declined." },
+                  "@payment": { "params": ["id"] }
+                }
+              }
+            }
+            """;
+        var (_, _, groupInKindDiags) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [(_EnPath, groupInKindEn)]
+        );
+        groupInKindDiags.Select(d => d.Id).Should().Equal("HRESX017");
+
+        const string repeatedKindEn = """
+            {
+              "name": "Order",
+              "errors": {
+                "conflict": {
+                  "conflict": "Conflict.",
+                  "@conflict": { "params": ["id"] }
+                }
+              }
+            }
+            """;
+        const string repeatedKindAr = """
+            {
+              "errors": {
+                "conflict": {
+                  "conflict": "تعارض.",
+                  "@conflict": { "params": ["id"] }
+                }
+              }
+            }
+            """;
+        var (_, _, repeatedDiags) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [(_EnPath, repeatedKindEn), (_ArPath, repeatedKindAr)]
+        );
+        repeatedDiags.Select(d => d.Id).Should().BeEquivalentTo("HRESX018", "HRESX019");
+    }
+
+    [Fact]
+    public void should_report_HRESX019_for_regional_and_nested_group_translation_metadata_and_cross_file_orphan_metadata()
+    {
+        const string enJson = """
+            {
+              "name": "Order",
+              "errors": {
+                "payment": {
+                  "conflict": {
+                    "dup": "Dup.",
+                    "@dup": { "params": ["id"] }
+                  }
+                }
+              }
+            }
+            """;
+        const string arJson = """
+            {
+              "errors": {
+                "payment": {
+                  "dup": "مكرر.",
+                  "@dup": { "params": ["id"] }
+                }
+              }
+            }
+            """;
+        const string arEgJson = """
+            {
+              "errors": {
+                "payment": {
+                  "@dup": { "params": ["id"] }
+                }
+              }
+            }
+            """;
+
+        var (_, _, localeDiags) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [(_EnPath, enJson), (_ArPath, arJson), (_ArEgPath, arEgJson)]
+        );
+        localeDiags.Select(d => d.Id).Should().Equal("HRESX019", "HRESX019");
+
+        // Two partial catalogs sharing a class: metadata in one cannot bind to an entry in the other.
+        const string catalogA = """
+            { "name": "Order", "namespace": "SharedNs", "errors": { "conflict": { "first": "First." } } }
+            """;
+        const string catalogB = """
+            { "name": "Order", "namespace": "SharedNs", "errors": { "conflict": { "second": "Second.", "@first": { "params": ["id"] } } } }
+            """;
+        var (_, _, crossFileDiags) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [("/proj/A/Order.en.res.json", catalogA), ("/proj/B/Order.en.res.json", catalogB)]
+        );
+        crossFileDiags.Select(d => d.Id).Should().Equal("HRESX019");
+    }
+
+    [Fact]
+    public void should_compile_generate_error_localizer_alongside_partial_override_of_wire_only_entry()
+    {
+        const string enJson = """
+            {
+              "name": "Order",
+              "prefix": "order",
+              "namespace": "OverrideLocalizerDemo",
+              "errors": {
+                "conflict": {
+                  "duplicate_reference": "Duplicate reference.",
+                  "@duplicate_reference": { "params": ["existingOrderId"] },
+                  "other_error": "Other error.",
+                  "@other_error": { "params": ["reason"] }
+                }
+              }
+            }
+            """;
+
+        const string arJson = """
+            {
+              "errors": {
+                "duplicate_reference": "مرجع مكرر.",
+                "other_error": "خطأ آخر."
+              }
+            }
+            """;
+
+        const string source = """
+            using System;
+            using Headless.Primitives;
+
+            namespace OverrideLocalizerDemo;
+
+            public static partial class OrderErrors
+            {
+                public static ConflictError DuplicateReference(Guid existingOrderId) =>
+                    _DuplicateReference(existingOrderId);
+            }
+
+            [GenerateErrorLocalizer(typeof(OrderErrors))]
+            public sealed partial class OrderErrorLocalizer;
+            """;
+
+        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad(
+            additionalFiles: [(_EnPath, enJson), (_ArPath, arJson)],
+            csharpSources: [("/proj/OrderOverrides.cs", source)]
+        );
+
+        var localizerType = loaded.Assembly.GetType("OverrideLocalizerDemo.OrderErrorLocalizer", throwOnError: true)!;
+        var localizer = (IErrorDescriptionLocalizer)Activator.CreateInstance(localizerType)!;
+
+        var originalUi = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("ar");
+            localizer.Localize(new ConflictError("order:other_error", "fb")).Should().Be("خطأ آخر.");
+            // Overridden entry is excluded from localizer as usual.
+            localizer.Localize(new ConflictError("order:duplicate_reference", "fb")).Should().BeNull();
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = originalUi;
         }
     }
 }
