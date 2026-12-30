@@ -125,7 +125,8 @@ public static class TenantIsolationDbAssertions
             _Fail(
                 $"Expected {world.TenantB} not to read {world.TenantA}'s {_Name<TEntity>()} {_Format(key)}, but "
                     + $"{world.TenantB} read {world.TenantA}'s {_Name<TEntity>()} {_Format(key)}. The entity has no "
-                    + "tenant query filter: mark it IsTenantOwned(...) or implement IMultiTenant, and do not ignore "
+                    + "tenant query filter: mark it IsTenantOwned(...) or implement IMultiTenant / "
+                    + "IMultiTenant<TTenantId>, and do not ignore "
                     + "HeadlessQueryFilters.MultiTenancyFilter on this path."
             );
         }
@@ -267,7 +268,8 @@ public static class TenantIsolationDbAssertions
                 $"Expected {world.TenantB}'s context either to reach {world.TenantA}'s {_Name<TEntity>()} "
                     + $"{_Format(key)} with HeadlessQueryFilters.MultiTenancyFilter lifted or not to hold it at all, but "
                     + "another query filter hides it. The tenant write guard covers only entities marked "
-                    + "IsTenantOwned(...) or implementing IMultiTenant, so this check cannot prove writes are refused."
+                    + "IsTenantOwned(...) or implementing IMultiTenant / IMultiTenant<TTenantId>, so this check cannot "
+                    + "prove writes are refused."
             );
         }
     }

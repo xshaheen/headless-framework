@@ -121,5 +121,5 @@ public abstract class AggregateRoot : Entity, IAggregateRoot, IIntegrationEventE
     void IIntegrationEventEmitter.AddIntegrationEvent<TPayload>(EventContext<TPayload> occurrence) =>
         AddIntegrationEvent(occurrence);
 
-    private string? _GetEntityTenantId() => this is IMultiTenant multiTenant ? multiTenant.TenantId : null;
+    private string? _GetEntityTenantId() => this is IMultiTenant<string?> multiTenant ? multiTenant.TenantId : null;
 }

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Domain;
 using Headless.EntityFramework;
 using Headless.EntityFramework.Testing;
 using Headless.MultiTenancy;
@@ -7,6 +8,7 @@ using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -40,6 +42,29 @@ public sealed class TenantIsolationDbAssertionsTests : TestBase
         var id = await _SeedOwnedAsync(world, create);
 
         await TenantIsolationDbAssertions.ShouldNotSeeAcrossTenantsAsync<OwnedNote>(world, create, id, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_pass_for_a_generic_multi_tenant_entity_with_the_write_guard_on()
+    {
+        var (world, create) = await _WorldAsync(guardWrites: true);
+        Guid id;
+
+        using (world.AsTenantA())
+        await using (var db = create())
+        {
+            var note = new GenericOwnedNote { TenantId = new NoteOrgId(world.TenantA) };
+            db.Add(note);
+            await db.SaveChangesAsync(AbortToken);
+            id = note.Id;
+        }
+
+        await TenantIsolationDbAssertions.ShouldNotSeeAcrossTenantsAsync<GenericOwnedNote>(
+            world,
+            create,
+            id,
+            AbortToken
+        );
     }
 
     [Fact]
@@ -343,10 +368,17 @@ public sealed class NotesContext(DbContextOptions<NotesContext> options) : Headl
 {
     public override string? DefaultSchema => null;
 
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+    {
+        base.ConfigureConventions(configurationBuilder);
+        configurationBuilder.Properties<NoteOrgId>().HaveConversion<NoteOrgIdConverter>().HaveMaxLength(64);
+    }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
         modelBuilder.Entity<OwnedNote>().IsTenantOwned(nameof(OwnedNote.Owner));
+        modelBuilder.Entity<GenericOwnedNote>();
         modelBuilder.Entity<SharedNote>();
         // An application-owned tenant filter the framework's guard knows nothing about.
         modelBuilder.Entity<FilteredNote>().HasQueryFilter(x => x.Owner == TenantId);
@@ -354,6 +386,18 @@ public sealed class NotesContext(DbContextOptions<NotesContext> options) : Headl
         composite.HasKey(x => new { x.Id, x.Part });
         composite.IsTenantOwned(nameof(CompositeNote.Owner));
     }
+}
+
+public sealed record NoteOrgId(string Value);
+
+public sealed class NoteOrgIdConverter()
+    : ValueConverter<NoteOrgId, string>(id => id.Value, value => new NoteOrgId(value));
+
+public sealed class GenericOwnedNote : IMultiTenant<NoteOrgId>
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public required NoteOrgId TenantId { get; init; }
+    public string Text { get; set; } = "original";
 }
 
 public sealed class OwnedNote

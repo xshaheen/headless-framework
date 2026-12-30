@@ -30,7 +30,12 @@ internal sealed class HeadlessTenantModelConvention(DbContext db) : IModelFinali
             var name = root.GetTenantPropertyName()!;
             var property = root.FindProperty(name);
             var clrPropertyType = root.ClrType.GetProperty(name)?.PropertyType
-                ?? root.ClrType.GetField(name)?.FieldType;
+                ?? root.ClrType.GetField(name)?.FieldType
+                ?? (
+                    string.Equals(name, nameof(IMultiTenant.TenantId), StringComparison.Ordinal)
+                        ? HeadlessTenantPolicyExtensions.FindMultiTenantKeyType(root.ClrType)
+                        : null
+                );
             if (property is not null && !HeadlessTenantKey.IsSupported(property))
             {
                 throw new InvalidOperationException(HeadlessTenantKey.GetUnsupportedTypeMessage(property));
@@ -45,7 +50,7 @@ internal sealed class HeadlessTenantModelConvention(DbContext db) : IModelFinali
             }
 
             property ??= root.AddProperty(name, typeof(string));
-            if (!typeof(IMultiTenant).IsAssignableFrom(root.ClrType))
+            if (!HeadlessTenantPolicyExtensions.IsMultiTenantType(root.ClrType))
             {
                 property.IsNullable = false;
             }

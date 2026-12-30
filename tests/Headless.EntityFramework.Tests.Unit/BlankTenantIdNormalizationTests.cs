@@ -201,13 +201,11 @@ public sealed class BlankTenantIdNormalizationTests : TestBase
         public string? TenantId { get; set; }
     }
 
-    public sealed class TypedTenantRow : Entity<Guid>, IMultiTenant
+    public sealed class TypedTenantRow : Entity<Guid>, IMultiTenant<Guid?>
     {
         public string Name { get; set; } = "";
 
         public Guid? TenantId { get; set; }
-
-        string? IMultiTenant.TenantId => TenantId?.ToString();
     }
 
     public sealed class RequiredTypedTenantRow : Entity<Guid>

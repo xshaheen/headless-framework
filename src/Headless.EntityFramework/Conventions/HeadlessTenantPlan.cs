@@ -14,7 +14,12 @@ namespace Headless.EntityFramework;
 /// hierarchy and ownership chain and reads annotations each time. A built model is immutable, so the answer is cached
 /// as a runtime annotation on the entity type.
 /// </remarks>
-internal sealed class HeadlessTenantPlan(bool isTenantOwned, bool isOwnedType, IProperty? tenantProperty)
+internal sealed class HeadlessTenantPlan(
+    bool isTenantOwned,
+    bool isOwnedType,
+    bool implementsMultiTenant,
+    IProperty? tenantProperty
+)
 {
     private const string _PlanAnnotation = "Headless:Tenant:Plan";
     private const string _ModelAnnotation = "Headless:Tenant:ModelHasTenantOwned";
@@ -22,6 +27,13 @@ internal sealed class HeadlessTenantPlan(bool isTenantOwned, bool isOwnedType, I
     public bool IsTenantOwned { get; } = isTenantOwned;
 
     public bool IsOwnedType { get; } = isOwnedType;
+
+    /// <summary>
+    /// Whether the owning root implements <see cref="Headless.Domain.IMultiTenant"/> or
+    /// <see cref="Headless.Domain.IMultiTenant{TTenantId}"/>, which opts into save-time tenant stamping even when the
+    /// write guard is off.
+    /// </summary>
+    public bool ImplementsMultiTenant { get; } = implementsMultiTenant;
 
     /// <summary>The tenant property on the owning root; <see langword="null"/> when the type is not tenant-owned.</summary>
     public IProperty? TenantProperty { get; } = tenantProperty;
@@ -51,11 +63,16 @@ internal sealed class HeadlessTenantPlan(bool isTenantOwned, bool isOwnedType, I
     {
         if (!entityType.IsTenantOwned())
         {
-            return new(isTenantOwned: false, entityType.IsOwned(), tenantProperty: null);
+            return new(isTenantOwned: false, entityType.IsOwned(), implementsMultiTenant: false, tenantProperty: null);
         }
 
         var owner = (IEntityType)entityType.GetTenantOwnerEntityType();
 
-        return new(isTenantOwned: true, entityType.IsOwned(), owner.FindProperty(owner.GetTenantPropertyName()!));
+        return new(
+            isTenantOwned: true,
+            entityType.IsOwned(),
+            HeadlessTenantPolicyExtensions.IsMultiTenantType(owner.ClrType),
+            owner.FindProperty(owner.GetTenantPropertyName()!)
+        );
     }
 }

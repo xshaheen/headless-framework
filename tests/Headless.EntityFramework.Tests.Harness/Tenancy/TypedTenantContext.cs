@@ -39,7 +39,25 @@ public sealed class TypedSetting : IMultiTenant
     public OrganizationKey? TenantId { get; set; }
     public TypedOrganization? Organization { get; set; }
     public string Name { get; set; } = "original";
-    string? IMultiTenant.TenantId => TenantId?.Value;
+    string? IMultiTenant<string?>.TenantId => TenantId?.Value;
+}
+
+/// <summary>Declares tenant ownership via <see cref="IMultiTenant{TTenantId}"/> with a required struct key.</summary>
+public sealed class GenericTypedOrder : IMultiTenant<OrganizationKey>
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public required OrganizationKey TenantId { get; init; }
+    public TypedOrganization? Organization { get; set; }
+    public string Name { get; set; } = "original";
+}
+
+/// <summary>Declares host-optional tenant ownership via <see cref="IMultiTenant{TTenantId}"/> with a nullable key.</summary>
+public sealed class GenericTypedHostSetting : IMultiTenant<OrganizationKey?>
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public OrganizationKey? TenantId { get; set; }
+    public TypedOrganization? Organization { get; set; }
+    public string Name { get; set; } = "original";
 }
 
 /// <summary>Requires a generated class tenant key.</summary>
@@ -76,6 +94,14 @@ public sealed class TypedTenantContext(DbContextOptions<TypedTenantContext> opti
         var setting = modelBuilder.Entity<TypedSetting>();
         setting.ToTable("Settings");
         setting.HasOne(x => x.Organization).WithMany().HasForeignKey(x => x.TenantId);
+
+        var genericOrder = modelBuilder.Entity<GenericTypedOrder>();
+        genericOrder.ToTable("GenericOrders");
+        genericOrder.HasOne(x => x.Organization).WithMany().HasForeignKey(x => x.TenantId);
+
+        var genericHostSetting = modelBuilder.Entity<GenericTypedHostSetting>();
+        genericHostSetting.ToTable("GenericHostSettings");
+        genericHostSetting.HasOne(x => x.Organization).WithMany().HasForeignKey(x => x.TenantId);
 
         var document = modelBuilder.Entity<TypedDocument>();
         document.ToTable("Documents");

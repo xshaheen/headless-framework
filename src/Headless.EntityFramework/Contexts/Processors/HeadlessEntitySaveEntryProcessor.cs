@@ -172,13 +172,8 @@ public sealed class HeadlessEntitySaveEntryProcessor(
 
     private static void _TrySetMultiTenantId(EntityEntry entry, string? tenantId)
     {
-        if (entry.Entity is not IMultiTenant)
-        {
-            return;
-        }
-
         var plan = HeadlessTenantPlan.For(entry.Metadata);
-        if (!plan.IsTenantOwned || plan.IsOwnedType)
+        if (!plan.IsTenantOwned || plan.IsOwnedType || !plan.ImplementsMultiTenant)
         {
             return;
         }
