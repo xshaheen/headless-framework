@@ -112,8 +112,8 @@ public sealed class LocalizedTextValidatorsTests : TestBase
 
     [Theory]
     [InlineData("en", "must include a translation for 'ar'")]
-    [InlineData("ar", "ترجمة للغة 'ar'")]
-    [InlineData("ar-EG", "لازم يكون فيه ترجمة للغة 'ar'")]
+    [InlineData("ar", "ترجمة للغة '\u2068ar\u2069'")]
+    [InlineData("ar-EG", "لازم يكون فيه ترجمة للغة '\u2068ar\u2069'")]
     public void should_localize_validation_messages_in_english_arabic_and_egyptian_arabic(
         string uiCulture,
         string expectedSubstring

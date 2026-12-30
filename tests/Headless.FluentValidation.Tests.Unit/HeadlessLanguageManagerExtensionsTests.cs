@@ -1,9 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Reflection;
 using System.Text.RegularExpressions;
 using FluentValidation;
+using FluentValidation.Internal;
 using FluentValidation.Resources;
 using Headless.FluentValidation;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -73,6 +76,54 @@ public sealed partial class HeadlessLanguageManagerExtensionsTests : TestBase
         // The English template defines which placeholders the validator fills; an unknown one would print raw.
         _Placeholders(regional).Should().BeSubsetOf(_Placeholders(stock.GetString(key, _English)));
         _Placeholders(regional).Should().NotContain("{PropertyName}");
+        _WithoutIsolatedTokens(regional).Should().NotContainAny("{", "}", "\u2068", "\u2069");
+    }
+
+    [Theory]
+    [InlineData("ar", "يجب أن تكون القيمة أكبر من \u2068-5\u2069.")]
+    [InlineData("ar-EG", "القيمة لازم تكون أكبر من \u2068-5\u2069.")]
+    public void should_isolate_the_formatted_value_in_arabic_built_in_messages(string culture, string expected)
+    {
+        // given
+        var manager = new LanguageManager();
+        manager.AddHeadlessArabicTranslations();
+        manager.AddHeadlessEgyptianArabicTranslations();
+        var formatter = new MessageFormatter().AppendArgument("ComparisonValue", -5);
+
+        // when
+        var message = formatter.BuildMessage(
+            manager.GetString("GreaterThanValidator", CultureInfo.GetCultureInfo(culture))
+        );
+
+        // then
+        message.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("ar")]
+    [InlineData("ar-EG")]
+    public void should_isolate_every_runtime_token_in_arabic_headless_messages(string culture)
+    {
+        // given
+        var catalog = typeof(FluentValidatorErrors)
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Where(method =>
+                typeof(Error).IsAssignableFrom(method.ReturnType)
+                && !method.IsGenericMethod
+                && method.GetParameters().All(parameter => parameter.IsOptional)
+            )
+            .ToList();
+
+        // when
+        var messages = _InCulture(CultureInfo.GetCultureInfo(culture), () =>
+            catalog.ConvertAll(method =>
+                ((Error)method.Invoke(null, [.. method.GetParameters().Select(p => p.DefaultValue)])!).Message
+            )
+        );
+
+        // then
+        messages.Should().Contain(message => message.Contains("{PropertyName}", StringComparison.Ordinal));
+        messages.Should().AllSatisfy(message => _WithoutIsolatedTokens(message).Should().NotContainAny("{", "}"));
     }
 
     [Fact]
@@ -148,6 +199,8 @@ public sealed partial class HeadlessLanguageManagerExtensionsTests : TestBase
     private static HashSet<string> _Placeholders(string template) =>
         _PlaceholderRegex.Matches(template).Select(match => match.Value).ToHashSet(StringComparer.Ordinal);
 
+    private static string _WithoutIsolatedTokens(string template) => _IsolatedTokenRegex.Replace(template, "");
+
     private static T _InCulture<T>(CultureInfo culture, Func<T> action)
     {
         var previous = CultureInfo.CurrentUICulture;
@@ -166,6 +219,9 @@ public sealed partial class HeadlessLanguageManagerExtensionsTests : TestBase
 
     [GeneratedRegex(@"\{[A-Za-z]+\}", RegexOptions.None, 200)]
     private static partial Regex _PlaceholderRegex { get; }
+
+    [GeneratedRegex(@"\u2068\{[A-Za-z]+\}\u2069", RegexOptions.None, 200)]
+    private static partial Regex _IsolatedTokenRegex { get; }
 
     private sealed record Person(string Name);
 }
