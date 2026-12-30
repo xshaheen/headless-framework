@@ -21,7 +21,10 @@ public sealed class ResourceCatalogGeneratorTests : TestBase
                 },
                 "payment": {
                   "rate_limited": {
-                    "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}."
+                    "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}.",
+                    "@retry_limit_exceeded": {
+                      "params": { "@maxAttempts": "int" }
+                    }
                   }
                 }
               },
@@ -81,7 +84,10 @@ public sealed class ResourceCatalogGeneratorTests : TestBase
               "errors": {
                 "payment": {
                   "rate_limited": {
-                    "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}."
+                    "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}.",
+                    "@retry_limit_exceeded": {
+                      "params": { "@maxAttempts": "int" }
+                    }
                   }
                 }
               }
@@ -138,7 +144,10 @@ public sealed class ResourceCatalogGeneratorTests : TestBase
               "errors": {
                 "conflict": {
                   "card_expired": "Card is expired.",
-                  "limit_exceeded": "Limit {@limit} exceeded."
+                  "limit_exceeded": "Limit {@limit} exceeded.",
+                  "@limit_exceeded": {
+                    "params": { "@limit": "int" }
+                  }
                 }
               }
             }

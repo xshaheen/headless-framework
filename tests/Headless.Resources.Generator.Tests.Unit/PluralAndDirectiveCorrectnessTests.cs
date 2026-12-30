@@ -434,7 +434,8 @@ public sealed class PluralAndDirectiveCorrectnessTests : TestBase
               "namespace": "FormatCultureDemo",
               "errors": {
                 "validation": {
-                  "over_limit": "Amount {@amount:N2} exceeds limit."
+                  "over_limit": "Amount {@amount:N2} exceeds limit.",
+                  "@over_limit": { "params": { "@amount": "decimal" } }
                 }
               },
               "messages": {
@@ -472,7 +473,7 @@ public sealed class PluralAndDirectiveCorrectnessTests : TestBase
         var messagesType = loaded.Assembly.GetType("FormatCultureDemo.InvoiceMessages", throwOnError: true)!;
         var textType = loaded.Assembly.GetType("FormatCultureDemo.InvoiceText", throwOnError: true)!;
 
-        var overLimit = errorsType.GetMethod("OverLimit")!.MakeGenericMethod(typeof(decimal));
+        var overLimit = errorsType.GetMethod("OverLimit")!;
         var paid = messagesType.GetMethod("Paid")!.MakeGenericMethod(typeof(decimal));
         var total = textType.GetMethod("Total")!.MakeGenericMethod(typeof(decimal));
         var namedUi = textType.GetMethod("NamedUi")!.MakeGenericMethod(typeof(string), typeof(decimal));

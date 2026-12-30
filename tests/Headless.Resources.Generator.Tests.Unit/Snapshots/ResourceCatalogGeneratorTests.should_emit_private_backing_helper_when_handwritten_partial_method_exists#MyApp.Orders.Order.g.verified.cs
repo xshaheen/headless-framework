@@ -26,17 +26,25 @@ public static partial class OrderErrors
     public static partial class Payment
     {
         /// <summary>Gets <c>order:payment:retry_limit_exceeded</c> with a localized message similar to "Too many attempts ({@maxAttempts}). Try again in {wait}.".</summary>
-        private static global::Headless.Primitives.RateLimitedError _RetryLimitExceeded<TMaxAttempts, TWait>(TMaxAttempts maxAttempts, TWait wait, global::System.TimeSpan retryAfter, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
+        private static global::Headless.Primitives.RateLimitedError _RetryLimitExceeded<TWait>(int maxAttempts, TWait wait, global::System.TimeSpan retryAfter, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
         {
             var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
             var __fmt = formatCulture ?? uiCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
-            var __message = __ui.TwoLetterISOLanguageName switch
-            {
-                "ar" => string.Create(__fmt, $"تجاوزت الحد المسموح ({maxAttempts}). حاول مرة أخرى بعد {wait}."),
-                _ => string.Create(__fmt, $"Too many attempts ({maxAttempts}). Try again in {wait}."),
-            };
+            var __message = __Format.RetryLimitExceeded(maxAttempts, wait, __ui, __fmt);
 
             return new global::Headless.Primitives.RateLimitedError(Codes.Payment.RetryLimitExceeded, __message, retryAfter, ("maxAttempts", (object?)maxAttempts));
+        }
+
+        internal static partial class __Format
+        {
+            internal static string RetryLimitExceeded<TMaxAttempts, TWait>(TMaxAttempts maxAttempts, TWait wait, global::System.Globalization.CultureInfo __ui, global::System.Globalization.CultureInfo __fmt)
+            {
+                return __ui.TwoLetterISOLanguageName switch
+                {
+                    "ar" => string.Create(__fmt, $"تجاوزت الحد المسموح ({maxAttempts}). حاول مرة أخرى بعد {wait}."),
+                    _ => string.Create(__fmt, $"Too many attempts ({maxAttempts}). Try again in {wait}."),
+                };
+            }
         }
     }
 }

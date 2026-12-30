@@ -38,16 +38,24 @@ public static partial class BillingErrors
     }
 
     /// <summary>Gets <c>billing:limit_exceeded</c> with a localized message similar to "Limit {@limit} exceeded.".</summary>
-    public static global::Headless.Primitives.ConflictError LimitExceeded<TLimit>(TLimit limit, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
+    public static global::Headless.Primitives.ConflictError LimitExceeded(int limit, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
     {
         var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
         var __fmt = formatCulture ?? uiCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
-        var __message = __ui.TwoLetterISOLanguageName switch
-        {
-            "ar" => string.Create(__fmt, $"تم تجاوز الحد {limit}."),
-            _ => string.Create(__fmt, $"Limit {limit} exceeded."),
-        };
+        var __message = __Format.LimitExceeded(limit, __ui, __fmt);
 
         return new global::Headless.Primitives.ConflictError(Codes.LimitExceeded, __message, ("limit", (object?)limit));
+    }
+
+    internal static partial class __Format
+    {
+        internal static string LimitExceeded<TLimit>(TLimit limit, global::System.Globalization.CultureInfo __ui, global::System.Globalization.CultureInfo __fmt)
+        {
+            return __ui.TwoLetterISOLanguageName switch
+            {
+                "ar" => string.Create(__fmt, $"تم تجاوز الحد {limit}."),
+                _ => string.Create(__fmt, $"Limit {limit} exceeded."),
+            };
+        }
     }
 }

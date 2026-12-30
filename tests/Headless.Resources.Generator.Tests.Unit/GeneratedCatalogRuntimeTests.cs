@@ -26,7 +26,10 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
                 },
                 "payment": {
                   "rate_limited": {
-                    "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}."
+                    "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}.",
+                    "@retry_limit_exceeded": {
+                      "params": { "@maxAttempts": "int" }
+                    }
                   }
                 }
               },
@@ -102,7 +105,7 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
             .Single(m =>
                 string.Equals(m.Name, "RetryLimitExceeded", StringComparison.Ordinal) && m.GetParameters().Length == 5
             )
-            .MakeGenericMethod(typeof(int), typeof(string));
+            .MakeGenericMethod(typeof(string));
 
         var retryArEg = (RateLimitedError)
             retry.Invoke(
@@ -240,11 +243,13 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
               "errors": {
                 "conflict": {
                   "card_expired": "Card is expired.",
-                  "limit_exceeded": "Limit {@limit} exceeded."
+                  "limit_exceeded": "Limit {@limit} exceeded.",
+                  "@limit_exceeded": { "params": { "@limit": "int" } }
                 },
                 "rate_limited": {
                   "slow_down": "Slow down.",
-                  "daily_limit": "At most {@limit} a day."
+                  "daily_limit": "At most {@limit} a day.",
+                  "@daily_limit": { "params": { "@limit": "int" } }
                 }
               }
             }
@@ -319,7 +324,8 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
               "namespace": "OverrideDemo",
               "errors": {
                 "rate_limited": {
-                  "rate_limit": "Too many tries ({@maxAttempts}) in {window}."
+                  "rate_limit": "Too many tries ({@maxAttempts}) in {window}.",
+                  "@rate_limit": { "params": { "@maxAttempts": "int" } }
                 }
               }
             }
@@ -431,6 +437,7 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
                 "{{kind}}": {
                   "plain": "Plain.",
                   "with_value": "Value {@value}.",
+                  "@with_value": { "params": { "@value": "string" } },
                   "counted": { "$plural": "@count", "one": "One.", "other": "{@count}." }
                 }
               }
@@ -455,7 +462,11 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
               "name": "Order",
               "namespace": "WaitDemo",
               "errors": {
-                "rate_limited": { "plain": "Later.", "named": "Again in {@retryAfter}." }
+                "rate_limited": {
+                  "plain": "Later.",
+                  "named": "Again in {@retryAfter}.",
+                  "@named": { "params": { "@retryAfter": "string" } }
+                }
               }
             }
             """;
@@ -726,7 +737,9 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
               "errors": {
                 "validation": {
                   "invalid_item": "Invalid description: {@description}",
-                  "invalid_message": "Invalid message: {@message}"
+                  "@invalid_item": { "params": { "@description": "string" } },
+                  "invalid_message": "Invalid message: {@message}",
+                  "@invalid_message": { "params": { "@message": "string" } }
                 }
               },
               "messages": {
@@ -742,8 +755,7 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
         var errorsType = loaded.Assembly.GetType("DescParamDemo.DescParamErrors", throwOnError: true)!;
         var invalidItem = errorsType
             .GetMethods(BindingFlags.Public | BindingFlags.Static)
-            .Single(m => string.Equals(m.Name, "InvalidItem", StringComparison.Ordinal))
-            .MakeGenericMethod(typeof(string));
+            .Single(m => string.Equals(m.Name, "InvalidItem", StringComparison.Ordinal));
 
         var err = (ValidationError)
             invalidItem.Invoke(null, ["too short", CultureInfo.InvariantCulture, CultureInfo.InvariantCulture])!;
@@ -752,8 +764,7 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
 
         var invalidMessage = errorsType
             .GetMethods(BindingFlags.Public | BindingFlags.Static)
-            .Single(m => string.Equals(m.Name, "InvalidMessage", StringComparison.Ordinal))
-            .MakeGenericMethod(typeof(string));
+            .Single(m => string.Equals(m.Name, "InvalidMessage", StringComparison.Ordinal));
 
         var msgErr = (ValidationError)
             invalidMessage.Invoke(null, ["blank", CultureInfo.InvariantCulture, CultureInfo.InvariantCulture])!;

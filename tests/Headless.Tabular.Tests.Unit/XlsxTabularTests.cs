@@ -898,6 +898,7 @@ public sealed class XlsxTabularTests : TestBase
                 .AsTask();
         var exRatio = await actTightRatio.Should().ThrowAsync<TabularException>();
         exRatio.Which.Code.Should().Be(TabularErrors.Codes.TabularZipRatioExceeded);
+        exRatio.Which.Error.Params.Should().ContainKey("maxCompressionRatio").WhoseValue.Should().Be(5.0);
 
         // Tight entry count refuses before Sylvan parses.
         xlsx.Position = 0;

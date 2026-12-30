@@ -307,7 +307,8 @@ One JSON catalog for each language, `Resources/Orders.en.res.json` and `Resource
       "duplicate_reference": "An order with this reference already exists."
     },
     "validation": {
-      "quantity_over_limit": "An order cannot have more than {@limit} items."
+      "quantity_over_limit": "An order cannot have more than {@limit} items.",
+      "@quantity_over_limit": { "params": { "@limit": "int" } }
     }
   }
 }

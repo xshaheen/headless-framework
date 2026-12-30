@@ -266,9 +266,6 @@ internal static class CatalogEmitter
                 continue;
             }
 
-            // Only the message is read, so the wait a rate-limited entry requires does not matter.
-            var waitArgument = _RequiresWait(entry) ? "default(global::System.TimeSpan), " : string.Empty;
-
             // Skip entries overridden with a private _Method (not callable from another class unless same class)
             // or parameterized entries with non-captured placeholders (their values are not in error.Params).
             var typeFullNameNoGlobal = typeExprPrefix.Substring("global::".Length);
@@ -277,39 +274,27 @@ internal static class CatalogEmitter
                 continue;
             }
 
-            if (entry.Parameters.Count == 0)
+            var hasLocalized = entry.Templates.Count > 1;
+
+            if (entry.Parameters.Count == 0 && !entry.IsPlural && !_RequiresWait(entry))
             {
                 sb.AppendLine($"case {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)}:");
-                sb.AppendIndentation()
-                    .ContinueLine($"return {typeExprPrefix}.{entry.MemberName}({waitArgument}uiCulture).Message;");
+                sb.AppendIndentation().ContinueLine($"return {typeExprPrefix}.{entry.MemberName}(uiCulture).Message;");
                 continue;
             }
 
             // Can localize parameterized errors when every template parameter is captured via {@param} (available in error.Params).
-            // Wire-only params never appear in the localized message, so pass default(object?) without requiring them in error.Params.
+            // Call the internal generic __Format helper directly so concrete factory types, wire-only params, and retryAfter never get in the way.
             if (entry.Parameters.All(p => p.IsParam))
             {
-                var hasFormattedParameters = entry.Parameters.Any(p => !p.IsWireOnly);
+                var formattedParameters = entry.Parameters.Where(p => !p.IsWireOnly).ToList();
 
-                if (!hasFormattedParameters)
+                if (formattedParameters.Count == 0)
                 {
-                    var wireArgs = new List<string>(entry.Parameters.Count + 2);
-                    for (var i = 0; i < entry.Parameters.Count; i++)
-                    {
-                        wireArgs.Add("default(object?)");
-                    }
-
-                    if (_RequiresWait(entry))
-                    {
-                        wireArgs.Add("default(global::System.TimeSpan)");
-                    }
-
-                    wireArgs.Add("uiCulture");
+                    var callArgs = hasLocalized ? "uiCulture" : string.Empty;
                     sb.AppendLine($"case {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)}:");
                     sb.AppendIndentation()
-                        .ContinueLine(
-                            $"return {typeExprPrefix}.{entry.MemberName}({string.Join(", ", wireArgs)}).Message;"
-                        );
+                        .ContinueLine($"return {typeExprPrefix}.__Format.{entry.MemberName}({callArgs});");
                     continue;
                 }
 
@@ -320,16 +305,10 @@ internal static class CatalogEmitter
                 sb.AppendLine("return null;");
                 sb.CloseBracket();
 
-                var args = new List<string>();
-                for (var i = 0; i < entry.Parameters.Count; i++)
+                var args = new List<string>(formattedParameters.Count + 2);
+                for (var i = 0; i < formattedParameters.Count; i++)
                 {
-                    var p = entry.Parameters[i];
-                    if (p.IsWireOnly)
-                    {
-                        args.Add("default(object?)");
-                        continue;
-                    }
-
+                    var p = formattedParameters[i];
                     var idx = i.ToString(CultureInfo.InvariantCulture);
                     var varName = $"__p{idx}";
                     sb.AppendLine(
@@ -356,14 +335,13 @@ internal static class CatalogEmitter
                     }
                 }
 
-                if (_RequiresWait(entry))
+                if (hasLocalized)
                 {
-                    args.Add("default(global::System.TimeSpan)");
+                    args.Add("uiCulture");
                 }
 
-                args.Add("uiCulture");
                 args.Add("formatCulture");
-                sb.AppendLine($"return {typeExprPrefix}.{entry.MemberName}({string.Join(", ", args)}).Message;");
+                sb.AppendLine($"return {typeExprPrefix}.__Format.{entry.MemberName}({string.Join(", ", args)});");
                 sb.CloseBracket();
             }
         }
@@ -499,6 +477,24 @@ internal static class CatalogEmitter
             first = false;
         }
 
+        if (kind == CatalogSectionKind.Errors)
+        {
+            var formatEntries = node
+                .Entries.Where(e => e.Parameters.Count > 0 || e.IsPlural || _RequiresWait(e))
+                .ToList();
+
+            if (formatEntries.Count > 0)
+            {
+                if (!first)
+                {
+                    sb.NewLine();
+                }
+
+                _EmitFormatClass(sb, catalog, formatEntries);
+                first = false;
+            }
+        }
+
         foreach (var child in node.Children)
         {
             if (!first)
@@ -569,6 +565,88 @@ internal static class CatalogEmitter
         sb.CloseBracket();
     }
 
+    private static void _EmitFormatClass(
+        SourceCodeBuilder sb,
+        CatalogEmitModel catalog,
+        List<CatalogEntryModel> formatEntries
+    )
+    {
+        // Omit [EditorBrowsable] so multiple partial catalogs sharing the same Errors class or group can each contribute
+        // to `internal static partial class __Format` without triggering CS0579 (duplicate attribute on partial type).
+        sb.AppendLine("internal static partial class __Format");
+        sb.OpenBracket();
+
+        var first = true;
+        foreach (var entry in formatEntries)
+        {
+            if (!first)
+            {
+                sb.NewLine();
+            }
+
+            var formattedParams = entry.Parameters.Where(p => !p.IsWireOnly).ToList();
+            var genericParams = formattedParams.Where(p => !p.IsPluralCount).Select(p => p.GenericTypeName).ToList();
+            var genericSuffix = genericParams.Count > 0 ? $"<{string.Join(", ", genericParams)}>" : string.Empty;
+
+            var neutralTemplate = entry.Templates.First(t => t.IsNeutral);
+            var localizedTemplates = entry.Templates.Where(t => !t.IsNeutral).ToList();
+            var hasLocalized = localizedTemplates.Count > 0;
+            var hasFormatted = formattedParams.Count > 0;
+
+            var paramDecls = formattedParams
+                .Select(p =>
+                    p.IsPluralCount ? $"long {p.EscapedParameterName}" : $"{p.GenericTypeName} {p.EscapedParameterName}"
+                )
+                .ToList();
+
+            if (hasLocalized)
+            {
+                paramDecls.Add("global::System.Globalization.CultureInfo __ui");
+            }
+
+            if (hasFormatted)
+            {
+                paramDecls.Add("global::System.Globalization.CultureInfo __fmt");
+            }
+
+            // Only 0-parameter methods matching System.Object instance methods hide an inherited member; emitting `new`
+            // on parameterized helpers or Equals/ReferenceEquals causes CS0109.
+            var methodNew =
+                paramDecls.Count == 0
+                && entry.MemberName is "ToString" or "GetHashCode" or "GetType" or "MemberwiseClone"
+                    ? "new "
+                    : string.Empty;
+            sb.AppendLine(
+                $"internal static {methodNew}string {entry.MemberName}{genericSuffix}({string.Join(", ", paramDecls)})"
+            );
+            sb.OpenBracket();
+
+            var paramLookup = entry.Parameters.ToDictionary(p => p.Name, StringComparer.Ordinal);
+
+            string RenderLocale(LocaleTemplateModel tmpl)
+            {
+                if (entry.IsPlural)
+                {
+                    var countParam = paramLookup[entry.PluralParameterName!];
+                    return CldrPluralEmitter.BuildPluralExpression(
+                        tmpl.IsNeutral ? catalog.NeutralCulture : tmpl.Culture,
+                        countParam.EscapedParameterName,
+                        tmpl.PluralForms,
+                        formTemplate => _RenderInterpolatedTemplate(formTemplate, paramLookup)
+                    );
+                }
+
+                return _RenderInterpolatedTemplate(tmpl.SingleTemplate!, paramLookup);
+            }
+
+            _EmitCultureReturn(sb, localizedTemplates, neutralTemplate, RenderLocale);
+            sb.CloseBracket();
+            first = false;
+        }
+
+        sb.CloseBracket();
+    }
+
     private static void _EmitParameterizedEntry(
         SourceCodeBuilder sb,
         CatalogEmitModel catalog,
@@ -580,20 +658,29 @@ internal static class CatalogEmitter
     )
     {
         var returnType = _ReturnType(kind, entry);
-        var genericParams = entry.Parameters.Where(p => !p.IsPluralCount).Select(p => p.GenericTypeName).ToList();
+        var genericParams = entry
+            .Parameters.Where(p => !p.IsPluralCount && p.CSharpType is null)
+            .Select(p => p.GenericTypeName)
+            .ToList();
         var genericSuffix = genericParams.Count > 0 ? $"<{string.Join(", ", genericParams)}>" : string.Empty;
 
         var usedParamNames = new HashSet<string>(entry.Parameters.Select(p => p.Name), StringComparer.Ordinal);
         var uiCultureParamName = usedParamNames.Contains("uiCulture") ? "__uiCulture" : "uiCulture";
         var formatCultureParamName = usedParamNames.Contains("formatCulture") ? "__formatCulture" : "formatCulture";
 
-        var paramDeclList = entry
-            .Parameters.Select(p =>
-                p.IsPluralCount ? $"long {p.EscapedParameterName}" : $"{p.GenericTypeName} {p.EscapedParameterName}"
+        var requiredParams = entry.Parameters.Where(p => !p.IsNullable).ToList();
+        var optionalWireParams = entry.Parameters.Where(p => p.IsNullable).ToList();
+
+        var paramDeclList = requiredParams
+            .Select(p =>
+                p.IsPluralCount ? $"long {p.EscapedParameterName}"
+                : p.CSharpType is not null ? $"{p.CSharpType} {p.EscapedParameterName}"
+                : $"{p.GenericTypeName} {p.EscapedParameterName}"
             )
             .ToList();
 
         // A 429 without the wait would leave the client guessing when to come back, so the caller must state it.
+        // Required retryAfter must precede all optional wire-only and culture parameters (CS1737).
         var waitArgument = string.Empty;
         if (_RequiresWait(entry))
         {
@@ -602,7 +689,13 @@ internal static class CatalogEmitter
             waitArgument = $", {waitParamName}";
         }
 
-        var hasFormattedParameters = entry.Parameters.Any(p => !p.IsWireOnly);
+        foreach (var p in optionalWireParams)
+        {
+            paramDeclList.Add($"{p.CSharpType}? {p.EscapedParameterName} = null");
+        }
+
+        var formattedParams = entry.Parameters.Where(p => !p.IsWireOnly).ToList();
+        var hasFormattedParameters = formattedParams.Count > 0;
 
         paramDeclList.Add($"global::System.Globalization.CultureInfo? {uiCultureParamName} = null");
         if (hasFormattedParameters)
@@ -634,6 +727,42 @@ internal static class CatalogEmitter
             );
         }
 
+        if (kind == CatalogSectionKind.Errors)
+        {
+            var formatArgs = formattedParams.Select(p => p.EscapedParameterName).ToList();
+            if (localizedTemplates.Count > 0)
+            {
+                formatArgs.Add("__ui");
+            }
+
+            if (hasFormattedParameters)
+            {
+                formatArgs.Add("__fmt");
+            }
+
+            sb.AppendLine($"var __message = __Format.{entry.MemberName}({string.Join(", ", formatArgs)});");
+            sb.NewLine();
+
+            var capturedParams = entry.Parameters.Where(p => p.IsParam).ToList();
+            if (capturedParams.Count == 0)
+            {
+                sb.AppendLine($"return new {returnType}({codeExpr}, __message{waitArgument});");
+            }
+            else
+            {
+                var tuples = string.Join(
+                    ", ",
+                    capturedParams.Select(p =>
+                        $"({SymbolDisplay.FormatLiteral(p.Name, quote: true)}, (object?){p.EscapedParameterName})"
+                    )
+                );
+                sb.AppendLine($"return new {returnType}({codeExpr}, __message{waitArgument}, {tuples});");
+            }
+
+            sb.CloseBracket();
+            return;
+        }
+
         string RenderLocale(LocaleTemplateModel tmpl)
         {
             if (entry.IsPlural)
@@ -659,30 +788,7 @@ internal static class CatalogEmitter
 
         _EmitCultureAssignment(sb, "var __message", localizedTemplates, neutralTemplate, RenderLocale);
         sb.NewLine();
-
-        if (kind == CatalogSectionKind.Messages)
-        {
-            sb.AppendLine($"return new {returnType}({codeExpr}, __message{waitArgument});");
-        }
-        else
-        {
-            var capturedParams = entry.Parameters.Where(p => p.IsParam).ToList();
-            if (capturedParams.Count == 0)
-            {
-                sb.AppendLine($"return new {returnType}({codeExpr}, __message{waitArgument});");
-            }
-            else
-            {
-                var tuples = string.Join(
-                    ", ",
-                    capturedParams.Select(p =>
-                        $"({SymbolDisplay.FormatLiteral(p.Name, quote: true)}, (object?){p.EscapedParameterName})"
-                    )
-                );
-                sb.AppendLine($"return new {returnType}({codeExpr}, __message{waitArgument}, {tuples});");
-            }
-        }
-
+        sb.AppendLine($"return new {returnType}({codeExpr}, __message{waitArgument});");
         sb.CloseBracket();
     }
 

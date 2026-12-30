@@ -163,11 +163,7 @@ internal static class TabularZipGuard
                 var entryRatio = compressed == 0 ? double.PositiveInfinity : (double)uncompressed / compressed;
                 if (entryRatio > zipLimits.MaxCompressionRatio)
                 {
-                    throw new TabularException(
-                        TabularErrors.TabularZipRatioExceeded(
-                            zipLimits.MaxCompressionRatio.ToString("0.##", CultureInfo.InvariantCulture)
-                        )
-                    );
+                    throw new TabularException(TabularErrors.TabularZipRatioExceeded(zipLimits.MaxCompressionRatio));
                 }
             }
         }
@@ -178,11 +174,7 @@ internal static class TabularZipGuard
                 totalCompressed == 0 ? double.PositiveInfinity : (double)totalDeclaredUncompressed / totalCompressed;
             if (totalRatio > zipLimits.MaxCompressionRatio)
             {
-                throw new TabularException(
-                    TabularErrors.TabularZipRatioExceeded(
-                        zipLimits.MaxCompressionRatio.ToString("0.##", CultureInfo.InvariantCulture)
-                    )
-                );
+                throw new TabularException(TabularErrors.TabularZipRatioExceeded(zipLimits.MaxCompressionRatio));
             }
         }
 
@@ -272,9 +264,7 @@ internal static class TabularZipGuard
                             if (actualRatio > zipLimits.MaxCompressionRatio)
                             {
                                 throw new TabularException(
-                                    TabularErrors.TabularZipRatioExceeded(
-                                        zipLimits.MaxCompressionRatio.ToString("0.##", CultureInfo.InvariantCulture)
-                                    )
+                                    TabularErrors.TabularZipRatioExceeded(zipLimits.MaxCompressionRatio)
                                 );
                             }
                         }
@@ -295,11 +285,7 @@ internal static class TabularZipGuard
 
                 if (totalActualRatio > zipLimits.MaxCompressionRatio)
                 {
-                    throw new TabularException(
-                        TabularErrors.TabularZipRatioExceeded(
-                            zipLimits.MaxCompressionRatio.ToString("0.##", CultureInfo.InvariantCulture)
-                        )
-                    );
+                    throw new TabularException(TabularErrors.TabularZipRatioExceeded(zipLimits.MaxCompressionRatio));
                 }
             }
         }
