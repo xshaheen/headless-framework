@@ -107,9 +107,11 @@ internal static class CatalogEmitter
                     ? "global::Headless.Primitives.ResourceCatalogKind.Error"
                     : "global::Headless.Primitives.ResourceCatalogKind.Message";
 
+            var paramsSuffix = entry.Kind == CatalogSectionKind.Errors ? $", {_FormatWireParams(entry.Params)}" : "";
+
             sb.AppendIndentation()
                 .ContinueLine(
-                    $"new({SymbolDisplay.FormatLiteral(entry.Code, quote: true)}, {kindExpr}, {SymbolDisplay.FormatLiteral(assemblyName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.TypeFullName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.ConstantName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.Group, quote: true)}),"
+                    $"new({SymbolDisplay.FormatLiteral(entry.Code, quote: true)}, {kindExpr}, {SymbolDisplay.FormatLiteral(assemblyName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.TypeFullName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.ConstantName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.Group, quote: true)}{paramsSuffix}),"
                 );
         }
 
@@ -122,6 +124,42 @@ internal static class CatalogEmitter
 
         context.AddSource("HeadlessResourceCatalog.g.cs", sb.ToSourceText());
     }
+
+    private static string _FormatWireParams(EquatableArray<CatalogWireParamRegistration> wireParams)
+    {
+        if (wireParams.Count == 0)
+        {
+            return "[]";
+        }
+
+        var items = string.Join(
+            ", ",
+            wireParams.Select(p =>
+            {
+                var typeExpr = _ParamTypeExpression(p.DeclaredType);
+                var nullableSuffix = p.IsNullable ? ", true" : "";
+                return $"new({SymbolDisplay.FormatLiteral(p.Name, quote: true)}, {typeExpr}{nullableSuffix})";
+            })
+        );
+
+        return $"[{items}]";
+    }
+
+    private static string _ParamTypeExpression(string declaredType) =>
+        declaredType switch
+        {
+            "string" => "global::Headless.Primitives.ResourceCatalogParamType.String",
+            "bool" => "global::Headless.Primitives.ResourceCatalogParamType.Bool",
+            "int" => "global::Headless.Primitives.ResourceCatalogParamType.Int",
+            "long" => "global::Headless.Primitives.ResourceCatalogParamType.Long",
+            "decimal" => "global::Headless.Primitives.ResourceCatalogParamType.Decimal",
+            "double" => "global::Headless.Primitives.ResourceCatalogParamType.Double",
+            "Guid" => "global::Headless.Primitives.ResourceCatalogParamType.Guid",
+            "DateOnly" => "global::Headless.Primitives.ResourceCatalogParamType.DateOnly",
+            "DateTimeOffset" => "global::Headless.Primitives.ResourceCatalogParamType.DateTimeOffset",
+            "TimeSpan" => "global::Headless.Primitives.ResourceCatalogParamType.TimeSpan",
+            _ => "global::Headless.Primitives.ResourceCatalogParamType.Any",
+        };
 
     public static void EmitErrorLocalizer(
         SourceProductionContext context,

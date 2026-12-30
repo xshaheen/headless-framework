@@ -1749,6 +1749,7 @@ internal static class CatalogModelBuilder
                 codesTypePath,
                 memberName,
                 neutralProp.NameLocation,
+                _ExtractWireParams(kind, entryParams),
                 allWireCodes,
                 wireCodeOwners,
                 diagnostics
@@ -2071,6 +2072,8 @@ internal static class CatalogModelBuilder
             paramList = resolvedParams;
         }
 
+        var expectedParams = paramList.ToEquatableArray();
+
         if (wireCode is not null)
         {
             _RegisterWireCode(
@@ -2079,13 +2082,13 @@ internal static class CatalogModelBuilder
                 codesTypePath,
                 memberName,
                 neutralProp.NameLocation,
+                _ExtractWireParams(kind, expectedParams),
                 allWireCodes,
                 wireCodeOwners,
                 diagnostics
             );
         }
 
-        var expectedParams = paramList.ToEquatableArray();
         var localeTemplates = new List<LocaleTemplateModel>();
 
         foreach (var (sibFile, sibNode, isRegionalOverride) in siblingObjects)
@@ -2657,18 +2660,48 @@ internal static class CatalogModelBuilder
         return null;
     }
 
+    private static EquatableArray<CatalogWireParamRegistration> _ExtractWireParams(
+        CatalogSectionKind kind,
+        EquatableArray<CatalogParameterModel> parameters
+    )
+    {
+        if (kind != CatalogSectionKind.Errors || parameters.Count == 0)
+        {
+            return EquatableArray<CatalogWireParamRegistration>.Empty;
+        }
+
+        List<CatalogWireParamRegistration>? wireParams = null;
+
+        foreach (var p in parameters)
+        {
+            if (!p.IsParam)
+            {
+                continue;
+            }
+
+            wireParams ??= [];
+            wireParams.Add(new CatalogWireParamRegistration(p.Name, p.DeclaredType ?? "any", p.IsNullable));
+        }
+
+        return wireParams is null ? EquatableArray<CatalogWireParamRegistration>.Empty : wireParams.ToEquatableArray();
+    }
+
     private static void _RegisterWireCode(
         string wireCode,
         CatalogSectionKind kind,
         string codesTypePath,
         string constantName,
         LocationInfo? location,
+        EquatableArray<CatalogWireParamRegistration> wireParams,
         List<CatalogWireCodeRegistration> allWireCodes,
         Dictionary<string, CatalogWireCodeRegistration> wireCodeOwners,
         List<DiagnosticInfo> diagnostics
     )
     {
-        var registration = new CatalogWireCodeRegistration(wireCode, kind, codesTypePath, constantName, location);
+        var registration = new CatalogWireCodeRegistration(wireCode, kind, codesTypePath, constantName, location)
+        {
+            Params = wireParams,
+        };
 
         if (wireCodeOwners.TryGetValue(wireCode, out var existing))
         {

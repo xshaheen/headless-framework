@@ -21,13 +21,13 @@ internal static class ClientSemanticExtensions
     public const string EntityTagSource = "x-headless-entity-tag-source";
 
     /// <summary>
-    /// Document: <c>[{ "code": string, "constants": [{ "package", "type", "name" }] }]</c>,
+    /// Document: <c>[{ "code": string, "constants": [{ "package", "type", "group", "name" }], "params"?: JsonSchema }]</c>,
     /// every error code the application can answer, ordered by code, one entry per <see cref="Headless.Api.WireErrorCode"/>.
     /// </summary>
     public const string ErrorCodes = "x-headless-error-codes";
 
     /// <summary>
-    /// Document: <c>[{ "code": string, "constants": [{ "package", "type", "name" }] }]</c>,
+    /// Document: <c>[{ "code": string, "constants": [{ "package", "type", "group", "name" }] }]</c>,
     /// every generated message code the application declares, ordered by code, one entry per
     /// <see cref="Headless.Api.WireMessageCode"/>. Omitted when no message catalogs are registered.
     /// </summary>

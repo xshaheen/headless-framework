@@ -109,6 +109,8 @@ internal sealed record CatalogEmitModel(
     CatalogSectionModel? Text
 );
 
+internal sealed record CatalogWireParamRegistration(string Name, string DeclaredType, bool IsNullable);
+
 internal sealed record CatalogWireCodeRegistration(
     string Code,
     CatalogSectionKind Kind,
@@ -119,6 +121,10 @@ internal sealed record CatalogWireCodeRegistration(
 {
     /// <summary>The constant's group as a client names it: the catalog class and its nested groups, without the namespace or <c>Codes</c>.</summary>
     public string Group { get; init; } = TypeFullName;
+
+    /// <summary>Declared wire parameters for an error entry, in parameter order. Empty for parameterless errors and messages.</summary>
+    public EquatableArray<CatalogWireParamRegistration> Params { get; init; } =
+        EquatableArray<CatalogWireParamRegistration>.Empty;
 }
 
 internal sealed record CatalogBuildResult(

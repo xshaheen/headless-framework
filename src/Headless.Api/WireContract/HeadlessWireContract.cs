@@ -104,22 +104,51 @@ public static class HeadlessWireContract
         Argument.IsNotNull(catalogAssemblies);
         Argument.IsNotNull(errorCodeClassAssemblies);
 
-        var constants = new List<WireCodeConstant>();
+        return ReadErrorCodes(ReadResourceCatalogs(catalogAssemblies), FindErrorCodeClasses(errorCodeClassAssemblies));
+    }
 
-        foreach (var entry in ReadResourceCatalogs(catalogAssemblies))
+    internal static IReadOnlyList<WireErrorCode> ReadErrorCodes(
+        IEnumerable<ResourceCatalogEntry> catalogEntries,
+        IEnumerable<Type> errorCodeClasses
+    )
+    {
+        Argument.IsNotNull(catalogEntries);
+        Argument.IsNotNull(errorCodeClasses);
+
+        var constants = new List<WireCodeConstant>();
+        var paramsByCode = new Dictionary<string, IReadOnlyList<ResourceCatalogParam>?>(StringComparer.Ordinal);
+
+        foreach (
+            var entry in catalogEntries
+                .Where(entry => entry.Kind == ResourceCatalogKind.Error)
+                .OrderBy(entry => entry.QualifiedName, StringComparer.Ordinal)
+                .ThenBy(entry => entry.Package, StringComparer.Ordinal)
+        )
         {
-            if (entry.Kind == ResourceCatalogKind.Error)
+            constants.Add(new WireCodeConstant(entry.Code, entry.Package, entry.TypeName, entry.Name, entry.Group));
+
+            if (entry.Params is null)
             {
-                constants.Add(new WireCodeConstant(entry.Code, entry.Package, entry.TypeName, entry.Name, entry.Group));
+                continue;
+            }
+
+            if (!paramsByCode.TryGetValue(entry.Code, out var existing))
+            {
+                paramsByCode[entry.Code] = entry.Params;
+            }
+            else if (existing is not null && !existing.SequenceEqual(entry.Params))
+            {
+                // Two catalogs disagree on the parameter contract for the same code; treat it as unknown.
+                paramsByCode[entry.Code] = null;
             }
         }
 
-        foreach (var type in FindErrorCodeClasses(errorCodeClassAssemblies))
+        foreach (var type in errorCodeClasses)
         {
             _ReadConstants(type, constants);
         }
 
-        return _GroupErrorCodes(constants);
+        return _GroupErrorCodes(constants, paramsByCode);
     }
 
     /// <summary>
@@ -185,7 +214,10 @@ public static class HeadlessWireContract
         ];
     }
 
-    private static List<WireErrorCode> _GroupErrorCodes(List<WireCodeConstant> constants)
+    private static List<WireErrorCode> _GroupErrorCodes(
+        List<WireCodeConstant> constants,
+        Dictionary<string, IReadOnlyList<ResourceCatalogParam>?>? paramsByCode = null
+    )
     {
         return
         [
@@ -194,7 +226,10 @@ public static class HeadlessWireContract
                 .GroupBy(constant => constant.Code, StringComparer.Ordinal)
                 .Select(group => new WireErrorCode(
                     group.Key,
-                    [.. group.OrderBy(constant => constant.QualifiedName, StringComparer.Ordinal)]
+                    [.. group.OrderBy(constant => constant.QualifiedName, StringComparer.Ordinal)],
+                    paramsByCode is not null && paramsByCode.TryGetValue(group.Key, out var parameters)
+                        ? parameters
+                        : null
                 ))
                 .OrderBy(entry => entry.Code, StringComparer.Ordinal),
         ];
@@ -275,7 +310,16 @@ public static class HeadlessWireContract
 /// <summary>One error code of the wire contract, with every constant that declares it.</summary>
 /// <param name="Code">The code, such as <c>g:precondition_failed</c>.</param>
 /// <param name="Constants">The constants that declare the code, ordered by qualified name.</param>
-public sealed record WireErrorCode(string Code, IReadOnlyList<WireCodeConstant> Constants);
+/// <param name="Params">
+/// The error parameters declared by a generated resource catalog: empty when the catalog declares none, or
+/// <see langword="null"/> when unknown (such as a hand-written <c>*ErrorCodes</c> class or an endpoint-only
+/// <see cref="ProducesErrorCodeAttribute"/>).
+/// </param>
+public sealed record WireErrorCode(
+    string Code,
+    IReadOnlyList<WireCodeConstant> Constants,
+    IReadOnlyList<ResourceCatalogParam>? Params = null
+);
 
 /// <summary>One message code of the wire contract, with every constant that declares it.</summary>
 /// <param name="Code">The code, such as <c>order:cancelled</c>.</param>

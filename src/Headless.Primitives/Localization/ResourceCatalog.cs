@@ -15,6 +15,51 @@ public enum ResourceCatalogKind
     Message = 1,
 }
 
+#pragma warning disable CA1720 // Enum members directly name the declared wire scalar types in resource catalogs.
+/// <summary>The declared wire scalar type of an error parameter in a generated resource catalog.</summary>
+public enum ResourceCatalogParamType
+{
+    /// <summary>A JSON string (<see langword="string"/>).</summary>
+    String = 0,
+
+    /// <summary>A JSON boolean (<see langword="bool"/>).</summary>
+    Bool = 1,
+
+    /// <summary>A 32-bit signed integer (<see langword="int"/>).</summary>
+    Int = 2,
+
+    /// <summary>A 64-bit signed integer (<see langword="long"/>).</summary>
+    Long = 3,
+
+    /// <summary>A base-10 floating-point number (<see langword="decimal"/>).</summary>
+    Decimal = 4,
+
+    /// <summary>A 64-bit binary floating-point number (<see langword="double"/>).</summary>
+    Double = 5,
+
+    /// <summary>A UUID string (<see cref="Guid"/>).</summary>
+    Guid = 6,
+
+    /// <summary>An ISO-8601 calendar date string (<see cref="DateOnly"/>).</summary>
+    DateOnly = 7,
+
+    /// <summary>An ISO-8601 timestamp with offset (<see cref="DateTimeOffset"/>).</summary>
+    DateTimeOffset = 8,
+
+    /// <summary>A .NET duration string (<see cref="TimeSpan"/>).</summary>
+    TimeSpan = 9,
+
+    /// <summary>An unconstrained JSON value (<c>any</c>).</summary>
+    Any = 10,
+}
+#pragma warning restore CA1720
+
+/// <summary>One declared error parameter captured into <see cref="Error.Params"/> by a generated resource catalog.</summary>
+/// <param name="Name">The camelCase wire key in <see cref="Error.Params"/>.</param>
+/// <param name="Type">The declared scalar type of the parameter.</param>
+/// <param name="IsNullable">Whether the parameter admits <see langword="null"/> on the wire.</param>
+public sealed record ResourceCatalogParam(string Name, ResourceCatalogParamType Type, bool IsNullable = false);
+
 /// <summary>One code entry declared by a generated resource catalog.</summary>
 /// <param name="Code">The wire code, such as <c>order:already_cancelled</c>.</param>
 /// <param name="Kind">Whether this code is an error code or a message code.</param>
@@ -25,13 +70,19 @@ public enum ResourceCatalogKind
 /// The group a client names the constant under: the catalog class and its nested groups, without the namespace or the
 /// <c>Codes</c> class, such as <c>OrderErrors</c> or <c>OrderErrors.Payment</c>.
 /// </param>
+/// <param name="Params">
+/// The error parameters captured into <see cref="Error.Params"/> by a generated resource catalog: empty when the
+/// generated entry declares none, or <see langword="null"/> when unknown (such as a hand-written catalog) or for a
+/// message entry.
+/// </param>
 public sealed record ResourceCatalogEntry(
     string Code,
     ResourceCatalogKind Kind,
     string Package,
     string TypeName,
     string Name,
-    string Group
+    string Group,
+    IReadOnlyList<ResourceCatalogParam>? Params = null
 )
 {
     /// <summary>The declaring class and constant name, formatted as <c>{TypeName}.{Name}</c>.</summary>

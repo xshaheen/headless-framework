@@ -222,6 +222,24 @@ public sealed partial class HeadlessWireContractTests : TestBase
         codes.Single(entry => string.Equals(entry.Code, code, StringComparison.Ordinal)).Constants.Single();
 
     [Fact]
+    public void should_carry_declared_params_for_generated_catalog_errors_and_null_for_handwritten_error_codes()
+    {
+        var frameworkCodes = FrameworkErrorCodes.Read().ToDictionary(entry => entry.Code, StringComparer.Ordinal);
+
+        // Generated catalog error with captured param carries typed parameter metadata.
+        frameworkCodes[GeneralErrors.Codes.InvalidParameterValue]
+            .Params.Should()
+            .Equal(new ResourceCatalogParam("parameter", ResourceCatalogParamType.String));
+
+        // Generated catalog error with no captured params carries an empty non-null list (known empty).
+        frameworkCodes[IdentityErrors.Codes.Auth.InvalidToken].Params.Should().NotBeNull().And.BeEmpty();
+
+        // Hand-written *ErrorCodes catalogs and reflected classes keep Params null (unknown).
+        frameworkCodes[CommonErrorCodes.Conflict].Params.Should().BeNull();
+        HeadlessWireContract.ReadErrorCodes([typeof(ExtraErrorCodes)]).Single().Params.Should().BeNull();
+    }
+
+    [Fact]
     public void should_list_the_precondition_and_challenge_headers()
     {
         var names = HeadlessWireContract.ReadHeaders().Select(header => header.Name).ToList();
