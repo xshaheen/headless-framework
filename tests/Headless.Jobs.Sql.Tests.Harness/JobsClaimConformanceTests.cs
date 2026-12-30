@@ -2000,6 +2000,88 @@ public abstract class JobsServerClaimConformanceTests<TFixture>(TFixture fixture
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public virtual async Task a_definition_deleted_while_its_occurrence_is_read_leaves_the_others_readable(bool peek)
+    {
+        var ct = AbortToken;
+        var deletedId = Guid.NewGuid();
+        var keptId = Guid.NewGuid();
+        var doomed = Guid.NewGuid();
+        var healthy = Guid.NewGuid();
+        var deletion = new DefinitionDeletion();
+        await using var host = await fixture.StartHostAsync(
+            "definition-delete",
+            interceptor: deletion,
+            waitForStampOwner: true,
+            cancellationToken: ct
+        );
+
+        foreach (var (definitionId, occurrenceId, minute) in new[] { (deletedId, doomed, 0), (keptId, healthy, 1) })
+        {
+            await fixture.SeedCronJobAsync(definitionId, "deleted-or-kept", "* * * * *", NodeDeathPolicy.Retry, ct);
+            await fixture.SeedCronOccurrenceAsync(
+                occurrenceId,
+                definitionId,
+                (int)JobStatus.Idle,
+                null,
+                NodeDeathPolicy.Retry,
+                null,
+                FixedInstants.FarFuture.AddMinutes(minute),
+                ct
+            );
+        }
+
+        deletion.Arm(fixture.JobsTable("CronJobs"), async () =>
+        {
+            await using var editor = await host
+                .Services.GetRequiredService<JobsTestDbFactory>()
+                .CreateDbContextAsync(ct);
+            await editor.Set<CronJobEntity>().Where(x => x.Id == deletedId).ExecuteDeleteAsync(ct);
+        });
+
+        var read = peek
+            ? [await host.Persistence.GetEarliestAvailableCronOccurrenceAsync([deletedId, keptId], ct)]
+            : await host.Persistence.AcquireImmediateCronOccurrencesAsync([doomed, healthy], ct);
+
+        deletion.Fired.Should().BeTrue();
+        read.Should().ContainSingle();
+        read[0].Id.Should().Be(healthy);
+        read[0].CronJob!.Id.Should().Be(keptId);
+    }
+
+    // Deletes a definition just before the store's first read of definition rows.
+    private sealed class DefinitionDeletion : JobsCommandInterceptor
+    {
+        private Func<Task>? _delete;
+        private string _table = string.Empty;
+
+        public bool Fired { get; private set; }
+
+        public void Arm(string table, Func<Task> delete)
+        {
+            _table = table;
+            _delete = delete;
+        }
+
+        public override void CommandExecuting(DbCommand command)
+        {
+            if (
+                !SqlStatementKind.Is(command.CommandText, "SELECT")
+                || !command.CommandText.Contains(_table, StringComparison.Ordinal)
+                || !command.CommandText.Contains("expression", StringComparison.OrdinalIgnoreCase)
+                || Interlocked.Exchange(ref _delete, null) is not { } delete
+            )
+            {
+                return;
+            }
+
+            Hold(delete);
+            Fired = true;
+        }
+    }
+
     /// <summary>
     /// How many trees another node holds. Few, because in a small table reading every row is the cheapest plan, so a
     /// statement that leaves the choice to the database meets the held rows.

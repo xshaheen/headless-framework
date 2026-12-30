@@ -224,6 +224,8 @@ internal static class SqlServerJobsSchemaContribution
                 $"{currentKey} AND {t.TenantId} IS NULL AND {t.IsCurrentGeneration} = 1"
             )}
             {index(t.ActiveLeaseIndex, t.Status, $"{t.LeaseState} = 1")}
+            {index(t.TenantIdIndex, $"{t.TenantId}, {t.ScheduledAt}, {t.Id}", $"{t.TenantId} IS NOT NULL")}
+            {index(t.PayloadIndex, t.Id, $"{t.Request} IS NOT NULL")}
             """;
     }
 
@@ -351,6 +353,7 @@ internal static class SqlServerJobsSchemaContribution
             {index(t.CorrelationIdIndex, t.CorrelationId)}
             {index(t.ChangedAtIndex, $"{t.ChangedAt}, {t.Id}")}
             {index(t.ActiveLeaseIndex, t.Status, $"{t.LeaseState} = 1")}
+            {index(t.TenantIdIndex, $"{t.TenantId}, {t.ScheduledAt}, {t.Id}", $"{t.TenantId} IS NOT NULL")}
             """;
     }
 
@@ -496,6 +499,7 @@ internal static class SqlServerJobsSchemaContribution
 
             {_Unique(schema, t, t.KeyIndex, $"{t.ScopeKey}, {t.SignalName}, {t.Occurrence}")}
             {index(t.OwnerJobIdIndex, t.OwnerJobId, $"{t.OwnerJobId} IS NOT NULL")}
+            {index(t.PendingPayloadIndex, t.Id, $"{t.PendingPayload} IS NOT NULL")}
             {index(t.WorkflowIdIndex, t.WorkflowId, $"{t.WorkflowId} IS NOT NULL")}
             {index(t.UnmatchedIndex, $"{t.ScopeKey}, {t.SignalName}, {t.EarlyReplyExpiresAt}", unmatched)}
             {index(
@@ -576,6 +580,7 @@ internal static class SqlServerJobsSchemaContribution
             )}
             {_Index(schema, t, t.WorkflowStepIndex, $"{t.WorkflowId}, {t.StepId}, {t.Ordinal}")}
             {_Index(schema, t, t.UndoJobIdIndex, t.UndoJobId, $"{t.UndoJobId} IS NOT NULL")}
+            {_Index(schema, t, t.PayloadIndex, t.StepId, $"{t.Request} IS NOT NULL")}
             """;
     }
 

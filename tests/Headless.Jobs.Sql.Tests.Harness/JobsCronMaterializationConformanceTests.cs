@@ -64,15 +64,14 @@ public abstract class JobsCronMaterializationConformanceTests<TFixture>(TFixture
 
     public virtual async Task missing_definition_rolls_back_and_leaves_inputs_unchanged()
     {
-        var log = new CommandLog();
+        // No command log: nothing here reads one, so a provider without command events runs this case too.
         var definition = _Definitions()[0];
-        await using var host = await _SetupAsync(log, definitions: [definition]);
+        await using var host = await _SetupAsync(interceptor: null, definitions: [definition]);
         var candidates = new[]
         {
             _Occurrence(definition.Id),
             _Occurrence(Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff")),
         };
-        log.Armed = true;
         var insert = () => host.Persistence.InsertCronJobOccurrencesAsync(candidates, AbortToken);
 
         await insert
@@ -80,7 +79,6 @@ public abstract class JobsCronMaterializationConformanceTests<TFixture>(TFixture
             .ThrowExactlyAsync<InvalidOperationException>()
             .WithMessage("A cron occurrence requires an existing definition.");
 
-        log.Armed = false;
         candidates.Should().OnlyContain(row => row.Function == "stale-caller");
         (await _LoadOccurrencesAsync(host)).Should().BeEmpty();
         // A subsequent write to the fenced definition must succeed after the failed transaction rolls back.
@@ -168,7 +166,7 @@ public abstract class JobsCronMaterializationConformanceTests<TFixture>(TFixture
     }
 
     private async Task<StartedJobsHost> _SetupAsync(
-        JobsCommandInterceptor interceptor,
+        JobsCommandInterceptor? interceptor,
         CronJobEntity[]? definitions = null
     )
     {

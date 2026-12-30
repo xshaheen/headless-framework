@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using System.Runtime.ExceptionServices;
 using Headless.Sql;
@@ -94,20 +95,16 @@ internal sealed class JobsSqlRunner(RelationalJobsStorage storage)
     {
         // A SQLite RETURNING write reports its rows before it commits, and a concurrent rollback-journal reader can
         // still make that commit fail, so the write needs a transaction whose commit is observed.
-        if (storage.Tables.IsSqlite)
-        {
-            return await TransactionAsync(operation, body, cancellationToken).ConfigureAwait(false);
-        }
-
+        var transactional = storage.Tables.IsSqlite;
         var startedAt = TimeProvider.System.GetTimestamp();
-        ExceptionDispatchInfo? lastRollback = null;
+        ExceptionDispatchInfo? lastFault = null;
 
         return await SqlAutonomousTransaction
             .RetryAsync(
                 operation,
                 async (attempt, ct) =>
                 {
-                    using var budget = _RemainingBudget(retryBudget, startedAt, lastRollback);
+                    using var budget = _RemainingBudget(attempt, retryBudget, startedAt, lastFault);
                     using var linked = budget is null
                         ? null
                         : CancellationTokenSource.CreateLinkedTokenSource(ct, budget.Token);
@@ -115,29 +112,51 @@ internal sealed class JobsSqlRunner(RelationalJobsStorage storage)
 
                     try
                     {
+                        if (transactional)
+                        {
+                            // Microsoft.Data.Sqlite waits out another writer's lock on the calling thread.
+                            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                        }
+
                         await using var connection = storage.CreateConnection();
                         await SqlCancellation.ObserveAsync(connection.OpenAsync(token), token).ConfigureAwait(false);
                         attempt.MarkConnectionOpened();
 
-                        return await body(Session(connection, transaction: null), token).ConfigureAwait(false);
+                        if (!transactional)
+                        {
+                            return await body(Session(connection, transaction: null), token).ConfigureAwait(false);
+                        }
+
+                        await using var transaction = await connection
+                            .BeginTransactionAsync(IsolationLevel.ReadCommitted, token)
+                            .ConfigureAwait(false);
+                        var result = await body(Session(connection, transaction), token).ConfigureAwait(false);
+                        attempt.MarkCommitStarted();
+                        // The result describes what the statements decided, so a late cancel must not undo it.
+                        await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+
+                        return result;
                     }
                     catch (Exception) when (budget is { IsCancellationRequested: true } && !ct.IsCancellationRequested)
                     {
                         attempt.MarkCommitStarted();
-                        lastRollback!.Throw();
-
-                        throw;
-                    }
-                    catch (Exception exception) when (_IsRolledBack(exception))
-                    {
-                        lastRollback = ExceptionDispatchInfo.Capture(exception);
+                        lastFault!.Throw();
 
                         throw;
                     }
                     catch (Exception exception) when (!SqlCancellation.IsCancellation(exception, ct))
                     {
-                        // The statement may have committed, so only a fault the database rolled back is repeated.
-                        attempt.MarkCommitStarted();
+                        lastFault = ExceptionDispatchInfo.Capture(exception);
+
+                        // Without a transaction the statement may have committed, so once the connection is open only a
+                        // fault the database rolled back is repeated. A spent budget ends the call before the next delay.
+                        if (
+                            (!transactional && attempt.ConnectionOpened && !_IsRolledBack(exception))
+                            || _IsSpent(retryBudget, startedAt)
+                        )
+                        {
+                            attempt.MarkCommitStarted();
+                        }
 
                         throw;
                     }
@@ -149,14 +168,20 @@ internal sealed class JobsSqlRunner(RelationalJobsStorage storage)
             .ConfigureAwait(false);
     }
 
+    private static bool _IsSpent(TimeSpan? retryBudget, long startedAt)
+    {
+        return retryBudget is { } budget && TimeProvider.System.GetElapsedTime(startedAt) >= budget;
+    }
+
     private static CancellationTokenSource? _RemainingBudget(
+        SqlAutonomousAttempt attempt,
         TimeSpan? retryBudget,
         long startedAt,
-        ExceptionDispatchInfo? lastRollback
+        ExceptionDispatchInfo? lastFault
     )
     {
         // The budget bounds only the retries; the first attempt is bounded by the caller like any other call.
-        if (retryBudget is not { } budget || lastRollback is null)
+        if (retryBudget is not { } budget || lastFault is null)
         {
             return null;
         }
@@ -165,7 +190,9 @@ internal sealed class JobsSqlRunner(RelationalJobsStorage storage)
 
         if (remaining <= TimeSpan.Zero)
         {
-            lastRollback.Throw();
+            // Without this the fault would be judged transient again and every remaining attempt would be spent.
+            attempt.MarkCommitStarted();
+            lastFault.Throw();
         }
 
         return new CancellationTokenSource(remaining, TimeProvider.System);

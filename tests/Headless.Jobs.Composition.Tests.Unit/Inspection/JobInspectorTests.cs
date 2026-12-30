@@ -153,6 +153,31 @@ public sealed class JobInspectorTests : TestBase
     }
 
     [Fact]
+    public void should_refuse_a_tenant_filter_no_job_could_be_stored_under()
+    {
+        // Held here rather than as theory data: an unpaired surrogate does not survive a test case's serialization.
+        string[] unusable = ["", "   ", " t1", "t1 ", "t\01", "t\n1", "t\ud8001", "t\udc001"];
+
+        foreach (var tenantId in unusable)
+        {
+            var filter = () => JobTenantFilter.Of(tenantId);
+
+            filter.Should().Throw<ArgumentException>().WithParameterName("tenantId");
+        }
+    }
+
+    [Fact]
+    public void should_bound_the_tenant_filter_by_the_stored_length()
+    {
+        var longest = new string('t', JobsTenancyOptions.TenantIdMaxLength);
+
+        var overLength = () => JobTenantFilter.Of(longest + "t");
+
+        JobTenantFilter.Of(longest).TenantId.Should().Be(longest);
+        overLength.Should().Throw<ArgumentException>().WithParameterName("tenantId");
+    }
+
+    [Fact]
     public async Task should_report_only_live_job_and_correlation_ids()
     {
         await using var provider = _Services();

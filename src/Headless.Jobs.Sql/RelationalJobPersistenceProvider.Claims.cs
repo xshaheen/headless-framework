@@ -338,7 +338,7 @@ internal sealed partial class RelationalJobPersistenceProvider
         command
             .Text("JobsOwner", owner, JobsColumnLengths.OwnerId)
             .Int32("JobsBatch", batchSize)
-            .Bind(_ClaimBindRunnable)
+            .Bind(_ClaimBindTimeGates)
             .Bind(bind);
 
         return await command
@@ -377,6 +377,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                 owner,
                 LeaseDuration,
                 MaxChainDepth,
+                sqliteStoreNow: _SqliteStoreNow(),
                 cancellationToken: cancellationToken
             )
             .ConfigureAwait(false);
@@ -418,7 +419,7 @@ internal sealed partial class RelationalJobPersistenceProvider
 
         void _BindPeek(JobsCommand command)
         {
-            command.Instant("JobsNodeWindowStart", nodeWindowStart).Bind(_ClaimBindRunnable);
+            command.Instant("JobsNodeWindowStart", nodeWindowStart).Bind(_ClaimBindTimeGates);
 
             if (saturated.Length != 0)
             {
@@ -543,7 +544,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                     return await command
                         .Ids("JobsIds", ids)
                         .Text("JobsOwner", owner, JobsColumnLengths.OwnerId)
-                        .Bind(_ClaimBindRunnable)
+                        .Bind(_ClaimBindTimeGates)
                         .Bind(_ClaimBindLimited)
                         .ReadAsync(_ReadClaimToken, ct)
                         .ConfigureAwait(false);
@@ -563,7 +564,7 @@ internal sealed partial class RelationalJobPersistenceProvider
         // token, so the grant repeats the status and due-time checks.
         var condition =
             $"{table.Status} IN ({_Literal(JobStatus.Idle)}, {_Literal(JobStatus.Queued)}) AND {_ClaimDuePredicate()} "
-            + $"AND {AcquirePredicateSql.NotIncompatibleBackedOff(table.IncompatibleBackoffUntil)} {WorkflowDeadlineGateSql.Build(Tables)}";
+            + $"AND {AcquirePredicateSql.NotIncompatibleBackedOff(table.IncompatibleBackoffUntil)} {_ClaimDeadlineGate()}";
         var granted = await _ClaimGrantByTokenAsync(
                 "jobs.grant-immediate-time-jobs",
                 table,
@@ -572,6 +573,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                 condition,
                 assignments,
                 owner,
+                bind: _ClaimBindDeadlineNow,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -593,6 +595,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                         owner,
                         LeaseDuration,
                         MaxChainDepth,
+                        sqliteStoreNow: _SqliteStoreNow(),
                         cancellationToken: ct
                     ),
                 CancellationToken.None
@@ -709,12 +712,33 @@ internal sealed partial class RelationalJobPersistenceProvider
 
         return string.Join(
             "\n",
-            WorkflowDeadlineGateSql.Build(Tables),
+            _ClaimDeadlineGate(),
             TimedChildGateSql.Build(Tables, JobsSqlHints.Seek(Tables, table.PrimaryKey)),
             JoinGroupGateSql.Build(Tables, JobsSqlHints.Seek(Tables, table.JoinIdIndex)),
             WorkflowCompletionGateSql.Build(Tables, JobsSqlHints.Seek(Tables, table.WorkflowIdIndex)),
             runnable
         );
+    }
+
+    // A workflow deadline is stamped on the store clock, which on SQLite is the registered time provider: its own
+    // clock reads wall time, so a SQLite statement takes the instant as a parameter.
+    private string _ClaimDeadlineGate()
+    {
+        return WorkflowDeadlineGateSql.Build(Tables, nowExpression: Tables.IsSqlite ? "@JobsDeadlineNow" : null);
+    }
+
+    private void _ClaimBindDeadlineNow(JobsCommand command)
+    {
+        if (_SqliteStoreNow() is { } now)
+        {
+            command.Instant("JobsDeadlineNow", now);
+        }
+    }
+
+    // The parameters of a time-job statement whose filter carries _ClaimTimeJobGates.
+    private void _ClaimBindTimeGates(JobsCommand command)
+    {
+        command.Bind(_ClaimBindRunnable).Bind(_ClaimBindDeadlineNow);
     }
 
     #endregion
@@ -810,11 +834,11 @@ internal sealed partial class RelationalJobPersistenceProvider
                     ids.Length == 0
                         ? string.Empty
                         : $"AND {Dialect.InList(table.CronJobId, "JobsDefinitionIds", SqlColumnType.Guid)}";
-                CronJobOccurrenceEntity? occurrence;
-
-                await using (
-                    var command = session.Command(
-                        $"""
+                // The definition is joined in the same statement, so a delete cannot fall between the two reads.
+                await using var command = session.Command(
+                    $"""
+                    SELECT {table.ColumnsOf("o")}, {definitions.ColumnsOf("d")}
+                    FROM (
                         SELECT {table.ColumnList}
                         FROM {JobsSqlHints.PeekSource(Tables, Dialect, table.Sql)}
                         WHERE {table.ScheduledAt} >= CASE WHEN {storeBound} < @JobsNodeWindowStart THEN {storeBound} ELSE @JobsNodeWindowStart END
@@ -827,34 +851,25 @@ internal sealed partial class RelationalJobPersistenceProvider
                           {_ClaimExclude(table.Function, "JobsSaturated", saturated)}
                         ORDER BY {table.ScheduledAt}
                         {Dialect.Limit("JobsTake")}
-                        """
-                    )
-                )
+                    ) AS o
+                    INNER JOIN {definitions.Sql} AS d ON d.{definitions.Id} = o.{table.CronJobId}
+                    """
+                );
+                command.Instant("JobsNodeWindowStart", nodeWindowStart).Int32("JobsTake", 1).Bind(_ClaimBindRunnable);
+
+                if (ids.Length != 0)
                 {
-                    command
-                        .Instant("JobsNodeWindowStart", nodeWindowStart)
-                        .Int32("JobsTake", 1)
-                        .Bind(_ClaimBindRunnable);
-
-                    if (ids.Length != 0)
-                    {
-                        command.Ids("JobsDefinitionIds", ids);
-                    }
-
-                    if (saturated.Length != 0)
-                    {
-                        command.Texts("JobsSaturated", saturated, JobsColumnLengths.Name);
-                    }
-
-                    occurrence = await command.ReadFirstAsync(JobsRows.CronJobOccurrence, ct).ConfigureAwait(false);
+                    command.Ids("JobsDefinitionIds", ids);
                 }
 
-                if (occurrence is not null)
+                if (saturated.Length != 0)
                 {
-                    var found = await _ClaimReadDefinitionsAsync(session, [occurrence.CronJobId], ct)
-                        .ConfigureAwait(false);
-                    occurrence.CronJob = found[occurrence.CronJobId];
+                    command.Texts("JobsSaturated", saturated, JobsColumnLengths.Name);
                 }
+
+                var occurrence = await command
+                    .ReadFirstAsync(JobsRows.CronJobOccurrenceWithDefinition, ct)
+                    .ConfigureAwait(false);
 
                 return occurrence!;
             },
@@ -1173,6 +1188,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                 condition: $"{table.Status} IN ({_Literal(JobStatus.Idle)}, {_Literal(JobStatus.Queued)})",
                 $"{table.Status} = {_Literal(status)}, {table.UpdatedAt} = {SqlDialectTokens.Now}",
                 owner,
+                bind: null,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -1214,7 +1230,8 @@ internal sealed partial class RelationalJobPersistenceProvider
         return acquired;
     }
 
-    // Each occurrence with its definition, restricted to rows this node's lease holds.
+    // Each occurrence with its definition, restricted to rows this node's lease holds. One statement reads both, so a
+    // definition deleted meanwhile drops its occurrences and leaves the other leases' rows in the result.
     private async Task<List<CronJobOccurrenceEntity>> _ClaimLoadOccurrencesAsync(
         JobsSession session,
         List<Guid> ids,
@@ -1223,38 +1240,27 @@ internal sealed partial class RelationalJobPersistenceProvider
     )
     {
         var table = Tables.CronJobOccurrences;
-        List<CronJobOccurrenceEntity> occurrences;
+        var definitions = Tables.CronJobs;
+        await using var command = session.Command(
+            $"""
+            SELECT {table.ColumnsOf("o")}, {definitions.ColumnsOf("d")}
+            FROM {table.Sql} AS o {JobsSqlHints.Seek(Tables, table.PrimaryKey)}
+            INNER JOIN {definitions.Sql} AS d {JobsSqlHints.Seek(Tables, definitions.PrimaryKey)}
+                ON d.{definitions.Id} = o.{table.CronJobId}
+            WHERE {Dialect.InList(
+                "o." + table.Id,
+                "JobsIds",
+                SqlColumnType.Guid
+            )} AND o.{table.LeaseHolder} = @JobsOwner
+            ORDER BY o.{table.ScheduledAt}, o.{table.Id}
+            """
+        );
 
-        await using (
-            var command = session.Command(
-                $"""
-                SELECT {table.ColumnList} FROM {table.Sql} {JobsSqlHints.Seek(Tables, table.PrimaryKey)}
-                WHERE {Dialect.InList(table.Id, "JobsIds", SqlColumnType.Guid)} AND {table.LeaseHolder} = @JobsOwner
-                ORDER BY {table.ScheduledAt}, {table.Id}
-                """
-            )
-        )
-        {
-            occurrences = await command
-                .Ids("JobsIds", ids)
-                .Text("JobsOwner", owner, JobsColumnLengths.OwnerId)
-                .ReadAsync(JobsRows.CronJobOccurrence, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        var definitions = await _ClaimReadDefinitionsAsync(
-                session,
-                [.. occurrences.Select(static x => x.CronJobId).Distinct()],
-                cancellationToken
-            )
+        return await command
+            .Ids("JobsIds", ids)
+            .Text("JobsOwner", owner, JobsColumnLengths.OwnerId)
+            .ReadAsync(JobsRows.CronJobOccurrenceWithDefinition, cancellationToken)
             .ConfigureAwait(false);
-
-        foreach (var occurrence in occurrences)
-        {
-            occurrence.CronJob = definitions[occurrence.CronJobId];
-        }
-
-        return occurrences;
     }
 
     private async Task<Dictionary<Guid, CronJobEntity>> _ClaimReadDefinitionsAsync(
@@ -1301,6 +1307,7 @@ internal sealed partial class RelationalJobPersistenceProvider
         string? condition,
         string assignments,
         string owner,
+        Action<JobsCommand>? bind,
         CancellationToken cancellationToken
     )
     {
@@ -1352,6 +1359,8 @@ internal sealed partial class RelationalJobPersistenceProvider
                                     assignments,
                                     command =>
                                     {
+                                        bind?.Invoke(command);
+
                                         for (var i = 0; i < chunk.Length; i++)
                                         {
                                             command

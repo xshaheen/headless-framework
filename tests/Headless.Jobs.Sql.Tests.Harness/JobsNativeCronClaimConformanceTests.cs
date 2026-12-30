@@ -117,9 +117,9 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
             claims = await provider.QueueCronJobOccurrencesAsync((_ScheduledAt, [.. dispatches]), ct).ToArrayAsync(ct);
         }
 
-        // One batched definition read for the new occurrences, one batched readback, and one batched definition read
-        // for the rows read back, whatever the batch size.
-        capture.Commands.Should().HaveCount(existingCount == batchSize ? 2 : 3);
+        // One batched definition read for the new occurrences, and one batched readback that joins each row to its
+        // definition, whatever the batch size.
+        capture.Commands.Should().HaveCount(existingCount == batchSize ? 1 : 2);
         capture
             .Commands.Count(sql => sql.Contains(fixture.JobsTable("CronJobOccurrences"), StringComparison.Ordinal))
             .Should()

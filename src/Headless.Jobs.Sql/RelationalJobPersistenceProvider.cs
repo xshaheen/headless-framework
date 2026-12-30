@@ -65,6 +65,13 @@ internal sealed partial class RelationalJobPersistenceProvider(
             : await session.GetStatementUtcNowAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    // The instant a SQLite statement binds wherever a server statement would read its own clock to judge a column the
+    // provider stamped from the registered one; null on a server, whose statement clock stamped the column.
+    private DateTimeOffset? _SqliteStoreNow()
+    {
+        return Tables.IsSqlite ? timeProvider.GetUtcNow() : null;
+    }
+
     // Writes on a row this node already claimed fence on the caller's claim owner. Only writes that extend or start
     // ownership also need the live identity to still be that owner.
     private bool _IsLiveOwner(string claimOwner)

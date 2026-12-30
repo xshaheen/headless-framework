@@ -82,6 +82,63 @@ public sealed class SqlServerSignalConformanceTests(SqlServerJobsCoordinationFix
     }
 
     [Fact]
+    public async Task sqlserver_snapshot_fences_stale_snapshot_unmatched_quota()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync(
+            "sql-snapshot-quota",
+            configureJobs: static jobs =>
+            {
+                jobs.AddModule<SignalTestModule>();
+                jobs.ConfigureScheduler(scheduler => scheduler.MaxUnmatchedSignalReplies = 1);
+            },
+            runBackgroundServices: false,
+            cancellationToken: ct
+        );
+        await Fixture.ExecuteSqlAsync("ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON;", ct);
+
+        var corr = Guid.NewGuid().ToString("N");
+        var key = JobsSignalScenarios.PaymentKeyV1;
+        var receipt = new PaymentReceipt("snapshot", 10m);
+
+        await using var scope = host.Services.CreateAsyncScope();
+        await using var connection = new SqlConnection(Fixture.ConnectionString);
+        var uowFactory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+
+        await uowFactory.RunAsync(
+            connection,
+            async (unit, _) =>
+            {
+                // The first read fixes the snapshot at no unmatched replies and no quota row.
+                var resource = (IRelationalUnitOfWorkResource)unit.Resource!;
+                await using var count = connection.CreateCommand();
+                count.Transaction = (SqlTransaction)resource.Transaction;
+                count.CommandText = "SELECT COUNT(*) FROM headless.JobSignalKeys;";
+                (await count.ExecuteScalarAsync(ct)).Should().Be(0);
+
+#pragma warning disable HF2002 // The rival signal commits on its own on purpose, to make the snapshot of the unit stale.
+                (await host.Scheduler.SignalAsync(key, $"snapshot-1-{corr}", receipt, ct))
+                    .Should()
+                    .Be(JobSignalOutcome.Stored);
+#pragma warning restore HF2002
+
+                // A duplicate key (2627) would read as a permanent fault; the caller must be told to retry.
+                var staleSend = () => unit.Jobs.SignalAsync(key, $"snapshot-2-{corr}", receipt, ct);
+                var error = (await staleSend.Should().ThrowAsync<Exception>()).Which;
+                var conflict =
+                    error is DBConcurrencyException || error.GetBaseException() is SqlException { Number: 3960 };
+                conflict.Should().BeTrue($"a stale snapshot must raise a retryable conflict, not {error}");
+
+                await unit.RollbackAsync();
+            },
+            IsolationLevel.Snapshot,
+            ct
+        );
+
+        (await host.Persistence.GetUnmatchedSignalRepliesAsync(10, ct)).Should().ContainSingle();
+    }
+
+    [Fact]
     public async Task wait_enqueue_and_signal_work_through_a_consumer_unit_that_maps_no_jobs_entities()
     {
         var ct = AbortToken;

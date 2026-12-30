@@ -11,7 +11,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
     public Task<IReadOnlySet<Guid>> GetLiveJobIdsAsync(
         IReadOnlyCollection<Guid> jobIds,
         JobTenantFilter tenant,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(jobIds);
@@ -38,7 +38,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
     public Task<IReadOnlySet<string>> GetLiveCorrelationIdsAsync(
         IReadOnlyCollection<string> correlationIds,
         JobTenantFilter tenant,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(correlationIds);
@@ -67,11 +67,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
         return Task.FromResult<IReadOnlySet<string>>(live);
     }
 
-    public Task<KeyedJobSnapshot?> FindKeyedJobAsync(
-        JobKeyScope scope,
-        JobKey key,
-        CancellationToken cancellationToken = default
-    )
+    public Task<KeyedJobSnapshot?> FindKeyedJobAsync(JobKeyScope scope, JobKey key, CancellationToken cancellationToken)
     {
         Argument.IsNotNull(scope);
         Argument.IsNotNull(key);
@@ -101,7 +97,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider
 
     public Task<JobPayloadErasureResult> EraseJobPayloadsAsync(
         JobPayloadErasureQuery query,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(query);

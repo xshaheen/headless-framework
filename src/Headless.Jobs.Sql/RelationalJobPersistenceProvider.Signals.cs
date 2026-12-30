@@ -235,9 +235,9 @@ internal sealed partial class RelationalJobPersistenceProvider
     }
 
     // The bucket row makes two early replies of one signal write the same row, so engines that validate writes at
-    // commit still see them conflict. The quota key lock already serializes them, so an update then an insert cannot
-    // raise a duplicate key inside a caller's transaction.
-    private async Task _TouchSignalQuotaBucketAsync(
+    // commit still see them conflict. A caller whose snapshot hides a committed bucket gets a retryable conflict
+    // instead of a duplicate key.
+    private Task _TouchSignalQuotaBucketAsync(
         JobsSession session,
         SignalKeyName key,
         CancellationToken cancellationToken
@@ -245,52 +245,19 @@ internal sealed partial class RelationalJobPersistenceProvider
     {
         var table = Tables.SignalQuotaBuckets;
 
-        if (Tables.IsPostgreSql)
-        {
-            // A repeatable-read caller cannot see a bucket committed after its snapshot: an update would match nothing
-            // and the insert would raise a duplicate key, where the upsert reports a retryable serialization conflict.
-            await using var upsert = session.Command(
-                $"INSERT INTO {table.Sql} AS bucket ({table.ScopeKey}, {table.SignalName}, {table.Revision}) "
-                    + $"VALUES (@scopeKey, @signalName, 1) ON CONFLICT ({table.ScopeKey}, {table.SignalName}) "
-                    + $"DO UPDATE SET {table.Revision} = bucket.{table.Revision} + 1"
-            );
-            await upsert
-                .Text("scopeKey", key.ScopeKey, _ScopeKeyLength)
-                .Text("signalName", key.SignalName, JobContract.NameMaxLength)
-                .ExecuteAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            return;
-        }
-
-        await using (
-            var update = session.Command(
-                $"UPDATE {table.Sql} SET {table.Revision} = {table.Revision} + 1 "
-                    + $"WHERE {table.ScopeKey} = @scopeKey AND {table.SignalName} = @signalName"
-            )
-        )
-        {
-            var updated = await update
-                .Text("scopeKey", key.ScopeKey, _ScopeKeyLength)
-                .Text("signalName", key.SignalName, JobContract.NameMaxLength)
-                .ExecuteAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            if (updated != 0)
-            {
-                return;
-            }
-        }
-
-        await using var insert = session.Command(
-            $"INSERT INTO {table.Sql} ({table.ScopeKey}, {table.SignalName}, {table.Revision}) "
-                + "VALUES (@scopeKey, @signalName, 1)"
+        return SqlScopeHold.TakeAsync(
+            Dialect,
+            session.Connection,
+            session.Transaction!,
+            table.Sql,
+            [(table.ScopeKey, _ScopeKeyLength), (table.SignalName, JobContract.NameMaxLength)],
+            table.Revision,
+            [
+                [key.ScopeKey, key.SignalName],
+            ],
+            session.CommandTimeoutSeconds,
+            cancellationToken
         );
-        await insert
-            .Text("scopeKey", key.ScopeKey, _ScopeKeyLength)
-            .Text("signalName", key.SignalName, JobContract.NameMaxLength)
-            .ExecuteAsync(cancellationToken)
-            .ConfigureAwait(false);
     }
 
     private async Task _RejectFullSignalQuotaAsync(
@@ -2027,66 +1994,114 @@ internal sealed partial class RelationalJobPersistenceProvider
         }
 
         var closing = new List<Guid>(waits.Count);
+        var undecided = new List<(Guid Id, Guid ParentId)>();
 
         foreach (var (waitId, parentId, reason) in waits)
         {
             if (
                 reason
-                    is ChainRunConditionRules.WaitBranchNotTakenReason
-                        or ChainRunConditionRules.ParentCancelledSkipReason
-                        or ChainRunConditionRules.ParentCancelledCascadeSkipReason
-                        or ChainRunConditionRules.CancelledAncestorSkippedReason
-                || await _HasClosingAncestorAsync(session, parentId, cancellationToken).ConfigureAwait(false)
+                is ChainRunConditionRules.WaitBranchNotTakenReason
+                    or ChainRunConditionRules.ParentCancelledSkipReason
+                    or ChainRunConditionRules.ParentCancelledCascadeSkipReason
+                    or ChainRunConditionRules.CancelledAncestorSkippedReason
             )
             {
                 closing.Add(waitId);
             }
+            else if (parentId is { } parent)
+            {
+                undecided.Add((waitId, parent));
+            }
         }
+
+        var ancestors = await _ReadSkippedAncestorChainsAsync(
+                session,
+                [.. undecided.Select(static x => x.ParentId)],
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        closing.AddRange(
+            undecided.Where(wait => _HasClosingAncestor(ancestors, wait.ParentId)).Select(static wait => wait.Id)
+        );
 
         return closing;
     }
 
-    private async Task<bool> _HasClosingAncestorAsync(
-        JobsSession session,
-        Guid? parentId,
-        CancellationToken cancellationToken
-    )
+    // Reads the ancestors of a batch one level at a time, so it costs one statement per level rather than one per wait
+    // per level. A chain is followed only through skipped rows.
+    private async Task<
+        Dictionary<Guid, (Guid? ParentId, string Function, JobStatus Status)>
+    > _ReadSkippedAncestorChainsAsync(JobsSession session, Guid[] parentIds, CancellationToken cancellationToken)
     {
         var table = Tables.TimeJobs;
-        var current = parentId;
+        var nodes = new Dictionary<Guid, (Guid? ParentId, string Function, JobStatus Status)>();
+        Guid[] frontier = [.. parentIds.Distinct()];
+
+        for (var hop = 0; hop < JobValueLimits.MaxPredecessorWalkHops && frontier.Length > 0; hop++)
+        {
+            var next = new HashSet<Guid>();
+
+            foreach (var chunk in frontier.Chunk(_IdChunkSize))
+            {
+                await using var command = session.Command(
+                    $"SELECT {table.Id}, {table.ParentId}, {table.Function}, {table.Status} FROM {table.Sql} WHERE "
+                        + Dialect.InList(table.Id, "ids", SqlColumnType.Guid)
+                );
+                var rows = await command
+                    .Ids("ids", chunk)
+                    .ReadAsync(
+                        static reader =>
+                        {
+                            var row = new JobsRowReader(reader);
+
+                            return (
+                                Id: row.Guid(),
+                                ParentId: row.NullableGuid(),
+                                Function: row.String(),
+                                Status: row.Enum<JobStatus>()
+                            );
+                        },
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                foreach (var (id, parentId, function, status) in rows)
+                {
+                    nodes[id] = (parentId, function, status);
+
+                    if (status == JobStatus.Skipped && parentId is { } parent)
+                    {
+                        next.Add(parent);
+                    }
+                }
+            }
+
+            frontier = [.. next.Where(id => !nodes.ContainsKey(id))];
+        }
+
+        return nodes;
+    }
+
+    private static bool _HasClosingAncestor(
+        Dictionary<Guid, (Guid? ParentId, string Function, JobStatus Status)> ancestors,
+        Guid parentId
+    )
+    {
+        Guid? current = parentId;
 
         for (var hop = 0; hop < JobValueLimits.MaxPredecessorWalkHops && current is { } id; hop++)
         {
-            await using var command = session.Command(
-                $"SELECT {table.ParentId}, {table.Function}, {table.Status} FROM {table.Sql} WHERE {table.Id} = @id"
-            );
-            var rows = await command
-                .Guid("id", id)
-                .ReadAsync(
-                    static reader =>
-                    {
-                        var row = new JobsRowReader(reader);
-
-                        return (ParentId: row.NullableGuid(), Function: row.String(), Status: row.Enum<JobStatus>());
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-
-            if (rows.Count == 0)
+            if (!ancestors.TryGetValue(id, out var node))
             {
                 return false;
             }
 
-            if (rows[0].Status != JobStatus.Skipped)
+            if (node.Status != JobStatus.Skipped)
             {
-                return ChainRunConditionRules.ShouldCloseWaitSignalForNonSkippedAncestor(
-                    rows[0].Status,
-                    rows[0].Function
-                );
+                return ChainRunConditionRules.ShouldCloseWaitSignalForNonSkippedAncestor(node.Status, node.Function);
             }
 
-            current = rows[0].ParentId;
+            current = node.ParentId;
         }
 
         return false;

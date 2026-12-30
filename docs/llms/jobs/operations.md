@@ -307,7 +307,7 @@ A failed time job or cron occurrence stores `FailureFingerprint`, a versioned ke
 | PostgreSQL, SQL Server, SQLite | Yes. SQLite stores no keyed jobs, so `FindByBusinessKeyAsync` returns `null` | Yes |
 | In-memory | Yes | No. It throws `InvalidOperationException` |
 
-A persistence provider of your own that does not implement a read throws `NotSupportedException`.
+`JobTenantFilter.Of(id)` throws `ArgumentException` for an id that no job can be stored under: blank, longer than `JobsTenancyOptions.TenantIdMaxLength`, with surrounding whitespace, or with a control character or unpaired surrogate. An ambient tenant of that kind makes every read throw the same exception.
 
 With an ambient tenant, every read is scoped to it. A `JobTenantFilter` or `JobKeyScope` naming another tenant, `Any`, or `System` throws `InvalidOperationException`, and `GetRunAsync` returns `null` for a run of another tenant or of the system. Without an ambient tenant, `null` reads every run, `JobTenantFilter.System` the runs without a tenant, and `JobTenantFilter.Of(id)` one tenant. Cron occurrences are system scoped. This rule applies whether or not `RejectCrossTenantEnqueue()` is set.
 

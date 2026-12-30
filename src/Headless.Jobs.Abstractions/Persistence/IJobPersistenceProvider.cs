@@ -8,7 +8,7 @@ namespace Headless.Jobs;
 
 /// <summary>
 /// Operational-store SPI for the Jobs scheduler: the durable persistence contract a backend provider (for
-/// example the Entity Framework Core store, or the built-in in-memory provider) implements to queue, claim,
+/// example a relational store, or the built-in in-memory provider) implements to queue, claim,
 /// lease, renew, and terminalize time jobs and cron occurrences. Applications do not call this directly — they
 /// schedule work through <c>ITimeJobManager</c> / <c>ICronJobManager</c>, and the scheduler drives this
 /// provider. Implementations own the atomicity and ownership fencing described on each member.
@@ -79,7 +79,7 @@ namespace Headless.Jobs;
 /// <see cref="OperationCanceledException"/>. Providers do not swallow it, with one exception: an immediate claim
 /// (<see cref="AcquireImmediateTimeJobsAsync"/>, <see cref="AcquireImmediateCronOccurrencesAsync"/>) that has already
 /// claimed a row returns what it claimed. Storage faults surface as the backing
-/// store's own exception type (for example EF Core's <c>DbUpdateException</c> for the relational provider);
+/// store's own exception type (for example the database driver's <c>DbException</c> for a relational provider);
 /// those types are deliberately not named in these docs because this package takes no dependency on any
 /// storage stack.
 /// </para>
@@ -379,7 +379,7 @@ public partial interface IJobPersistenceProvider
     /// The acquirable jobs whose scheduled time falls inside the earliest pending second, ordered by scheduled time,
     /// with the child hierarchy attached, together with the store instant the read observed;
     /// <see cref="EarliestTimeJobs.Jobs"/> is empty when nothing is due. A provider may return only a bounded page of
-    /// that second: the Entity Framework provider returns at most one claim candidate page, ordered by scheduled time
+    /// that second: the relational providers return at most one claim candidate page, ordered by scheduled time
     /// and then by id. Jobs past the page stay due and a later peek returns them. No ownership or status is mutated, so
     /// two nodes can observe the same batch — the claim step arbitrates.
     /// </returns>
@@ -963,8 +963,7 @@ public partial interface IJobPersistenceProvider
     /// <see cref="CronRecoveryRequest.RecoveredThrough"/> and <see cref="CronRecoveryRequest.NextDueAt"/>. The
     /// evaluation ceiling truncated the walk, so carrying the watermark to the full recovery instant would step past
     /// a tail this pass never examined and nothing would revisit it; stopping at the examined prefix leaves that tail
-    /// for a later recovery pass. The <c>boundedPrefixOnly</c> branch of
-    /// <c>BasePersistenceProvider.ApplyCronRecoveryAsync</c> is the reference implementation.
+    /// for a later recovery pass.
     /// </para>
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
@@ -2204,8 +2203,8 @@ public partial interface IJobPersistenceProvider
     /// raw insert for callers that have already positioned their rows.
     /// <para>
     /// <b>The anchor must be the store's CURRENT STATEMENT clock</b> — PostgreSQL <c>clock_timestamp()</c>, SQL Server
-    /// <c>SYSUTCDATETIME()</c> — never a transaction-start clock. EF translates <c>DateTime.UtcNow</c> to PostgreSQL's
-    /// <c>now()</c>, which is frozen at transaction start, and the coordinated write path attaches to a caller
+    /// <c>SYSUTCDATETIME()</c> — never a transaction-start clock. PostgreSQL's
+    /// <c>now()</c> is frozen at transaction start, and the coordinated write path attaches to a caller
     /// transaction that may have opened long before: seeding from that anchor would position a definition before it
     /// existed and manufacture an immediate false backlog for its missed-run policy to process.
     /// </para>

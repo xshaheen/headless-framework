@@ -224,27 +224,21 @@ internal sealed partial class RelationalJobPersistenceProvider
                 var table = Tables.TimeJobs;
                 var leases = Tables.TimeJobLeases;
                 var set = JobsRowSet.For(Tables, table);
-                string until;
-                string clock;
+                var until = set.NowPlusSql(backoff);
 
-                if (Tables.IsSqlite)
-                {
-                    var now = timeProvider.GetUtcNow();
-                    clock = set.Parameter((command, name) => command.Instant(name, now));
-                    until = set.Parameter((command, name) => command.Instant(name, now + backoff));
-                }
-                else
-                {
-                    clock = SqlDialectTokens.Now;
-                    until = set.NowPlusSql(backoff);
-                }
+                // The claim predicates end a backoff on the database clock. A workflow member's eligibility belongs to
+                // the store clock instead, which the dispatch-grace sweep compares it with.
+                var sqliteNow = _SqliteStoreNow();
+                var eligibleAt = sqliteNow is { } now
+                    ? set.Parameter((command, name) => command.Instant(name, now))
+                    : SqlDialectTokens.Now;
 
                 set.Expression(table.Status, _Literal(JobStatus.Idle))
                     .Null(table.AttemptStartedAt)
                     .Expression(table.IncompatibleBackoffUntil, until)
-                    .Expression(table.ScheduledAt, $"COALESCE({table.ScheduledAt}, {clock})")
-                    .Expression(table.EligibleAt, $"COALESCE({table.EligibleAt}, {clock})")
-                    .Expression(table.UpdatedAt, clock);
+                    .Expression(table.ScheduledAt, $"COALESCE({table.ScheduledAt}, {SqlDialectTokens.Now})")
+                    .Expression(table.EligibleAt, $"COALESCE({table.EligibleAt}, {eligibleAt})")
+                    .Expression(table.UpdatedAt, SqlDialectTokens.Now);
 
                 var released = await FencedRows
                     .ReleaseAsync<Guid, bool>(

@@ -1360,11 +1360,13 @@ internal sealed partial class RelationalJobPersistenceProvider
 
             var updated = new List<Guid>(ordered.Length);
             var freshlyApplied = new List<Guid>(ordered.Length);
+            // One state applies to every row, so it is rendered, and its instant read, once.
+            var set = render();
 
             foreach (var row in ordered)
             {
                 var outcome = await JobsClaimedWrite
-                    .ApplyAsync(session, table, row, state, render(), ct)
+                    .ApplyAsync(session, table, row, state, set, ct)
                     .ConfigureAwait(false);
 
                 if (outcome == ClaimedWriteOutcome.Rejected)

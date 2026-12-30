@@ -253,6 +253,54 @@ public abstract class JobInspectorConformanceTests<TFixture>(TFixture fixture) :
     }
 
     [Fact]
+    public virtual async Task live_and_single_run_reads_cover_cron_occurrences()
+    {
+        await using var host = await _StartAsync();
+        var definition = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            Expression = "0 0 0 1 1 *",
+            ReconciledThrough = FixedInstants.LongPast,
+            NextDueAt = FixedInstants.FarFuture,
+        };
+        CronJobOccurrenceEntity Occurrence(JobStatus status, string correlationId, int day) =>
+            new()
+            {
+                Id = Guid.NewGuid(),
+                CronJobId = definition.Id,
+                Function = definition.Function,
+                Status = status,
+                CorrelationId = correlationId,
+                ScheduledAt = FixedInstants.FarFuture.AddDays(day),
+                CreatedAt = FixedInstants.LongPast,
+                UpdatedAt = FixedInstants.LongPast,
+            };
+        var waiting = Occurrence(JobStatus.Idle, "occurrence-live", 0);
+        var done = Occurrence(JobStatus.Succeeded, "occurrence-done", 1);
+
+        await using (var db = JobsTestDb.For(host.Services))
+        {
+            db.Set<CronJobEntity>().Add(definition);
+            db.Set<CronJobOccurrenceEntity>().AddRange(waiting, done);
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        var inspector = _Inspector(host);
+
+        (await inspector.GetLiveJobIdsAsync([waiting.Id, done.Id], AbortToken)).Should().BeEquivalentTo([waiting.Id]);
+        (await inspector.GetLiveCorrelationIdsAsync(["occurrence-live", "occurrence-done"], AbortToken))
+            .Should()
+            .BeEquivalentTo("occurrence-live");
+        (await inspector.GetRunAsync(done.Id, AbortToken))!.Kind.Should().Be(JobRunKind.CronJobOccurrence);
+        // Occurrences belong to no tenant.
+        (await inspector.GetLiveJobIdsAsync([waiting.Id], JobTenantFilter.Of(_Tenant), AbortToken)).Should().BeEmpty();
+        (await inspector.GetLiveJobIdsAsync([waiting.Id], JobTenantFilter.System, AbortToken))
+            .Should()
+            .BeEquivalentTo([waiting.Id]);
+    }
+
+    [Fact]
     public virtual async Task erase_payloads_clears_every_surface_of_finished_runs_only()
     {
         await using var host = await _StartAsync();
@@ -403,8 +451,16 @@ public abstract class JobInspectorConformanceTests<TFixture>(TFixture fixture) :
                 connection,
                 async (unit, _, _, ct) =>
                 {
-                    enlisted = await unit.Jobs.EnqueueAsync(new CoordinatedFacadeRequest(Guid.NewGuid(), "read"), ct);
+                    enlisted = await unit.Jobs.EnqueueAsync(
+                        new CoordinatedFacadeRequest(Guid.NewGuid(), "read"),
+                        new JobOptions { CorrelationId = "corr-unit" },
+                        ct
+                    );
                     var inspector = unit.JobInspector;
+
+                    (await inspector.GetLiveCorrelationIdsAsync(["corr-unit", "corr-missing"], ct))
+                        .Should()
+                        .BeEquivalentTo("corr-unit");
 
                     (await inspector.GetRunAsync(enlisted, ct))!.TenantId.Should().Be(_Tenant);
                     (await inspector.ListRunsAsync(new JobRunQuery(), cancellationToken: ct))
@@ -482,6 +538,53 @@ public abstract class JobInspectorConformanceTests<TFixture>(TFixture fixture) :
                 await read.Should().ThrowAsync<InvalidOperationException>().WithMessage("*another database*");
             },
             AbortToken
+        );
+    }
+
+    /// <summary>
+    /// A member whose workflow finishes after the batch locked its instances is left for the next call: without the
+    /// instance lock nothing stops a reopen while its payloads are erased.
+    /// </summary>
+    protected async Task VerifyErasureLeavesAMemberWhoseInstanceItDidNotLockAsync()
+    {
+        var holder = new HeldMemberLease();
+        await using var host = await StartInspectorHostAsync(holder);
+        var workflow = _Workflow(JobWorkflowStatus.Succeeded);
+        var step = _Payload(JobStatus.Succeeded, _Tenant);
+        step.WorkflowId = workflow.Id;
+        var sibling = _Job(JobStatus.Succeeded, _Tenant);
+        sibling.WorkflowId = workflow.Id;
+        await using (var db = JobsTestDb.For(host.Services))
+        {
+            db.Add(workflow);
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        await _SeedAsync(host, step, sibling);
+        // A node holds the sibling while the instances are locked, and lets it go before the jobs are.
+        holder.Arm(
+            () => _SetLeaseStateAsync(sibling.Id, RowLeaseState.Active),
+            () => _SetLeaseStateAsync(sibling.Id, RowLeaseState.Idle)
+        );
+
+        var raced = await host.Scheduler.ErasePayloadsAsync(new JobPayloadErasureQuery(), AbortToken);
+        var next = await host.Scheduler.ErasePayloadsAsync(new JobPayloadErasureQuery(), AbortToken);
+
+        holder.Fired.Should().BeTrue();
+        raced.TimeJobRequestsErased.Should().Be(0);
+        raced.HasMore.Should().BeTrue();
+        next.TimeJobRequestsErased.Should().Be(1);
+        next.HasMore.Should().BeFalse();
+    }
+
+    private Task _SetLeaseStateAsync(Guid jobId, RowLeaseState state)
+    {
+        var expires = state == RowLeaseState.Active ? fixture.UtcNowOffsetSqlExpression(300) : "NULL";
+
+        return fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"LeaseState\" = {(int)state}, \"LeaseExpiresAt\" = {expires}, \"LeaseHolder\" = 'node-a@1' WHERE \"Id\" = @id;",
+            AbortToken,
+            ("@id", jobId)
         );
     }
 
@@ -653,6 +756,41 @@ public abstract class JobInspectorConformanceTests<TFixture>(TFixture fixture) :
     );
 
     public sealed class InspectorRollbackException : Exception;
+
+    private sealed class HeldMemberLease : JobsCommandInterceptor
+    {
+        private Func<Task>? _take;
+        private Func<Task>? _release;
+
+        public bool Fired { get; private set; }
+
+        public void Arm(Func<Task> take, Func<Task> release)
+        {
+            _take = take;
+            _release = release;
+        }
+
+        public override void CommandExecuting(DbCommand command)
+        {
+            // The instance lock reads instances as i; the job lock is the one statement that tests r's request.
+            if (
+                command.CommandText.Contains("SELECT i.", StringComparison.Ordinal)
+                && Interlocked.Exchange(ref _take, null) is { } take
+            )
+            {
+                Hold(take);
+            }
+            else if (
+                _take is null
+                && command.CommandText.Contains("CASE WHEN r.", StringComparison.Ordinal)
+                && Interlocked.Exchange(ref _release, null) is { } release
+            )
+            {
+                Hold(release);
+                Fired = true;
+            }
+        }
+    }
 }
 
 /// <summary>
@@ -736,6 +874,45 @@ public abstract class JobsServerInspectorConformanceTests<TFixture>(TFixture fix
     }
 
     [Fact]
+    public virtual async Task an_enlisted_inspector_finds_the_units_uncommitted_keyed_job()
+    {
+        await using var host = await StartInspectorHostAsync(new JobsCommandRecorder());
+        var inspector = host.Services.GetRequiredService<IJobInspector>();
+        var key = new JobKey("inspector-unit-key");
+        var function = JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName;
+        var scope = new JobKeyScope(function, "t1");
+        await using var connection = host.CreateStoreConnection();
+        await connection.OpenAsync(AbortToken);
+
+#pragma warning disable CA2025 // False positive: the unit is awaited below, before the connection's scope ends.
+        var operation = () =>
+            Fixture.RunUnitAsync(
+                host.Services,
+                connection,
+                async (unit, _, _, ct) =>
+                {
+                    var scheduled = await unit.Jobs.ScheduleKeyedAsync(
+                        key,
+                        new CoordinatedFacadeRequest(Guid.NewGuid(), "unit"),
+                        FixedInstants.FarFuture,
+                        new JobOptions { TenantId = "t1" },
+                        ct
+                    );
+
+                    var found = await unit.JobInspector.FindByBusinessKeyAsync(scope, key, ct);
+                    found!.RunId.Should().Be(scheduled.RunId!.Value);
+
+                    throw new InspectorRollbackException();
+                },
+                AbortToken
+            );
+#pragma warning restore CA2025
+
+        await operation.Should().ThrowAsync<InspectorRollbackException>();
+        (await inspector.FindByBusinessKeyAsync(scope, key, AbortToken)).Should().BeNull();
+    }
+
+    [Fact]
     public virtual async Task list_runs_reads_no_payload_column()
     {
         var recorder = new JobsCommandRecorder();
@@ -754,6 +931,10 @@ public abstract class JobsServerInspectorConformanceTests<TFixture>(TFixture fix
             .Statements.Should()
             .NotContain(statement => statement.Contains(payloadColumn, StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public virtual Task erase_payloads_leaves_a_member_whose_instance_it_did_not_lock() =>
+        VerifyErasureLeavesAMemberWhoseInstanceItDidNotLockAsync();
 
     [Theory]
     [InlineData(false)]

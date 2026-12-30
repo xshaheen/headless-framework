@@ -487,8 +487,9 @@ internal sealed partial class RelationalJobPersistenceProvider
                     highWatermark = ids.Count == 0 ? null : ids[0];
                 }
 
+                var sqliteNow = _SqliteStoreNow();
                 var eligible =
-                    $"{stale} AND ({table.FingerprintRetryAfter} IS NULL OR {table.FingerprintRetryAfter} <= {SqlDialectTokens.Now})"
+                    $"{stale} AND ({table.FingerprintRetryAfter} IS NULL OR {table.FingerprintRetryAfter} <= {_CronClock(sqliteNow)})"
                     + (highWatermark is null ? string.Empty : $" AND {table.Id} <= @JobsThroughId");
 
                 async Task<List<(CronDispatchCandidate Candidate, DateTimeOffset StoreNow)>> ReadPageAsync(
@@ -506,6 +507,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                         """
                     );
                     BindKnown(command);
+                    _CronBindClock(command, sqliteNow);
                     command.Int32("JobsLimit", take);
 
                     if (highWatermark is { } through)
@@ -742,7 +744,8 @@ internal sealed partial class RelationalJobPersistenceProvider
                 $", {table.EvaluationFingerprint} = @fingerprint, {table.FingerprintFailureCount} = 0, {table.FingerprintRetryAfter} = NULL";
         }
 
-        var due = requireDue ? $"AND {table.NextDueAt} <= {SqlDialectTokens.Now}" : string.Empty;
+        var sqliteNow = _SqliteStoreNow();
+        var due = requireDue ? $"AND {table.NextDueAt} <= {_CronClock(sqliteNow)}" : string.Empty;
         var output = Tables.IsSqlServer
             ? $"OUTPUT inserted.{table.ReconciledThrough}, inserted.{table.NextDueAt}, {_CronNowColumn()}"
             : string.Empty;
@@ -762,6 +765,11 @@ internal sealed partial class RelationalJobPersistenceProvider
         _CronBindFence(command, advance);
         command.Instant("reconciledThrough", advance.ReconciledThrough).Instant("nextDueAt", advance.NextDueAt);
 
+        if (requireDue)
+        {
+            _CronBindClock(command, sqliteNow);
+        }
+
         if (advance.EvaluationFingerprint is { } fingerprint)
         {
             command.Text("fingerprint", fingerprint);
@@ -777,7 +785,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                     {
                         ReconciledThrough = row.Instant(),
                         NextDueAt = row.Instant(),
-                        StoreNow = row.NullableInstant() ?? timeProvider.GetUtcNow(),
+                        StoreNow = row.NullableInstant() ?? sqliteNow!.Value,
                     };
                 },
                 cancellationToken
@@ -812,20 +820,20 @@ internal sealed partial class RelationalJobPersistenceProvider
                 "jobs.cron-materialize-check",
                 async (session, ct) =>
                 {
+                    // The verdict and the reported instant come from one reading.
+                    var sqliteNow = _SqliteStoreNow();
                     await using var command = session.Command(
-                        $"SELECT CASE WHEN {table.NextDueAt} <= {SqlDialectTokens.Now} THEN 1 ELSE 0 END, {_CronNowColumn()} FROM {table.Sql} WHERE {_CronFence()}"
+                        $"SELECT CASE WHEN {table.NextDueAt} <= {_CronClock(sqliteNow)} THEN 1 ELSE 0 END, {_CronNowColumn()} FROM {table.Sql} WHERE {_CronFence()}"
                     );
                     _CronBindFence(command, advance);
+                    _CronBindClock(command, sqliteNow);
                     var rows = await command
                         .ReadAsync(
                             reader =>
                             {
                                 var row = new JobsRowReader(reader);
 
-                                return (
-                                    IsDue: row.Int32() == 1,
-                                    StoreNow: row.NullableInstant() ?? timeProvider.GetUtcNow()
-                                );
+                                return (IsDue: row.Int32() == 1, StoreNow: row.NullableInstant() ?? sqliteNow!.Value);
                             },
                             ct
                         )
@@ -2157,6 +2165,20 @@ internal sealed partial class RelationalJobPersistenceProvider
     {
         // SQLite's clock is the host's, read through the registered provider instead of the statement.
         return Tables.IsSqlite ? "NULL" : SqlDialectTokens.Now;
+    }
+
+    // The "now" a cron predicate compares with: the statement's clock, or the instant SQLite binds.
+    private static string _CronClock(DateTimeOffset? sqliteNow)
+    {
+        return sqliteNow is null ? SqlDialectTokens.Now : "@JobsStoreNow";
+    }
+
+    private static void _CronBindClock(JobsCommand command, DateTimeOffset? sqliteNow)
+    {
+        if (sqliteNow is { } now)
+        {
+            command.Instant("JobsStoreNow", now);
+        }
     }
 
     private string _CronCandidateColumns()

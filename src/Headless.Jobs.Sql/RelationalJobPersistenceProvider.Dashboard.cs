@@ -649,7 +649,7 @@ internal sealed partial class RelationalJobPersistenceProvider
     {
         var filter = _DashboardRunFilter(kind, query, withoutWaiting);
         var id = $"r.{(kind == JobRunKind.TimeJob ? Tables.TimeJobs.Id : Tables.CronJobOccurrences.Id)}";
-        var key = _DashboardSortKey(kind, query.SortBy, filter);
+        var key = _DashboardSortKey(kind, query, filter);
         var descending = query.SortDirection == ListSortDirection.Descending;
 
         if (after is { } position)
@@ -1047,9 +1047,10 @@ internal sealed partial class RelationalJobPersistenceProvider
         );
     }
 
-    private string _DashboardSortKey(JobRunKind kind, JobRunSortKey sortBy, JobsDashboardFilter filter)
+    private string _DashboardSortKey(JobRunKind kind, JobRunQuery query, JobsDashboardFilter filter)
     {
         var isTimeJob = kind == JobRunKind.TimeJob;
+        var sortBy = query.SortBy;
 
         switch (sortBy)
         {
@@ -1057,6 +1058,12 @@ internal sealed partial class RelationalJobPersistenceProvider
                 if (!isTimeJob)
                 {
                     return $"r.{Tables.CronJobOccurrences.ScheduledAt}";
+                }
+
+                // A schedule bound drops every unscheduled row, and the bare column is what an index can order by.
+                if (query.ScheduledFrom is not null || query.ScheduledBefore is not null)
+                {
+                    return $"r.{Tables.TimeJobs.ScheduledAt}";
                 }
 
                 var unscheduled = filter.Parameter((c, name) => c.Instant(name, JobRunPosition.Unscheduled));
@@ -1077,7 +1084,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                 return $"(CASE {column} {string.Join(' ', ranks)} ELSE -1 END)";
 
             default:
-                throw new ArgumentOutOfRangeException(nameof(sortBy), sortBy, "Unknown sort key.");
+                throw new ArgumentOutOfRangeException(nameof(query), query.SortBy, "Unknown sort key.");
         }
     }
 
@@ -1197,6 +1204,9 @@ internal sealed partial class RelationalJobPersistenceProvider
                 var latest = due.Parameter((c, name) => c.Instant(name, latestDue));
                 due.Where($"{scheduledAt} < {latest}");
                 var startedFrom = due.Parameter((c, name) => c.Instant(name, from));
+                // A run that ended before the window cannot have first started inside it, so its attempts are not
+                // probed. No status filter: a retried or requeued run can still have started in the window.
+                due.Where($"({executedAt} IS NULL OR {executedAt} >= {startedFrom})");
                 var startedBefore = due.Parameter((c, name) => c.Instant(name, to));
                 var threshold =
                     lateAfter == TimeSpan.Zero

@@ -23,7 +23,7 @@ internal sealed partial class RelationalJobPersistenceProvider
     public Task<IReadOnlySet<Guid>> GetLiveJobIdsAsync(
         IReadOnlyCollection<Guid> jobIds,
         JobTenantFilter tenant,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(jobIds);
@@ -39,7 +39,7 @@ internal sealed partial class RelationalJobPersistenceProvider
     public Task<IReadOnlySet<string>> GetLiveCorrelationIdsAsync(
         IReadOnlyCollection<string> correlationIds,
         JobTenantFilter tenant,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(correlationIds);
@@ -52,11 +52,7 @@ internal sealed partial class RelationalJobPersistenceProvider
         );
     }
 
-    public Task<KeyedJobSnapshot?> FindKeyedJobAsync(
-        JobKeyScope scope,
-        JobKey key,
-        CancellationToken cancellationToken = default
-    )
+    public Task<KeyedJobSnapshot?> FindKeyedJobAsync(JobKeyScope scope, JobKey key, CancellationToken cancellationToken)
     {
         Argument.IsNotNull(scope);
         Argument.IsNotNull(key);
@@ -298,7 +294,7 @@ internal sealed partial class RelationalJobPersistenceProvider
 
     public Task<JobPayloadErasureResult> EraseJobPayloadsAsync(
         JobPayloadErasureQuery query,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(query);
@@ -347,6 +343,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                 query,
                 jobIds,
                 [.. targets.Select(static x => x.Id)],
+                finished,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -462,17 +459,29 @@ internal sealed partial class RelationalJobPersistenceProvider
         var values = Tables.JobValues;
         var descriptors = Tables.CompensationDescriptors;
         var filter = _InspectorErasableJobs(query, jobIds);
-        filter.Where(
-            $"(r.{table.Request} IS NOT NULL "
-                + $"OR EXISTS (SELECT 1 FROM {values.Sql} AS v "
-                + $"WHERE v.{values.OwnerKind} = {_Literal(JobValueOwnerKind.TimeJob)} AND v.{values.OwnerId} = r.{table.Id}) "
-                + $"OR EXISTS (SELECT 1 FROM {descriptors.Sql} AS c WHERE c.{descriptors.WorkflowId} = r.{table.WorkflowId} "
-                + $"AND c.{descriptors.StepId} = r.{table.Id} AND c.{descriptors.Request} IS NOT NULL))"
-        );
         var limit = filter.Name((c, name) => c.Int32(name, query.BatchSize + 1));
+
+        // One branch per payload store, each driven by an index that holds only rows with something left to erase. A
+        // single OR over them would walk every finished job.
+        string branch(string alias, string from, string payload) =>
+            $"SELECT * FROM (SELECT DISTINCT r.{table.Id} AS JobsId, r.{table.WorkflowId} AS JobsWorkflowId "
+            + $"FROM {from} {filter.Clause} AND {payload} ORDER BY r.{table.Id} {Dialect.Limit(limit)}) AS {alias}";
+
+        var requests = branch("a", $"{table.Sql} AS r", $"r.{table.Request} IS NOT NULL");
+        var saved = branch(
+            "b",
+            $"{values.Sql} AS v INNER JOIN {table.Sql} AS r ON r.{table.Id} = v.{values.OwnerId}",
+            $"v.{values.OwnerKind} = {_Literal(JobValueOwnerKind.TimeJob)}"
+        );
+        var undo = branch(
+            "c",
+            $"{descriptors.Sql} AS c INNER JOIN {table.Sql} AS r "
+                + $"ON r.{table.Id} = c.{descriptors.StepId} AND r.{table.WorkflowId} = c.{descriptors.WorkflowId}",
+            $"c.{descriptors.Request} IS NOT NULL"
+        );
         await using var command = session.Command(
-            $"SELECT r.{table.Id}, r.{table.WorkflowId} FROM {table.Sql} AS r {filter.Clause} "
-                + $"ORDER BY r.{table.Id} {Dialect.Limit(limit)}"
+            $"SELECT u.JobsId, u.JobsWorkflowId FROM ({requests} UNION {saved} UNION {undo}) AS u "
+                + $"ORDER BY u.JobsId {Dialect.Limit(limit)}"
         );
 
         return await filter
@@ -579,6 +588,7 @@ internal sealed partial class RelationalJobPersistenceProvider
         JobPayloadErasureQuery query,
         Guid[]? jobIds,
         Guid[] targets,
+        Guid[] finishedWorkflowIds,
         CancellationToken cancellationToken
     )
     {
@@ -592,6 +602,19 @@ internal sealed partial class RelationalJobPersistenceProvider
         filter.Where(
             Dialect.InList($"r.{table.Id}", filter.Name((c, name) => c.Ids(name, targets)), SqlColumnType.Guid)
         );
+
+        // A member is taken only while its instance lock is held. A workflow that finished after the instances were
+        // locked is left for the next call, because nothing stops it from being reopened while this one erases it.
+        var lockedMember =
+            finishedWorkflowIds.Length == 0
+                ? ""
+                : " OR "
+                    + Dialect.InList(
+                        $"r.{table.WorkflowId}",
+                        filter.Name((c, name) => c.Ids(name, finishedWorkflowIds)),
+                        SqlColumnType.Guid
+                    );
+        filter.Where($"(r.{table.WorkflowId} IS NULL{lockedMember})");
         var hint = Tables.IsSqlServer ? " WITH (UPDLOCK, ROWLOCK, FORCESEEK)" : "";
         var lockClause = Tables.IsPostgreSql ? " FOR UPDATE" : "";
         await using var command = session.Command(

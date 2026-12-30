@@ -24,7 +24,7 @@ internal enum CoordinatedContextValidation
 
 /// <summary>
 /// Narrow seam for writing job rows inside the caller's active unit of work. It is deliberately separate from
-/// <see cref="IJobPersistenceProvider" />: only the relational (EF Core) provider implements
+/// <see cref="IJobPersistenceProvider" />: only the relational providers implement
 /// it, so the in-memory provider needs no throwing stub and the public persistence contract is unchanged. The
 /// manager discovers it by pattern-match (<c>persistenceProvider is ICoordinatedJobWriter</c>); a joinable
 /// relational unit of work active while the provider is <em>not</em> an

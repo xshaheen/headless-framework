@@ -329,6 +329,8 @@ internal sealed class TimeJobsTable : JobsTable, IJobsLeasedTable
         TenantCurrentKeyIndex = Constraint("UX", "CurrentKey", "Tenant");
         SystemCurrentKeyIndex = Constraint("UX", "CurrentKey", "System");
         ActiveLeaseIndex = Index("ActiveLease");
+        TenantIdIndex = Index("TenantId", "ScheduledAt", "Id");
+        PayloadIndex = Index("Request");
         KeyedMetadataCheck = Constraint("CK", "KeyedMetadata");
     }
 
@@ -422,6 +424,8 @@ internal sealed class TimeJobsTable : JobsTable, IJobsLeasedTable
     public string SystemCurrentKeyIndex { get; }
     public string ActiveLeaseIndex { get; }
     public string KeyedMetadataCheck { get; }
+    public string TenantIdIndex { get; }
+    public string PayloadIndex { get; }
 }
 
 internal sealed class CronJobsTable : JobsTable
@@ -556,6 +560,7 @@ internal sealed class CronJobOccurrencesTable : JobsTable, IJobsLeasedTable
         CorrelationIdIndex = Index("CorrelationId");
         ChangedAtIndex = Index("ChangedAt", "Id");
         ActiveLeaseIndex = Index("ActiveLease");
+        TenantIdIndex = Index("TenantId", "ScheduledAt", "Id");
     }
 
     public string Id { get; }
@@ -604,6 +609,7 @@ internal sealed class CronJobOccurrencesTable : JobsTable, IJobsLeasedTable
     public string CorrelationIdIndex { get; }
     public string ChangedAtIndex { get; }
     public string ActiveLeaseIndex { get; }
+    public string TenantIdIndex { get; }
 }
 
 internal sealed class IdempotencyReservationsTable : JobsTable
@@ -760,6 +766,7 @@ internal sealed class JobSignalKeysTable : JobsTable
 
         KeyIndex = Index("Key");
         OwnerJobIdIndex = Index("OwnerJobId");
+        PendingPayloadIndex = Index("PendingPayload");
         WorkflowIdIndex = Index("WorkflowId");
         UnmatchedIndex = Index("Unmatched");
         UnmatchedReceivedAtIndex = Index("Unmatched_ReceivedAt");
@@ -792,6 +799,7 @@ internal sealed class JobSignalKeysTable : JobsTable
     public string UnmatchedReceivedAtIndex { get; }
     public string EarlyReplyExpiresAtIndex { get; }
     public string TombstoneExpiresAtIndex { get; }
+    public string PendingPayloadIndex { get; }
 }
 
 internal sealed class JobSignalQuotaBucketsTable : JobsTable
@@ -846,6 +854,7 @@ internal sealed class JobCompensationDescriptorsTable : JobsTable
         IdentityIndex = Constraint("UX", "Identity");
         WorkflowStepIndex = Index("WorkflowId", "StepId", "Ordinal");
         UndoJobIdIndex = Index("UndoJobId");
+        PayloadIndex = Index("Request");
     }
 
     public string Id { get; }
@@ -879,6 +888,7 @@ internal sealed class JobCompensationDescriptorsTable : JobsTable
     public string IdentityIndex { get; }
     public string WorkflowStepIndex { get; }
     public string UndoJobIdIndex { get; }
+    public string PayloadIndex { get; }
 }
 
 internal sealed class JobWorkflowEventsTable : JobsTable

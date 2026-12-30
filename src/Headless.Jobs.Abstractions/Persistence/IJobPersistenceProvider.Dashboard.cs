@@ -77,6 +77,25 @@ public partial interface IJobPersistenceProvider
         );
     }
 
+    /// <summary>
+    /// Returns at most <paramref name="limit"/> runs, time jobs and cron occurrences together, that carry
+    /// <paramref name="correlationId"/>, oldest first.
+    /// </summary>
+    /// <param name="correlationId">The correlation id every run must carry, compared ordinally.</param>
+    /// <param name="limit">The most runs to return; a caller that must know whether more exist asks for one extra.</param>
+    /// <param name="cancellationToken">Token that aborts the query.</param>
+    /// <returns>The runs, ordered by <see cref="JobCorrelatedRun.ScheduledAt"/>, a run without one last.</returns>
+    /// <remarks>
+    /// A store whose text comparison is not ordinal, such as a case-insensitive column collation, still returns only
+    /// runs whose correlation id equals <paramref name="correlationId"/> character for character, and fills the limit from the
+    /// matches rather than from the rows the store considers equal. Default method built on
+    /// <see cref="ListJobRunsAsync"/>.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="correlationId"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="correlationId"/> is empty.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="limit"/> is not positive.</exception>
+    /// <exception cref="NotSupportedException">The provider does not support dashboard reads.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     async Task<IReadOnlyList<JobCorrelatedRun>> ReadJobRunsByCorrelationAsync(
         string correlationId,
         int limit,
@@ -154,6 +173,13 @@ public partial interface IJobPersistenceProvider
         );
     }
 
+    /// <summary>Returns the run, a time job or a cron occurrence, with the given identifier.</summary>
+    /// <param name="id">The run's identifier.</param>
+    /// <param name="cancellationToken">Token that aborts the query.</param>
+    /// <returns>The run, or <see langword="null"/> when no run has the identifier.</returns>
+    /// <remarks>The default throws.</remarks>
+    /// <exception cref="NotSupportedException">The provider does not support dashboard reads.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<JobRunSummary?> GetJobRunAsync(Guid id, CancellationToken cancellationToken = default)
     {
         throw new NotSupportedException($"{GetType().Name} does not support Jobs dashboard reads.");
@@ -779,6 +805,25 @@ public partial interface IJobPersistenceProvider
         );
     }
 
+    /// <summary>
+    /// Counts per status the runs of one table that <paramref name="query"/> matches, in the buckets
+    /// <paramref name="boundaries"/> bound, by scheduled time.
+    /// </summary>
+    /// <param name="kind">The table to count.</param>
+    /// <param name="query">The runs to count; the kind filter is the caller's to apply.</param>
+    /// <param name="boundaries">
+    /// The bucket edges (UTC), strictly ascending: bucket <c>i</c> holds scheduled times from <c>boundaries[i]</c>,
+    /// inclusive, to <c>boundaries[i + 1]</c>, exclusive.
+    /// </param>
+    /// <param name="cancellationToken">Token that aborts the query.</param>
+    /// <returns>One bucket per pair of adjacent edges, in order.</returns>
+    /// <remarks>
+    /// A run without a scheduled time is in no bucket. A bucket the store cannot measure carries
+    /// <see langword="null"/> counts, never empty ones. The member <see cref="CountJobRunsByBucketAsync"/> is built
+    /// on. The default throws.
+    /// </remarks>
+    /// <exception cref="NotSupportedException">The provider does not support dashboard reads.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<IReadOnlyList<JobRunBucket>> CountJobRunBucketRowsAsync(
         JobRunKind kind,
         JobRunQuery query,

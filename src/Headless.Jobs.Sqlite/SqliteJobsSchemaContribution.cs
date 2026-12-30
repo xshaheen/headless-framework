@@ -224,6 +224,8 @@ internal static class SqliteJobsSchemaContribution
                 $"{currentKey} AND {t.TenantId} IS NULL AND {t.IsCurrentGeneration} = 1"
             )}
             {_Index(t, t.ActiveLeaseIndex, t.Status, $"{t.LeaseState} = 1")}
+            {_Index(t, t.TenantIdIndex, $"{t.TenantId}, {t.ScheduledAt}, {t.Id}", $"{t.TenantId} IS NOT NULL")}
+            {_Index(t, t.PayloadIndex, t.Id, $"{t.Request} IS NOT NULL")}
             """;
     }
 
@@ -344,6 +346,7 @@ internal static class SqliteJobsSchemaContribution
             {_Index(t, t.CorrelationIdIndex, t.CorrelationId)}
             {_Index(t, t.ChangedAtIndex, $"{t.ChangedAt}, {t.Id}")}
             {_Index(t, t.ActiveLeaseIndex, t.Status, $"{t.LeaseState} = 1")}
+            {_Index(t, t.TenantIdIndex, $"{t.TenantId}, {t.ScheduledAt}, {t.Id}", $"{t.TenantId} IS NOT NULL")}
             """;
     }
 
@@ -478,6 +481,7 @@ internal static class SqliteJobsSchemaContribution
 
             {_Unique(t, t.KeyIndex, $"{t.ScopeKey}, {t.SignalName}, {t.Occurrence}")}
             {_Index(t, t.OwnerJobIdIndex, t.OwnerJobId, $"{t.OwnerJobId} IS NOT NULL")}
+            {_Index(t, t.PendingPayloadIndex, t.Id, $"{t.PendingPayload} IS NOT NULL")}
             {_Index(t, t.WorkflowIdIndex, t.WorkflowId, $"{t.WorkflowId} IS NOT NULL")}
             {_Index(t, t.UnmatchedIndex, $"{t.ScopeKey}, {t.SignalName}, {t.EarlyReplyExpiresAt}", unmatched)}
             {_Index(
@@ -554,6 +558,7 @@ internal static class SqliteJobsSchemaContribution
             {_Unique(t, t.IdentityIndex, $"{t.StepId}, {t.Function}, {t.HasExplicitOperationKey}, {t.OperationKey}")}
             {_Index(t, t.WorkflowStepIndex, $"{t.WorkflowId}, {t.StepId}, {t.Ordinal}")}
             {_Index(t, t.UndoJobIdIndex, t.UndoJobId, $"{t.UndoJobId} IS NOT NULL")}
+            {_Index(t, t.PayloadIndex, t.StepId, $"{t.Request} IS NOT NULL")}
             """;
     }
 

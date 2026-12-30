@@ -74,7 +74,7 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.Id} uuid NOT NULL,
                 {t.Function} {_Key(JobContract.NameMaxLength)} NOT NULL,
                 {t.ContractVersion} {_Key(JobContract.VersionMaxLength)} NOT NULL,
-                {t.CorrelationId} {_Text(CausalScope.IdMaxLength)} NULL,
+                {t.CorrelationId} {_Key(CausalScope.IdMaxLength)} NULL,
                 {t.CausationId} text NULL,
                 {t.Description} text NULL,
                 {t.InitIdentifier} text NULL,
@@ -85,8 +85,8 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.UpdatedAt} timestamptz NOT NULL,
                 {t.ChangedAt} timestamptz NOT NULL DEFAULT (clock_timestamp()),
                 {t.BusinessKey} {_Key(JobKey.MaxLength)} NULL,
-                {t.IntentFingerprint} {_Text(64)} NULL,
-                {t.FingerprintAlgorithm} {_Text(16)} NULL,
+                {t.IntentFingerprint} {_Key(64)} NULL,
+                {t.FingerprintAlgorithm} {_Key(16)} NULL,
                 {t.Generation} bigint NULL,
                 {t.IsCurrentGeneration} boolean NULL,
                 {t.TraceParent} {_Text(JobTraceParent.MaxLength)} NULL,
@@ -94,7 +94,7 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.LeaseGeneration} bigint NOT NULL DEFAULT 0,
                 {t.LeaseState} smallint NOT NULL DEFAULT 0,
                 {t.LeaseExpiresAt} timestamptz NULL,
-                {t.LeaseHolder} {_Text(JobsColumnLengths.OwnerId)} NULL,
+                {t.LeaseHolder} {_Key(JobsColumnLengths.OwnerId)} NULL,
                 {t.LeaseTakeoverCount} integer NOT NULL DEFAULT 0,
                 {t.Request} bytea NULL,
                 {t.ScheduledAt} timestamptz NULL,
@@ -107,7 +107,7 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.AttemptStartedAt} timestamptz NULL,
                 {t.OnNodeDeath} {_Text(JobsColumnLengths.Enum)} NOT NULL,
                 {t.ExceptionMessage} text NULL,
-                {t.FailureFingerprint} {_Text(JobFailureFingerprints.MaxLength)} NULL,
+                {t.FailureFingerprint} {_Key(JobFailureFingerprints.MaxLength)} NULL,
                 {t.SkippedReason} text NULL,
                 {t.ElapsedMilliseconds} bigint NOT NULL,
                 {t.ProgressPercent} double precision NULL,
@@ -217,6 +217,8 @@ internal static class PostgreSqlJobsSchemaContribution
                 $"{currentKey} AND {t.TenantId} IS NULL AND {t.IsCurrentGeneration} = TRUE"
             )}
             {_Index(t, t.ActiveLeaseIndex, t.Status, $"{t.LeaseState} = 1")}
+            {_Index(t, t.TenantIdIndex, $"{t.TenantId}, {t.ScheduledAt}, {t.Id}", $"{t.TenantId} IS NOT NULL")}
+            {_Index(t, t.PayloadIndex, t.Id, $"{t.Request} IS NOT NULL")}
             """;
     }
 
@@ -229,11 +231,11 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.Id} uuid NOT NULL,
                 {t.Function} {_Key(JobContract.NameMaxLength)} NOT NULL,
                 {t.ContractVersion} {_Key(JobContract.VersionMaxLength)} NOT NULL,
-                {t.CorrelationId} {_Text(CausalScope.IdMaxLength)} NULL,
+                {t.CorrelationId} {_Key(CausalScope.IdMaxLength)} NULL,
                 {t.CausationId} text NULL,
                 {t.Description} text NULL,
                 {t.InitIdentifier} text NULL,
-                {t.TenantId} {_Text(JobsTenancyOptions.TenantIdMaxLength)} NULL,
+                {t.TenantId} {_Key(JobsTenancyOptions.TenantIdMaxLength)} NULL,
                 {t.Culture} {_Text(JobContract.CultureMaxLength)} NULL,
                 {t.UICulture} {_Text(JobContract.CultureMaxLength)} NULL,
                 {t.CreatedAt} timestamptz NOT NULL,
@@ -245,7 +247,7 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.ScheduleRevision} bigint NOT NULL DEFAULT 0,
                 {t.ReconciledThrough} timestamptz NOT NULL,
                 {t.NextDueAt} timestamptz NOT NULL,
-                {t.EvaluationFingerprint} {_Text(128)} NULL,
+                {t.EvaluationFingerprint} {_Key(128)} NULL,
                 {t.FingerprintFailureCount} integer NOT NULL DEFAULT 0,
                 {t.FingerprintRetryAfter} timestamptz NULL,
                 {t.MissedRunGraceSeconds} integer NOT NULL,
@@ -278,9 +280,9 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.Function} {_Key(JobContract.NameMaxLength)} NOT NULL,
                 {t.ContractVersion} {_Key(JobContract.VersionMaxLength)} NOT NULL,
                 {t.Request} bytea NULL,
-                {t.CorrelationId} {_Text(CausalScope.IdMaxLength)} NULL,
+                {t.CorrelationId} {_Key(CausalScope.IdMaxLength)} NULL,
                 {t.CausationId} text NULL,
-                {t.TenantId} {_Text(JobsTenancyOptions.TenantIdMaxLength)} NULL,
+                {t.TenantId} {_Key(JobsTenancyOptions.TenantIdMaxLength)} NULL,
                 {t.Culture} {_Text(JobContract.CultureMaxLength)} NULL,
                 {t.UICulture} {_Text(JobContract.CultureMaxLength)} NULL,
                 {t.TraceParent} {_Text(JobTraceParent.MaxLength)} NULL,
@@ -288,14 +290,14 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.LeaseGeneration} bigint NOT NULL DEFAULT 0,
                 {t.LeaseState} smallint NOT NULL DEFAULT 0,
                 {t.LeaseExpiresAt} timestamptz NULL,
-                {t.LeaseHolder} {_Text(JobsColumnLengths.OwnerId)} NULL,
+                {t.LeaseHolder} {_Key(JobsColumnLengths.OwnerId)} NULL,
                 {t.LeaseTakeoverCount} integer NOT NULL DEFAULT 0,
                 {t.ScheduledAt} timestamptz NOT NULL,
                 {t.CronJobId} uuid NOT NULL,
                 {t.ExecutedAt} timestamptz NULL,
                 {t.OnNodeDeath} {_Text(JobsColumnLengths.Enum)} NOT NULL,
                 {t.ExceptionMessage} text NULL,
-                {t.FailureFingerprint} {_Text(JobFailureFingerprints.MaxLength)} NULL,
+                {t.FailureFingerprint} {_Key(JobFailureFingerprints.MaxLength)} NULL,
                 {t.SkippedReason} text NULL,
                 {t.Disposition} {_Text(JobsColumnLengths.Enum)} NOT NULL,
                 {t.ElapsedMilliseconds} bigint NOT NULL,
@@ -337,6 +339,7 @@ internal static class PostgreSqlJobsSchemaContribution
             {_Index(t, t.CorrelationIdIndex, t.CorrelationId)}
             {_Index(t, t.ChangedAtIndex, $"{t.ChangedAt}, {t.Id}")}
             {_Index(t, t.ActiveLeaseIndex, t.Status, $"{t.LeaseState} = 1")}
+            {_Index(t, t.TenantIdIndex, $"{t.TenantId}, {t.ScheduledAt}, {t.Id}", $"{t.TenantId} IS NOT NULL")}
             """;
     }
 
@@ -350,7 +353,7 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.Function} {_Key(JobContract.NameMaxLength)} NOT NULL,
                 {t.ContractVersion} {_Key(JobContract.VersionMaxLength)} NOT NULL,
                 {t.IdempotencyKey} {_Key(JobContract.NameMaxLength)} NOT NULL,
-                {t.TenantId} {_Text(JobsTenancyOptions.TenantIdMaxLength)} NULL,
+                {t.TenantId} {_Key(JobsTenancyOptions.TenantIdMaxLength)} NULL,
                 {t.JobId} uuid NOT NULL,
                 {t.ExpiresAt} timestamptz NOT NULL,
                 {t.CreatedAt} timestamptz NOT NULL,
@@ -374,7 +377,7 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.EndedAt} timestamptz NULL,
                 {t.Outcome} {_Text(JobsColumnLengths.Enum)} NULL,
                 {t.ExceptionMessage} text NULL,
-                {t.FailureFingerprint} {_Text(JobFailureFingerprints.MaxLength)} NULL,
+                {t.FailureFingerprint} {_Key(JobFailureFingerprints.MaxLength)} NULL,
                 CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY ({t.RunId}, {t.Number}),
                 CONSTRAINT {t.Identifier(t.RunForeignKey)} FOREIGN KEY ({t.RunId})
                     REFERENCES {runs.Sql} ({runId}) ON DELETE CASCADE
@@ -397,7 +400,7 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.DeadlineAt} timestamptz NULL,
                 {t.CurrentCompensationRound} integer NOT NULL DEFAULT 0,
                 {t.TenantId} {_Key(JobsTenancyOptions.TenantIdMaxLength)} NULL,
-                {t.CorrelationId} {_Text(CausalScope.IdMaxLength)} NULL,
+                {t.CorrelationId} {_Key(CausalScope.IdMaxLength)} NULL,
                 {t.RetentionSeconds} integer NULL,
                 {t.PurgeAfter} timestamptz NULL,
                 {t.CreatedAt} timestamptz NOT NULL,
@@ -471,6 +474,7 @@ internal static class PostgreSqlJobsSchemaContribution
 
             {_Unique(t, t.KeyIndex, $"{t.ScopeKey}, {t.SignalName}, {t.Occurrence}")}
             {_Index(t, t.OwnerJobIdIndex, t.OwnerJobId, $"{t.OwnerJobId} IS NOT NULL")}
+            {_Index(t, t.PendingPayloadIndex, t.Id, $"{t.PendingPayload} IS NOT NULL")}
             {_Index(t, t.WorkflowIdIndex, t.WorkflowId, $"{t.WorkflowId} IS NOT NULL")}
             {_Index(t, t.UnmatchedIndex, $"{t.ScopeKey}, {t.SignalName}, {t.EarlyReplyExpiresAt}", unmatched)}
             {_Index(
@@ -547,6 +551,7 @@ internal static class PostgreSqlJobsSchemaContribution
             {_Unique(t, t.IdentityIndex, $"{t.StepId}, {t.Function}, {t.HasExplicitOperationKey}, {t.OperationKey}")}
             {_Index(t, t.WorkflowStepIndex, $"{t.WorkflowId}, {t.StepId}, {t.Ordinal}")}
             {_Index(t, t.UndoJobIdIndex, t.UndoJobId, $"{t.UndoJobId} IS NOT NULL")}
+            {_Index(t, t.PayloadIndex, t.StepId, $"{t.Request} IS NOT NULL")}
             """;
     }
 

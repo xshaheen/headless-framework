@@ -36,11 +36,7 @@ internal static class JobsStorageHealthCheck
                         .ConfigureAwait(false);
 
                     // A pooled connection opens without contacting the server, so only a round trip proves it is there.
-                    await using var ping = connection.CreateCommand();
-                    ping.CommandText = "SELECT 1";
-                    await SqlCancellation
-                        .ObserveAsync(ping.ExecuteScalarAsync(cancellationToken), cancellationToken)
-                        .ConfigureAwait(false);
+                    await connection.PingAsync(cancellationToken).ConfigureAwait(false);
                 }
                 catch (DbException exception)
                 {

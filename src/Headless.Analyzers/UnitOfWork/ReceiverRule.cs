@@ -96,6 +96,7 @@ internal sealed record ReceiverRule(
                 "ResumeCronAsync",
                 "RequeueAsync",
                 "RequeueOccurrenceAsync",
+                "ErasePayloadsAsync",
             ],
             Accessor: null,
             EnlistedMetadataName: null

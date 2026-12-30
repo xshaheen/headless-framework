@@ -1086,7 +1086,8 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     /// <summary>
     /// Native-SQL gate parity. Replays the shared gate grid (every <see cref="RunCondition"/> including the
-    /// non-gated ones and <see langword="null"/> × every terminal status plus a non-terminal control) against the
+    /// non-gated ones and <see langword="null"/>, a decision condition on the selected path and off it, × every terminal
+    /// status plus a non-terminal control) against the
     /// provider's <c>TimedChildGateSql</c>, which is embedded in the native timed-out fallback claim.
     /// </summary>
     [Fact]
@@ -1100,15 +1101,18 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         );
         var pastDue = FixedInstants.LongPast;
 
-        RunCondition?[] conditions =
+        const string selectedPath = "approve";
+        (RunCondition? Condition, string? DecisionPath)[] conditions =
         [
-            null,
-            RunCondition.InProgress,
-            RunCondition.OnSuccess,
-            RunCondition.OnFailure,
-            RunCondition.OnCancelled,
-            RunCondition.OnFailureOrCancelled,
-            RunCondition.OnAnyCompletedStatus,
+            (null, null),
+            (RunCondition.InProgress, null),
+            (RunCondition.OnSuccess, null),
+            (RunCondition.OnFailure, null),
+            (RunCondition.OnCancelled, null),
+            (RunCondition.OnFailureOrCancelled, null),
+            (RunCondition.OnAnyCompletedStatus, null),
+            (RunCondition.OnDecision, selectedPath),
+            (RunCondition.OnDecision, "reject"),
         ];
         JobStatus[] statuses =
         [
@@ -1124,26 +1128,30 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var expectedClaimed = new Dictionary<Guid, bool>();
         foreach (var status in statuses)
         {
-            foreach (var condition in conditions)
+            foreach (var (condition, decisionPath) in conditions)
             {
                 // Parent is non-timed (never a fallback candidate itself) and carries the grid status.
                 var parent = _NewJob("grid-parent", scheduledAt: null);
                 parent.Status = status;
+                parent.SelectedDecisionPath = selectedPath;
 
                 // Child is an idle, past-due timed descendant carrying the grid run condition.
                 var child = _NewJob("grid-child", pastDue);
                 child.ParentId = parent.Id;
                 child.RunCondition = condition;
+                child.DecisionPath = decisionPath;
 
                 seed.Add(parent);
                 seed.Add(child);
 
                 var gated = ChainRunConditionRules.IsParentTerminalGated(condition);
-                expectedClaimed[child.Id] = !gated || ChainRunConditionRules.ParentTerminalMatches(condition, status);
+                expectedClaimed[child.Id] =
+                    !gated
+                    || ChainRunConditionRules.ParentTerminalMatches(condition, status, selectedPath, decisionPath);
             }
         }
 
-        await host.Persistence.AddTimeJobsAsync([.. seed], ct);
+        await _AddGridAsync(host, seed, ct);
 
         // The native timed-out fallback claim embeds TimedChildGateSql; a child is claimed iff the gate admits it.
         var claimedIds = (await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct))
@@ -1884,6 +1892,70 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var added = await host.TimeJobs.AddAsync(root, ct);
         return added.Id;
+    }
+
+    // An ordinary write refuses decision metadata, which only a workflow enqueue may set, so the grid inserts its rows
+    // without it and writes it straight to the table.
+    private static async Task _AddGridAsync(StartedJobsHost host, List<TimeJobEntity> seed, CancellationToken ct)
+    {
+        var decisions = seed.Where(static x => x.RunCondition is RunCondition.OnDecision)
+            .Select(static x => (x.Id, Path: x.DecisionPath))
+            .ToList();
+        var parents = seed.Where(static x => x.SelectedDecisionPath is not null)
+            .Select(static x => (x.Id, Path: x.SelectedDecisionPath))
+            .ToList();
+
+        foreach (var job in seed)
+        {
+            job.SelectedDecisionPath = null;
+
+            if (job.RunCondition is RunCondition.OnDecision)
+            {
+                job.RunCondition = RunCondition.OnSuccess;
+                job.DecisionPath = null;
+            }
+        }
+
+        await host.Persistence.AddTimeJobsAsync([.. seed], ct);
+        await using var db = JobsTestDb.For(host.Services);
+
+        foreach (var group in parents.GroupBy(static x => x.Path, StringComparer.Ordinal))
+        {
+            var ids = group.Select(static x => x.Id).ToHashSet();
+            var path = group.Key;
+            await db.Set<TimeJobEntity>()
+                .Where(x => ids.Contains(x.Id))
+                .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.SelectedDecisionPath, path), ct);
+        }
+
+        foreach (var group in decisions.GroupBy(static x => x.Path, StringComparer.Ordinal))
+        {
+            var ids = group.Select(static x => x.Id).ToHashSet();
+            var path = group.Key;
+            await db.Set<TimeJobEntity>()
+                .Where(x => ids.Contains(x.Id))
+                .ExecuteUpdateAsync(
+                    setters =>
+                        setters
+                            .SetProperty(x => x.RunCondition, RunCondition.OnDecision)
+                            .SetProperty(x => x.DecisionPath, path),
+                    ct
+                );
+        }
+
+        // The failure message below describes each row, so the objects go back to what was stored.
+        var byId = seed.ToDictionary(static x => x.Id);
+
+        foreach (var (id, path) in parents)
+        {
+            byId[id].SelectedDecisionPath = path;
+        }
+
+        foreach (var (id, path) in decisions)
+        {
+            byId[id].RunCondition = RunCondition.OnDecision;
+            byId[id].DecisionPath = path;
+        }
     }
 
     private static TimeJobEntity _NewJob(string function, DateTimeOffset? scheduledAt)

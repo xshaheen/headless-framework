@@ -11,6 +11,7 @@ using Headless.Jobs.PostgreSql;
 using Headless.Jobs.Sqlite;
 using Headless.Jobs.SqlServer;
 using Headless.Sql;
+using Headless.Sql.PostgreSql;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Data.Sqlite;
@@ -235,6 +236,68 @@ public sealed partial class JobsProviderSetupAndSchemaTests : TestBase
         contribution.HostStateTables.Should().ContainSingle().Which.Should().ContainEquivalentOf("cron");
     }
 
+    [Theory]
+    [MemberData(nameof(CommandTimeoutBounds))]
+    public async Task should_bound_the_command_timeout_of_every_relational_store(
+        Engine engine,
+        int milliseconds,
+        bool valid
+    )
+    {
+        var connectionString = _ConnectionString(engine, "timeout");
+        var timeout = TimeSpan.FromMilliseconds(milliseconds);
+        var services = _Services();
+        services.AddHeadlessJobs(jobs =>
+        {
+            _ = engine switch
+            {
+                Engine.PostgreSql => jobs.UsePostgreSql(options =>
+                {
+                    options.ConnectionString = connectionString;
+                    options.CommandTimeout = timeout;
+                }),
+                Engine.SqlServer => jobs.UseSqlServer(options =>
+                {
+                    options.ConnectionString = connectionString;
+                    options.CommandTimeout = timeout;
+                }),
+                _ => jobs.UseSqlite(options =>
+                {
+                    options.ConnectionString = connectionString;
+                    options.CommandTimeout = timeout;
+                }),
+            };
+        });
+        await using var provider = services.BuildServiceProvider();
+
+        var act = () => provider.GetRequiredService<RelationalJobsStorage>();
+
+        if (valid)
+        {
+            act.Should().NotThrow();
+        }
+        else
+        {
+            act.Should().Throw<OptionsValidationException>();
+        }
+    }
+
+    public static TheoryData<Engine, int, bool> CommandTimeoutBounds()
+    {
+        var data = new TheoryData<Engine, int, bool>();
+
+        foreach (var engine in Enum.GetValues<Engine>())
+        {
+            data.Add(engine, 0, false);
+            data.Add(engine, -1, false);
+            data.Add(engine, 1, true);
+            data.Add(engine, 3_600_000, true);
+            data.Add(engine, 3_600_001, false);
+        }
+
+        return data;
+    }
+
     [Fact]
     public async Task should_keep_every_postgresql_identifier_within_the_engine_limit()
     {
@@ -247,53 +310,71 @@ public sealed partial class JobsProviderSetupAndSchemaTests : TestBase
         identifiers.Should().NotContain(name => Encoding.UTF8.GetByteCount(name) > 63);
     }
 
+    // Columns that hold keys or identifiers, which every server must compare byte for byte.
+    private static readonly string[] _KeyColumns =
+    [
+        "Function",
+        "ContractVersion",
+        "CorrelationId",
+        "TenantId",
+        "BusinessKey",
+        "IntentFingerprint",
+        "FingerprintAlgorithm",
+        "EvaluationFingerprint",
+        "StepName",
+        "ResultName",
+        "ResultVersion",
+        "DecisionPath",
+        "SelectedDecisionPath",
+        "SignalName",
+        "SignalVersion",
+        "SignalOccurrence",
+        "FailureFingerprint",
+        "LeaseHolder",
+        "ScopeKey",
+        "IdempotencyKey",
+        "Name",
+        "RootFunction",
+        "Version",
+        "Occurrence",
+        "ExpectedVersion",
+        "PayloadVersion",
+        "PayloadDigest",
+        "OperationKey",
+        "RequestDigest",
+        "Actor",
+    ];
+
     [Fact]
     public async Task should_compare_sql_server_key_text_byte_for_byte()
     {
-        string[] keyColumns =
-        [
-            "Function",
-            "ContractVersion",
-            "CorrelationId",
-            "TenantId",
-            "BusinessKey",
-            "IntentFingerprint",
-            "FingerprintAlgorithm",
-            "EvaluationFingerprint",
-            "StepName",
-            "ResultName",
-            "ResultVersion",
-            "DecisionPath",
-            "SelectedDecisionPath",
-            "SignalName",
-            "SignalVersion",
-            "SignalOccurrence",
-            "FailureFingerprint",
-            "LeaseHolder",
-            "ScopeKey",
-            "IdempotencyKey",
-            "Name",
-            "RootFunction",
-            "Version",
-            "Occurrence",
-            "ExpectedVersion",
-            "PayloadVersion",
-            "PayloadDigest",
-            "OperationKey",
-            "RequestDigest",
-            "Actor",
-        ];
         await using var provider = _Host(Engine.SqlServer, _ConnectionString(Engine.SqlServer, "ddl"));
         var sql = provider.GetRequiredService<SchemaContribution>().Steps[0].Sql;
 
         var keys = _SqlServerTextColumn
             .Matches(sql)
+            .Where(match => _KeyColumns.Contains(match.Groups["column"].Value, StringComparer.Ordinal))
+            .ToArray();
+
+        keys.Select(match => match.Groups["column"].Value).Distinct().Should().BeEquivalentTo(_KeyColumns);
+        keys.Should().OnlyContain(match => match.Groups["collation"].Value == "Latin1_General_100_BIN2");
+        sql.Should().NotContain("_UTF8");
+    }
+
+    [Fact]
+    public async Task should_compare_postgresql_key_text_byte_for_byte()
+    {
+        var keyColumns = _KeyColumns.Select(PostgreSqlDialect.Instance.Name).ToArray();
+        await using var provider = _Host(Engine.PostgreSql, _ConnectionString(Engine.PostgreSql, "ddl"));
+        var sql = provider.GetRequiredService<SchemaContribution>().Steps[0].Sql;
+
+        var keys = _PostgreSqlTextColumn
+            .Matches(sql)
             .Where(match => keyColumns.Contains(match.Groups["column"].Value, StringComparer.Ordinal))
             .ToArray();
 
         keys.Select(match => match.Groups["column"].Value).Distinct().Should().BeEquivalentTo(keyColumns);
-        keys.Should().OnlyContain(match => match.Groups["collation"].Value == "Latin1_General_100_BIN2");
-        sql.Should().NotContain("_UTF8");
+        keys.Should().OnlyContain(match => match.Groups["collation"].Value == "C");
     }
 
     [Fact]
@@ -533,4 +614,11 @@ public sealed partial class JobsProviderSetupAndSchemaTests : TestBase
         matchTimeoutMilliseconds: 1000
     )]
     private static partial Regex _SqlServerTextColumn { get; }
+
+    [GeneratedRegex(
+        "\"(?<column>\\w+)\" varchar\\(\\d+\\)( COLLATE \"(?<collation>\\w+)\")?",
+        RegexOptions.ExplicitCapture,
+        matchTimeoutMilliseconds: 1000
+    )]
+    private static partial Regex _PostgreSqlTextColumn { get; }
 }

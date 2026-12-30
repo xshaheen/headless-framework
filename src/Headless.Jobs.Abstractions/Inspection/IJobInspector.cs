@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using Headless.Checks;
 
 #pragma warning disable MA0048 // Topic file grouping IJobInspector with its filter, snapshot, and erasure shapes.
@@ -37,10 +38,34 @@ public sealed record JobTenantFilter
     /// <summary>Returns the filter that covers only the runs of <paramref name="tenantId"/>.</summary>
     /// <param name="tenantId">The tenant identifier.</param>
     /// <exception cref="ArgumentNullException"><paramref name="tenantId"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="tenantId"/> is blank.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="tenantId"/> is blank, longer than <see cref="JobsTenancyOptions.TenantIdMaxLength"/>, or carries
+    /// surrounding whitespace, a control character, or an unpaired surrogate. No job can be stored under such a value.
+    /// </exception>
     public static JobTenantFilter Of(string tenantId)
     {
         Argument.IsNotNullOrWhiteSpace(tenantId);
+
+        // Refused here, before a store sees it: a server rejects some of these mid-statement and compares others loosely.
+        // Neither message prints the identifier.
+        if (tenantId.Length > JobsTenancyOptions.TenantIdMaxLength)
+        {
+            throw new ArgumentException(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The tenant identifier length ({tenantId.Length}) exceeds the maximum of {JobsTenancyOptions.TenantIdMaxLength}."
+                ),
+                nameof(tenantId)
+            );
+        }
+
+        if (!JobContract.HasPortableCharacters(tenantId))
+        {
+            throw new ArgumentException(
+                "A tenant identifier cannot carry surrounding whitespace, control characters, or invalid Unicode.",
+                nameof(tenantId)
+            );
+        }
 
         return new(includeAll: false, tenantId);
     }
@@ -167,7 +192,6 @@ public sealed record JobPayloadErasureResult
 /// The injected inspector reads committed state. <c>unit.JobInspector</c> reads through the unit's transaction, so it
 /// also sees the jobs that unit has written.
 /// </para>
-/// <para>A persistence provider that does not implement a read throws <see cref="NotSupportedException"/>.</para>
 /// </remarks>
 public interface IJobInspector
 {

@@ -17,6 +17,8 @@ namespace Tests;
 public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
+    protected TFixture Fixture => fixture;
+
     /// <summary>
     /// A row due two seconds from now on the store clock must be peeked by a node whatever its own clock says. Bounding
     /// the peek on the node clock hid it from a node ten minutes ahead (node now − 1s is far past the row), so that node
@@ -37,7 +39,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         );
         var id = Guid.NewGuid();
         await fixture.SeedTimeJobAsync(id, "peek-skew", (int)JobStatus.Idle, null, ct);
-        await _SetScheduledAtOnStoreClockAsync([id], offsetSeconds: 2, ct);
+        await SetScheduledAtOnStoreClockAsync([id], offsetSeconds: 2, ct);
 
         var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
 
@@ -104,8 +106,8 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         var futureId = Guid.NewGuid();
         await fixture.SeedTimeJobAsync(dueId, "acquire-lead", (int)JobStatus.Idle, null, ct);
         await fixture.SeedTimeJobAsync(futureId, "acquire-lead", (int)JobStatus.Idle, null, ct);
-        await _SetScheduledAtOnStoreClockAsync([dueId], offsetSeconds: -1, ct);
-        await _SetScheduledAtOnStoreClockAsync([futureId], offsetSeconds: 30, ct);
+        await SetScheduledAtOnStoreClockAsync([dueId], offsetSeconds: -1, ct);
+        await SetScheduledAtOnStoreClockAsync([futureId], offsetSeconds: 30, ct);
 
         var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync([dueId, futureId], ct);
 
@@ -133,45 +135,13 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         await _SetBackoffOnStoreClockAsync(backedOffId, offsetSeconds: 300, ct);
 
         // One statement, so both rows share one execution instant and fall in the same peek window.
-        await _SetScheduledAtOnStoreClockAsync([endedId, backedOffId], offsetSeconds: 2, ct);
+        await SetScheduledAtOnStoreClockAsync([endedId, backedOffId], offsetSeconds: 2, ct);
         var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
-        await _SetScheduledAtOnStoreClockAsync([endedId, backedOffId], offsetSeconds: -1, ct);
+        await SetScheduledAtOnStoreClockAsync([endedId, backedOffId], offsetSeconds: -1, ct);
         var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync([endedId, backedOffId], ct);
 
         peek.Jobs.Select(x => x.Id).Should().Equal(endedId);
         acquired.Select(x => x.Id).Should().Equal(endedId);
-    }
-
-    /// <summary>
-    /// A workflow's deadline passes on the store clock, for the peek and for the immediate acquire. A leading node must
-    /// not withhold a workflow that still has time, and a lagging node must not start a step after the deadline.
-    /// </summary>
-    [Theory]
-    [InlineData(600)]
-    [InlineData(-600)]
-    public virtual async Task peek_and_immediate_acquire_end_a_workflow_deadline_on_the_store_clock(int nodeSkewSeconds)
-    {
-        var ct = AbortToken;
-        await using var host = await fixture.StartHostAsync(
-            "deadline-skew",
-            timeProvider: await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromSeconds(nodeSkewSeconds), ct),
-            configureJobs: static jobs => jobs.AddModule<CompensationTestModule>(),
-            cancellationToken: ct
-        );
-        var openId = await _EnqueueWorkflowAsync(host, "deadline-open", ct);
-        var expiredId = await _EnqueueWorkflowAsync(host, "deadline-expired", ct);
-        var storeNow = await fixture.ReadStoreUtcNowAsync(ct);
-        await _SetWorkflowDeadlineAsync(host, openId, storeNow.AddSeconds(300), ct);
-        await _SetWorkflowDeadlineAsync(host, expiredId, storeNow.AddSeconds(-1), ct);
-
-        // One statement, so both rows share one execution instant and fall in the same peek window.
-        await _SetScheduledAtOnStoreClockAsync([openId, expiredId], offsetSeconds: 2, ct);
-        var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
-        await _SetScheduledAtOnStoreClockAsync([openId, expiredId], offsetSeconds: -1, ct);
-        var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync([openId, expiredId], ct);
-
-        peek.Jobs.Select(x => x.Id).Should().Equal(openId);
-        acquired.Select(x => x.Id).Should().Equal(openId);
     }
 
     /// <summary>A row this node already holds is skipped by peek, while a row with a lapsed foreign lease is returned.</summary>
@@ -190,7 +160,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         await _SetLeaseExpiryOnStoreClockAsync(lapsedId, offsetSeconds: -60, ct);
 
         // One statement, so both rows share one scheduled instant and fall in the same peek window.
-        await _SetScheduledAtOnStoreClockAsync([heldId, lapsedId], offsetSeconds: 2, ct);
+        await SetScheduledAtOnStoreClockAsync([heldId, lapsedId], offsetSeconds: 2, ct);
 
         var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
 
@@ -322,7 +292,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         }
     }
 
-    private Task _SetScheduledAtOnStoreClockAsync(Guid[] ids, int offsetSeconds, CancellationToken ct)
+    protected Task SetScheduledAtOnStoreClockAsync(Guid[] ids, int offsetSeconds, CancellationToken ct)
     {
         var parameters = ids.Select((_, index) => $"@id{index}").ToArray();
         return fixture.ExecuteSqlAsync(
@@ -331,6 +301,35 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
             ct,
             [.. ids.Select((id, index) => (parameters[index], (object?)id))]
         );
+    }
+
+    /// <summary>
+    /// A server workflow's deadline passes on the store clock, for the peek and for the immediate acquire. A leading node must
+    /// not withhold a workflow that still has time, and a lagging node must not start a step after the deadline.
+    /// </summary>
+    protected async Task VerifyPeekAndImmediateAcquireEndAWorkflowDeadlineOnTheStoreClockAsync(int nodeSkewSeconds)
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "deadline-skew",
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromSeconds(nodeSkewSeconds), ct),
+            configureJobs: static jobs => jobs.AddModule<CompensationTestModule>(),
+            cancellationToken: ct
+        );
+        var openId = await _EnqueueWorkflowAsync(host, "deadline-open", ct);
+        var expiredId = await _EnqueueWorkflowAsync(host, "deadline-expired", ct);
+        var storeNow = await fixture.ReadStoreUtcNowAsync(ct);
+        await SetWorkflowDeadlineAsync(host, openId, storeNow.AddSeconds(300), ct);
+        await SetWorkflowDeadlineAsync(host, expiredId, storeNow.AddSeconds(-1), ct);
+
+        // One statement, so both rows share one execution instant and fall in the same peek window.
+        await SetScheduledAtOnStoreClockAsync([openId, expiredId], offsetSeconds: 2, ct);
+        var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
+        await SetScheduledAtOnStoreClockAsync([openId, expiredId], offsetSeconds: -1, ct);
+        var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync([openId, expiredId], ct);
+
+        peek.Jobs.Select(x => x.Id).Should().Equal(openId);
+        acquired.Select(x => x.Id).Should().Equal(openId);
     }
 
     /// <summary>Enqueues a one-step workflow; its first step's row carries the workflow's id.</summary>
@@ -344,7 +343,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
             ct
         );
 
-    private static async Task _SetWorkflowDeadlineAsync(
+    protected static async Task SetWorkflowDeadlineAsync(
         StartedJobsHost host,
         Guid workflowId,
         DateTimeOffset deadlineAt,
@@ -376,7 +375,8 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
 }
 
 /// <summary>
-/// The peek facts that claim a row between two of the store's reads, which only a server driver publishes.
+/// The peek facts only a server can show: a row claimed between two of the store's reads, which only a server driver
+/// publishes, and a node clock skewed against a store clock that runs outside the host.
 /// </summary>
 public abstract class JobsServerPeekConformanceTests<TFixture>(TFixture fixture)
     : JobsPeekConformanceTests<TFixture>(fixture)
@@ -392,4 +392,10 @@ public abstract class JobsServerPeekConformanceTests<TFixture>(TFixture fixture)
     [Fact]
     public virtual Task peek_stops_looking_when_another_node_claims_every_row_it_finds() =>
         VerifyPeekStopsLookingWhenAnotherNodeClaimsEveryRowItFindsAsync();
+
+    [Theory]
+    [InlineData(600)]
+    [InlineData(-600)]
+    public virtual Task peek_and_immediate_acquire_end_a_workflow_deadline_on_the_store_clock(int nodeSkewSeconds) =>
+        VerifyPeekAndImmediateAcquireEndAWorkflowDeadlineOnTheStoreClockAsync(nodeSkewSeconds);
 }
