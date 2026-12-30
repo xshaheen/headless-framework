@@ -194,6 +194,37 @@ public static class JobsSchedulePolicyScenarios
             SchedulePolicyTestModule.Invocations(correlation).Should().Be(1);
         }
 
+        // Requeue is an operator action, so a calendar that closed after the run failed does not stop it.
+        {
+            var name = $"requeue-{suffix}";
+            await scheduler.UpsertSchedulePolicyAsync(new SchedulePolicyBuilder(name).Build(), ct);
+            var correlation = $"{SchedulePolicyTestModule.FailingPrefix}{suffix}";
+            var jobId = await scheduler.ScheduleAsync(
+                new PolicyArgs(correlation),
+                _Now(),
+                new JobOptions { SchedulePolicyName = name },
+                ct
+            );
+            await Eventually.UntilAsync(
+                probeCt => JobsScenarioReads.ReadAsync(store, jobId, probeCt),
+                j => j?.Status is JobStatus.Failed,
+                timeout: _WaitBudget,
+                interval: TimeSpan.FromMilliseconds(25),
+                cancellationToken: ct
+            );
+            await scheduler.UpsertSchedulePolicyAsync(_Closed(name, today, days: 3), ct);
+
+            (await scheduler.RequeueAsync(jobId, ct)).Should().Be(JobRequeueOutcome.Requeued);
+
+            await Eventually.UntilAsync(
+                _ => Task.FromResult(SchedulePolicyTestModule.Invocations(correlation)),
+                count => count == 2,
+                timeout: _WaitBudget,
+                interval: TimeSpan.FromMilliseconds(25),
+                cancellationToken: ct
+            );
+        }
+
         SchedulePolicyTestModule.Invocations(suffix).Should().Be(0);
 
         var unknown = () =>
@@ -364,6 +395,9 @@ public sealed class SchedulePolicyTestModule : IJobsModule
 
     private static readonly ConcurrentDictionary<string, int> _Invocations = new(StringComparer.Ordinal);
 
+    /// <summary>A correlation that starts with this makes every run fail.</summary>
+    public const string FailingPrefix = "fail-";
+
     public static int Invocations(string correlation) => _Invocations.GetValueOrDefault(correlation);
 
     public static void Register(JobsCatalogBuilder catalog)
@@ -384,6 +418,11 @@ public sealed class SchedulePolicyTestModule : IJobsModule
                             await JobsRequestProvider.GetRequestAsync<PolicyArgs>(ctx, ct).ConfigureAwait(false)
                         )!;
                         _Invocations.AddOrUpdate(args.Correlation, 1, static (_, count) => count + 1);
+
+                        if (args.Correlation.StartsWith(FailingPrefix, StringComparison.Ordinal))
+                        {
+                            throw new InvalidOperationException("This run is asked to fail.");
+                        }
                     },
                 },
             }
