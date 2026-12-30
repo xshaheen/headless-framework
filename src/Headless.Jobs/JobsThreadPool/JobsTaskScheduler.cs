@@ -1399,7 +1399,10 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             // Preserve bounded shutdown when user work ignores cancellation.
         }
 
-        while (_activeTasks > 0 && TimeProvider.System.GetElapsedTime(shutdownStarted) < _ShutdownBound)
+        while (
+            (_activeTasks > 0 || _pendingLongRunningAdmissions > 0)
+            && TimeProvider.System.GetElapsedTime(shutdownStarted) < _ShutdownBound
+        )
         {
             await Task.Delay(TimeSpan.FromMilliseconds(10), TimeProvider.System, CancellationToken.None)
                 .ConfigureAwait(false);
