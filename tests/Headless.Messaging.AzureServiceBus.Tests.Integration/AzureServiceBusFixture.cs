@@ -83,8 +83,19 @@ public sealed class AzureServiceBusFixture : IAsyncLifetime
                 AzureServiceBusMessagingOptions.DefaultTopicPath,
                 async () => await _DeleteQueueAsync(queueName, CancellationToken.None),
                 cancellationToken,
-                replacementToken =>
-                    _CreateSessionAsync(
+                async replacementToken =>
+                {
+                    // A test that deleted the queue replaces the session as a deployment that restored the queue would.
+                    if (!_queues.ContainsKey(queueName))
+                    {
+                        await _CreateQueueAsync(
+                            queueName,
+                            replacementToken,
+                            maxDeliveryCount: options.DeliveryLimit ?? 10
+                        );
+                    }
+
+                    return await _CreateSessionAsync(
                         MessageLane.Queue,
                         queueName,
                         group,
@@ -93,7 +104,8 @@ public sealed class AzureServiceBusFixture : IAsyncLifetime
                         cancellationToken: replacementToken,
                         createReplacementSession: null,
                         sessionOptions: options
-                    ),
+                    );
+                },
                 sessionOptions: options
             );
         }
@@ -108,6 +120,12 @@ public sealed class AzureServiceBusFixture : IAsyncLifetime
     public async ValueTask CreateQueueAsync(string queueName, CancellationToken cancellationToken)
     {
         await _CreateQueueAsync(queueName, cancellationToken);
+    }
+
+    /// <summary>Deletes the queue of a session this fixture created; the session's replacement creates it again.</summary>
+    public ValueTask DeleteQueueAsync(string queueName, CancellationToken cancellationToken)
+    {
+        return _DeleteQueueAsync(queueName, cancellationToken);
     }
 
     public async ValueTask<string> CreateTopicAsync(CancellationToken cancellationToken)

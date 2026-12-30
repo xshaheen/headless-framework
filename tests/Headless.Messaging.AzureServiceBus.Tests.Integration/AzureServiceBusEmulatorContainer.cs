@@ -158,10 +158,25 @@ internal sealed class AzureServiceBusEmulatorContainer : IAsyncDisposable
     /// Stops and starts the emulator while SQL Server keeps running, the documented way to reset it. Messages are lost;
     /// the entities in <c>Config.json</c> come back.
     /// </summary>
+    /// <remarks>
+    /// The emulator can answer AMQP before it has recreated its entities, and a consumer told that its queue does not
+    /// exist ends listening. A namespace that comes back from an outage never loses its entities, so clients stay cut off
+    /// until the port check, which reads the container's own published port, finds the identity queue again.
+    /// </remarks>
     public async Task RestartAsync(CancellationToken cancellationToken)
     {
-        await Emulator.StopAsync(cancellationToken).ConfigureAwait(false);
-        await _portCheck.StartAsync(Emulator, cancellationToken).ConfigureAwait(false);
+        _amqpForwarder?.RefusesConnections = true;
+
+        try
+        {
+            await Emulator.StopAsync(cancellationToken).ConfigureAwait(false);
+            await _portCheck.StartAsync(Emulator, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _amqpForwarder?.RefusesConnections = false;
+        }
+
         ConnectionString = _BuildConnectionString();
     }
 

@@ -64,6 +64,12 @@ internal sealed class AzureServiceBusConsumerClient(
     private readonly BrokerReachabilityReporter _reachability = new();
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    // The error handler hands ListeningAsync the missing entity here. It is a result and not a fault, so a client that is
+    // stopped before it reads the result leaves no unobserved exception.
+    private readonly TaskCompletionSource<ResourceProvisioningException> _entityMissing = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+
     private readonly Lock _processorLock = new();
     private int _disposed;
     private int _hasStartedProcessing;
@@ -282,15 +288,15 @@ internal sealed class AzureServiceBusConsumerClient(
         }
 
         // The processors receive on their own threads, so this call is only the loop's lifetime: it ends when the caller
-        // stops listening, which is what tells the core that a returned listener is a dead one. Keeping startup inside
-        // the same cleanup ensures a cancelled or partially-failed startup stops any started processor and blocks a
-        // later resume from restarting an exited listener.
+        // stops listening, or with the error for an entity that no longer exists, which tells the core to rebuild the
+        // subscription. Keeping startup inside the same cleanup ensures a cancelled or partially-failed startup stops any
+        // started processor and blocks a later resume from restarting an exited listener.
         try
         {
             await initialStart.WaitAsync(cancellationToken).ConfigureAwait(false);
             _ready.TrySetResult();
 
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            throw await _entityMissing.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -748,11 +754,31 @@ internal sealed class AzureServiceBusConsumerClient(
             _StartRecoveryProbe();
         }
 
-        return
-            _everyInstance
-            && args.Exception is ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound }
-            ? _RecoverEveryInstanceSubscriptionAsync(args.CancellationToken)
-            : Task.CompletedTask;
+        if (!AzureServiceBusTopology.IsNotFound(args.Exception))
+        {
+            return Task.CompletedTask;
+        }
+
+        if (_everyInstance)
+        {
+            return _RecoverEveryInstanceSubscriptionAsync(args.CancellationToken);
+        }
+
+        // The deployment owns a competing consumer's queue or subscription, so the client cannot recreate it, and the
+        // processor would retry a receive that keeps failing while the subscription still counts as healthy. Ending
+        // listening lets the core mark it failed and rebuild it until the entity exists. A settlement can fail this way
+        // too, but only the receive decides whether the client can still consume.
+        if (args.ErrorSource is ServiceBusErrorSource.Receive or ServiceBusErrorSource.AcceptSession)
+        {
+            _entityMissing.TrySetResult(
+                new ResourceProvisioningException(
+                    $"Azure Service Bus entity '{args.EntityPath}' does not exist. {AzureServiceBusTopology.ProvisionHint}",
+                    args.Exception
+                )
+            );
+        }
+
+        return Task.CompletedTask;
     }
 
     // Azure deletes an every-instance subscription nobody received from for the idle period, which a connection lost
