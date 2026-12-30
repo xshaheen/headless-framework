@@ -143,8 +143,8 @@ public static class HeadlessWebApplicationFactoryExtensions
 
                 if (isPartialGraph)
                 {
-                    // An entry point such as RunHeadlessAsync constructs every hosted service before the start, and
-                    // one that no named root needs may not be constructible.
+                    // An entry point can read the hosted services itself before the start, and one that no named root
+                    // needs may not be constructible.
                     services.RemoveAll<IHostedService>();
                 }
             });

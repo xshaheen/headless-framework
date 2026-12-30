@@ -90,6 +90,29 @@ public sealed class HostCompositionValidationTests : TestBase
     }
 
     [Fact]
+    public async Task should_build_no_hosted_service_of_an_entry_point_that_calls_run_headless()
+    {
+        // given - the service defaults switch the test entry point to RunHeadlessAsync.
+        var constructions = 0;
+        await using var factory = _Factory(
+            services =>
+                services.AddSingleton<IHostedService>(_ =>
+                {
+                    constructions++;
+
+                    return new RecordingWorker();
+                }),
+            "UseHeadlessDefaults"
+        );
+
+        // when
+        await factory.ValidateCompositionAsync(cancellationToken: AbortToken);
+
+        // then
+        constructions.Should().Be(0);
+    }
+
+    [Fact]
     public async Task should_fail_an_entry_point_that_misses_use_headless()
     {
         // given

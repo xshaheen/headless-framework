@@ -32,7 +32,7 @@ app.MapGet("/", () => "ok");
 app.MapGet("/remote-ip", (HttpContext context) => context.Connection.RemoteIpAddress?.ToString() ?? "");
 app.MapGet("/time", (TimeProvider tp) => tp.GetUtcNow().ToString("O"));
 
-// The composition tests also need the Headless run entry point, which reads hosted services before the start.
+// The composition tests also need an entry point that runs the host with RunHeadlessAsync.
 if (useHeadless)
 {
     return await app.RunHeadlessAsync(args);
