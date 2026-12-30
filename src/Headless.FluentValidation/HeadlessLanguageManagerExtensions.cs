@@ -102,6 +102,10 @@ public static class HeadlessLanguageManagerExtensions
     /// badly inside an Arabic sentence, and clients show a field error next to the field it belongs to.
     /// </para>
     /// <para>
+    /// Every value FluentValidation fills in is wrapped in the invisible isolate marks U+2068 and U+2069, so a number,
+    /// date, or Latin value keeps its reading order inside the Arabic sentence.
+    /// </para>
+    /// <para>
     /// Each entry replaces whatever text the manager holds for <c>ar-EG</c> and that key. Add your own <c>ar-EG</c>
     /// translations after this call: one added before it is overwritten.
     /// </para>
@@ -125,6 +129,10 @@ public static class HeadlessLanguageManagerExtensions
     /// badly inside an Arabic sentence, and clients show a field error next to the field it belongs to.
     /// </para>
     /// <para>
+    /// Every value FluentValidation fills in is wrapped in the invisible isolate marks U+2068 and U+2069, so a number,
+    /// date, or Latin value keeps its reading order inside the Arabic sentence.
+    /// </para>
+    /// <para>
     /// Each entry replaces whatever text the manager holds for <c>ar</c> and that key. Add your own <c>ar</c>
     /// translations after this call: one added before it is overwritten.
     /// </para>
@@ -145,7 +153,12 @@ public static class HeadlessLanguageManagerExtensions
     {
         foreach (var (key, message) in messages)
         {
-            languageManager.AddTranslation(culture, key, message);
+            languageManager.AddTranslation(culture, key, _IsolateTokens(message));
         }
     }
+
+    // FluentValidation fills the tokens at validation time, so the marks go around the token: without them a negative
+    // number, a date, or a Latin value reorders inside the Arabic sentence.
+    private static string _IsolateTokens(string message) =>
+        message.Replace("{", "\u2068{", StringComparison.Ordinal).Replace("}", "}\u2069", StringComparison.Ordinal);
 }
