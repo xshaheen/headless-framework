@@ -24,7 +24,6 @@ internal static class SetupRequestBinding
         services.TryAddEnumerable(ServiceDescriptor.Singleton<MatcherPolicy, EnumNamingMatcherPolicy>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<MatcherPolicy, RequestSizeLimitMatcherPolicy>());
         services.TryAddEnumerable(ServiceDescriptor.Transient<IConfigureOptions<MvcOptions>, ConfigureMvcEnumNaming>());
-        RequestSizeLimitConnectionCloseExceptionHandler.Register(services);
 
         return services;
     }

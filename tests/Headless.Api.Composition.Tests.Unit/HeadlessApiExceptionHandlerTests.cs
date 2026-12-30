@@ -12,14 +12,12 @@ using Headless.Logging;
 using Headless.MultiTenancy;
 using Headless.Primitives;
 using Headless.Testing.Tests;
-using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -1007,143 +1005,6 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .ContainSingle(e => e.EventId.Id == 5015)
             .Which.Level.Should()
             .Be(LogLevel.Debug);
-    }
-
-    [Theory]
-    [InlineData("HTTP/1.1", null, StatusCodes.Status413PayloadTooLarge, "close")]
-    [InlineData("HTTP/1.1", null, StatusCodes.Status400BadRequest, null)]
-    [InlineData("HTTP/1.0", null, StatusCodes.Status413PayloadTooLarge, null)]
-    [InlineData("HTTP/1.0", "keep-alive", StatusCodes.Status413PayloadTooLarge, "close")]
-    [InlineData("HTTP/1.0", "upgrade, Keep-Alive", StatusCodes.Status413PayloadTooLarge, "close")]
-    [InlineData("HTTP/1.0", "close", StatusCodes.Status413PayloadTooLarge, null)]
-    [InlineData("HTTP/2", null, StatusCodes.Status413PayloadTooLarge, null)]
-    [InlineData("HTTP/3", null, StatusCodes.Status413PayloadTooLarge, null)]
-    public async Task should_set_connection_close_only_on_http11_or_http10_keep_alive_413(
-        string protocol,
-        string? requestConnection,
-        int statusCode,
-        string? expectedConnection
-    )
-    {
-        // given
-        var harness = _CreateHarness();
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Protocol = protocol;
-        if (requestConnection is not null)
-        {
-            httpContext.Request.Headers.Connection = requestConnection;
-        }
-
-        // when
-        var result = await harness.Handler.TryHandleAsync(
-            httpContext,
-            new BadHttpRequestException("body", statusCode),
-            AbortToken
-        );
-
-        // then
-        result.Should().BeTrue();
-        if (expectedConnection is null)
-        {
-            httpContext.Response.Headers.Connection.Should().BeEmpty();
-        }
-        else
-        {
-            httpContext.Response.Headers.Connection.ToString().Should().Be(expectedConnection);
-        }
-    }
-
-    [Fact]
-    public async Task should_set_connection_close_on_http11_413_even_when_client_takes_no_json()
-    {
-        // given
-        var harness = _CreateHarness();
-        var httpContext = new DefaultHttpContext();
-        httpContext.Request.Protocol = HttpProtocol.Http11;
-        httpContext.Request.Headers.Accept = "text/html";
-
-        // when
-        var result = await harness.Handler.TryHandleAsync(
-            httpContext,
-            new BadHttpRequestException("body", StatusCodes.Status413PayloadTooLarge),
-            AbortToken
-        );
-
-        // then
-        result.Should().BeFalse();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status413PayloadTooLarge);
-        httpContext.Response.Headers.Connection.ToString().Should().Be("close");
-    }
-
-    [Fact]
-    public async Task should_seed_connection_close_ahead_of_app_handlers_without_displacing_culture_seed()
-    {
-        // given - app handler registered first, then culture seed and binding handler in both orders
-        var appHandler = Substitute.For<IExceptionHandler>();
-        var services = new ServiceCollection();
-        services.AddSingleton(TimeProvider.System);
-        services.AddSingleton(appHandler);
-        RequestCultureSeedExceptionHandler.Register(services);
-        RequestSizeLimitConnectionCloseExceptionHandler.Register(services);
-        RequestSizeLimitConnectionCloseExceptionHandler.Register(services);
-
-        var types = services
-            .Where(d => !d.IsKeyedService && d.ServiceType == typeof(IExceptionHandler))
-            .Select(d => d.ImplementationType ?? d.ImplementationInstance?.GetType())
-            .ToList();
-
-        // then - culture seed stays index 0, connection-close sits ahead of app handler, idempotently
-        types.Should().HaveCount(3);
-        types[0].Should().Be<RequestCultureSeedExceptionHandler>();
-        types[1].Should().Be<RequestSizeLimitConnectionCloseExceptionHandler>();
-
-        // given - reverse order (binding registered before culture seed) produces the same order
-        var reversed = new ServiceCollection();
-        reversed.AddSingleton(appHandler);
-        RequestSizeLimitConnectionCloseExceptionHandler.Register(reversed);
-        RequestCultureSeedExceptionHandler.Register(reversed);
-
-        var reversedTypes = reversed
-            .Where(d => !d.IsKeyedService && d.ServiceType == typeof(IExceptionHandler))
-            .Select(d => d.ImplementationType ?? d.ImplementationInstance?.GetType())
-            .ToList();
-
-        reversedTypes.Should().HaveCount(3);
-        reversedTypes[0].Should().Be<RequestCultureSeedExceptionHandler>();
-        reversedTypes[1].Should().Be<RequestSizeLimitConnectionCloseExceptionHandler>();
-
-        // when - handler runs on HTTP/1.1 413, non-413, and already-started response
-        var seed = new RequestSizeLimitConnectionCloseExceptionHandler();
-        var http11 = new DefaultHttpContext { Request = { Protocol = HttpProtocol.Http11 } };
-        var handled413 = await seed.TryHandleAsync(
-            http11,
-            new BadHttpRequestException("body", StatusCodes.Status413PayloadTooLarge),
-            AbortToken
-        );
-        var http11BadRequest = new DefaultHttpContext { Request = { Protocol = HttpProtocol.Http11 } };
-        var handled400 = await seed.TryHandleAsync(
-            http11BadRequest,
-            new BadHttpRequestException("body", StatusCodes.Status400BadRequest),
-            AbortToken
-        );
-        var started = new DefaultHttpContext { Request = { Protocol = HttpProtocol.Http11 } };
-        var startedFeature = Substitute.For<IHttpResponseFeature>();
-        startedFeature.HasStarted.Returns(true);
-        startedFeature.Headers.Returns(new HeaderDictionary());
-        started.Features.Set(startedFeature);
-        var handledStarted = await seed.TryHandleAsync(
-            started,
-            new BadHttpRequestException("body", StatusCodes.Status413PayloadTooLarge),
-            AbortToken
-        );
-
-        // then - never handles itself; sets Connection: close only for unstarted 413
-        handled413.Should().BeFalse();
-        http11.Response.Headers.Connection.ToString().Should().Be("close");
-        handled400.Should().BeFalse();
-        http11BadRequest.Response.Headers.Connection.Should().BeEmpty();
-        handledStarted.Should().BeFalse();
-        startedFeature.Headers.Connection.Should().BeEmpty();
     }
 
     private static InvalidDataException _CreateFormLimitException()

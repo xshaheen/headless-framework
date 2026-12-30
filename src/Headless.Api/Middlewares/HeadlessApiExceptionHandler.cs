@@ -268,15 +268,6 @@ internal sealed partial class HeadlessApiExceptionHandler(
         }
 
         httpContext.Response.StatusCode = statusCode;
-
-        // A 413 thrown before Kestrel reads the request body (such as RequestSizeLimitMatcherPolicy's Content-Length
-        // guard or a form-limit rejection) leaves Kestrel's keep-alive flag set, so Kestrel would otherwise close the
-        // unread connection without announcing it.
-        if (statusCode == StatusCodes.Status413PayloadTooLarge)
-        {
-            RequestSizeLimitConnectionCloseExceptionHandler.Apply(httpContext);
-        }
-
         ErrorProblemDetails.ApplyResponseHeaders(httpContext.Response, retryAfterSeconds, noStore);
 
         // A client that does not accept JSON (a browser that asks for HTML only) gets the status without this body, so

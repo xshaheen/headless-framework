@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
+using BadHttpRequestException = Microsoft.AspNetCore.Http.BadHttpRequestException;
 
 namespace Tests;
 
@@ -176,6 +177,41 @@ public sealed class RequestSizeLimitTests : TestBase
         response.Headers.ConnectionClose.Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData("/minimal/items")]
+    [InlineData("/mvc/items")]
+    public async Task should_set_connection_close_on_http11_413_when_app_middleware_answers_the_exception(string path)
+    {
+        // given - the app's own middleware catches the 413 before any exception handler sees it
+        await using var app = await _CreateAppAsync(HttpProtocols.Http1, answerInAppMiddleware: true);
+        using var client = _CreateClient(app, expectContinue: true);
+        using var request = await _CreateOversizedRequestAsync(path, chunked: false, HttpVersion.Version11);
+
+        // when
+        using var response = await client.SendAsync(request, AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("app answer");
+        response.Headers.ConnectionClose.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_not_announce_connection_close_on_a_form_limit_413_within_the_body_limit()
+    {
+        // given - Kestrel can drain this body, so the connection stays reusable
+        await using var app = await _CreateAppAsync(HttpProtocols.Http1);
+        using var client = _CreateClient(app, expectContinue: false);
+        using var form = new FormUrlEncodedContent([new("name", new string('a', 64))]);
+
+        // when
+        using var response = await client.PostAsync("/minimal/form", form, AbortToken);
+
+        // then
+        await _VerifyPayloadTooLargeAsync(response);
+        response.Headers.ConnectionClose.Should().BeNull();
+    }
+
     private static async Task<HttpRequestMessage> _CreateOversizedRequestAsync(
         string path,
         bool chunked,
@@ -235,7 +271,8 @@ public sealed class RequestSizeLimitTests : TestBase
     private static async Task<WebApplication> _CreateAppAsync(
         HttpProtocols protocols,
         bool useExceptionHandler = true,
-        string? exceptionHandlerPath = null
+        string? exceptionHandlerPath = null,
+        bool answerInAppMiddleware = false
     )
     {
         var builder = WebApplication.CreateBuilder(
@@ -262,12 +299,34 @@ public sealed class RequestSizeLimitTests : TestBase
             options.ExceptionHandlerPath = exceptionHandlerPath;
         });
 
+        if (answerInAppMiddleware)
+        {
+            app.Use(
+                async (context, next) =>
+                {
+                    try
+                    {
+                        await next(context);
+                    }
+                    catch (BadHttpRequestException exception)
+                    {
+                        context.Response.Clear();
+                        context.Response.StatusCode = exception.StatusCode;
+                        await context.Response.WriteAsync("app answer", AbortToken);
+                    }
+                }
+            );
+        }
+
         app.MapHeadlessEndpoints();
         app.MapControllers();
 
         var limit = new RequestSizeLimitAttribute(_Limit);
         app.MapPost("/minimal/items", (RequestSizeLimitPayload body) => TypedResults.Ok(body.Name)).WithMetadata(limit);
         app.MapPost("/minimal/unread", () => TypedResults.Ok()).WithMetadata(limit);
+        app.MapPost("/minimal/form", ([FromForm] string name) => TypedResults.Ok(name))
+            .WithFormOptions(valueLengthLimit: 16)
+            .DisableAntiforgery();
         app.Map("/error", () => Results.Content("<p>Too large</p>", "text/html"));
 
         await app.StartAsync(AbortToken);
