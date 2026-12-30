@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using Headless.Permissions;
 using Headless.Sql;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Grants;
@@ -32,6 +33,14 @@ public sealed class RelationalPermissionsRepositoryTests : TestBase
             async () => _ = await repo.FindAsync(invalidName, "Role", "admin", AbortToken),
             async () => _ = await repo.GetListAsync([invalidName], "Role", "admin", AbortToken),
             async () => _ = await repo.GetListAsync([invalidName], "Role", ["admin"], AbortToken),
+            async () =>
+                _ = await repo.GetListEnlistedAsync(
+                    Substitute.For<IUnitOfWork>(),
+                    [invalidName],
+                    "Role",
+                    ["admin"],
+                    AbortToken
+                ),
             () => repo.InsertAsync(grant, AbortToken),
             async () => _ = await repo.SaveIfVersionAsync([invalidName], "Role", "admin", "v1", [], [], AbortToken),
         ];
@@ -64,6 +73,64 @@ public sealed class RelationalPermissionsRepositoryTests : TestBase
         await withNullKey.Should().ThrowExactlyAsync<ArgumentNullException>();
         await withEmptyKey.Should().ThrowExactlyAsync<ArgumentException>();
         withEmptyKeys.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_validate_arguments_and_unit_of_work_in_get_list_enlisted_by_names_and_provider_keys()
+    {
+        // given a dialect whose CreateConnection throws if any statement runs
+        var dialect = _CreateDialect(() => throw new InvalidOperationException("connection should not open"));
+        var repo = new RelationalPermissionGrantRepository(
+            new RelationalPermissionsTables(dialect, new PermissionsStorageOptions()),
+            new TestRelationalPermissionsOptions { ConnectionString = "test" },
+            new ServiceCollection().BuildServiceProvider(),
+            TimeProvider.System
+        );
+        var nonRelationalUnit = Substitute.For<IUnitOfWork>();
+        nonRelationalUnit.State.Returns(UnitOfWorkState.Active);
+
+        // when
+        var withNullNames = () => repo.GetListEnlistedAsync(nonRelationalUnit, null!, "Role", ["admin"], AbortToken);
+        var withNullName = () =>
+            repo.GetListEnlistedAsync(nonRelationalUnit, ["Users.Read", null!], "Role", ["admin"], AbortToken);
+        var withNullKeys = () =>
+            repo.GetListEnlistedAsync(
+                nonRelationalUnit,
+                ["Users.Read"],
+                "Role",
+                (IReadOnlyCollection<string>)null!,
+                AbortToken
+            );
+        var withNullKey = () =>
+            repo.GetListEnlistedAsync(nonRelationalUnit, ["Users.Read"], "Role", ["admin", null!], AbortToken);
+        var withEmptyKey = () =>
+            repo.GetListEnlistedAsync(nonRelationalUnit, ["Users.Read"], "Role", ["admin", ""], AbortToken);
+        var withPaddedKey = () =>
+            repo.GetListEnlistedAsync(nonRelationalUnit, ["Users.Read"], "Role", ["admin "], AbortToken);
+        var withPaddedProvider = () =>
+            repo.GetListEnlistedAsync(nonRelationalUnit, ["Users.Read"], "Role ", ["admin"], AbortToken);
+        var withNullUnit = () => repo.GetListEnlistedAsync(null!, ["Users.Read"], "Role", ["admin"], AbortToken);
+        var withNullUnitAndEmptyInputs = () => repo.GetListEnlistedAsync(null!, [], "Role", [], AbortToken);
+        var withNonRelationalUnit = () =>
+            repo.GetListEnlistedAsync(nonRelationalUnit, ["Users.Read"], "Role", ["admin"], AbortToken);
+        var withNonRelationalUnitAndEmptyNames = () =>
+            repo.GetListEnlistedAsync(nonRelationalUnit, [], "Role", ["admin"], AbortToken);
+        var withNonRelationalUnitAndEmptyKeys = () =>
+            repo.GetListEnlistedAsync(nonRelationalUnit, ["Users.Read"], "Role", [], AbortToken);
+
+        // then
+        await withNullNames.Should().ThrowExactlyAsync<ArgumentNullException>();
+        await withNullName.Should().ThrowExactlyAsync<ArgumentNullException>();
+        await withNullKeys.Should().ThrowExactlyAsync<ArgumentNullException>();
+        await withNullKey.Should().ThrowExactlyAsync<ArgumentNullException>();
+        await withEmptyKey.Should().ThrowExactlyAsync<ArgumentException>();
+        await withPaddedKey.Should().ThrowExactlyAsync<ArgumentException>();
+        await withPaddedProvider.Should().ThrowExactlyAsync<ArgumentException>();
+        await withNullUnit.Should().ThrowExactlyAsync<ArgumentNullException>();
+        await withNullUnitAndEmptyInputs.Should().ThrowExactlyAsync<ArgumentNullException>();
+        await withNonRelationalUnit.Should().ThrowExactlyAsync<InvalidOperationException>();
+        await withNonRelationalUnitAndEmptyNames.Should().ThrowExactlyAsync<InvalidOperationException>();
+        await withNonRelationalUnitAndEmptyKeys.Should().ThrowExactlyAsync<InvalidOperationException>();
     }
 
     [Fact]
@@ -167,6 +234,8 @@ public sealed class RelationalPermissionsRepositoryTests : TestBase
     private static ISqlDialect _CreateDialect(Func<DbConnection> createConnection)
     {
         var dialect = Substitute.For<ISqlDialect>();
+        dialect.ConnectionType.Returns(typeof(DbConnection));
+        dialect.TransactionType.Returns(typeof(DbTransaction));
         dialect.Name(Arg.Any<string>()).Returns(call => call.Arg<string>());
         dialect.Quote(Arg.Any<string>()).Returns(call => $"[{call.Arg<string>()}]");
         dialect

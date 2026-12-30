@@ -316,6 +316,251 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
     }
 
     [Fact]
+    public async Task should_read_batch_names_and_provider_keys_enlisted_seeing_uncommitted_changes_and_tenant_isolation()
+    {
+        // given committed grants across roles, providers, and tenants
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(tenant);
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+
+        var roleACreate = new PermissionGrantRecord(
+            Guid.NewGuid(),
+            _Permission,
+            PermissionGrantProviderNames.Role,
+            "role-a",
+            isGranted: true,
+            tenantId: "tenant-a"
+        );
+        var roleAUpdate = new PermissionGrantRecord(
+            Guid.NewGuid(),
+            "Users.Update",
+            PermissionGrantProviderNames.Role,
+            "role-a",
+            isGranted: true,
+            tenantId: "tenant-a"
+        );
+        var roleBDelete = new PermissionGrantRecord(
+            Guid.NewGuid(),
+            _OtherPermission,
+            PermissionGrantProviderNames.Role,
+            "role-b",
+            isGranted: false,
+            tenantId: "tenant-a"
+        );
+        var roleCCreate = new PermissionGrantRecord(
+            Guid.NewGuid(),
+            _Permission,
+            PermissionGrantProviderNames.Role,
+            "role-c",
+            isGranted: true,
+            tenantId: "tenant-a"
+        );
+        var userRoleACreate = new PermissionGrantRecord(
+            Guid.NewGuid(),
+            _Permission,
+            PermissionGrantProviderNames.User,
+            "role-a",
+            isGranted: true,
+            tenantId: "tenant-a"
+        );
+        var otherTenantRoleACreate = new PermissionGrantRecord(
+            Guid.NewGuid(),
+            _Permission,
+            PermissionGrantProviderNames.Role,
+            "role-a",
+            isGranted: false,
+            tenantId: "tenant-b"
+        );
+        var otherTenantRoleBDelete = new PermissionGrantRecord(
+            Guid.NewGuid(),
+            _OtherPermission,
+            PermissionGrantProviderNames.Role,
+            "role-b",
+            isGranted: true,
+            tenantId: "tenant-b"
+        );
+        var hostRoleACreate = new PermissionGrantRecord(
+            Guid.NewGuid(),
+            _Permission,
+            PermissionGrantProviderNames.Role,
+            "role-a",
+            isGranted: true,
+            tenantId: null
+        );
+
+        await repository.InsertManyAsync(
+            [
+                roleACreate,
+                roleAUpdate,
+                roleBDelete,
+                roleCCreate,
+                userRoleACreate,
+                otherTenantRoleACreate,
+                otherTenantRoleBDelete,
+                hostRoleACreate,
+            ],
+            AbortToken
+        );
+
+        string[] names = [_Permission, _OtherPermission];
+        string[] roles = ["role-a", "role-b"];
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+
+        // when — mutate inside a unit that rolls back
+        await _RunAsync(host, connection, async unit =>
+        {
+            var roleBCreate = new PermissionGrantRecord(
+                Guid.NewGuid(),
+                _Permission,
+                PermissionGrantProviderNames.Role,
+                "role-b",
+                isGranted: true,
+                tenantId: "tenant-a"
+            );
+            var roleBDeleteFlipped = new PermissionGrantRecord(
+                Guid.NewGuid(),
+                _OtherPermission,
+                PermissionGrantProviderNames.Role,
+                "role-b",
+                isGranted: true,
+                tenantId: "tenant-a"
+            );
+
+            await repository.DeleteManyEnlistedAsync(unit, [roleACreate, roleBDelete], AbortToken);
+            await repository.InsertManyEnlistedAsync(unit, [roleBCreate, roleBDeleteFlipped], AbortToken);
+
+            // then — enlisted read sees uncommitted insert, flip, and delete for tenant-a only
+            var tenantAResult = await repository.GetListEnlistedAsync(
+                unit,
+                names,
+                PermissionGrantProviderNames.Role,
+                roles,
+                AbortToken
+            );
+            tenantAResult.Select(x => x.Id).Should().BeEquivalentTo([roleBCreate.Id, roleBDeleteFlipped.Id]);
+            tenantAResult.Should().OnlyContain(x => x.TenantId == "tenant-a" && x.IsGranted);
+
+            // and switching tenant inside the same transaction isolates to that tenant or host
+            using (tenant.Change("tenant-b"))
+            {
+                var tenantBResult = await repository.GetListEnlistedAsync(
+                    unit,
+                    names,
+                    PermissionGrantProviderNames.Role,
+                    roles,
+                    AbortToken
+                );
+                tenantBResult
+                    .Select(x => x.Id)
+                    .Should()
+                    .BeEquivalentTo([otherTenantRoleACreate.Id, otherTenantRoleBDelete.Id]);
+            }
+
+            using (tenant.Change(null))
+            {
+                var hostResult = await repository.GetListEnlistedAsync(
+                    unit,
+                    names,
+                    PermissionGrantProviderNames.Role,
+                    roles,
+                    AbortToken
+                );
+                hostResult.Should().ContainSingle().Which.Id.Should().Be(hostRoleACreate.Id);
+            }
+
+            // and empty filters return empty without error on a live unit
+            (await repository.GetListEnlistedAsync(unit, [], PermissionGrantProviderNames.Role, roles, AbortToken))
+                .Should()
+                .BeEmpty();
+            (await repository.GetListEnlistedAsync(unit, names, PermissionGrantProviderNames.Role, [], AbortToken))
+                .Should()
+                .BeEmpty();
+
+            await unit.RollbackAsync();
+        });
+
+        // then — rollback discarded uncommitted writes and restored deleted rows
+        var afterRollback = await repository.GetListAsync(names, PermissionGrantProviderNames.Role, roles, AbortToken);
+        afterRollback.Select(x => x.Id).Should().BeEquivalentTo([roleACreate.Id, roleBDelete.Id]);
+
+        // when — commit the enlisted insert and delete in a second unit
+        var committedRoleBCreate = new PermissionGrantRecord(
+            Guid.NewGuid(),
+            _Permission,
+            PermissionGrantProviderNames.Role,
+            "role-b",
+            isGranted: true,
+            tenantId: "tenant-a"
+        );
+        List<PermissionGrantRecord> inCommitUnit = [];
+
+        await _RunAsync(host, connection, async unit =>
+        {
+            await repository.DeleteManyEnlistedAsync(unit, [roleACreate], AbortToken);
+            await repository.InsertManyEnlistedAsync(unit, [committedRoleBCreate], AbortToken);
+            inCommitUnit = await repository.GetListEnlistedAsync(
+                unit,
+                names,
+                PermissionGrantProviderNames.Role,
+                roles,
+                AbortToken
+            );
+        });
+
+        // then — post-commit autonomous read matches what the enlisted read observed inside the unit
+        var afterCommit = await repository.GetListAsync(names, PermissionGrantProviderNames.Role, roles, AbortToken);
+        inCommitUnit.Select(x => x.Id).Should().BeEquivalentTo([committedRoleBCreate.Id, roleBDelete.Id]);
+        afterCommit.Select(x => x.Id).Should().BeEquivalentTo(inCommitUnit.Select(x => x.Id));
+    }
+
+    [Fact]
+    public async Task should_refuse_enlisted_batch_names_and_provider_keys_read_on_another_database()
+    {
+        // given
+        using var host = await _StartHostAsync();
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        await using var connection = await _OpenAsync(fixture.OtherDatabaseConnectionString);
+
+        await _RunAsync(host, connection, async unit =>
+        {
+            // when
+            Func<Task<List<PermissionGrantRecord>>>[] calls =
+            [
+                () =>
+                    repository.GetListEnlistedAsync(
+                        unit,
+                        [_Permission],
+                        PermissionGrantProviderNames.Role,
+                        ["admin"],
+                        AbortToken
+                    ),
+                () =>
+                    repository.GetListEnlistedAsync(unit, [], PermissionGrantProviderNames.Role, ["admin"], AbortToken),
+                () =>
+                    repository.GetListEnlistedAsync(
+                        unit,
+                        [_Permission],
+                        PermissionGrantProviderNames.Role,
+                        [],
+                        AbortToken
+                    ),
+            ];
+
+            // then
+            foreach (var call in calls)
+            {
+                await call.Should()
+                    .ThrowAsync<InvalidOperationException>()
+                    .WithMessage($"*database '{connection.Database}'*");
+            }
+
+            unit.State.Should().Be(UnitOfWorkState.Active);
+            await unit.RollbackAsync();
+        });
+    }
+
+    [Fact]
     public async Task should_selectively_unset_one_permission_without_removing_other_grants_and_respect_rollback()
     {
         // given — grant two permissions to the role
