@@ -763,7 +763,9 @@ public static class JobsWorkflowRetentionScenarios
         // On SQL Server a pass skips a workflow row another transaction has locked, the other node's included, so two
         // concurrent passes can leave an expired workflow behind. The next pass owes it.
         var next = await backend.Store.PurgeExpiredWorkflowsAsync(maxBatchSize: 20, cancellationToken);
+#pragma warning disable FAA0001 // False positive: NotIntersectWith throws when both results are the same empty array.
         next.PurgedWorkflowIds.Intersect(r1.PurgedWorkflowIds.Concat(r2.PurgedWorkflowIds)).Should().BeEmpty();
+#pragma warning restore FAA0001
 
         foreach (var id in expiredIds)
         {
