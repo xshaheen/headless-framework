@@ -70,6 +70,31 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         harness.Invocations[1].WasStubbed.Should().BeTrue();
     }
 
+    [Fact]
+    public async Task should_report_a_late_workflow_as_skipped_without_running_a_step()
+    {
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        var builder = JobWorkflow
+            .Named("order-flow")
+            .Start(new ReserveArgs("ord-1"), harness.Clock.GetUtcNow().AddHours(-1))
+            .MaxLateness(TimeSpan.FromMinutes(5));
+        builder.Root.Then(new CaptureArgs("ord-1"));
+
+        var workflowId = await harness.Scheduler.EnqueueAsync(builder.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        var run = await harness.GetWorkflowAsync(workflowId, AbortToken);
+        run!.Status.Should().Be(JobWorkflowStatus.Skipped);
+        run.EndReason.Should().Be(JobWorkflowEndReason.MaxLateness);
+        harness.Invocations.Should().BeEmpty();
+        (await harness.GetSkippedWorkflowStepsAsync(workflowId, AbortToken)).Should().HaveCount(2);
+    }
+
     [Theory]
     [InlineData(false, 1)]
     [InlineData(true, 3)]

@@ -285,7 +285,7 @@ builder.Services.AddHeadlessJobs(options =>
 | `DueDone` | Completed by a fallback sweep run, counted as success |
 | `Failed` | The failure policy gave up: retries exhausted or a fail rule matched. Requeue it with `RequeueAsync` or `RequeueOccurrenceAsync` |
 | `Cancelled` | A cancel of an `Idle` job, or a running time job that exited after seeing `CancelRequested`. Host shutdown and lease loss never write this status |
-| `Skipped` | `TerminateExecutionException`, or the scheduler retired the occurrence before it ran: pause, definition update, missed-run recovery, overlap policy, a `Skip` node-death policy, or a chain branch not taken |
+| `Skipped` | `TerminateExecutionException`, or the scheduler retired the occurrence before it ran: pause, definition update, missed-run recovery, overlap policy, a `Skip` node-death policy, a chain branch not taken, or a first attempt past its [maximum lateness](scheduling.md#maximum-lateness) |
 
 A terminal run stays `Failed`. There is no dead-letter status.
 

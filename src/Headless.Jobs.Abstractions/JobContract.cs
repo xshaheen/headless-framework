@@ -88,6 +88,20 @@ public static class JobContract
         return timeout;
     }
 
+    /// <summary>Validates a maximum lateness: positive, finite, and non-overflowing.</summary>
+    internal static TimeSpan ValidateMaxLateness(TimeSpan maxLateness, string parameterName = "maxLateness")
+    {
+        Argument.IsPositive(maxLateness, parameterName);
+        Argument.IsLessThanOrEqualTo(
+            maxLateness,
+            MaxSafeWaitTimeout,
+            "Maximum lateness must be positive, finite, and must not overflow.",
+            parameterName
+        );
+
+        return maxLateness;
+    }
+
     /// <summary>Validates a relative workflow deadline duration: positive, finite, and non-overflowing.</summary>
     internal static TimeSpan ValidateWorkflowDeadline(TimeSpan duration, string parameterName = "duration")
     {

@@ -36,6 +36,22 @@ public sealed class JobWorkflowOutcomeEvaluatorTests : TestBase
     }
 
     [Fact]
+    public void returns_skipped_when_maximum_lateness_ended_the_workflow()
+    {
+        var rootId = Guid.NewGuid();
+        var members = new[]
+        {
+            _Member(rootId, parentId: null, runCondition: null, JobStatus.Skipped),
+            _Member(Guid.NewGuid(), rootId, RunCondition.OnSuccess, JobStatus.Skipped),
+        };
+
+        var status = JobWorkflowOutcomeEvaluator.Evaluate(JobWorkflowEndReason.MaxLateness, members);
+
+        status.Should().Be(JobWorkflowStatus.Skipped);
+        status.IsFinal().Should().BeTrue();
+    }
+
+    [Fact]
     public void returns_failed_when_a_failure_went_unhandled()
     {
         var rootId = Guid.NewGuid();

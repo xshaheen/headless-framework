@@ -301,6 +301,15 @@ internal interface IInternalJobManager
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>
+    /// Skips a claimed job that missed its maximum lateness before its first attempt, and the whole workflow when the
+    /// job is its root. Returns <see langword="false"/> when the store no longer finds the job expired and held.
+    /// </summary>
+    Task<bool> SettleMaxLatenessExpiredJobAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Wakes the local host scheduler immediately so the deadline scan adjudicates an expired workflow.</summary>
     void WakeSchedulerForWorkflowDeadline();
 

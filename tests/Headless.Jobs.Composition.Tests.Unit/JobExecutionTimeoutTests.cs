@@ -887,7 +887,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
             clock.Advance(timeout);
             await runTask.Bounded();
 
-            job.SettledByWorkflowDeadline.Should().BeTrue();
+            job.SettledWithWorkflow.Should().BeTrue();
             job.Status.Should().NotBe(JobStatus.Failed);
             await harness
                 .Manager.Received(1)

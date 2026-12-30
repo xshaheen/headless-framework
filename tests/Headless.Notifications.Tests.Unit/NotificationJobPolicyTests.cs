@@ -47,6 +47,59 @@ public sealed class NotificationJobPolicyTests : TestBase
     }
 
     [Theory]
+    [InlineData("acme")]
+    [InlineData(null)]
+    public async Task should_enqueue_a_delivery_without_the_application_wide_maximum_lateness(string? tenantId)
+    {
+        // given a host that bounds the lateness of every job
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessJobs(jobs =>
+        {
+            jobs.DisableBackgroundServices();
+            jobs.ConfigureDefaults(static defaults => defaults.WithMaxLateness(TimeSpan.FromMinutes(5)));
+        });
+        services.AddHeadlessNotifications(setup => setup.UseInMemory().UseJobsDelivery());
+        await using var provider = services.BuildServiceProvider();
+        var hosted = provider.GetServices<IHostedService>().ToArray();
+
+        foreach (var service in hosted)
+        {
+            await service.StartAsync(AbortToken);
+        }
+
+        var delivery = provider.GetRequiredService<INotificationDelivery>();
+        var scheduler = provider.GetRequiredService<IJobScheduler>();
+        var store = provider.GetRequiredService<IJobPersistenceProvider>();
+
+        // when
+        await delivery.EnqueueAsync(
+            new NotificationDispatchMessage { SendId = Guid.NewGuid(), TenantId = tenantId },
+            correlationId: null,
+            unitOfWork: null,
+            AbortToken
+        );
+        var control = await scheduler.EnqueueAsync(
+            new NotificationDispatchMessage { SendId = Guid.NewGuid() },
+            AbortToken
+        );
+
+        // then the delivery opts out, while an ordinary enqueue of the same job takes the default
+        var bounded = (await store.GetTimeJobByIdAsync(control, AbortToken))!;
+        bounded.MaxLatenessTicks.Should().Be(TimeSpan.FromMinutes(5).Ticks);
+        var delivered = (await store.GetTimeJobsAsync(x => x.Id != control, AbortToken))
+            .Should()
+            .ContainSingle(x => x.Function == bounded.Function)
+            .Subject;
+        delivered.MaxLatenessTicks.Should().BeNull();
+
+        foreach (var service in hosted.Reverse())
+        {
+            await service.StopAsync(AbortToken);
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void should_record_only_what_its_delivery_needs_of_the_module(bool jobsDelivery)

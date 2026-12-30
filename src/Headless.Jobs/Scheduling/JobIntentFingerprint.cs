@@ -51,6 +51,14 @@ internal static class JobIntentFingerprint
                 nameof(job)
             );
         }
+
+        if (job.MaxLatenessTicks is { } ticks && (ticks <= 0 || ticks > JobContract.MaxSafeWaitTimeout.Ticks))
+        {
+            throw new ArgumentException(
+                $"Keyed scheduling requires a maximum lateness that is positive and at most {JobContract.MaxSafeWaitTimeout}.",
+                nameof(job)
+            );
+        }
     }
 
     internal static void Normalize(TimeJobEntity job)

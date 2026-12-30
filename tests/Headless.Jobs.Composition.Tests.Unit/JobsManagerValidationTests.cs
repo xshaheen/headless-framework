@@ -119,6 +119,51 @@ public sealed class JobsManagerValidationTests : TestBase
     }
 
     [Theory]
+    [InlineData(0, false, "Maximum lateness must be positive*")]
+    [InlineData(-1, false, "Maximum lateness must be positive*")]
+    [InlineData(long.MaxValue, false, "Maximum lateness must be positive*")]
+    [InlineData(1, true, "Maximum lateness belongs on the root job*")]
+    public async Task should_refuse_a_maximum_lateness_the_builders_cannot_express(
+        long ticks,
+        bool onChild,
+        string expectedMessage
+    )
+    {
+        var root = _TimeJob();
+
+        if (onChild)
+        {
+            var child = _TimeJob();
+            child.MaxLatenessTicks = ticks;
+            root.Children.Add(child);
+        }
+        else
+        {
+            root.MaxLatenessTicks = ticks;
+        }
+
+        var add = () => TimeJobs.AddAsync(root, AbortToken);
+
+        await add.Should().ThrowAsync<JobValidationException>().WithMessage(expectedMessage);
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(long.MaxValue)]
+    public async Task should_refuse_an_out_of_range_maximum_lateness_when_scheduling_keyed_work(long ticks)
+    {
+        var job = _TimeJob();
+        job.MaxLatenessTicks = ticks;
+
+        var schedule = () => TimeJobs.ScheduleKeyedAsync(new JobKey("k1"), job, cancellationToken: AbortToken);
+
+        await schedule.Should().ThrowAsync<ArgumentException>().WithMessage("*maximum lateness*");
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Theory]
     [InlineData("not a cron", null, "Cron expression 'not a cron' is invalid or has no future occurrence")]
     [InlineData("0 0 * * * *", "Nowhere/Unknown", "*Nowhere/Unknown*")]
     public async Task should_refuse_a_cron_schedule_that_can_never_fire(

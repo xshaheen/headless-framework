@@ -33,7 +33,7 @@ public static class JobWorkflowOutcomeEvaluator
     /// <summary>Computes the workflow's forward outcome from <paramref name="recordedEndReason"/> and its terminal forward members.</summary>
     /// <param name="recordedEndReason">The end reason already recorded on the workflow instance, if any.</param>
     /// <param name="members">All non-completion forward member projections of the workflow.</param>
-    /// <returns>The ordinary forward outcome (<see cref="JobWorkflowStatus.Succeeded"/>, <see cref="JobWorkflowStatus.Failed"/>, or <see cref="JobWorkflowStatus.Cancelled"/>).</returns>
+    /// <returns>The ordinary forward outcome (<see cref="JobWorkflowStatus.Succeeded"/>, <see cref="JobWorkflowStatus.Failed"/>, or <see cref="JobWorkflowStatus.Cancelled"/>), or <see cref="JobWorkflowStatus.Skipped"/> when a maximum lateness is recorded.</returns>
     public static JobWorkflowStatus Evaluate(
         JobWorkflowEndReason? recordedEndReason,
         IReadOnlyList<WorkflowMemberProjection> members
@@ -49,6 +49,11 @@ public static class JobWorkflowOutcomeEvaluator
         if (recordedEndReason == JobWorkflowEndReason.Deadline)
         {
             return JobWorkflowStatus.Failed;
+        }
+
+        if (recordedEndReason == JobWorkflowEndReason.MaxLateness)
+        {
+            return JobWorkflowStatus.Skipped;
         }
 
         if (members.Count == 0)
@@ -352,6 +357,11 @@ public static class JobWorkflowOutcomeEvaluator
         if (recordedEndReason == JobWorkflowEndReason.Deadline)
         {
             return (JobWorkflowStatus.Failed, JobWorkflowEndReason.Deadline);
+        }
+
+        if (recordedEndReason == JobWorkflowEndReason.MaxLateness)
+        {
+            return (JobWorkflowStatus.Skipped, JobWorkflowEndReason.MaxLateness);
         }
 
         if (deadlineAt is { } deadline)

@@ -96,7 +96,7 @@ Claims decide whether a row is due on the store's clock, so the store also sets 
 
 ### Set per-call options
 
-`JobOptions` carries per-call values: `Description`, `Retries`, `RetryDelays`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `TenantId`, `Culture`, `UICulture`, `IsSystemJob`, `IdempotencyKey`, and `IdempotencyTtl`. `RecurringJobOptions`, for recurring calls, carries `Description`, `Retries`, `RetryDelays`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `Culture`, `UICulture`, and a nullable IANA `TimeZoneId`. The scheduled time and the cron expression are method arguments, not options.
+`JobOptions` carries per-call values: `Description`, `Retries`, `RetryDelays`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `TenantId`, `Culture`, `UICulture`, `IsSystemJob`, `IdempotencyKey`, `IdempotencyTtl`, `MaxLateness`, and `DisableMaxLateness`. `RecurringJobOptions`, for recurring calls, carries `Description`, `Retries`, `RetryDelays`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `Culture`, `UICulture`, and a nullable IANA `TimeZoneId`. The scheduled time and the cron expression are method arguments, not options.
 
 - **Nullable fields inherit.** A null `Retries`, `RetryDelays`, or `OnNodeDeath` inherits the configured default. `Retries = 0` disables retries for that call.
 - **Retries override the policy for one call.** A call's `Retries` or `RetryDelays` overrides what the job's [failure policy](failures.md#failure-policy) would store for that run.
@@ -135,7 +135,7 @@ By default (`SchedulerOptionsBuilder.PropagateCulture = true`), scheduling a non
 
 ### Set startup defaults
 
-Startup policies set only the node-death default. Set the application default with `ConfigureDefaults`, and override it per job with `ConfigureJob<TRequest>` (a job with arguments) or `Tune(identity, job => job.Options(...))`:
+Startup policies set only the node-death and [maximum lateness](#maximum-lateness) defaults. Set the application default with `ConfigureDefaults`, and override it per job with `ConfigureJob<TRequest>` (a job with arguments) or `Tune(identity, job => job.Options(...))`:
 
 ```csharp
 builder.Services.AddHeadlessJobs(options =>
@@ -151,6 +151,29 @@ builder.Services.AddHeadlessJobs(options =>
 - `Retries` or `RetryDelays` in a startup policy throws `ArgumentException` that names `DefaultFailurePolicy`, `[Job(FailurePolicy = ...)]`, and `Tune(...).FailurePolicy(...)` as the replacements.
 - Tenant, system scope, description, correlation, causation, and idempotency values are per-call. A startup policy that sets them throws.
 - Each policy callback runs once, synchronously. A failing callback or an invalid setting leaves the earlier policy in place. Unknown identities and invalid settings fail before startup completes.
+
+### Maximum lateness
+
+`MaxLateness` drops a time job whose first attempt cannot start soon enough after its due time. A run past `ScheduledAt + MaxLateness` ends `Skipped` without calling the handler, with `SkippedReason` `Maximum lateness elapsed before the first attempt.`.
+
+```csharp
+public sealed class ReminderScheduler(IJobScheduler scheduler)
+{
+    public Task<Guid> RemindAsync(OrderReminderRequest reminder, DateTimeOffset at, CancellationToken ct) =>
+        scheduler.ScheduleAsync(reminder, at, options => options.WithMaxLateness(TimeSpan.FromMinutes(10)), ct);
+}
+```
+
+- **Where to set it.** Per call (`JobOptions.MaxLateness`, `WithMaxLateness`), per job or for the whole application ([startup defaults](#set-startup-defaults)). The call wins over the job's policy, which wins over the application default. `DisableMaxLateness` or `WithoutMaxLateness()` opts one call out of an inherited default; setting it together with `MaxLateness` throws `ArgumentException`, and a startup policy cannot set it. The value must be positive.
+- **Fixed at enqueue.** The row stores the resolved value. Editing a job or changing a default later does not change it.
+- **The store clock decides.** The check runs inside the pre-execution lease renewal, against the stored `ScheduledAt`, so a skewed worker clock neither expires a run early nor starts a late one. The run stays claimable until a worker picks it up and settles it: a late job that no worker claims stays `Idle`.
+- **First attempt only.** A run with attempt history or a charged retry is never expired: retries and runs returned by a graceful stop keep running regardless of age. A requeue re-stamps the due time, so the run gets a fresh window.
+- **Lost claims.** A `Queued` row that was never admitted, because its owner died or its lease lapsed first, is returned uncharged and is still judged. A run lost while `InProgress`, which a worker sets when it admits the run, is charged a retry and no longer judged, even if the handler never started.
+- **Framework jobs are exempt.** The [notification delivery](../notifications.md) job and the [tabular import](../tabular.md) confirm job set `DisableMaxLateness`, so neither an application-wide default nor a policy for those jobs expires them: the call's opt-out wins.
+- **What outranks it.** A requested cancellation and an elapsed [workflow deadline](#workflow-deadlines) settle the run first.
+- **Workflows.** Set it on the workflow with `JobWorkflow.Named(...).Start(...).MaxLateness(...)`, or on the root's `JobOptions`, not both. It applies to the root: a late root ends the workflow `Skipped` with `EndReason = JobWorkflowEndReason.MaxLateness`, skips every step, closes its signal keys, and arms no compensation. `Build()` rejects `MaxLateness` on any other step. A late workflow cannot be retried.
+- **Children.** Skipping a standalone parent or a chain root applies its children's run conditions as any skipped parent does: no terminal condition matches, `OnAnyCompletedStatus` included.
+- **Not supported** for recurring jobs: the [cron overlap and recovery policies](recurring.md) govern a late occurrence.
 
 ### Lineage
 
@@ -243,7 +266,7 @@ var workflowId = await scheduler.EnqueueAsync(workflow.Build(), ct);
   5. `Succeeded` otherwise. `Skipped` steps do not fail or cancel a workflow. Work that finished strictly before `DeadlineAt` stands as `Succeeded` even if completion runs late.
   For a fan-out group, the join's outcome speaks for its branches: an `AllCompleted` join that ran covers failed or cancelled branches, an `AllSucceeded` join that failed counts as a failure its `Catch` may handle, and a cancelled join makes the group cancelled. Only when the join itself ended `Skipped` (for example after reclaim under `NodeDeathPolicy.Skip`) do its branches' own failures and cancellations count directly.
 - **Read and cancel a workflow.** `IJobScheduler.GetWorkflowAsync(workflowId, ct)` returns a `JobWorkflowRun?` with the instance's metadata, status, timestamps, and step counts per `JobStatus`. `IJobScheduler.CancelWorkflowAsync(workflowId, ct)` locks the running instance and every unfinished step in `Id` order, ends `Idle` steps as `Cancelled`, flags `Queued` and `InProgress` steps with `CancelRequested` (so any release, reclaim, retry reschedule, or exhaustion path settles them `Cancelled` instead of retrying or failing), and returns `true` only when at least one unfinished step was cancelled; `OnCancelled` continuations do not start. `CancelAsync(rootId)` keeps its single-row meaning. Both `GetWorkflowAsync` and `CancelWorkflowAsync` validate tenant access against the instance's `TenantId` (`null` or `false` on refusal).
-- **Retention.** Configure `options.SetWorkflowRetention(TimeSpan)` in `AddHeadlessJobs` to stamp `RetentionSeconds` on each enqueued workflow instance and compute `PurgeAfter = CompletedAt + RetentionSeconds` on the store clock when it reaches a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`). The fallback retention sweep deletes expired final workflows automatically in bounded batches (up to 500 per pass; `Running`, `Compensating`, and `CompensationFailed` workflows are never deleted). Retention defaults to off (`null`), so without it nothing is stamped and nothing is deleted. Standalone time jobs and cron occurrences use `ConfigureRetention` instead ([Finished-run retention](operations.md#finished-run-retention)).
+- **Retention.** Configure `options.SetWorkflowRetention(TimeSpan)` in `AddHeadlessJobs` to stamp `RetentionSeconds` on each enqueued workflow instance and compute `PurgeAfter = CompletedAt + RetentionSeconds` on the store clock when it reaches a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, `Resolved`, or `Skipped`). The fallback retention sweep deletes expired final workflows automatically in bounded batches (up to 500 per pass; `Running`, `Compensating`, and `CompensationFailed` workflows are never deleted). Retention defaults to off (`null`), so without it nothing is stamped and nothing is deleted. Standalone time jobs and cron occurrences use `ConfigureRetention` instead ([Finished-run retention](operations.md#finished-run-retention)).
 - **Frozen membership and delete rules.** Every step of a workflow is immutable after enqueue: ordinary edits, attaching children, requeues, and force deletes refuse workflow members (including one-step roots). Single-member deletes are refused; deleting through the root removes the whole workflow and its instance only after the workflow is no longer `Running`.
 - **Single-tenant scope.** Every step of a `JobWorkflow` must resolve to the same `TenantId` (or all run in system scope); mixed tenants reject before writing.
 - **Per-step options.** Each step carries `JobOptions` (description, retries, retry delays, node-death policy) and an optional scheduled time. Priority comes from the job's declaration.
@@ -526,7 +549,7 @@ public static class SagaWorkflowExample
   - `ResolveWorkflowAsync`: accepts outstanding rollback risk (requiring no active rollback leases) and ends the workflow in `Resolved`.
   - `RetryWorkflowAsync`: reopens an eligible `Failed` workflow (`EndReason == Failure`, no rollback jobs, absent or unexpired deadline) from its unhandled failure frontier.
   - `GetWorkflowEventsAsync`: reads the append-only transition log (`JobWorkflowEvent`) committed in the same transaction as each workflow revision.
-- **Immutability, deletion, and retention.** Undo jobs cannot be cancelled, edited, requeued, duplicated, or deleted individually. Workflows can be deleted only in a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, `Resolved`); deletion cascades to members, undo jobs, attempts, values, descriptors, and events, and detaches signal keys into tombstones. When `SetWorkflowRetention` is configured, `CompletedAt` and `PurgeAfter` are stamped on final statuses and the fallback retention sweep deletes expired final workflows automatically in bounded batches (up to 500 per pass; see [Finished-run retention](operations.md#finished-run-retention)). `Compensating` and `CompensationFailed` workflows are never deleted regardless of age. `IJobPersistenceProvider.PurgeExpiredWorkflowsAsync(maxBatchSize, ct)` also remains available for direct calls.
+- **Immutability, deletion, and retention.** Undo jobs cannot be cancelled, edited, requeued, duplicated, or deleted individually. Workflows can be deleted only in a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, `Resolved`, `Skipped`); deletion cascades to members, undo jobs, attempts, values, descriptors, and events, and detaches signal keys into tombstones. When `SetWorkflowRetention` is configured, `CompletedAt` and `PurgeAfter` are stamped on final statuses and the fallback retention sweep deletes expired final workflows automatically in bounded batches (up to 500 per pass; see [Finished-run retention](operations.md#finished-run-retention)). `Compensating` and `CompensationFailed` workflows are never deleted regardless of age. `IJobPersistenceProvider.PurgeExpiredWorkflowsAsync(maxBatchSize, ct)` also remains available for direct calls.
 
 #### Workflow deadlines
 
@@ -608,7 +631,7 @@ public static class WorkflowRetryExample
 ```
 
 - **What a retry does not do.** Retrying a workflow reruns the selected forward steps in the Jobs store, but it cannot tell whether an earlier failed attempt already committed a side effect at another service. A step that already called another service may call it again on retry, so every external effect in a retryable workflow must be idempotent (keyed by a stable business operation ID).
-- **Eligibility.** `RetryWorkflowAsync` accepts only a workflow in `JobWorkflowStatus.Failed` with `EndReason == JobWorkflowEndReason.Failure`, no materialized rollback jobs, and a `DeadlineAt` that is absent or still strictly ahead on the store clock (checked inside the locked transition). It never extends the original deadline and always refuses `Compensated`, `Cancelled`, `Resolved`, `CompensationFailed`, `Compensating`, `Running`, `Succeeded`, and `EndReason == Deadline` workflows.
+- **Eligibility.** `RetryWorkflowAsync` accepts only a workflow in `JobWorkflowStatus.Failed` with `EndReason == JobWorkflowEndReason.Failure`, no materialized rollback jobs, and a `DeadlineAt` that is absent or still strictly ahead on the store clock (checked inside the locked transition). It never extends the original deadline and always refuses `Compensated`, `Cancelled`, `Resolved`, `CompensationFailed`, `Compensating`, `Running`, `Succeeded`, `Skipped`, and `EndReason == Deadline` workflows.
 - **Selection through the outcome evaluator.** Retry reuses `JobWorkflowOutcomeEvaluator` (`PlanRetry`) so it selects the exact unhandled failures that caused the workflow to fail:
   - A failure handled by a successful `Catch` chain is excluded.
   - A join that failed by policy (`JobFailureFingerprints.JoinBranchesNotSucceeded` under `JoinPolicy.AllSucceeded`) expands into its unsuccessful branches, leaving succeeded branches untouched; a join whose own handler failed reruns only the join (keeping all branches as they are, including under `JoinPolicy.AllCompleted`).

@@ -144,7 +144,18 @@ internal sealed class JobSchedulingPolicies
             // (JobOptionsRules.Snapshot rejects it there), so only the call's own key and TTL survive resolution.
             IdempotencyKey = call?.IdempotencyKey,
             IdempotencyTtl = call?.IdempotencyTtl,
+            MaxLateness =
+                call?.DisableMaxLateness == true
+                    ? null
+                    : call?.MaxLateness ?? function?.MaxLateness ?? _defaults.MaxLateness,
+            DisableMaxLateness = false,
         };
+        // The call's own conflict is checked before the merge above drops it.
+        if (call is not null)
+        {
+            JobOptionsRules.Validate(call);
+        }
+
         JobOptionsRules.Validate(result);
 
         // Only after validation: cutting a delay a few ticks below zero makes it a valid zero.

@@ -32,10 +32,12 @@ internal static class JobOptionsRules
             || options.UICulture is not null
             || options.IsSystemJob
             || options.IdempotencyKey is not null
+            || options.DisableMaxLateness
         )
         {
             throw new ArgumentException(
-                "Startup job policies accept only node-death settings. Supply invocation metadata on each call.",
+                "Startup job policies accept only node-death and maximum-lateness settings. Supply invocation metadata "
+                    + "on each call.",
                 nameof(options)
             );
         }
@@ -54,6 +56,15 @@ internal static class JobOptionsRules
         if (options.OnNodeDeath is { } policy && !Enum.IsDefined(policy))
         {
             throw new ArgumentException("The node-death policy must be a defined value.", nameof(options));
+        }
+
+        if (options.MaxLateness is { } maxLateness)
+        {
+            JobContract.ValidateMaxLateness(maxLateness, nameof(options));
+            if (options.DisableMaxLateness)
+            {
+                throw new ArgumentException("A job cannot both set and disable its maximum lateness.", nameof(options));
+            }
         }
 
         if (options.IdempotencyKey is { } key)

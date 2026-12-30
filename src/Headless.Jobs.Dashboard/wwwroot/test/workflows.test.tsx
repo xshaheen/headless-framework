@@ -95,6 +95,31 @@ function makeEvent(revision: number, overrides: Partial<WorkflowEventItem> = {})
 }
 
 describe('jobs workflows view and repair panel', () => {
+  it('shows a workflow skipped for lateness and filters the list by that status', async () => {
+    const view = open(
+      {
+        extra: (request) =>
+          request.method === 'GET' && request.path === 'jobs/workflows'
+            ? {
+                items: [makeWorkflow({ name: 'order-late', status: 'Skipped', endReason: 'MaxLateness' })],
+                count: 1,
+                countCapped: false,
+                snapshotAt: now.toISOString(),
+              }
+            : undefined,
+      },
+      { path: 'workflows?status=Skipped' },
+    )
+
+    const row = await screen.findByRole('row', { name: /order-late/ })
+
+    expect(within(row).getByText('Skipped')).toBeTruthy()
+    expect(within(row).getByText('MaxLateness')).toBeTruthy()
+    expect(
+      view.requests.some((request) => request.path === 'jobs/workflows' && request.query?.status === 'Skipped'),
+    ).toBe(true)
+  })
+
   it('lists workflows needing repair, pages past the first page, and opens detail with hidden payloads', async () => {
     const actor = user()
     const items = [

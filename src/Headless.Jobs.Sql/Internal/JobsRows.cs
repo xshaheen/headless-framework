@@ -73,6 +73,7 @@ internal static class JobsRows
             SignalVersion = row.NullableString(),
             SignalOccurrence = row.NullableString(),
             WaitTimeoutTicks = row.NullableInt64(),
+            MaxLatenessTicks = row.NullableInt64(),
             WaitArmedAt = row.NullableInstant(),
             HasDirectWaitChild = row.Boolean(),
             HasStaticCompensation = row.Boolean(),

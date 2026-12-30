@@ -410,6 +410,8 @@ internal sealed class TabularImportPipeline(
                     IdempotencyTtl = _ClampJobIdempotencyTtl(resolver.CurrentOptions.MaxPreviewTtl),
                     TenantId = string.IsNullOrEmpty(key.TenantId) ? null : key.TenantId,
                     Description = $"tabular.import-confirm:{key.ImportId}",
+                    // The run is already Confirming; skipping the job under an app-wide lateness default would strand it.
+                    DisableMaxLateness = true,
                 };
 
                 if (unitOfWork is not null)

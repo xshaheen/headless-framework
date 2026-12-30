@@ -300,6 +300,7 @@ internal sealed class TimeJobsTable : JobsTable, IJobsLeasedTable
         SignalVersion = Column(nameof(SignalVersion));
         SignalOccurrence = Column(nameof(SignalOccurrence));
         WaitTimeoutTicks = Column(nameof(WaitTimeoutTicks));
+        MaxLatenessTicks = Column(nameof(MaxLatenessTicks));
         WaitArmedAt = Column(nameof(WaitArmedAt));
         HasDirectWaitChild = Column(nameof(HasDirectWaitChild));
         HasStaticCompensation = Column(nameof(HasStaticCompensation));
@@ -394,6 +395,7 @@ internal sealed class TimeJobsTable : JobsTable, IJobsLeasedTable
     public string SignalVersion { get; }
     public string SignalOccurrence { get; }
     public string WaitTimeoutTicks { get; }
+    public string MaxLatenessTicks { get; }
     public string WaitArmedAt { get; }
     public string HasDirectWaitChild { get; }
     public string HasStaticCompensation { get; }

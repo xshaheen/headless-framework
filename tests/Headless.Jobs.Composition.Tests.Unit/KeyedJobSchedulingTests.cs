@@ -105,6 +105,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
         two.TenantId = "other-tenant";
         two.CorrelationId = "other-root";
         two.Description = "other-display";
+        two.MaxLatenessTicks = TimeSpan.FromMinutes(1).Ticks;
         JobIntentFingerprint.Normalize(one);
         JobIntentFingerprint.Normalize(two);
         one.ScheduledAt.Should().Be(two.ScheduledAt);

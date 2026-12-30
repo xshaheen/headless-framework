@@ -615,7 +615,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         runs.Should().Be(1);
         job.LeaseLost.Should().BeTrue("a store fault settling a deadline-expired retry must stop as lease loss");
         job.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalFailed);
-        job.SettledByWorkflowDeadline.Should().BeFalse();
+        job.SettledWithWorkflow.Should().BeFalse();
         job.Status.Should().NotBe(JobStatus.Failed);
     }
 
@@ -938,6 +938,41 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
                 )!
                 .GetValue(registry)!;
         return dict[jobId];
+    }
+
+    [Theory]
+    [InlineData("settle-throws")]
+    [InlineData("settle-and-release-throw")]
+    [InlineData("settle-fenced")]
+    public async Task does_not_run_a_late_job_whose_skip_cannot_be_written(string scenario)
+    {
+        await using var h = new HandlerHarness();
+        h.Manager.RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult(JobLeaseRenewalResult.Active with { LatenessExpired = true }));
+        h.Manager.SettleMaxLatenessExpiredJobAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(
+                string.Equals(scenario, "settle-fenced", StringComparison.Ordinal)
+                    ? Task.FromResult(false)
+                    : Task.FromException<bool>(new TimeoutException("store dropped"))
+            );
+
+        if (string.Equals(scenario, "settle-and-release-throw", StringComparison.Ordinal))
+        {
+            h.Manager.ReleaseInProgressAsync(default!, AbortToken)
+                .ReturnsForAnyArgs(Task.FromException<JobStatus?>(new TimeoutException("store dropped")));
+        }
+
+        var ran = false;
+        var job = _Node("late", () => ran = true);
+
+        await h.ExecuteAsync(job);
+
+        ran.Should().BeFalse();
+        job.LeaseLost.Should().BeTrue();
+        // A failed settle hands the row back uncharged; a fenced one already belongs to someone else.
+        await h
+            .Manager.ReceivedWithAnyArgs(string.Equals(scenario, "settle-fenced", StringComparison.Ordinal) ? 0 : 1)
+            .ReleaseInProgressAsync(default!, AbortToken);
     }
 
     private sealed class HandlerHarness : IAsyncDisposable

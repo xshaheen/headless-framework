@@ -34,6 +34,12 @@ public readonly record struct JobLeaseRenewalResult(
 )
 {
     /// <summary>
+    /// <see langword="true"/> when <see cref="Renewed"/> is <see langword="true"/>, the row has never been attempted,
+    /// and it is past its maximum lateness on the store clock; otherwise <see langword="false"/>.
+    /// </summary>
+    public bool LatenessExpired { get; init; }
+
+    /// <summary>
     /// Creates a renewal result with <see cref="DeadlineExpired"/> and <see cref="HasWorkflowDeadline"/> set to
     /// <see langword="false"/>.
     /// </summary>

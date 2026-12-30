@@ -24,6 +24,9 @@ internal static class ChainRunConditionRules
     /// </summary>
     internal const string DecisionPathNotSelectedReason = "Decision path was not selected.";
 
+    /// <summary>Why a job or workflow root that never started was skipped.</summary>
+    internal const string MaxLatenessExceededReason = "Maximum lateness elapsed before the first attempt.";
+
     /// <summary>
     /// The cascade skip-reason detail written on descendants of a rejected decision path.
     /// </summary>

@@ -35,7 +35,7 @@ public enum JobWorkflowEventKind
     /// <summary>An operator accepted outstanding rollback risk and ended the workflow as <see cref="JobWorkflowStatus.Resolved"/>.</summary>
     WorkflowResolved = 7,
 
-    /// <summary>The workflow reached a final status (<c>Succeeded</c>, <c>Failed</c>, <c>Cancelled</c>, or <c>Compensated</c>).</summary>
+    /// <summary>The workflow reached a final status (<c>Succeeded</c>, <c>Failed</c>, <c>Cancelled</c>, <c>Compensated</c>, or <c>Skipped</c>).</summary>
     Completed = 8,
 
     /// <summary>The workflow deadline elapsed while forward work was still draining.</summary>

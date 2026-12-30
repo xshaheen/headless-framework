@@ -138,6 +138,7 @@ internal static class SqliteJobsSchemaContribution
                 {t.SignalVersion} TEXT NULL,
                 {t.SignalOccurrence} TEXT NULL,
                 {t.WaitTimeoutTicks} INTEGER NULL,
+                {t.MaxLatenessTicks} INTEGER NULL,
                 {t.WaitArmedAt} TEXT NULL,
                 {t.HasDirectWaitChild} INTEGER NOT NULL DEFAULT 0,
                 {t.HasStaticCompensation} INTEGER NOT NULL DEFAULT 0,
@@ -429,7 +430,7 @@ internal static class SqliteJobsSchemaContribution
                 t,
                 t.PurgeAfterIndex,
                 $"{t.PurgeAfter}, {t.Id}",
-                $"{t.PurgeAfter} IS NOT NULL AND {t.Status} IN ('Succeeded', 'Failed', 'Cancelled', 'Compensated', 'Resolved')"
+                $"{t.PurgeAfter} IS NOT NULL AND {t.Status} IN ('Succeeded', 'Failed', 'Cancelled', 'Compensated', 'Resolved', 'Skipped')"
             )}
             {_Index(t, t.ChangedAtIndex, $"{t.ChangedAt}, {t.Id}")}
             """;

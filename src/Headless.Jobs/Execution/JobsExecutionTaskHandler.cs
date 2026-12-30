@@ -353,9 +353,7 @@ internal sealed class JobsExecutionTaskHandler
     // raises on loss; a lease-lost row never carries a terminal status, but the flag is checked explicitly for clarity.
     private static bool _ParentReachedTerminalStatus(JobExecutionState context)
     {
-        return !context.LeaseLost
-            && !context.SettledByWorkflowDeadline
-            && ChainRunConditionRules.IsTerminal(context.Status);
+        return !context.LeaseLost && !context.SettledWithWorkflow && ChainRunConditionRules.IsTerminal(context.Status);
     }
 
     private void _SkipChild(JobExecutionState child, JobExecutionState parent, List<JobExecutionState> childrenToSkip)
@@ -532,7 +530,7 @@ internal sealed class JobsExecutionTaskHandler
 
             if (Array.IndexOf(settledIds, context.JobId) >= 0)
             {
-                context.SettledByWorkflowDeadline = true;
+                context.SettledWithWorkflow = true;
                 context.Status = JobStatus.Cancelled;
                 jobActivity?.SetTag("headless.job.final_status", nameof(JobStatus.Cancelled));
                 _jobsInstrumentation.LogJobCancelled(
@@ -553,6 +551,14 @@ internal sealed class JobsExecutionTaskHandler
                 context.MarkLeaseLost(JobsLeaseLossReason.RenewalUnmatched);
             }
 
+            return;
+        }
+
+        // A workflow deadline and a requested cancellation each end the run their own way, so lateness yields to both.
+        if (leaseVerification.LatenessExpired && !leaseVerification.CancellationRequested)
+        {
+            parentStart?.TrySetResult(false);
+            await _SettleLateJobAsync(context, jobActivity).ConfigureAwait(false);
             return;
         }
 
@@ -1793,7 +1799,7 @@ internal sealed class JobsExecutionTaskHandler
 
                                     if (
                                         !executionOwnsRegistration()
-                                        || context.SettledByWorkflowDeadline
+                                        || context.SettledWithWorkflow
                                         || cancellationRegistration.Cause
                                             is JobsExecutionCancellationCause.HostShutdown
                                                 or JobsExecutionCancellationCause.DurableCancellation
@@ -1933,7 +1939,7 @@ internal sealed class JobsExecutionTaskHandler
                         cancellationTokenSource.Token,
                         isFatal: exception =>
                             (lastFatalVerdict ?? lastAttemptState?.FatalVerdict) is not null
-                            || context.SettledByWorkflowDeadline
+                            || context.SettledWithWorkflow
                             || lastAttemptState?.IsUnreadableRequest(exception) == true,
                         forceDefer: () => lastAttemptAbandoned
                     )
@@ -1947,7 +1953,7 @@ internal sealed class JobsExecutionTaskHandler
             // is the handler's own and falls through to the failure path once the retry budget is spent.
             catch (OperationCanceledException ex) when (cancellationTokenSource.IsCancellationRequested)
             {
-                if (context.SettledByWorkflowDeadline)
+                if (context.SettledWithWorkflow)
                 {
                     await _NotifyCommittedCancellationAsync(ex, context, cancellationRegistration, stopRenewalAsync)
                         .ConfigureAwait(false);
@@ -2105,7 +2111,7 @@ internal sealed class JobsExecutionTaskHandler
                 deferral = null;
             }
 
-            if (context.SettledByWorkflowDeadline)
+            if (context.SettledWithWorkflow)
             {
                 await stopRenewalAsync().ConfigureAwait(false);
                 return;
@@ -3192,7 +3198,8 @@ internal sealed class JobsExecutionTaskHandler
                     Error: null,
                     CancellationRequested: result.CancellationRequested,
                     DeadlineExpired: result.DeadlineExpired,
-                    HasWorkflowDeadline: result.HasWorkflowDeadline
+                    HasWorkflowDeadline: result.HasWorkflowDeadline,
+                    LatenessExpired: result.LatenessExpired
                 )
                 : new(JobsLeaseLossReason.RenewalUnmatched, Error: null);
         }
@@ -3308,7 +3315,7 @@ internal sealed class JobsExecutionTaskHandler
 
         if (Array.IndexOf(settledIds, context.JobId) >= 0)
         {
-            context.SettledByWorkflowDeadline = true;
+            context.SettledWithWorkflow = true;
             context.Status = JobStatus.Cancelled;
             jobActivity?.SetTag("headless.job.final_status", nameof(JobStatus.Cancelled));
             _jobsInstrumentation.LogJobCancelled(context.JobId, context.FunctionName, reason);
@@ -3336,7 +3343,8 @@ internal sealed class JobsExecutionTaskHandler
         Exception? Error,
         bool CancellationRequested = false,
         bool DeadlineExpired = false,
-        bool HasWorkflowDeadline = false
+        bool HasWorkflowDeadline = false,
+        bool LatenessExpired = false
     );
 
     [StructLayout(LayoutKind.Auto)]
@@ -3344,8 +3352,64 @@ internal sealed class JobsExecutionTaskHandler
         bool Verified,
         bool CancellationRequested = false,
         bool DeadlineExpired = false,
-        bool HasWorkflowDeadline = false
+        bool HasWorkflowDeadline = false,
+        bool LatenessExpired = false
     );
+
+    // Skips a run that may not start any more. A standalone job's children then follow their run conditions, as after
+    // any skipped parent; a workflow root takes its whole workflow with it.
+    private async Task _SettleLateJobAsync(JobExecutionState context, Activity? jobActivity)
+    {
+        bool settled;
+        try
+        {
+            settled = await _internalJobsManager
+                .SettleMaxLatenessExpiredJobAsync(context, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // Hand the unstarted row back uncharged so the next claim judges it again. A lapsed lease would instead
+            // charge a retry, and a charged row is no longer a first attempt, so the late job would run.
+#pragma warning disable ERP022 // The release is best effort; a failed one leaves the lease to lapse, which is logged below.
+            try
+            {
+                await _internalJobsManager
+                    .ReleaseInProgressAsync(context, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception releaseException) when (releaseException is not OperationCanceledException)
+            {
+                _logger.LogJobLatenessReleaseFailed(releaseException, context.JobId, context.FunctionName);
+            }
+#pragma warning restore ERP022
+
+            context.MarkLeaseLost(JobsLeaseLossReason.RenewalFailed);
+            _LogLeaseLost(context, JobsLeaseLossReason.RenewalFailed, exception);
+            return;
+        }
+
+        if (!settled)
+        {
+            context.MarkLeaseLost(JobsLeaseLossReason.RenewalUnmatched);
+            return;
+        }
+
+        jobActivity?.SetTag("headless.job.final_status", nameof(JobStatus.Skipped));
+        _metrics.ExecutionCompleted(
+            _functionTags,
+            context.FunctionName,
+            JobStatus.Skipped,
+            error: null,
+            duration: null
+        );
+
+        if (context.WorkflowId == context.JobId)
+        {
+            context.SettledWithWorkflow = true;
+            _metrics.WorkflowCompleted(_functionTags, context.FunctionName, JobWorkflowStatus.Skipped);
+        }
+    }
 
     private async Task<LeaseVerification> _VerifyLeaseBeforeExecutionAsync(
         JobExecutionState context,
@@ -3379,7 +3443,8 @@ internal sealed class JobsExecutionTaskHandler
                 Verified: true,
                 CancellationRequested: renewal.CancellationRequested,
                 DeadlineExpired: renewal.DeadlineExpired,
-                HasWorkflowDeadline: renewal.HasWorkflowDeadline
+                HasWorkflowDeadline: renewal.HasWorkflowDeadline,
+                LatenessExpired: renewal.LatenessExpired
             );
         }
 
@@ -4002,6 +4067,19 @@ internal static partial class JobsExecutionTaskHandlerLog
             + "stalled-reclaim sweep recovers it per OnNodeDeath."
     )]
     internal static partial void LogJobStartReleaseFailedMembershipUnknown(
+        this ILogger logger,
+        Exception exception,
+        Guid jobId,
+        string function
+    );
+
+    [LoggerMessage(
+        EventId = 3143,
+        Level = LogLevel.Warning,
+        Message = "Handing back job {JobId} ({Function}), which missed its maximum lateness, failed; its lease lapses "
+            + "and reclaim recovers it."
+    )]
+    internal static partial void LogJobLatenessReleaseFailed(
         this ILogger logger,
         Exception exception,
         Guid jobId,

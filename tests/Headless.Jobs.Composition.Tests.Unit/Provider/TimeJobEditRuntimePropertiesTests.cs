@@ -35,6 +35,9 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
     // not run state, and the relational store overwrites it in the statement rather than through the guard list.
     private static readonly string[] _StoreStamped = [nameof(BaseJobEntity.ChangedAt)];
 
+    // Resolved once at enqueue, so an edit cannot widen or narrow the window a run is judged by.
+    private static readonly string[] _FixedAtEnqueue = [nameof(TimeJobEntity.MaxLatenessTicks)];
+
     // Identity, graph shape, validated or reference-typed members, and the keyed-job metadata an ordinary edit
     // rejects outright, none of which an edit test can vary freely.
     private static readonly string[] _NotVaried =
@@ -107,7 +110,9 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
 
         keptFromStore
             .Should()
-            .BeEquivalentTo(TimeJobEditGuard.RuntimeProperties.Concat(_Lineage).Concat(_StoreStamped));
+            .BeEquivalentTo(
+                TimeJobEditGuard.RuntimeProperties.Concat(_Lineage).Concat(_StoreStamped).Concat(_FixedAtEnqueue)
+            );
     }
 
     [Fact]

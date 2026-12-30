@@ -47,6 +47,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider
         return Task.FromResult(false);
     }
 
+    private bool _HasTimeJobAttempt(Guid runId)
+    {
+        lock (_attemptsLock)
+        {
+            return _timeJobAttempts.TryGetValue(runId, out var attempts) && attempts.Count != 0;
+        }
+    }
+
     public Task<bool> OpenCronJobOccurrenceAttemptAsync(
         FencedRow<Guid> row,
         string claimOwner,

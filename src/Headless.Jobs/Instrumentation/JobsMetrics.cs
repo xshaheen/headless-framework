@@ -545,6 +545,7 @@ internal sealed class JobsMetrics
             JobWorkflowStatus.Cancelled => OutcomeCancelled,
             JobWorkflowStatus.Compensated => OutcomeCompensated,
             JobWorkflowStatus.Resolved => OutcomeResolved,
+            JobWorkflowStatus.Skipped => OutcomeSkipped,
             _ => null,
         };
 
