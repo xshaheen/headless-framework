@@ -39,15 +39,13 @@ internal partial class JobsManager
         var requested = root.ScheduledAt?.ToUniversalTime() ?? (now + (delay ?? TimeSpan.Zero));
         root.RequestedScheduledAt = requested;
 
-        // A relative delay is pinned here: resolving it again on the store clock could land outside the instant judged.
-        if (delay > TimeSpan.Zero && root.ScheduledAt is null)
-        {
-            root.ScheduledAt = requested;
-        }
+        // The judged instant is pinned, an immediate run's included: resolving it again on the store clock at insert
+        // could land outside what was admitted.
+        root.ScheduledAt ??= requested;
 
         if (calendar.ExclusionReason(requested) is not { } reason)
         {
-            return root.ScheduledAt is null ? delay : null;
+            return null;
         }
 
         switch (root.SchedulePolicyViolationAction)
@@ -82,8 +80,13 @@ internal partial class JobsManager
 
         var stored = await persistenceProvider.GetTimeJobByIdAsync(job.Id, cancellationToken).ConfigureAwait(false);
 
-        // An edit that keeps the instant is not judged again: the policy may have changed since it was admitted.
-        if (stored is not null && stored.ScheduledAt == job.ScheduledAt?.ToUniversalTime())
+        // An edit that keeps the instant and the policy is not judged again: the policy may have changed since it was
+        // admitted.
+        if (
+            stored is not null
+            && stored.ScheduledAt == job.ScheduledAt?.ToUniversalTime()
+            && string.Equals(stored.SchedulePolicyName, job.SchedulePolicyName, StringComparison.Ordinal)
+        )
         {
             return;
         }

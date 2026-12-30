@@ -1240,7 +1240,14 @@ internal sealed partial class InternalJobsManager(
                 {
                     dueAt = candidate.NextDueAt;
                     earliestMissed = dueAt;
-                    pending = pending with { PendingInstants = [dueAt] };
+                    // The backlog is now this one instant. Left saturated, the store would confine its inspection to
+                    // the walked prefix and miss a row already standing at the opening.
+                    pending = pending with
+                    {
+                        PendingInstants = [dueAt],
+                        CountSaturated = false,
+                        LatestPendingAt = dueAt,
+                    };
                 }
             }
 

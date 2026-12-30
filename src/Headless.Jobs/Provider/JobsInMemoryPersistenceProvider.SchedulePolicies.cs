@@ -43,6 +43,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider
                 {
                     Policies = [.. _schedulePolicies.Values],
                     CronJobs = [.. observed.Values],
+                    PendingOccurrences =
+                    [
+                        .. _cronOccurrences
+                            .Values.Where(x =>
+                                observed.ContainsKey(x.CronJobId) && x.Status is JobStatus.Idle or JobStatus.Queued
+                            )
+                            .Select(x => new CronPendingOccurrence(x.Id, x.CronJobId, x.ScheduledAt)),
+                    ],
                     StoreNow = _timeProvider.GetUtcNow(),
                 }
             );
@@ -80,7 +88,42 @@ internal sealed partial class JobsInMemoryPersistenceProvider
                 }
             }
 
+            foreach (var id in change.RetiredOccurrenceIds)
+            {
+                _RetireExcludedOccurrence(id);
+            }
+
             return Task.FromResult(change);
+        }
+    }
+
+    private void _RetireExcludedOccurrence(Guid id)
+    {
+        if (!_cronOccurrences.TryGetValue(id, out var observed))
+        {
+            return;
+        }
+
+        lock (_GetCronDefinitionLock(observed.CronJobId))
+        {
+            if (
+                !_cronOccurrences.TryGetValue(id, out var current)
+                || current.Status is not (JobStatus.Idle or JobStatus.Queued)
+            )
+            {
+                return;
+            }
+
+            var now = _timeProvider.GetUtcNow();
+            var skipped = _CloneCronOccurrence(current);
+            skipped.Status = JobStatus.Skipped;
+            skipped.ExecutedAt = now;
+            skipped.UpdatedAt = now;
+            skipped.ChangedAt = _NextChangeMarker();
+            skipped.SkippedReason = SchedulePolicyPlanner.RetiredOccurrenceReason;
+            skipped.Disposition = CronOccurrenceDisposition.ReplacementOwed;
+            skipped.Lease = _Revoked(skipped.Lease);
+            _SetCronOccurrence(id, skipped);
         }
     }
 }

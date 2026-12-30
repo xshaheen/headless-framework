@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Jobs.Internal;
+using Headless.Sql;
 using Headless.UnitOfWork;
 
 namespace Headless.Jobs;
@@ -77,11 +78,14 @@ internal sealed partial class RelationalJobPersistenceProvider
         }
 
         var snapshot = await _ReadSchedulePolicySnapshotAsync(session, cancellationToken).ConfigureAwait(false);
+        var pending = await _ReadPendingPolicyOccurrencesAsync(session, snapshot.StoreNow, cancellationToken)
+            .ConfigureAwait(false);
         var change = plan(
             new SchedulePolicyState
             {
                 Policies = snapshot.Policies,
                 CronJobs = cronJobs,
+                PendingOccurrences = pending,
                 StoreNow = snapshot.StoreNow,
             }
         );
@@ -120,7 +124,77 @@ internal sealed partial class RelationalJobPersistenceProvider
                 .ConfigureAwait(false);
         }
 
+        await _RetireExcludedOccurrencesAsync(
+                session,
+                change.RetiredOccurrenceIds,
+                snapshot.StoreNow,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
         return change;
+    }
+
+    private async Task<List<CronPendingOccurrence>> _ReadPendingPolicyOccurrencesAsync(
+        JobsSession session,
+        DateTimeOffset storeNow,
+        CancellationToken cancellationToken
+    )
+    {
+        var cron = Tables.CronJobs;
+        var occurrences = Tables.CronJobOccurrences;
+
+        await using var command = session.Command(
+            $"""
+            SELECT {occurrences.Id}, {occurrences.CronJobId}, {occurrences.ScheduledAt} FROM {occurrences.Sql}
+            WHERE {occurrences.Status} IN ({_Literal(JobStatus.Idle)}, {_Literal(JobStatus.Queued)})
+              AND {occurrences.ScheduledAt} > @now
+              AND {occurrences.CronJobId} IN (SELECT {cron.Id} FROM {cron.Sql} WHERE {cron.SchedulePolicyName} IS NOT NULL)
+            """
+        );
+
+        return await command
+            .Instant("now", storeNow)
+            .ReadAsync(
+                static reader =>
+                {
+                    var row = new JobsRowReader(reader);
+
+                    return new CronPendingOccurrence(row.Guid(), row.Guid(), row.Instant());
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    private async Task _RetireExcludedOccurrencesAsync(
+        JobsSession session,
+        IReadOnlyList<Guid> occurrenceIds,
+        DateTimeOffset now,
+        CancellationToken cancellationToken
+    )
+    {
+        if (occurrenceIds.Count == 0)
+        {
+            return;
+        }
+
+        var table = Tables.CronJobOccurrences;
+        var set = _CronSkipSet(
+            now,
+            SchedulePolicyPlanner.RetiredOccurrenceReason,
+            CronOccurrenceDisposition.ReplacementOwed
+        );
+        var retired = Dialect.InList(table.Id, "JobsOccurrenceIds", SqlColumnType.Guid);
+
+        await using var command = session.Command(
+            $"UPDATE {table.Sql} SET {set.Assignments()} WHERE {retired} AND {table.Status} IN ({_Literal(JobStatus.Idle)}, {_Literal(JobStatus.Queued)})"
+        );
+        set.Bind(command);
+        await command
+            .Ids("JobsOccurrenceIds", [.. occurrenceIds])
+            .ExecuteAsync(cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private async Task _UpsertSchedulePolicyAsync(

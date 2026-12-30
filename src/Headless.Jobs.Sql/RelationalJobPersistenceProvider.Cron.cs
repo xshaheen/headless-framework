@@ -1473,6 +1473,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                             SET {table.IsPaused} = {Tables.False}, {table.ScheduleRevision} = {table.ScheduleRevision} + 1,
                                 {table.ReconciledThrough} = @anchor, {table.NextDueAt} = @nextDueAt,
                                 {table.EvaluationFingerprint} = @fingerprint, {table.FingerprintFailureCount} = 0,
+                                {table.SchedulePolicyVersion} = @policyVersion,
                                 {table.FingerprintRetryAfter} = NULL, {table.UpdatedAt} = @auditAt,
                                 {table.ChangedAt} = {Dialect.NextChangeMarker(table.ChangedAt)}
                             WHERE {table.Id} = @id
@@ -1485,6 +1486,7 @@ internal sealed partial class RelationalJobPersistenceProvider
                             .Instant("anchor", reconciledThrough)
                             .Instant("nextDueAt", next.ScheduledAt)
                             .Text("fingerprint", next.CronJob?.EvaluationFingerprint)
+                            .Int64("policyVersion", next.CronJob?.SchedulePolicyVersion ?? 0)
                             .Instant("auditAt", auditAt)
                             .ExecuteAsync(ct)
                             .ConfigureAwait(false);

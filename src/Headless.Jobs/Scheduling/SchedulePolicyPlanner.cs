@@ -10,6 +10,8 @@ namespace Headless.Jobs;
 /// </summary>
 internal static class SchedulePolicyPlanner
 {
+    public const string RetiredOccurrenceReason = "Excluded by a changed schedule policy";
+
     /// <summary>
     /// Inserts or replaces <paramref name="policies"/> together, keeping each existing seed owner unless
     /// <paramref name="seedOwner"/> claims them.
@@ -94,14 +96,26 @@ internal static class SchedulePolicyPlanner
         }
 
         var reprojections = new List<CronScheduleReprojection>();
+        var retired = new List<Guid>();
+        var pending = state.PendingOccurrences.ToLookup(x => x.CronJobId);
 
         foreach (var job in state.CronJobs)
         {
+            if (job.SchedulePolicyName is null || !calendars.TryGetValue(job.SchedulePolicyName, out var calendar))
+            {
+                continue;
+            }
+
+            // A run materialized ahead of its instant is dispatched as stored, so moving the position is not enough.
+            retired.AddRange(
+                pending[job.Id]
+                    .Where(x => x.ScheduledAt > state.StoreNow && !calendar.IsAdmitted(x.ScheduledAt))
+                    .Select(x => x.Id)
+            );
+
             // A definition without a position is positioned by the dispatcher under the new calendar.
             if (
-                job.SchedulePolicyName is null
-                || job.NextDueAt == default
-                || !calendars.TryGetValue(job.SchedulePolicyName, out var calendar)
+                job.NextDueAt == default
                 || !cron.TryComputeEvaluationFingerprint(job.TimeZoneId, out var fingerprint, calendar)
             )
             {
@@ -124,6 +138,7 @@ internal static class SchedulePolicyPlanner
         {
             Upserts = [.. written.Order(StringComparer.Ordinal).Select(x => next[x])],
             Reprojections = reprojections,
+            RetiredOccurrenceIds = retired,
         };
     }
 

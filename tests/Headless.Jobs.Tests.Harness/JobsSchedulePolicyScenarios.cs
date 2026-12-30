@@ -172,6 +172,43 @@ public static class JobsSchedulePolicyScenarios
             moved.Exception.Should().BeOfType<JobSchedulePolicyRejectedException>();
         }
 
+        // Attaching or switching a policy is judged even when the instant stays.
+        {
+            var plainId = await scheduler.ScheduleAsync(new PolicyArgs(suffix), asked, ct);
+
+            foreach (
+                var (policyName, refusal) in new[]
+                {
+                    (closed.Name, typeof(JobSchedulePolicyRejectedException)),
+                    ($"nowhere-{suffix}", typeof(JobSchedulePolicyNotFoundException)),
+                }
+            )
+            {
+                var job = (await JobsScenarioReads.ReadAsync(store, plainId, ct))!;
+                job.SchedulePolicyName = policyName;
+                var attached = await manager.UpdateAsync(job, ct);
+                attached.IsSucceeded.Should().BeFalse();
+                attached.Exception.Should().BeOfType(refusal);
+            }
+
+            (await manager.DeleteAsync(plainId, ct)).IsSucceeded.Should().BeTrue();
+        }
+
+        // An immediate run stores the instant that was judged, not a later read of the store clock.
+        {
+            var always = new SchedulePolicyBuilder($"always-{suffix}").Build();
+            await scheduler.UpsertSchedulePolicyAsync(always, ct);
+            var jobId = await scheduler.EnqueueAsync(
+                new PolicyArgs($"immediate-{suffix}"),
+                new JobOptions { SchedulePolicyName = always.Name },
+                ct
+            );
+
+            var job = (await JobsScenarioReads.ReadAsync(store, jobId, ct))!;
+            job.RequestedScheduledAt.Should().NotBeNull();
+            job.ScheduledAt.Should().Be(job.RequestedScheduledAt);
+        }
+
         // An admitted instant is stored as asked and the job runs.
         {
             var open = new SchedulePolicyBuilder($"open-{suffix}").Build();
@@ -318,8 +355,25 @@ public static class JobsSchedulePolicyScenarios
         cronJob = await _WaitForPositionAsync(store, cronJobId, _Opening(today, days: 2), ct);
         cronJob.NextDueAt.Should().Be(_Opening(today, days: 2));
 
+        // Resume stores the policy version it projected under, whatever the paused row carried.
         (await scheduler.PauseCronAsync(cronJobId, ct)).Should().BeTrue();
+        var stale = (await store.GetCronJobByIdAsync(cronJobId, ct))!;
+        stale.SchedulePolicyVersion = 0;
+        await store.UpdateCronJobsAsync([stale], ct);
+        (await scheduler.ResumeCronAsync(cronJobId, ct)).Should().BeTrue();
+        (await store.GetCronJobByIdAsync(cronJobId, ct))!.SchedulePolicyVersion.Should().Be(1);
+
+        // Resume materialized a run ahead of its instant, which the tighter calendar now excludes.
+        var pending = (await store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronJobId, ct)).Single(x =>
+            x.ScheduledAt == _Opening(today, days: 2) && x.Status is JobStatus.Idle or JobStatus.Queued
+        );
         await scheduler.UpsertSchedulePolicyAsync(_Closed(name, today, days: 4), ct);
+
+        var retired = (await store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronJobId, ct)).Single(x =>
+            x.Id == pending.Id
+        );
+        retired.Status.Should().Be(JobStatus.Skipped);
+        retired.Disposition.Should().Be(CronOccurrenceDisposition.ReplacementOwed);
 
         cronJob = (await store.GetCronJobByIdAsync(cronJobId, ct))!;
         cronJob.NextDueAt.Should().Be(_Opening(today, days: 4));

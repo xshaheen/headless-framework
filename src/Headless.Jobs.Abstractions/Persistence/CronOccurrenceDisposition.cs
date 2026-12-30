@@ -21,9 +21,10 @@ public enum CronOccurrenceDisposition
     Accounted = 0,
 
     /// <summary>
-    /// The startup seeding migration retired the row when a redeployed definition changed expression, WITHOUT
-    /// creating a replacement and without advancing anything that would re-derive the instant. The fire is still
-    /// owed, so this is the one disposition that lets the instant be materialized again.
+    /// The row was retired WITHOUT creating a replacement and without advancing anything that would re-derive the
+    /// instant: the startup seeding migration does this when a redeployed definition changed expression, and a
+    /// schedule policy change does it to a pending run the new calendar excludes. The fire is still owed, so this is
+    /// the one disposition that lets the instant be materialized again.
     /// </summary>
     ReplacementOwed = 1,
 

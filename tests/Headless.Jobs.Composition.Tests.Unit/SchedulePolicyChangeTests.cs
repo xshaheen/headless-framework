@@ -108,12 +108,40 @@ public sealed class SchedulePolicyChangeTests : TestBase
         (await store.GetAllCronJobOccurrencesAsync(x => x.CronJobId == broken, AbortToken)).Should().BeEmpty();
     }
 
-    private static SchedulePolicyState _State(SchedulePolicy[] policies, CronJobEntity[] cronJobs)
+    [Fact]
+    public void should_retire_only_the_future_runs_the_new_calendar_excludes()
+    {
+        // given a run already due, one inside the coming blackout, and one past it
+        var cron = _Cron("office", initIdentifier: null);
+        var due = new CronPendingOccurrence(Guid.NewGuid(), cron.Id, _Now);
+        var excluded = new CronPendingOccurrence(Guid.NewGuid(), cron.Id, _Now.AddDays(1));
+        var admitted = new CronPendingOccurrence(Guid.NewGuid(), cron.Id, _Now.AddDays(2));
+        var today = DateOnly.FromDateTime(_Now.UtcDateTime);
+        var closed = new SchedulePolicyBuilder("office").ExcludeDate(today).ExcludeDate(today.AddDays(1)).Build();
+
+        // when
+        var change = SchedulePolicyPlanner.Upsert(
+            _State([], [cron], [due, excluded, admitted]),
+            [closed],
+            seedOwner: null,
+            _Cron()
+        );
+
+        // then
+        change.RetiredOccurrenceIds.Should().Equal(excluded.Id);
+    }
+
+    private static SchedulePolicyState _State(
+        SchedulePolicy[] policies,
+        CronJobEntity[] cronJobs,
+        CronPendingOccurrence[]? pending = null
+    )
     {
         return new SchedulePolicyState
         {
             Policies = policies,
             CronJobs = cronJobs,
+            PendingOccurrences = pending ?? [],
             StoreNow = _Now,
         };
     }

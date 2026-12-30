@@ -5543,6 +5543,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             updated.ReconciledThrough = scheduleAnchor;
             updated.NextDueAt = nextOccurrence.ScheduledAt;
             updated.EvaluationFingerprint = nextOccurrence.CronJob?.EvaluationFingerprint;
+            updated.SchedulePolicyVersion = nextOccurrence.CronJob?.SchedulePolicyVersion ?? 0;
             updated.FingerprintFailureCount = 0;
             updated.FingerprintRetryAfter = null;
 

@@ -1196,7 +1196,13 @@ internal sealed class JobsCommands(
                 .DuplicateTimeJobAsync(run.Id, _Instant(request.Arguments, ScheduledAtArgument), cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is ArgumentException or JobValidationException)
+        catch (Exception exception)
+            when (exception
+                    is ArgumentException
+                        or JobValidationException
+                        or JobSchedulePolicyRejectedException
+                        or JobSchedulePolicyNotFoundException
+            )
         {
             return (_Failed(id, exception.Message), true);
         }
