@@ -54,6 +54,13 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
     private volatile int _queuedNormalPriority;
     private volatile int _queuedLowPriority;
     private readonly int _maxPendingLongRunningAdmissions;
+
+    // The backlog size that ends a refusal: one waiting job per slot. Every slot still has its next job, so no refused
+    // job loses a start by waiting for this point, and one claim pass can then fill several places instead of one.
+    private readonly int _longRunningRoomThreshold;
+
+    // 1 while a job refused at the backlog cap still waits for room.
+    private int _longRunningRefused;
     private volatile int _outstandingLongRunningOperations;
     private volatile int _pendingLongRunningAdmissions;
     private volatile int _longRunningSlotsDisposed;
@@ -94,6 +101,12 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
 
     internal CancellationToken ExecutionCancellationToken => _lifetime.Token;
 
+    /// <summary>
+    /// Runs once when the long-running backlog has room again after it refused one or more jobs. The refused rows are
+    /// already handed back by then. It must not throw or block: it runs on the lane that starts the next job.
+    /// </summary>
+    internal Action? OnLongRunningRoom { get; set; }
+
     internal int ActiveDrainWaiters => Volatile.Read(ref _activeDrainWaiters);
 
     public JobsTaskScheduler(
@@ -126,6 +139,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         var longRunningSlotCount = Argument.IsPositive(maxLongRunningConcurrency ?? Math.Min(maxConcurrency, 4));
         _longRunningSlots = new SemaphoreSlim(longRunningSlotCount);
         _maxPendingLongRunningAdmissions = longRunningSlotCount * 2;
+        _longRunningRoomThreshold = longRunningSlotCount;
 
         // Initialize all worker queues upfront for simplicity
         _workerQueues = new WorkerQueue[maxConcurrency];
@@ -159,7 +173,10 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         return QueueAsync(work, priority, cancellationToken, cancellationToken);
     }
 
-    internal async Task QueueAsync(
+    /// <returns>
+    /// <see langword="false"/> when the long-running backlog was full and refused the work; otherwise <see langword="true"/>.
+    /// </returns>
+    internal async Task<bool> QueueAsync(
         Func<CancellationToken, Task> work,
         JobPriority priority,
         CancellationToken capacityCancellationToken,
@@ -213,13 +230,18 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
                 _logger.LongRunningAdmissionRejected(_pendingLongRunningAdmissions, _maxPendingLongRunningAdmissions);
                 await _ReportNotAdmittedAsync(notAdmitted).ConfigureAwait(false);
 
-                return;
+                // Recorded only after the row is handed back, or the wake could look for it too early and miss it. The
+                // backlog may have drained during the hand-back, so check for room here too.
+                Interlocked.Exchange(ref _longRunningRefused, 1);
+                _SignalLongRunningRoom();
+
+                return false;
             }
 
             if (admission is null)
             {
                 // The job already waits in the backlog, and its newer claim now holds that place.
-                return;
+                return true;
             }
 
             // Admission is decoupled from the caller: a saturated long-running pool must not head-of-line-block a
@@ -229,7 +251,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             // context rather than inheriting the queueing caller's Activity, log scopes, or ambient tenant.
             _ = _StartWithoutFlow(() => _AdmitAndStartLongRunningAsync(admission));
 
-            return;
+            return true;
         }
 
         // Round-robin distribution across worker queues
@@ -262,6 +284,25 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         }
 
         _SignalWork();
+
+        return true;
+    }
+
+    // Called after every change that can free backlog places, and after a refusal is recorded. Each side writes its own
+    // field before it reads the other's, so at least one of them sees both. A frozen pool accepts no work, so the
+    // refusal stays recorded until the pool runs again.
+    private void _SignalLongRunningRoom()
+    {
+        if (
+            _isFrozen
+            || _pendingLongRunningAdmissions > _longRunningRoomThreshold
+            || Interlocked.Exchange(ref _longRunningRefused, 0) == 0
+        )
+        {
+            return;
+        }
+
+        OnLongRunningRoom?.Invoke();
     }
 
     private static Func<CancellationToken, Task> _WithGate(
@@ -861,7 +902,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
             )
             {
                 // Refusing the newer claim at a full backlog would hand the row back while the waiting copy no longer
-                // owns it, so nothing would start the job until the next fallback sweep.
+                // owns it, so nothing would start the job until the backlog has room again.
                 if (waiting.Work.Claim is { } previous && claim.Generation > previous.Generation)
                 {
                     waiting.Work = work;
@@ -1002,6 +1043,7 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         // The waiter has resolved either way; free its backlog slot (running work is bounded by the slot semaphore,
         // not the admission backlog).
         Interlocked.Decrement(ref _pendingLongRunningAdmissions);
+        _SignalLongRunningRoom();
 
         if (drained)
         {
@@ -1170,6 +1212,9 @@ internal sealed class JobsTaskScheduler : IAsyncDisposable
         // A stop has cancelled its run by the time it returns. Cancelling here too covers a stop that failed before it
         // got there: an idle worker parked on that run would otherwise miss the end of the new one.
         ended?.Cancel();
+
+        // The backlog may have emptied while the pool was frozen, and then no later admission would signal it.
+        _SignalLongRunningRoom();
     }
 
     /// <summary>

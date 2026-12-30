@@ -455,6 +455,81 @@ public sealed class JobsWakeClockDomainTests : TestBase
     }
 
     [Fact]
+    public async Task a_refused_long_running_job_holds_the_next_poll()
+    {
+        // given: the first poll claims a job that the full long-running backlog refuses
+        var refused = new JobExecutionState
+        {
+            JobId = Guid.NewGuid(),
+            FunctionName = "refused",
+            CachedPriority = JobPriority.LongRunning,
+        };
+        var backlogFull = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var rig = SchedulerRig.Polling(
+            async (poll, _) =>
+            {
+                await backlogFull.Task;
+                return new JobsWakeSchedule(_StoreNow, poll == 1 ? _StoreNow : _StoreNow.AddMinutes(30));
+            },
+            poll => poll == 1 ? [refused] : []
+        );
+        var release = await _FillLongRunningBacklogAsync(rig.TaskScheduler);
+
+        // when
+        backlogFull.SetResult();
+        (await rig.WaitForRepollAsync()).Should().BeTrue();
+
+        // then: an immediate poll would find the job in the peek again and be refused again
+        (rig.NodeUtcNow - _NodeNow).Should().BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(500));
+        await rig
+            .Manager.Received(1)
+            .ReleaseAcquiredResources(Arg.Any<JobExecutionState[]?>(), Arg.Any<CancellationToken>());
+        release.SetResult();
+    }
+
+    [Fact]
+    public async Task room_for_a_refused_long_running_job_starts_a_poll_and_then_a_fallback_pass()
+    {
+        // given: a loop asleep until 12:30, and a job the full long-running backlog refused
+        await using var rig = SchedulerRig.Sleeping(_StoreNow, _StoreNow.AddMinutes(30));
+        await rig.WaitForPlannedWakeAsync();
+        var pass = rig.FallbackWake.WaitAsync(TimeSpan.FromHours(1), new FakeTimeProvider(), AbortToken);
+        var release = await _FillLongRunningBacklogAsync(rig.TaskScheduler);
+        await rig.TaskScheduler.QueueAsync(_ => Task.CompletedTask, JobPriority.LongRunning, AbortToken);
+        pass.IsCompleted.Should().BeFalse();
+
+        // when
+        release.SetResult();
+        (await rig.TaskScheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(10), AbortToken)).Should().BeTrue();
+
+        // then: the poll finds a job due within the last second, and the pass finds an older one
+        (await rig.WaitForRepollAsync()).Should().BeTrue();
+        await pass.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+    }
+
+    // Takes the only long-running slot and both waiting places. All three jobs end when the result is set.
+    private static async Task<TaskCompletionSource> _FillLongRunningBacklogAsync(JobsTaskScheduler taskScheduler)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await taskScheduler.QueueAsync(
+            _ =>
+            {
+                started.SetResult();
+                return release.Task;
+            },
+            JobPriority.LongRunning,
+            AbortToken
+        );
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        await taskScheduler.QueueAsync(_ => release.Task, JobPriority.LongRunning, AbortToken);
+        await taskScheduler.QueueAsync(_ => release.Task, JobPriority.LongRunning, AbortToken);
+
+        return release;
+    }
+
+    [Fact]
     public async Task a_wake_that_arrives_after_its_job_left_the_peek_window_starts_a_fallback_pass()
     {
         // given: a loop asleep until 12:30
@@ -716,6 +791,8 @@ public sealed class JobsWakeClockDomainTests : TestBase
         public Task WaitForNextPlannedWakeAsync() => _nextPlannedWake.Task.WaitAsync(_SignalBound, AbortToken);
 
         public int PollCount => Volatile.Read(ref _pollCount);
+
+        public DateTimeOffset NodeUtcNow => _nodeClock.GetUtcNow();
 
         public void AdvanceClock(TimeSpan by) => _nodeClock.Advance(by);
 

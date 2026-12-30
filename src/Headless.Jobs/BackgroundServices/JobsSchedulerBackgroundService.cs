@@ -52,6 +52,11 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     // the poll is left to the fallback sweep, whose claim starts exactly there.
     private static readonly TimeSpan _PeekWindow = TimeSpan.FromSeconds(1);
 
+    // How long the loop waits before it polls again after the long-running backlog refused its jobs. A refused row stays
+    // in the peek, so an immediate poll would claim it and be refused again until the row ages out. Half the window
+    // keeps jobs that fall due during the wait inside the peek.
+    private static readonly TimeSpan _RefusedHold = _PeekWindow / 2;
+
     // The sleep the loop last started, on the scheduling clock: its start timestamp and its planned length, or null
     // before the first. Measured as a duration so a poll's lateness needs no store instant, which a poll may not report
     // or may have read before its time-job peek. Kept on the instance, not in the loop, because a restart that cuts a
@@ -133,6 +138,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             () => Volatile.Read(ref _schedulerLoopCancellationTokenSource)?.Cancel(),
             timeProvider
         );
+        _taskScheduler.OnLongRunningRoom = _WakeForRefusedWork;
 
         // Registered here rather than in StartAsync so a scheduler that never started, or one started manually after
         // the host started, still measures from the host's stop.
@@ -386,6 +392,8 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                 var ordered = _executionContext.Functions.OrderBy(x => x.CachedPriority.DispatchRank()).ToArray();
                 var queued = 0;
                 var frozenMidDispatch = false;
+                var refused = false;
+                var queuedOrdinary = false;
 
                 try
                 {
@@ -404,7 +412,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
                         try
                         {
-                            await _taskScheduler
+                            var accepted = await _taskScheduler
                                 .QueueAsync(
                                     JobsAdmissionWorkItem.Create(
                                         _taskScheduler,
@@ -422,6 +430,8 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                                     claim: function
                                 )
                                 .ConfigureAwait(false);
+                            refused |= !accepted;
+                            queuedOrdinary |= function.CachedPriority != JobPriority.LongRunning;
                         }
                         catch (InvalidOperationException) when (_taskScheduler.IsFrozen || _taskScheduler.IsDisposed)
                         {
@@ -447,6 +457,13 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                 if (frozenMidDispatch)
                 {
                     continue;
+                }
+
+                // Ordinary jobs may have more due work behind them, so only a round without any waits here. A restart
+                // ends the wait, and room in the backlog requests one.
+                if (refused && !queuedOrdinary)
+                {
+                    await _timeProvider.Delay(_RefusedHold, cancellationToken).ConfigureAwait(false);
                 }
             }
 
@@ -678,6 +695,25 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         _restartThrottle.RequestRestart();
     }
 
+    // Refused rows can be on either side of the peek window: this poll finds the recent ones, and the fallback pass finds
+    // the older ones. Dating the request one window back makes the loop request that pass after the poll returns, so a
+    // row that ages out between the two is still found.
+    private void _WakeForRefusedWork()
+    {
+        _RecordRequestedDue(
+            _timeProvider.GetTimestamp() - (long)(_PeekWindow.TotalSeconds * _timeProvider.TimestampFrequency)
+        );
+
+        try
+        {
+            _restartThrottle.RequestRestart();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The host is being disposed while the pool still finishes work; there is no loop left to wake.
+        }
+    }
+
     /// <summary>
     /// Completes when the last started scheduler has stopped, that is once <see cref="StopAsync"/> has drained running
     /// jobs and written their releases, or at once when the scheduler never started.
@@ -815,6 +851,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
     public override void Dispose()
     {
+        _taskScheduler.OnLongRunningRoom = null;
         _hostStoppingRegistration.Dispose();
         _restartThrottle.Dispose();
         Interlocked.Exchange(ref _schedulerLoopCancellationTokenSource, value: null)?.Dispose();
