@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json.Nodes;
 using Headless.OpenApi;
 using Headless.Testing.Tests;
 using Microsoft.OpenApi;
@@ -94,11 +95,13 @@ public sealed class OpenApiSchemaNullabilityTests : TestBase
             OneOf = [_Null(), _String()],
         };
         var withAnyOf = new OpenApiSchema { OneOf = [_Null(), _String()], AnyOf = [_Integer()] };
+        var withEnum = new OpenApiSchema { Enum = [JsonValue.Create("a")!], OneOf = [_Null(), _String()] };
 
         OpenApiSchemaNullability.RemoveNullability(typed).Should().BeSameAs(typed);
         typed.OneOf.Should().ContainSingle().Which.Type.Should().Be(JsonSchemaType.String);
         OpenApiSchemaNullability.RemoveNullability(withProperties).Should().BeSameAs(withProperties);
         OpenApiSchemaNullability.RemoveNullability(withAnyOf).Should().BeSameAs(withAnyOf);
+        OpenApiSchemaNullability.RemoveNullability(withEnum).Should().BeSameAs(withEnum);
     }
 
     [Fact]
@@ -128,5 +131,26 @@ public sealed class OpenApiSchemaNullabilityTests : TestBase
 
         schema.OneOf.Should().BeNull();
         schema.AnyOf.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_read_and_remove_nullability_from_enum_values()
+    {
+        var nullableEnum = new OpenApiSchema
+        {
+            Enum = [JsonValue.Create("not_started")!, null!, JsonValue.Create("in_progress")!],
+        };
+        var nonNullableEnum = new OpenApiSchema { Enum = [JsonValue.Create("not_started")!] };
+        var nullOnlyEnum = new OpenApiSchema { Enum = [null!] };
+
+        OpenApiSchemaNullability.IsNullable(nullableEnum).Should().BeTrue();
+        OpenApiSchemaNullability.IsNullable(nonNullableEnum).Should().BeFalse();
+
+        OpenApiSchemaNullability.RemoveNullability(nullableEnum).Should().BeSameAs(nullableEnum);
+        nullableEnum.Enum!.Select(x => x.GetValue<string>()).Should().Equal("not_started", "in_progress");
+        OpenApiSchemaNullability.IsNullable(nullableEnum).Should().BeFalse();
+
+        OpenApiSchemaNullability.RemoveNullability(nullOnlyEnum).Should().BeSameAs(nullOnlyEnum);
+        nullOnlyEnum.Enum.Should().BeNull();
     }
 }
