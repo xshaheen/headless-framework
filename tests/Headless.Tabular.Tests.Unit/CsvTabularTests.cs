@@ -23,6 +23,14 @@ public sealed class CsvTabularTests : TestBase
         return (sp.GetRequiredService<ITabularReader>(), sp.GetRequiredService<ITabularWriter>());
     }
 
+    private static (ITabularReader Reader, IXlsxWorkbookWriter WorkbookWriter) _CreateReaderAndWorkbookWriter()
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessTabular();
+        var sp = services.BuildServiceProvider();
+        return (sp.GetRequiredService<ITabularReader>(), sp.GetRequiredService<IXlsxWorkbookWriter>());
+    }
+
     [Fact]
     public async Task should_refuse_windows_1256_bytes_with_coded_encoding_error_and_accept_utf8()
     {
@@ -89,15 +97,18 @@ public sealed class CsvTabularTests : TestBase
         );
 
         var rows = await _ReadAllAsync(rowReader);
+        var offset = hasHeaderRow ? 1 : 0;
 
-        rows.Select(static r => (r.RowNumber, r.GetString(0))).Should().Equal((1, "a"), (3, "c"), (6, "f"));
-        rowReader.Errors.Select(static e => e.RowNumber).Should().Equal(2, 4, 5);
+        rows.Select(static r => (r.RowNumber, r.GetString(0)))
+            .Should()
+            .Equal((1 + offset, "a"), (3 + offset, "c"), (6 + offset, "f"));
+        rowReader.Errors.Select(static e => e.RowNumber).Should().Equal(2 + offset, 4 + offset, 5 + offset);
     }
 
     [Theory]
-    [InlineData("\n\nname,amount\n\na,1\n\n\"b\"x,2\n\r\nc,3\n\n", true, 2, 4, 6)]
+    [InlineData("\n\nname,amount\n\na,1\n\n\"b\"x,2\n\r\nc,3\n\n", true, 5, 7, 9)]
     [InlineData("\na,1\n\n\"b\"x,2\nc,3\n", false, 2, 4, 5)]
-    [InlineData("name,amount\n\"a\n\nz\",1\n\n\"b\"x,2\nc,3", true, 1, 3, 4)]
+    [InlineData("name,amount\n\"a\n\nz\",1\n\n\"b\"x,2\nc,3", true, 2, 4, 5)]
     public async Task should_count_blank_lines_in_row_numbers_and_not_in_the_row_limit(
         string csv,
         bool hasHeaderRow,
@@ -488,10 +499,10 @@ public sealed class CsvTabularTests : TestBase
         // Row 2: title banner -> skipped
         // Row 3: blank at HeaderRowIndex -> skipped; header is first non-blank at or after HeaderRowIndex (row 4)
         // Row 4: header
-        // Row 5: malformed between header and StartRow -> skipped and numbered as data row 1, not in Errors or MaxRows
-        // Row 6: first yielded data row (RowNumber 2)
-        // Row 7: malformed at >= StartRow -> RowNumber 3, in Errors, counted in MaxRows
-        // Row 8: second yielded data row (RowNumber 4)
+        // Row 5: malformed between header and StartRow -> skipped and numbered as file row 5, not in Errors or MaxRows
+        // Row 6: first yielded data row (RowNumber 6)
+        // Row 7: malformed at >= StartRow -> RowNumber 7, in Errors, counted in MaxRows
+        // Row 8: second yielded data row (RowNumber 8)
         var csv = "\"bad\"x,title\nBanner\n\nname,amount\n\"hint\"x,usd\na,1\n\"err\"x,2\nb,3\n";
         await using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(csv)))
         await using (
@@ -512,8 +523,8 @@ public sealed class CsvTabularTests : TestBase
             var rows = await _ReadAllAsync(rowReader);
             rows.Select(static r => (r.RowNumber, r.GetString("name"), r.GetString("amount")))
                 .Should()
-                .Equal((2, "a", "1"), (4, "b", "3"));
-            rowReader.Errors.Should().ContainSingle().Which.RowNumber.Should().Be(3);
+                .Equal((6, "a", "1"), (8, "b", "3"));
+            rowReader.Errors.Should().ContainSingle().Which.RowNumber.Should().Be(7);
         }
 
         // Without header row, StartRow skips and numbers rows before it.
@@ -572,7 +583,7 @@ public sealed class CsvTabularTests : TestBase
             var rows = await _ReadAllAsync(rowReader);
             rows.Select(static r => (r.RowNumber, r.GetString("name"), r.GetString("amount")))
                 .Should()
-                .Equal((1, "a", "1"));
+                .Equal((3, "a", "1"));
         }
     }
 
@@ -594,7 +605,7 @@ public sealed class CsvTabularTests : TestBase
         {
             var rows = await _ReadAllAsync(rowReader);
             rows.Should().HaveCount(4);
-            rows.Select(static r => r.RowNumber).Should().Equal(1, 2, 3, 4);
+            rows.Select(static r => r.RowNumber).Should().Equal(2, 3, 4, 5);
             rows[0].Values.Should().Equal("a", "1");
             rows[1].Values.Should().Equal(null, null);
             rows[2].Values.Should().Equal(null, null);
@@ -891,6 +902,244 @@ public sealed class CsvTabularTests : TestBase
                 .Which.Code.Should()
                 .Be(TabularErrors.Codes.TabularInvalidEncoding);
         }
+    }
+
+    [Fact]
+    public async Task should_align_csv_and_xlsx_row_numbers_across_headers_blank_lines_and_custom_start_rows()
+    {
+        var (reader, workbookWriter) = _CreateReaderAndWorkbookWriter();
+
+        async Task<(List<TabularRow> CsvRows, List<TabularRow> XlsxRows)> readPairAsync(
+            string csv,
+            IReadOnlyList<IReadOnlyList<TabularCellValue>> gridRows,
+            TabularReadOptions options
+        )
+        {
+            await using var xlsxStream = new MemoryStream();
+            await workbookWriter.WriteAsync(
+                xlsxStream,
+                new XlsxWorkbookDocument
+                {
+                    Worksheets =
+                    [
+                        new XlsxWorksheetDefinition
+                        {
+                            Name = "Sheet1",
+                            Rows = [.. gridRows.Select(static cells => XlsxRowDefinition.FromValues(cells))],
+                        },
+                    ],
+                },
+                AbortToken
+            );
+            xlsxStream.Position = 0;
+
+            await using var csvStream = new MemoryStream(Encoding.UTF8.GetBytes(csv));
+            await using var csvReader = await reader.OpenAsync(csvStream, TabularFormat.Csv, options, AbortToken);
+            await using var xlsxReader = await reader.OpenAsync(xlsxStream, TabularFormat.Xlsx, options, AbortToken);
+
+            csvReader.Headers.Should().Equal(xlsxReader.Headers);
+            return (await _ReadAllAsync(csvReader), await _ReadAllAsync(xlsxReader));
+        }
+
+        // 1. Standard 2-row table (header row = 1, first data row = 2).
+        var (stdCsv, stdXlsx) = await readPairAsync(
+            "sku,name\nA-1,Widget\n",
+            [
+                ["sku", "name"],
+                ["A-1", "Widget"],
+            ],
+            new TabularReadOptions { HasHeaderRow = true }
+        );
+        stdCsv
+            .Select(static r => (r.RowNumber, r.GetString("sku"), r.GetString("name")))
+            .Should()
+            .Equal((2, "A-1", "Widget"));
+        stdXlsx
+            .Select(static r => (r.RowNumber, r.GetString("sku"), r.GetString("name")))
+            .Should()
+            .Equal((2, "A-1", "Widget"));
+
+        // 2. Without header row (first data row = 1).
+        var (noHdrCsv, noHdrXlsx) = await readPairAsync(
+            "A-1,Widget\nB-2,Gadget\n",
+            [
+                ["A-1", "Widget"],
+                ["B-2", "Gadget"],
+            ],
+            new TabularReadOptions { HasHeaderRow = false }
+        );
+        noHdrCsv.Select(static r => r.RowNumber).Should().Equal(1, 2);
+        noHdrXlsx.Select(static r => r.RowNumber).Should().Equal(1, 2);
+
+        // 3. Banner + custom HeaderRowIndex + StartRow + blank lines (SkipEmptyRows = true and false).
+        const string bandedCsv = "Title\nsku,name\nHint\nA-1,Widget\n\nB-2,Gadget\n";
+        IReadOnlyList<IReadOnlyList<TabularCellValue>> bandedGrid =
+        [
+            ["Title"],
+            ["sku", "name"],
+            ["Hint"],
+            ["A-1", "Widget"],
+            [TabularCellValue.Empty, TabularCellValue.Empty],
+            ["B-2", "Gadget"],
+        ];
+
+        var (skipBlankCsv, skipBlankXlsx) = await readPairAsync(
+            bandedCsv,
+            bandedGrid,
+            new TabularReadOptions
+            {
+                HeaderRowIndex = 2,
+                StartRow = 4,
+                SkipEmptyRows = true,
+            }
+        );
+        skipBlankCsv.Select(static r => (r.RowNumber, r.GetString("sku"))).Should().Equal((4, "A-1"), (6, "B-2"));
+        skipBlankXlsx.Select(static r => (r.RowNumber, r.GetString("sku"))).Should().Equal((4, "A-1"), (6, "B-2"));
+
+        var (keepBlankCsv, keepBlankXlsx) = await readPairAsync(
+            bandedCsv,
+            bandedGrid,
+            new TabularReadOptions
+            {
+                HeaderRowIndex = 2,
+                StartRow = 4,
+                SkipEmptyRows = false,
+            }
+        );
+        keepBlankCsv.Select(static r => r.RowNumber).Should().Equal(4, 5, 6);
+        keepBlankXlsx.Select(static r => r.RowNumber).Should().Equal(4, 5, 6);
+    }
+
+    [Fact]
+    public async Task should_keep_stray_quotes_in_unquoted_fields_under_lenient_quote_mode_while_rejecting_broken_quoted_fields()
+    {
+        var (reader, _) = _CreateServices();
+        const string strayQuoteCsv = "sku,address\r\nA-1,Apt 5\"\r\nA-2,12\" pipe\r\nA-3,\"Quoted, \"\"val\"\"\"\r\n";
+
+        // Default strict mode rejects rows with stray unescaped quotes as g:tabular_malformed_record.
+        await using (var strictStream = new MemoryStream(Encoding.UTF8.GetBytes(strayQuoteCsv)))
+        await using (
+            var strictReader = await reader.OpenAsync(strictStream, TabularFormat.Csv, cancellationToken: AbortToken)
+        )
+        {
+            var strictRows = await _ReadAllAsync(strictReader);
+            strictRows
+                .Select(static r => (r.RowNumber, r.GetString("sku"), r.GetString("address")))
+                .Should()
+                .Equal((4, "A-3", "Quoted, \"val\""));
+            strictReader
+                .Errors.Select(static e => (e.RowNumber, e.Code))
+                .Should()
+                .Equal(
+                    (2, TabularErrors.Codes.TabularMalformedRecord),
+                    (3, TabularErrors.Codes.TabularMalformedRecord)
+                );
+        }
+
+        // Lenient mode keeps stray unescaped quotes in unquoted fields as literal text with zero errors.
+        await using (var lenientStream = new MemoryStream(Encoding.UTF8.GetBytes(strayQuoteCsv)))
+        await using (
+            var lenientReader = await reader.OpenAsync(
+                lenientStream,
+                TabularFormat.Csv,
+                new TabularReadOptions { QuoteMode = TabularQuoteMode.Lenient },
+                AbortToken
+            )
+        )
+        {
+            var lenientRows = await _ReadAllAsync(lenientReader);
+            lenientRows
+                .Select(static r => (r.RowNumber, r.GetString("sku"), r.GetString("address")))
+                .Should()
+                .Equal((2, "A-1", "Apt 5\""), (3, "A-2", "12\" pipe"), (4, "A-3", "Quoted, \"val\""));
+            lenientReader.Errors.Should().BeEmpty();
+        }
+
+        // Lenient mode accepts stray quotes in headers, empty fields, escaped quotes, and TrimWhitespace + multiline quoted fields.
+        const string headerAndMultilineCsv =
+            "sku,size \"in\",note,tail\nA-1, 5\" x 10\" , \"line1\nline2\" ,ok\n,5\" x 10,\"a\"\"b\"  ,end\nA-3,5\" x 10,\"ok\"  x,bad\n";
+        await using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(headerAndMultilineCsv)))
+        await using (
+            var rowReader = await reader.OpenAsync(
+                stream,
+                TabularFormat.Csv,
+                new TabularReadOptions { QuoteMode = TabularQuoteMode.Lenient, TrimWhitespace = true },
+                AbortToken
+            )
+        )
+        {
+            rowReader.Headers.Should().Equal("sku", "size \"in\"", "note", "tail");
+            var rows = await _ReadAllAsync(rowReader);
+            rows.Select(static r => (r.RowNumber, r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3)))
+                .Should()
+                .Equal((2, "A-1", "5\" x 10\"", "line1\nline2", "ok"), (3, "", "5\" x 10", "a\"b", "end"));
+            rowReader
+                .Errors.Select(static e => (e.RowNumber, e.Code))
+                .Should()
+                .Equal((4, TabularErrors.Codes.TabularMalformedRecord));
+        }
+
+        // Lenient mode still rejects text after a closing quote, unterminated quotes, and compound rows carrying both.
+        const string brokenQuotedCsv =
+            "\"pre\"x,banner\nsku,note\n\"hint\"x,skip\nA-1,Apt 5\"\nA-2,\"bad\"x\nA-3,Apt 5\",\"bad\"x\nA-4,ok\nA-5,Apt 5\",\"unterminated\nA-6,swallowed\n";
+        await using (var brokenStream = new MemoryStream(Encoding.UTF8.GetBytes(brokenQuotedCsv)))
+        await using (
+            var brokenReader = await reader.OpenAsync(
+                brokenStream,
+                TabularFormat.Csv,
+                new TabularReadOptions
+                {
+                    QuoteMode = TabularQuoteMode.Lenient,
+                    HeaderRowIndex = 2,
+                    StartRow = 4,
+                },
+                AbortToken
+            )
+        )
+        {
+            var rows = await _ReadAllAsync(brokenReader);
+            rows.Select(static r => (r.RowNumber, r.GetString("sku"), r.GetString("note")))
+                .Should()
+                .Equal((4, "A-1", "Apt 5\""), (7, "A-4", "ok"));
+            brokenReader
+                .Errors.Select(static e => (e.RowNumber, e.Code))
+                .Should()
+                .Equal(
+                    (5, TabularErrors.Codes.TabularMalformedRecord),
+                    (6, TabularErrors.Codes.TabularMalformedRecord),
+                    (8, TabularErrors.Codes.TabularMalformedRecord)
+                );
+        }
+
+        // Malformed quoted header still throws under lenient mode.
+        await using (var badHeaderStream = new MemoryStream(Encoding.UTF8.GetBytes("\"sku\"x,address\nA-1,ok\n")))
+        {
+            var actBadHeader = async () =>
+            {
+                await using var _ = await reader.OpenAsync(
+                    badHeaderStream,
+                    TabularFormat.Csv,
+                    new TabularReadOptions { QuoteMode = TabularQuoteMode.Lenient },
+                    AbortToken
+                );
+            };
+            (await actBadHeader.Should().ThrowAsync<TabularException>())
+                .Which.Code.Should()
+                .Be(TabularErrors.Codes.TabularMalformedRecord);
+        }
+
+        // Undefined QuoteMode enum value is rejected.
+        await using var invalidEnumStream = new MemoryStream(Encoding.UTF8.GetBytes("sku\nA-1\n"));
+        var actInvalid = () =>
+            reader
+                .OpenAsync(
+                    invalidEnumStream,
+                    TabularFormat.Csv,
+                    new TabularReadOptions { QuoteMode = (TabularQuoteMode)99 },
+                    AbortToken
+                )
+                .AsTask();
+        await actInvalid.Should().ThrowAsync<ArgumentException>();
     }
 
     private sealed class NonSeekableReadStream(byte[] data) : Stream

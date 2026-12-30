@@ -26,6 +26,7 @@ internal sealed class TabularReader(IOptions<TabularOptions> options) : ITabular
         TabularLimitsOptionsValidator.ValidateOrThrow(readOptions?.Limits, nameof(readOptions));
 
         var effectiveOptions = readOptions ?? new TabularReadOptions();
+        Argument.IsInEnum(effectiveOptions.QuoteMode, paramName: nameof(TabularReadOptions.QuoteMode));
         var limits = effectiveOptions.Limits ?? options.Value.Limits;
 
         return format switch

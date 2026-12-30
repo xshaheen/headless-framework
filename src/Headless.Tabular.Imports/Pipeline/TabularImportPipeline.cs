@@ -89,6 +89,7 @@ internal sealed class TabularImportPipeline(
         }
 
         _ = CsvDelimiter.ParseOptional(request.Delimiter, nameof(request.Delimiter));
+        Argument.IsInEnum(request.QuoteMode, paramName: nameof(TabularImportStageRequest.QuoteMode));
 
         var previewTtl = resolver.ResolvePreviewTtl(request.PreviewTtl);
         var extension = request.Format switch
@@ -193,6 +194,7 @@ internal sealed class TabularImportPipeline(
             {
                 CodePage = request.CodePage,
                 Delimiter = request.Delimiter,
+                QuoteMode = request.QuoteMode,
                 SheetName = request.SheetName,
                 SheetIndex = request.SheetIndex,
                 HasHeaderRow = request.HasHeaderRow,
@@ -746,6 +748,7 @@ internal sealed class TabularImportPipeline(
             Culture = culture,
             CodePage = stored.CodePage,
             Delimiter = stored.Delimiter,
+            QuoteMode = stored.QuoteMode,
             SheetName = stored.SheetName,
             SheetIndex = stored.SheetIndex,
             HasHeaderRow = stored.HasHeaderRow,

@@ -34,6 +34,24 @@ public enum TabularFormulaInjectionPolicy
     Throw = 3,
 }
 
+/// <summary>Policy for handling unescaped quotes when reading CSV files.</summary>
+/// <remarks>Applies to CSV only. Ignored when reading <c>.xlsx</c> workbooks.</remarks>
+public enum TabularQuoteMode
+{
+    /// <summary>
+    /// Strict RFC 4180 quoting: records with malformed quotes (including stray quotes inside unquoted fields) are
+    /// skipped and reported as <c>g:tabular_malformed_record</c>. Default.
+    /// </summary>
+    Strict = 0,
+
+    /// <summary>
+    /// Lenient quoting: stray unescaped quotes inside unquoted fields (for example, <c>Apt 5"</c> or <c>12" pipe</c>)
+    /// are read as literal characters while preserving RFC 4180 handling for quoted fields. Records with trailing text
+    /// after a closing quote or an unterminated quoted field are still reported as <c>g:tabular_malformed_record</c>.
+    /// </summary>
+    Lenient = 1,
+}
+
 /// <summary>Classification of one data row during a validate-only preview or chunk commit.</summary>
 public enum TabularRowOutcome
 {

@@ -20,9 +20,9 @@ public sealed class TabularImportChunkTests : TestBase
         TabularImportCheckpoint? seen = null;
         await _ImportAsync("A\nB\nC\n", (chunk, _, _) =>
         {
-            chunk.Report(1, TabularRowOutcome.Invalid, "item:first");
-            chunk.Report(1, TabularRowOutcome.Skip, "item:last");
-            chunk.Report(2, TabularRowOutcome.Update);
+            chunk.Report(2, TabularRowOutcome.Invalid, "item:first");
+            chunk.Report(2, TabularRowOutcome.Skip, "item:last");
+            chunk.Report(3, TabularRowOutcome.Update);
             seen = chunk.Checkpoint;
             return ValueTask.CompletedTask;
         });
@@ -35,7 +35,7 @@ public sealed class TabularImportChunkTests : TestBase
             .Equal(
                 new TabularImportRowResult
                 {
-                    RowNumber = 1,
+                    RowNumber = 2,
                     Outcome = TabularRowOutcome.Skip,
                     Code = "item:last",
                 }
@@ -48,7 +48,7 @@ public sealed class TabularImportChunkTests : TestBase
         await _ImportAsync("A\n", (chunk, _, _) =>
         {
             var classified = chunk.Checkpoint;
-            chunk.Report(1, TabularRowOutcome.Invalid, "item:refused");
+            chunk.Report(2, TabularRowOutcome.Invalid, "item:refused");
             chunk.Checkpoint.Should().NotBe(classified);
 
             chunk.ClearReports();
@@ -63,16 +63,16 @@ public sealed class TabularImportChunkTests : TestBase
     {
         await _ImportAsync("A\n", (chunk, _, _) =>
         {
-            var unknownRow = () => chunk.Report(2, TabularRowOutcome.Skip);
+            var unknownRow = () => chunk.Report(3, TabularRowOutcome.Skip);
             unknownRow.Should().Throw<ArgumentException>().WithParameterName("rowNumber");
 
-            var blankCode = () => chunk.Report(1, TabularRowOutcome.Skip, " ");
+            var blankCode = () => chunk.Report(2, TabularRowOutcome.Skip, " ");
             blankCode.Should().Throw<ArgumentException>().WithParameterName("code");
 
-            var longCode = () => chunk.Report(1, TabularRowOutcome.Skip, new string('c', 129));
+            var longCode = () => chunk.Report(2, TabularRowOutcome.Skip, new string('c', 129));
             longCode.Should().Throw<ArgumentException>().WithParameterName("code");
 
-            var undefinedOutcome = () => chunk.Report(1, default);
+            var undefinedOutcome = () => chunk.Report(2, default);
             undefinedOutcome.Should().Throw<ArgumentException>();
             return ValueTask.CompletedTask;
         });
@@ -83,17 +83,17 @@ public sealed class TabularImportChunkTests : TestBase
     {
         await _ImportAsync("A\n", (chunk, _, _) =>
         {
-            var nulCode = () => chunk.Report(1, TabularRowOutcome.Invalid, "err\0code");
+            var nulCode = () => chunk.Report(2, TabularRowOutcome.Invalid, "err\0code");
             nulCode.Should().Throw<ArgumentException>().WithParameterName("code");
 
-            var loneHigh = () => chunk.Report(1, TabularRowOutcome.Invalid, "err\uD800code");
+            var loneHigh = () => chunk.Report(2, TabularRowOutcome.Invalid, "err\uD800code");
             loneHigh.Should().Throw<ArgumentException>().WithParameterName("code");
 
-            var loneLow = () => chunk.Report(1, TabularRowOutcome.Invalid, "err\uDC00code");
+            var loneLow = () => chunk.Report(2, TabularRowOutcome.Invalid, "err\uDC00code");
             loneLow.Should().Throw<ArgumentException>().WithParameterName("code");
 
             // A valid surrogate pair is portable UTF-8 and stays accepted.
-            chunk.Report(1, TabularRowOutcome.Invalid, "err:\U0001F600");
+            chunk.Report(2, TabularRowOutcome.Invalid, "err:\U0001F600");
             chunk.Checkpoint.RowResults.Should().ContainSingle(static r => r.Code == "err:\U0001F600");
 
             return ValueTask.CompletedTask;
@@ -128,7 +128,7 @@ public sealed class TabularImportChunkTests : TestBase
                     chunk.ClearReports();
                 }
 
-                chunk.Report(1, TabularRowOutcome.Invalid, "item:late");
+                chunk.Report(2, TabularRowOutcome.Invalid, "item:late");
             });
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*before CommitCheckpointAsync*");
@@ -145,7 +145,7 @@ public sealed class TabularImportChunkTests : TestBase
                     async (unit, ct) =>
                     {
                         chunk.ClearReports();
-                        chunk.Report(attempt, TabularRowOutcome.Invalid, "item:refused");
+                        chunk.Report(attempt + 1, TabularRowOutcome.Invalid, "item:refused");
                         await chunk.CommitCheckpointAsync(unit, ct);
 
                         if (attempt == 1)
@@ -178,7 +178,7 @@ public sealed class TabularImportChunkTests : TestBase
 
         sizes.Should().Equal(2, 2, 2);
         run.Progress.CommittedInvalidCount.Should().Be(4);
-        run.Progress.LastCommittedRow.Should().Be(6);
+        run.Progress.LastCommittedRow.Should().Be(7);
     }
 
     [Fact]
@@ -255,8 +255,8 @@ public sealed class TabularImportChunkTests : TestBase
         rowResults
             .Items.Should()
             .Equal(
-                new TabularImportRowResult { RowNumber = 2, Outcome = TabularRowOutcome.Invalid },
-                new TabularImportRowResult { RowNumber = 3, Outcome = TabularRowOutcome.Skip }
+                new TabularImportRowResult { RowNumber = 3, Outcome = TabularRowOutcome.Invalid },
+                new TabularImportRowResult { RowNumber = 4, Outcome = TabularRowOutcome.Skip }
             );
     }
 

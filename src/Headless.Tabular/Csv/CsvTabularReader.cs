@@ -10,8 +10,8 @@ namespace Headless.Tabular.Csv;
 
 /// <summary>
 /// Guarded streaming CSV reader over <see cref="CsvReader" /> (CsvHelper v34): enforces byte, row, column, and
-/// record-length limits, strict encoding, explicit parse culture, delimiter sniffing / <c>sep=</c>, and bad-row error
-/// reporting with 1-based row numbers.
+/// record-length limits, strict encoding, explicit parse culture, delimiter sniffing / <c>sep=</c>, strict or lenient
+/// quote handling, and bad-row error reporting with 1-based physical file row numbers matching <c>.xlsx</c>.
 /// </summary>
 internal sealed class CsvTabularReader : ITabularRowReader
 {
@@ -67,6 +67,8 @@ internal sealed class CsvTabularReader : ITabularRowReader
         CancellationToken cancellationToken
     )
     {
+        Argument.IsInEnum(options.QuoteMode, paramName: nameof(TabularReadOptions.QuoteMode));
+
         var headerRowIndex = options.HeaderRowIndex;
         if (options.HasHeaderRow && headerRowIndex < 1)
         {
@@ -108,6 +110,11 @@ internal sealed class CsvTabularReader : ITabularRowReader
                 SkipEmptyLines = false,
                 ShouldSkipRecord = record =>
                 {
+                    if (rowCounter.TakeSkipMalformedRecord())
+                    {
+                        return true;
+                    }
+
                     var nextFileRow = rowCounter.FileRow + 1;
                     var isBlank = _IsBlankLine(record.RawRecord, options, separator);
 
@@ -143,9 +150,21 @@ internal sealed class CsvTabularReader : ITabularRowReader
                     return false;
                 },
                 Separator = separator,
-                MalformedData = CsvMalformedDataHandling.Skip,
+                MalformedData =
+                    options.QuoteMode == TabularQuoteMode.Lenient
+                        ? CsvMalformedDataHandling.Recover
+                        : CsvMalformedDataHandling.Skip,
                 OnMalformedRecord = malformed =>
                 {
+                    if (
+                        options.QuoteMode == TabularQuoteMode.Lenient
+                        && malformed.Reason == CsvMalformedReason.StrayQuote
+                        && _HasOnlyStrayQuotes(malformed.RawRecord, reader!.Separator, options.TrimWhitespace)
+                    )
+                    {
+                        return;
+                    }
+
                     var nextFileRow = rowCounter.FileRow + 1;
 
                     if (rowCounter.HeaderPending)
@@ -153,6 +172,11 @@ internal sealed class CsvTabularReader : ITabularRowReader
                         if (nextFileRow < headerRowIndex)
                         {
                             rowCounter.SkipBeforeHeader();
+                            if (!malformed.Skipped)
+                            {
+                                rowCounter.MarkSkipMalformedRecord();
+                            }
+
                             return;
                         }
 
@@ -167,6 +191,11 @@ internal sealed class CsvTabularReader : ITabularRowReader
                     if (nextFileRow < startRow)
                     {
                         rowCounter.SkipDataRow();
+                        if (!malformed.Skipped)
+                        {
+                            rowCounter.MarkSkipMalformedRecord();
+                        }
+
                         return;
                     }
 
@@ -188,6 +217,11 @@ internal sealed class CsvTabularReader : ITabularRowReader
                             RawValue = options.IncludeCellValues ? malformed.RawRecord : null,
                         }
                     );
+
+                    if (!malformed.Skipped)
+                    {
+                        rowCounter.MarkSkipMalformedRecord();
+                    }
                 },
             };
 
@@ -444,13 +478,100 @@ internal sealed class CsvTabularReader : ITabularRowReader
         return map;
     }
 
+    // CsvHelper reports only the first malformed reason per record, so confirm a StrayQuote record does not also carry
+    // text after a closing quote or an unterminated quoted field later in the same record.
+    private static bool _HasOnlyStrayQuotes(ReadOnlySpan<char> rawRecord, char separator, bool trimWhitespace)
+    {
+        const int startOfField = 0;
+        const int inUnquotedField = 1;
+        const int inQuotedField = 2;
+        const int afterClosingQuote = 3;
+        const int trailingWhitespaceAfterQuote = 4;
+
+        var state = startOfField;
+
+        for (var i = 0; i < rawRecord.Length; i++)
+        {
+            var c = rawRecord[i];
+            switch (state)
+            {
+                case startOfField:
+                    if (c == separator)
+                    {
+                        break;
+                    }
+
+                    if (c == '"')
+                    {
+                        state = inQuotedField;
+                    }
+                    else if (!trimWhitespace || c is not (' ' or '\t'))
+                    {
+                        state = inUnquotedField;
+                    }
+
+                    break;
+
+                case inUnquotedField:
+                    if (c == separator)
+                    {
+                        state = startOfField;
+                    }
+
+                    break;
+
+                case inQuotedField:
+                    if (c == '"')
+                    {
+                        state = afterClosingQuote;
+                    }
+
+                    break;
+
+                case afterClosingQuote:
+                    if (c == '"')
+                    {
+                        state = inQuotedField;
+                    }
+                    else if (c == separator)
+                    {
+                        state = startOfField;
+                    }
+                    else if (trimWhitespace && c is ' ' or '\t')
+                    {
+                        state = trailingWhitespaceAfterQuote;
+                    }
+                    else
+                    {
+                        return false;
+                    }
+
+                    break;
+
+                case trailingWhitespaceAfterQuote:
+                    if (c == separator)
+                    {
+                        state = startOfField;
+                    }
+                    else if (c is not (' ' or '\t'))
+                    {
+                        return false;
+                    }
+
+                    break;
+            }
+        }
+
+        return state != inQuotedField;
+    }
+
     /// <summary>
-    /// Tracks both the 1-based file row number (for <c>HeaderRowIndex</c> and <c>StartRow</c>) and the 1-based data row
-    /// number after the header, counting good records, malformed records, and blank lines in one sequence.
+    /// Tracks the 1-based physical file row number across headers, blank lines, skipped records, and malformed records
+    /// in one sequence so CSV row numbers align with <c>.xlsx</c> worksheet row numbers.
     /// </summary>
     private sealed class RowCounter(bool headerPending)
     {
-        private int _lastDataRow;
+        private bool _skipMalformedRecord;
 
         public bool HeaderPending { get; private set; } = headerPending;
 
@@ -471,22 +592,30 @@ internal sealed class CsvTabularReader : ITabularRowReader
 
         public int NextDataRow()
         {
-            FileRow++;
             RecordCount++;
-            return ++_lastDataRow;
+            return ++FileRow;
         }
 
-        public void SkipDataRow()
-        {
-            FileRow++;
-            _lastDataRow++;
-        }
+        public void SkipDataRow() => FileRow++;
 
         public bool TakeLastRecordWasBlank()
         {
             var wasBlank = LastRecordWasBlank;
             LastRecordWasBlank = false;
             return wasBlank;
+        }
+
+        public void MarkSkipMalformedRecord() => _skipMalformedRecord = true;
+
+        public bool TakeSkipMalformedRecord()
+        {
+            if (!_skipMalformedRecord)
+            {
+                return false;
+            }
+
+            _skipMalformedRecord = false;
+            return true;
         }
     }
 

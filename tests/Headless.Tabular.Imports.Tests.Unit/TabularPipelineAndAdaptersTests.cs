@@ -72,12 +72,12 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         preview.Run.Progress.PreviewInvalidCount.Should().Be(2);
         preview.Errors.Should().HaveCount(2);
 
-        preview.Errors[0].RowNumber.Should().Be(2);
+        preview.Errors[0].RowNumber.Should().Be(3);
         preview.Errors[0].Column.Should().Be("qty");
         preview.Errors[0].Code.Should().Be("item:invalid_qty");
         preview.Errors[0].RawValue.Should().Be("not-a-number");
 
-        preview.Errors[1].RowNumber.Should().Be(3);
+        preview.Errors[1].RowNumber.Should().Be(4);
         preview.Errors[1].Column.Should().Be("code");
         preview.Errors[1].Code.Should().Be("item:code_required");
 
@@ -108,6 +108,41 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         confirmed.Run.Status.Should().Be(TabularImportStatus.Completed);
         confirmed.Run.Progress.CommittedNewCount.Should().Be(1);
         confirmed.Run.Progress.CommittedInvalidCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_reject_undefined_quote_mode_at_stage_time()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+            tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+
+        await using var invalidStream = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nA-1,5\n"));
+        var actInvalid = () =>
+            pipeline
+                .StageAsync(
+                    new TabularImportStageRequest
+                    {
+                        ImportType = "items",
+                        Format = TabularFormat.Csv,
+                        FileName = "invalid.csv",
+                        Content = invalidStream,
+                        QuoteMode = (TabularQuoteMode)99,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+        await actInvalid.Should().ThrowAsync<ArgumentException>();
     }
 
     [Fact]
