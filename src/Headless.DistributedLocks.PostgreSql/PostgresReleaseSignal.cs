@@ -34,7 +34,7 @@ internal sealed class PostgresReleaseSignal : IReleaseSignal, IAsyncDisposable
 {
     private const string _Channel = "headless_distributed_locks_release";
 
-    // Bounds each listener wait when keepalive is off. Re-arming costs no round trip.
+    // Bounds each listener wait when keepalive is off, so the driver never reads the socket without a timeout.
     private static readonly TimeSpan _IdleWaitTimeout = TimeSpan.FromSeconds(30);
     private readonly PollingReleaseSignal _local;
     private readonly ILogger<PostgresReleaseSignal> _logger;
@@ -173,13 +173,11 @@ internal sealed class PostgresReleaseSignal : IReleaseSignal, IAsyncDisposable
                 backoff.Reset();
                 consecutiveFailures = 0;
 
-                // Npgsql sends its keepalive probes from inside a wait that outlasts the Keepalive interval, so a bound
-                // at or below the interval would leave a silently dead listener undetected. With keepalive off, the
-                // bound keeps the driver from arming a socket read with no timeout.
-                var waitTimeout =
-                    new NpgsqlConnectionStringBuilder(connection.ConnectionString).KeepAlive > 0
-                        ? Timeout.InfiniteTimeSpan
-                        : _IdleWaitTimeout;
+                // Npgsql sends its keepalive probe from inside a wait only when the wait outlasts the Keepalive interval,
+                // so a bound at or below it would leave a silently dead listener undetected. Ending just after the probe
+                // also limits how long a cancellation the driver drops between its own reads can delay disposal.
+                var keepAlive = new NpgsqlConnectionStringBuilder(connection.ConnectionString).KeepAlive;
+                var waitTimeout = keepAlive > 0 ? TimeSpan.FromSeconds(keepAlive + 1) : _IdleWaitTimeout;
 
                 while (!cancellationToken.IsCancellationRequested)
                 {

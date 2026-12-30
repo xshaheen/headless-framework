@@ -22,11 +22,14 @@ public sealed class PostgresReleaseSignalDisposeTests(PostgreSqlDistributedLockF
         await Task.WhenAll(Enumerable.Range(0, workers).Select(_ => Task.Run(_RaceAsync, AbortToken)));
     }
 
-    [Fact]
-    public async Task should_keep_the_listening_session_when_an_idle_wait_times_out()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)] // the wait sends a keepalive probe before it times out
+    public async Task should_keep_the_listening_session_when_an_idle_wait_times_out(int keepAlive)
     {
         // given
-        await using var listener = new NpgsqlConnection(fixture.ConnectionString);
+        var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { KeepAlive = keepAlive };
+        await using var listener = new NpgsqlConnection(connectionString.ConnectionString);
         await listener.OpenAsync(AbortToken);
         var channel = $"idle_{Guid.NewGuid():N}";
         var payloads = new List<string>();
@@ -34,7 +37,7 @@ public sealed class PostgresReleaseSignalDisposeTests(PostgreSqlDistributedLockF
         await _ExecuteAsync(listener, $"LISTEN {channel}");
 
         // when
-        var received = await listener.WaitForServerMessageAsync(TimeSpan.FromMilliseconds(200), AbortToken);
+        var received = await listener.WaitForServerMessageAsync(TimeSpan.FromSeconds(keepAlive + 1), AbortToken);
 
         // then
         received.Should().BeFalse();
@@ -66,37 +69,23 @@ public sealed class PostgresReleaseSignalDisposeTests(PostgreSqlDistributedLockF
 
         for (var i = 0; i < 300; i++)
         {
-            var started = new TaskCompletionSource<PostgresReleaseSignal>(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
-            var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var waitStarting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            loggerFactory.OnNextWait(waitStarting.SetResult);
 
-            loggerFactory.OnNextWait(() =>
-                _ = Task.Run(
-                    async () =>
-                    {
-                        var listening = await started.Task;
-                        // Spreads the cancellation across the few instructions between the wait's start and its read.
-                        Thread.SpinWait(Random.Shared.Next(2_000));
-                        await listening.DisposeAsync();
-                        disposed.SetResult();
-                    },
-                    AbortToken
-                )
-            );
-
-            var signal = new PostgresReleaseSignal(
+            await using var signal = new PostgresReleaseSignal(
                 options,
                 lockDataSource,
                 TimeProvider.System,
                 NullLogger<PostgresReleaseSignal>.Instance
             );
 
-            // when
-            started.SetResult(signal);
+            // when (the spin spreads the cancellation across the instructions between the wait's start and its read)
+            await waitStarting.Task.Bounded(TimeSpan.FromSeconds(5));
+            Thread.SpinWait(Random.Shared.Next(2_000));
+            var disposal = signal.DisposeAsync().AsTask();
 
             // then (a dropped cancellation leaves the listener on its socket read, and disposal never returns)
-            await disposed.Task.Bounded(TimeSpan.FromSeconds(5));
+            await disposal.Bounded(TimeSpan.FromSeconds(5));
         }
     }
 
