@@ -81,6 +81,8 @@ internal static class JobsRows
             CompensationOrdinal = row.NullableInt32(),
             CompensationRound = row.NullableInt32(),
             CompensationAttemptTimeoutTicks = row.NullableInt64(),
+            RequestedScheduledAt = row.NullableInstant(),
+            SchedulePolicyName = row.NullableString(),
         };
     }
 
@@ -303,6 +305,8 @@ internal static class JobsRows
             OnNodeDeath = row.Enum<NodeDeathPolicy>(),
             WorkflowTemplate = row.NullableBinary(),
             WorkflowTemplateHash = row.NullableString(),
+            SchedulePolicyName = row.NullableString(),
+            SchedulePolicyVersion = row.Int64(),
         };
     }
 

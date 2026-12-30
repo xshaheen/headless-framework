@@ -232,8 +232,15 @@ public sealed partial class JobsProviderSetupAndSchemaTests : TestBase
         }
 
         contribution.Objects.Should().HaveCount(tables.All.Count);
-        // Job rows are application data: only the cron definitions the host writes at start survive a reset.
-        contribution.HostStateTables.Should().ContainSingle().Which.Should().ContainEquivalentOf("cron");
+        // Job rows are application data: only the definitions the seed writes survive a reset, so a kept cron definition
+        // never outlives the schedule policy it names.
+        // SQLite has no schemas, so its contribution names each table with the schema as a prefix.
+        contribution
+            .HostStateTables.Should()
+            .SatisfyRespectively(
+                table => table.Should().EndWith(tables.CronJobs.TableName),
+                table => table.Should().EndWith(tables.SchedulePolicies.TableName)
+            );
     }
 
     [Theory]

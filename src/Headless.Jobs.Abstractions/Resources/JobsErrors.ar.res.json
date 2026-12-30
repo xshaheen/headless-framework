@@ -1,0 +1,7 @@
+{
+  "errors": {
+    "schedule_policy_rejected": "سياسة الجدولة لا تسمح بهذا الموعد.",
+    "schedule_policy_in_use": "سياسة الجدولة مستخدمة حالياً ولا يمكن حذفها.",
+    "schedule_policy_not_found": "لم يتم العثور على سياسة الجدولة."
+  }
+}

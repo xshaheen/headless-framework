@@ -577,6 +577,42 @@ public sealed class JobsModuleCommandsTests : TestBase
         (await node.Store.GetJobRunAsync(jobs[1].Id, AbortToken)).Should().NotBeNull();
     }
 
+    [Fact]
+    public async Task should_refuse_to_delete_a_referenced_schedule_policy_and_delete_it_once_free()
+    {
+        // given
+        await using var node = JobsModuleNode.Create(_time);
+        var scheduler = node.Services.GetRequiredService<IJobScheduler>();
+        await scheduler.UpsertSchedulePolicyAsync(
+            new SchedulePolicyBuilder("holidays").AllowWeekdays(DayOfWeek.Saturday).Build(),
+            AbortToken
+        );
+        await scheduler.UpsertSchedulePolicyAsync(
+            new SchedulePolicyBuilder("office").ExceptWhen("holidays").Build(),
+            AbortToken
+        );
+        var holidays = _PolicyRequest("holidays");
+
+        // when
+        var refused = await node.Module.ExecuteAsync(holidays, AbortToken);
+        var office = await node.Module.ExecuteAsync(_PolicyRequest("office"), AbortToken);
+        var deleted = await node.Module.ExecuteAsync(holidays, AbortToken);
+        var again = await node.Module.ExecuteAsync(holidays, AbortToken);
+
+        // then
+        refused.Rows.Should().ContainSingle().Which.Reason.Should().Contain("office");
+        office.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
+        deleted.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
+        again.Rows.Should().ContainSingle().Which.Reason.Should().Be(JobsRules.SchedulePolicyGone);
+        (await node.Store.GetSchedulePoliciesAsync(AbortToken)).Policies.Should().BeEmpty();
+    }
+
+    private static DashboardCommandRequest _PolicyRequest(string name) =>
+        _Request("jobs.delete-schedule-policy", Guid.Empty) with
+        {
+            Ids = [name],
+        };
+
     private static DashboardCommandRequest _EditCron(Guid id, string expression, string? timeZoneId = null)
     {
         var arguments = new Dictionary<string, JsonElement>(StringComparer.Ordinal)

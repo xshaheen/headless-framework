@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Jobs;
 
 /// <summary>
@@ -15,6 +17,8 @@ public sealed class JobWorkflowBuilder
     private TimeSpan? _deadlineDuration;
     private DateTimeOffset? _deadlineAt;
     private TimeSpan? _maxLateness;
+    private string? _schedulePolicyName;
+    private SchedulePolicyViolationAction _schedulePolicyViolationAction;
 
     internal JobWorkflowBuilder(
         Type? jobType,
@@ -114,6 +118,33 @@ public sealed class JobWorkflowBuilder
     }
 
     /// <summary>
+    /// Admits the root's due time against a stored schedule policy. Later steps start when their predecessors end, so
+    /// the policy does not judge them.
+    /// </summary>
+    /// <param name="policyName">The stored policy.</param>
+    /// <param name="violationAction">What to do when the policy excludes the due time.</param>
+    /// <returns>This builder for fluent chaining.</returns>
+    /// <remarks>Declare it here or in the root's options, not both.</remarks>
+    public JobWorkflowBuilder SchedulePolicy(
+        string policyName,
+        SchedulePolicyViolationAction violationAction = SchedulePolicyViolationAction.Reject
+    )
+    {
+        EnsureNotBuilt();
+
+        if (_schedulePolicyName is not null)
+        {
+            throw new InvalidOperationException("A schedule policy has already been declared on this builder.");
+        }
+
+        Argument.IsInEnum(violationAction);
+
+        _schedulePolicyName = JobContract.ValidateName(policyName);
+        _schedulePolicyViolationAction = violationAction;
+        return this;
+    }
+
+    /// <summary>
     /// Validates the authored tree and freezes it into an immutable <see cref="JobWorkflow"/>. Each builder produces a
     /// single chain: after the first successful call the builder and its handles are immutable.
     /// </summary>
@@ -134,6 +165,14 @@ public sealed class JobWorkflowBuilder
         _EnsureFanOutsJoined(Root);
         _EnsureValidDecisionPaths(Root);
         _EnsureMaxLatenessOnRootOnly(Root, isRoot: true);
+        _EnsureSchedulePolicyOnRootOnly(Root, isRoot: true);
+
+        if (_schedulePolicyName is not null && Root.Options?.SchedulePolicyName is not null)
+        {
+            throw new InvalidOperationException(
+                "Declare the root's schedule policy on the workflow builder or in the root step's options, not both."
+            );
+        }
 
         if (
             _maxLateness is not null
@@ -161,7 +200,16 @@ public sealed class JobWorkflowBuilder
 
         IsBuilt = true;
 
-        return new JobWorkflow(_Freeze(Root), depth, _name, _deadlineDuration, _deadlineAt, _maxLateness);
+        return new JobWorkflow(
+            _Freeze(Root),
+            depth,
+            _name,
+            _deadlineDuration,
+            _deadlineAt,
+            _maxLateness,
+            _schedulePolicyName,
+            _schedulePolicyViolationAction
+        );
     }
 
     internal void EnsureNotBuilt()
@@ -222,6 +270,39 @@ public sealed class JobWorkflowBuilder
             if (node.DecisionPaths[i].Root is { } pathRoot)
             {
                 _EnsureMaxLatenessOnRootOnly(pathRoot, isRoot: false);
+            }
+        }
+    }
+
+    private static void _EnsureSchedulePolicyOnRootOnly(JobWorkflowNodeBuilder node, bool isRoot)
+    {
+        if (!isRoot && node.Options?.SchedulePolicyName is not null)
+        {
+            throw new InvalidOperationException(
+                "Only the root step accepts a schedule policy; a later step starts when its predecessor ends."
+            );
+        }
+
+        if (node.OnSuccessNode is not null)
+        {
+            _EnsureSchedulePolicyOnRootOnly(node.OnSuccessNode, isRoot: false);
+        }
+
+        if (node.OnFailureNode is not null)
+        {
+            _EnsureSchedulePolicyOnRootOnly(node.OnFailureNode, isRoot: false);
+        }
+
+        foreach (var branch in node.Branches)
+        {
+            _EnsureSchedulePolicyOnRootOnly(branch, isRoot: false);
+        }
+
+        for (var i = 0; i < node.DecisionPaths.Count; i++)
+        {
+            if (node.DecisionPaths[i].Root is { } pathRoot)
+            {
+                _EnsureSchedulePolicyOnRootOnly(pathRoot, isRoot: false);
             }
         }
     }

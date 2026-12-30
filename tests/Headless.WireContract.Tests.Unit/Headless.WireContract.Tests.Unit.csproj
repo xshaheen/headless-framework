@@ -20,6 +20,7 @@
     <ProjectReference Include="..\..\src\Headless.Features.Abstractions\Headless.Features.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.FluentValidation\Headless.FluentValidation.csproj" />
     <ProjectReference Include="..\..\src\Headless.Idempotency.ResponseReplay\Headless.Idempotency.ResponseReplay.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Jobs.Abstractions\Headless.Jobs.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.MultiTenancy.Abstractions\Headless.MultiTenancy.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Payments.Paymob\Headless.Payments.Paymob.csproj" />
     <ProjectReference Include="..\..\src\Headless.Permissions.Abstractions\Headless.Permissions.Abstractions.csproj" />

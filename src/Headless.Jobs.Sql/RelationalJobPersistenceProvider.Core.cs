@@ -523,6 +523,8 @@ internal sealed partial class RelationalJobPersistenceProvider
             table.CompensationOrdinal,
             table.CompensationRound,
             table.CompensationAttemptTimeoutTicks,
+            table.RequestedScheduledAt,
+            table.SchedulePolicyName,
         ];
         var assignments = string.Join(
             ", ",
@@ -566,6 +568,8 @@ internal sealed partial class RelationalJobPersistenceProvider
             .Int32("edit19", job.CompensationOrdinal)
             .Int32("edit20", job.CompensationRound)
             .Int64("edit21", job.CompensationAttemptTimeoutTicks)
+            .Instant("edit22", job.RequestedScheduledAt)
+            .Text("edit23", job.SchedulePolicyName)
             .ExecuteAsync(cancellationToken)
             .ConfigureAwait(false);
     }

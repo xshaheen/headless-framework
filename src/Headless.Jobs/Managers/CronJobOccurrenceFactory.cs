@@ -18,7 +18,8 @@ internal static class CronJobOccurrenceFactory
         CronJobEntity definition,
         CronScheduleCache cronScheduleCache,
         DateTimeOffset now,
-        IGuidGenerator guidGenerator
+        IGuidGenerator guidGenerator,
+        ScheduleCalendar? calendar = null
     )
     {
         Argument.IsNotNull(definition);
@@ -30,7 +31,8 @@ internal static class CronJobOccurrenceFactory
             var storeAnchoredNext = cronScheduleCache.GetNextOccurrenceOrDefault(
                 definition.Expression,
                 scheduleAnchor,
-                definition.TimeZoneId
+                definition.TimeZoneId,
+                calendar
             );
 
             return storeAnchoredNext is null ? null : Create(definition, storeAnchoredNext.Value, now, guidGenerator);

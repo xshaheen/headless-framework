@@ -136,6 +136,19 @@ public class TimeJobEntity : BaseJobEntity
     /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
     public virtual DateTimeOffset? AuthoredScheduledAt { get; set; }
 
+    /// <summary>Gets or sets the schedule policy the job was admitted against.</summary>
+    public virtual string? SchedulePolicyName { get; set; }
+
+    /// <summary>
+    /// Gets the instant the caller asked for when a schedule policy was applied; <see cref="ScheduledAt"/> is the
+    /// instant the policy settled on.
+    /// </summary>
+    public virtual DateTimeOffset? RequestedScheduledAt { get; internal set; }
+
+    // Only travels from the scheduling call to admission in the manager, so no store persists it.
+    [JsonIgnore]
+    internal SchedulePolicyViolationAction SchedulePolicyViolationAction { get; set; }
+
     /// <summary>UTC timestamp when execution completed, or <see langword="null"/> if not yet completed.</summary>
     public virtual DateTimeOffset? ExecutedAt { get; internal set; }
 

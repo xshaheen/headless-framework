@@ -64,6 +64,7 @@ public sealed class JobsDistributedLockGuardTests : TestBase
         var services = new ServiceCollection();
         services.AddSingleton(manager);
         services.AddSingleton(new CronScheduleCache(TimeZoneInfo.Utc));
+        services.AddSingleton(_StoreWithoutPolicies());
         // Register the lock under the Jobs-scoped keyed slot — production resolves it lazily from this same slot
         // (NullDistributedLock fallback included) inside the seed guard's try/catch.
         services.AddKeyedSingleton(JobsKeys.LockProvider, lockProvider ?? Substitute.For<IDistributedLock>());
@@ -83,6 +84,16 @@ public sealed class JobsDistributedLockGuardTests : TestBase
             options: null,
             cancellationToken ?? AbortToken
         );
+    }
+
+    private static IJobPersistenceProvider _StoreWithoutPolicies()
+    {
+        var store = Substitute.For<IJobPersistenceProvider>();
+        store
+            .GetSchedulePoliciesAsync(Arg.Any<CancellationToken>())
+            .Returns(new SchedulePolicySnapshot { Policies = [], StoreNow = DateTimeOffset.UnixEpoch });
+
+        return store;
     }
 
     private static IDistributedLock _FaultingLock(Exception exception)
@@ -443,6 +454,7 @@ public sealed class JobsDistributedLockGuardTests : TestBase
         services.AddLogging();
         services.AddSingleton(manager);
         services.AddSingleton(new CronScheduleCache(TimeZoneInfo.Utc));
+        services.AddSingleton(_StoreWithoutPolicies());
         var executionContext = new JobsExecutionContext();
         var schedulerOptions = new SchedulerOptionsBuilder { UseStorageLock = useStorageLock };
         var builder = new JobsOptionsBuilder(executionContext, schedulerOptions, services);

@@ -172,6 +172,8 @@ internal sealed partial class JobScheduler
             UICulture = options?.UICulture,
             IsSystemJob = options?.IsSystemJob ?? false,
             MaxLatenessTicks = options?.MaxLateness?.Ticks,
+            SchedulePolicyName = options?.SchedulePolicyName,
+            SchedulePolicyViolationAction = options?.SchedulePolicyViolationAction ?? default,
         };
         return _timeJobManager.ScheduleKeyedAsync(key, entity, expectedGeneration, cancellationToken);
     }

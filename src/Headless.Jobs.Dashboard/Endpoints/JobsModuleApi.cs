@@ -56,7 +56,9 @@ internal sealed class JobsModuleApi(
         routes.MapGet("/runs/{runId}/attempts", _GetAttemptsAsync);
         routes.MapGet("/cron-jobs", _ListCronJobsAsync);
         routes.MapGet("/cron-jobs/{cronJobId}", _GetCronJobAsync);
-        routes.MapGet("/cron-preview", _Preview);
+        routes.MapGet("/cron-preview", _PreviewAsync);
+        routes.MapGet("/schedule-policies", _ListSchedulePoliciesAsync);
+        routes.MapGet("/schedule-policies/{name}", _GetSchedulePolicyAsync);
         routes.MapGet("/functions", _ListFunctionsAsync);
         routes.MapGet("/nodes", _ListNodesAsync);
         routes.MapGet("/signals/unmatched", _ListUnmatchedSignalsAsync);
@@ -371,8 +373,16 @@ internal sealed class JobsModuleApi(
             return TypedResults.NotFound();
         }
 
+        // The workflow's id is its root job's, which carries what the policy admitted.
+        var root = await _reader.GetRunAsync(id, cancellationToken).ConfigureAwait(false);
+
         return TypedResults.Json(
-            JobsWorkflowDetailView.From(run),
+            JobsWorkflowDetailView.From(run) with
+            {
+                SchedulePolicyName = root?.SchedulePolicyName,
+                ScheduledAt = root?.ScheduledAt,
+                RequestedScheduledAt = root?.RequestedScheduledAt,
+            },
             JobsDashboardJsonContext.Default.JobsWorkflowDetailView
         );
     }
@@ -597,29 +607,41 @@ internal sealed class JobsModuleApi(
         // One read for every row's last run, never one per cron job.
         var lastRuns = await _reader.GetCronJobLastRunsAsync(cancellationToken).ConfigureAwait(false);
         var now = _Now();
+        var calendars = _reader.CreateScheduleCalendars();
+        var views = new List<JobsCronJobView>(cronJobs.Count);
 
-        return TypedResults.Json(
-            new JobsCronJobList([
-                .. cronJobs
-                    .Where(cronJob =>
-                        function is null || string.Equals(cronJob.Function, function, StringComparison.Ordinal)
-                    )
-                    .OrderBy(static cronJob => cronJob.Function, StringComparer.Ordinal)
-                    .ThenBy(static cronJob => cronJob.Id)
-                    .Select(cronJob =>
-                    {
-                        var preview = _reader.Preview(cronJob.Expression, cronJob.TimeZoneId, now, count);
+        foreach (
+            var cronJob in cronJobs
+                .Where(cronJob =>
+                    function is null || string.Equals(cronJob.Function, function, StringComparison.Ordinal)
+                )
+                .OrderBy(static cronJob => cronJob.Function, StringComparer.Ordinal)
+                .ThenBy(static cronJob => cronJob.Id)
+        )
+        {
+            var preview = await _reader
+                .PreviewAsync(
+                    cronJob.Expression,
+                    cronJob.TimeZoneId,
+                    now,
+                    count,
+                    calendars,
+                    cronJob.SchedulePolicyName,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
 
-                        return JobsCronJobView.From(
-                            cronJob,
-                            preview,
-                            fires is null || cronJob.IsPaused ? [] : preview.NextFires,
-                            lastRuns.GetValueOrDefault(cronJob.Id)
-                        );
-                    }),
-            ]),
-            JobsDashboardJsonContext.Default.JobsCronJobList
-        );
+            views.Add(
+                JobsCronJobView.From(
+                    cronJob,
+                    preview,
+                    fires is null || cronJob.IsPaused ? [] : preview.NextFires,
+                    lastRuns.GetValueOrDefault(cronJob.Id)
+                )
+            );
+        }
+
+        return TypedResults.Json(new JobsCronJobList(views), JobsDashboardJsonContext.Default.JobsCronJobList);
     }
 
     private async Task<Results<JsonHttpResult<JobsCronJobView>, NotFound>> _GetCronJobAsync(
@@ -637,12 +659,17 @@ internal sealed class JobsModuleApi(
         }
 
         // A paused cron job fires nothing until it is resumed, so it lists no next fires.
-        var preview = _reader.Preview(
-            cronJob.Expression,
-            cronJob.TimeZoneId,
-            _Now(),
-            Math.Clamp(fires ?? _DefaultFires, 1, MaxFires)
-        );
+        var preview = await _reader
+            .PreviewAsync(
+                cronJob.Expression,
+                cronJob.TimeZoneId,
+                _Now(),
+                Math.Clamp(fires ?? _DefaultFires, 1, MaxFires),
+                _reader.CreateScheduleCalendars(),
+                cronJob.SchedulePolicyName,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         var lastRuns = await _reader.GetCronJobLastRunsAsync(cancellationToken).ConfigureAwait(false);
 
@@ -657,10 +684,12 @@ internal sealed class JobsModuleApi(
         );
     }
 
-    private Results<JsonHttpResult<JobsSchedulePreview>, ValidationProblem> _Preview(
+    private async Task<Results<JsonHttpResult<JobsSchedulePreview>, ValidationProblem, NotFound>> _PreviewAsync(
         string? expression,
         string? timeZoneId,
-        int? count
+        int? count,
+        string? schedulePolicy,
+        CancellationToken cancellationToken
     )
     {
         if (string.IsNullOrWhiteSpace(expression))
@@ -673,17 +702,70 @@ internal sealed class JobsModuleApi(
         }
 
         var zone = string.IsNullOrWhiteSpace(timeZoneId) ? null : timeZoneId;
-        var preview = _reader.Preview(expression, zone, _Now(), Math.Clamp(count ?? _DefaultFires, 1, MaxFires));
+        var policyName = string.IsNullOrWhiteSpace(schedulePolicy) ? null : schedulePolicy;
+
+        if (
+            policyName is not null
+            && await _FindPolicyAsync(policyName, cancellationToken).ConfigureAwait(false) is null
+        )
+        {
+            return TypedResults.NotFound();
+        }
+
+        var preview = await _reader
+            .PreviewAsync(
+                expression,
+                zone,
+                _Now(),
+                Math.Clamp(count ?? _DefaultFires, 1, MaxFires),
+                _reader.CreateScheduleCalendars(),
+                policyName,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         return TypedResults.Json(
             new JobsSchedulePreview(
                 zone ?? _reader.SchedulerTimeZone.Id,
                 preview.Reading,
                 preview.NextFires,
-                preview.ValidationMessage
+                preview.ValidationMessage,
+                preview.Skipped
             ),
             JobsDashboardJsonContext.Default.JobsSchedulePreview
         );
+    }
+
+    private async Task<JsonHttpResult<JobsSchedulePolicyList>> _ListSchedulePoliciesAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        var policies = await _reader.GetSchedulePoliciesAsync(cancellationToken).ConfigureAwait(false);
+
+        return TypedResults.Json(
+            new JobsSchedulePolicyList([.. policies.Select(JobsSchedulePolicyView.From)]),
+            JobsDashboardJsonContext.Default.JobsSchedulePolicyList
+        );
+    }
+
+    private async Task<Results<JsonHttpResult<JobsSchedulePolicyView>, NotFound>> _GetSchedulePolicyAsync(
+        string name,
+        CancellationToken cancellationToken
+    )
+    {
+        return await _FindPolicyAsync(name, cancellationToken).ConfigureAwait(false) is { } policy
+            ? TypedResults.Json(
+                JobsSchedulePolicyView.From(policy),
+                JobsDashboardJsonContext.Default.JobsSchedulePolicyView
+            )
+            : TypedResults.NotFound();
+    }
+
+    private async Task<JobsDashboardSchedulePolicy?> _FindPolicyAsync(string name, CancellationToken cancellationToken)
+    {
+        var policies = await _reader.GetSchedulePoliciesAsync(cancellationToken).ConfigureAwait(false);
+
+        return policies.FirstOrDefault(x => string.Equals(x.Policy.Name, name, StringComparison.Ordinal));
     }
 
     private async Task<JsonHttpResult<JobsFunctionList>> _ListFunctionsAsync(CancellationToken cancellationToken)

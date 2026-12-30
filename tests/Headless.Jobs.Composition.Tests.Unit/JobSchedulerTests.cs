@@ -420,7 +420,7 @@ public sealed class JobSchedulerTests : TestBase
             .Where(static method => !Attribute.IsDefined(method, typeof(ObsoleteAttribute)))
             .ToArray();
 
-        methods.Should().HaveCount(43);
+        methods.Should().HaveCount(45);
         methods
             .Select(static method => method.Name)
             .Should()
@@ -527,7 +527,9 @@ public sealed class JobSchedulerTests : TestBase
                 nameof(JobOptions.UICulture),
                 nameof(JobOptions.IsSystemJob),
                 nameof(JobOptions.IdempotencyKey),
-                nameof(JobOptions.IdempotencyTtl)
+                nameof(JobOptions.IdempotencyTtl),
+                nameof(JobOptions.SchedulePolicyName),
+                nameof(JobOptions.SchedulePolicyViolationAction)
             );
         typeof(RecurringJobOptions)
             .GetProperties(BindingFlags.Instance | BindingFlags.Public)
@@ -545,7 +547,8 @@ public sealed class JobSchedulerTests : TestBase
                 nameof(RecurringJobOptions.OnNodeDeath),
                 nameof(RecurringJobOptions.OnOverlap),
                 nameof(RecurringJobOptions.OnMissedRun),
-                nameof(RecurringJobOptions.MissedRunGraceSeconds)
+                nameof(RecurringJobOptions.MissedRunGraceSeconds),
+                nameof(RecurringJobOptions.SchedulePolicyName)
             );
     }
 

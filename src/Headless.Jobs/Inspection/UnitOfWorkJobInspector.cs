@@ -42,6 +42,27 @@ internal sealed class UnitOfWorkJobInspector(
         );
     }
 
+    public async Task<SchedulePolicy?> GetSchedulePolicyAsync(
+        string name,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(name);
+        var policies = await ListSchedulePoliciesAsync(cancellationToken).ConfigureAwait(false);
+
+        return policies.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal));
+    }
+
+    public async Task<IReadOnlyList<SchedulePolicy>> ListSchedulePoliciesAsync(
+        CancellationToken cancellationToken = default
+    )
+    {
+        var (writer, resource) = _Enlist();
+        var snapshot = await writer.ReadSchedulePoliciesAsync(resource, cancellationToken).ConfigureAwait(false);
+
+        return [.. snapshot.Policies.OrderBy(x => x.Name, StringComparer.Ordinal)];
+    }
+
     public Task<JobRunCount> CountRunsAsync(
         JobRunQuery query,
         int cap = JobRunCount.DefaultCap,

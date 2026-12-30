@@ -2388,7 +2388,7 @@ public sealed class PlaceOrder
 
 **Warning.** A job is scheduled through an injected `IJobScheduler`, `ITimeJobManager`, or `ICronJobManager` while a unit of work is in scope. The job can then exist for work that rolled back, or be missing for work that committed.
 
-The members that the unit has too are reported: enqueue, schedule, schedule-after, recurring, keyed schedule, replace and cancel, workflow signal, and the managers' add members. Cancel, pause, resume, requeue, update, and delete have no form on the unit, and [HF2008](#hf2008) reports them. The code fix swaps the receiver for `unit.Jobs`, `unit.TimeJobs`, or `unit.CronJobs`.
+The members that the unit has too are reported: enqueue, schedule, schedule-after, recurring, keyed schedule, replace and cancel, workflow signal, and the managers' add members. Cancel, pause, resume, requeue, update, delete, and schedule-policy writes have no form on the unit, and [HF2008](#hf2008) reports them. The code fix swaps the receiver for `unit.Jobs`, `unit.TimeJobs`, or `unit.CronJobs`.
 
 **Wrong**
 
@@ -2639,7 +2639,7 @@ public sealed class PlaceOrder(IUnitOfWorkFactory factory, DbContext db)
 
 **Warning.** A job operation that has no transactional form is called while a unit of work is in scope. It commits at once on its own connection, so it stays when the unit rolls back. It can also wait on a row the unit has not committed until the command times out.
 
-Reported on `IJobScheduler`: cancel, pause, resume, requeue, and workflow repair. Reported on `ITimeJobManager` and `ICronJobManager`: update and delete. There is no code fix, because the unit has no such operation.
+Reported on `IJobScheduler`: cancel, pause, resume, requeue, workflow repair, and schedule-policy upsert and delete. Reported on `ITimeJobManager` and `ICronJobManager`: update and delete. There is no code fix, because the unit has no such operation.
 
 **Wrong**
 

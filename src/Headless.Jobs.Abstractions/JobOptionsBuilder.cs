@@ -23,6 +23,8 @@ public sealed class JobOptionsBuilder
     private TimeSpan? _idempotencyTtl;
     private TimeSpan? _maxLateness;
     private bool _disableMaxLateness;
+    private string? _schedulePolicyName;
+    private SchedulePolicyViolationAction _schedulePolicyViolationAction;
 
     /// <summary>Creates an empty builder that preserves the canonical options defaults.</summary>
     public JobOptionsBuilder() { }
@@ -136,6 +138,17 @@ public sealed class JobOptionsBuilder
         return this;
     }
 
+    /// <summary>Admits the due time against the stored schedule policy <paramref name="policyName"/>.</summary>
+    public JobOptionsBuilder WithSchedulePolicy(
+        string? policyName,
+        SchedulePolicyViolationAction violationAction = SchedulePolicyViolationAction.Reject
+    )
+    {
+        _schedulePolicyName = policyName;
+        _schedulePolicyViolationAction = violationAction;
+        return this;
+    }
+
     /// <summary>Creates an independent options snapshot, leaving this builder available for sequential reuse.</summary>
     /// <returns>The canonical options record with its own retry array, when supplied.</returns>
     public JobOptions Build() =>
@@ -155,5 +168,7 @@ public sealed class JobOptionsBuilder
             IdempotencyTtl = _idempotencyTtl,
             MaxLateness = _maxLateness,
             DisableMaxLateness = _disableMaxLateness,
+            SchedulePolicyName = _schedulePolicyName,
+            SchedulePolicyViolationAction = _schedulePolicyViolationAction,
         };
 }

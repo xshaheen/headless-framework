@@ -25,6 +25,8 @@ public sealed class HF2008JobsWithoutTwinTests : TestBase
     [InlineData("scheduler", "SkipCompensationAsync", "id, id, repair")]
     [InlineData("scheduler", "ResolveWorkflowAsync", "id, repair")]
     [InlineData("scheduler", "RetryWorkflowAsync", "id, repair")]
+    [InlineData("scheduler", "UpsertSchedulePolicyAsync", "default!")]
+    [InlineData("scheduler", "DeleteSchedulePolicyAsync", "\"office-hours\"")]
     [InlineData("scheduler", "PauseCronAsync", "id")]
     [InlineData("scheduler", "ResumeCronAsync", "id")]
     [InlineData("scheduler", "RequeueAsync", "id")]

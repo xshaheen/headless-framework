@@ -176,6 +176,42 @@ public sealed class ReminderScheduler(IJobScheduler scheduler)
 - **Children.** Skipping a standalone parent or a chain root applies its children's run conditions as any skipped parent does: no terminal condition matches, `OnAnyCompletedStatus` included.
 - **Not supported** for recurring jobs: the [cron overlap and recovery policies](recurring.md) govern a late occurrence.
 
+### Schedule policies
+
+A schedule policy is a named business calendar (weekdays, daily time windows, excluded dates) that decides which instants a job may be scheduled at. Nothing uses one until a job names it.
+
+```csharp
+services.AddHeadlessJobs(jobs =>
+    jobs.SeedSchedulePolicy(
+        "office-hours",
+        policy => policy
+            .InTimeZone("Africa/Cairo")
+            .AllowWeekdays(DayOfWeek.Sunday, DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday, DayOfWeek.Thursday)
+            .AllowBetween(new TimeOnly(9, 0), new TimeOnly(17, 0))
+            .ExcludeAnnualDate(1, 1)
+    )
+);
+```
+
+```csharp
+await scheduler.ScheduleAsync(
+    new OrderReminderRequest(orderId),
+    DateTimeOffset.UtcNow.AddDays(1),
+    options => options.WithSchedulePolicy("office-hours", SchedulePolicyViolationAction.MoveForward),
+    ct
+);
+```
+
+- **Admission.** Read in the policy's time zone, an instant needs an allowed weekday (none listed allows all), a time inside a window (start included, end excluded; an end earlier than the start wraps past midnight), and a date that is not excluded. `Require("other")` also needs `other` to admit it; `ExceptWhen("other")` excludes every instant `other` admits. Each referenced policy reads its own zone.
+- **Declare or write.** `SeedSchedulePolicy` policies are written by the `seed` step, which also deletes a policy this seed owner no longer declares (it fails if something still references it). A policy that a cron definition removed from code still names is kept, along with the policies it references. At run time use `IJobScheduler.UpsertSchedulePolicyAsync` and `DeleteSchedulePolicyAsync`, and read with `IJobInspector.GetSchedulePolicyAsync` and `ListSchedulePoliciesAsync`. Policy writes do not enlist in a unit of work and are not tenant-scoped.
+- **Date providers.** Implement `IScheduleDateProvider` (public holidays, for example), register it with `AddScheduleDateProvider<T>()`, and name it with `ExcludeDatesFrom(name)`. Its dates are read when the policy is written (the next 1,461 days) and stored with it, so scheduling never calls it. Write the policy again, or run `seed`, to refresh them. A rewrite keeps the provider dates that have already passed, so recovering missed runs still skips them.
+- **What is judged.** The due time of a one-time job or a workflow root, on the store clock. Later workflow steps and children start when their predecessors end and are not judged. A relative delay is fixed to an instant when you schedule.
+- **Violation action.** `Reject` (default) throws `JobSchedulePolicyRejectedException` and writes nothing. `MoveForward` stores the next admitted instant and keeps the requested one in `RequestedScheduledAt`. `Skip` stores the run as `Skipped`, so it never runs; keyed scheduling does not accept it. Repeating an idempotent enqueue returns the first job's id even when the policy would now refuse the instant; repeating a keyed schedule is judged again. A workflow skipped this way ends with `EndReason = JobWorkflowEndReason.SchedulePolicy`. Declare the policy on the workflow (`SchedulePolicy(name, action)`) or in the root's options, not both.
+- **Edits, requeue, and Run now.** Editing a time job's due time is judged and always rejected when excluded; an edit that keeps both the instant and the policy name is not. `RequeueAsync` and the dashboard's Run now are operator actions and bypass the policy. The dashboard's Duplicate keeps the policy, so the copy is judged like a new job.
+- **Changing a policy.** Writing a tighter calendar moves each referencing cron job's next due time, and marks its not-yet-started future runs that the calendar now excludes `Skipped`. If a later write admits such an instant again before it passes, it can run. Time jobs already scheduled keep their instant.
+- **Errors.** A policy that does not exist throws `JobSchedulePolicyNotFoundException`; deleting one that a cron job or another policy references throws `JobSchedulePolicyInUseException`. A policy that would admit no instant within 1,461 days, forms a reference cycle, or names an unknown time zone is refused when written. If a node cannot read or compile a cron definition's policy (it is missing, or its time zone is unknown on that host), the node does not fire that definition, tries it again after 30 seconds, and keeps running the others.
+- **Startup defaults** cannot set a policy. For cron jobs see [recurring.md](recurring.md#schedule-policies).
+
 ### Lineage
 
 `JobOptions` and `RecurringJobOptions` accept `CorrelationId` and `CausationId`, and `JobContext` exposes both.

@@ -33,6 +33,7 @@ internal static class JobOptionsRules
             || options.IsSystemJob
             || options.IdempotencyKey is not null
             || options.DisableMaxLateness
+            || options.SchedulePolicyName is not null
         )
         {
             throw new ArgumentException(
@@ -65,6 +66,19 @@ internal static class JobOptionsRules
             {
                 throw new ArgumentException("A job cannot both set and disable its maximum lateness.", nameof(options));
             }
+        }
+
+        if (options.SchedulePolicyName is { } policyName)
+        {
+            JobContract.ValidateName(policyName);
+        }
+
+        if (!Enum.IsDefined(options.SchedulePolicyViolationAction))
+        {
+            throw new ArgumentException(
+                "The schedule policy violation action must be a defined value.",
+                nameof(options)
+            );
         }
 
         if (options.IdempotencyKey is { } key)

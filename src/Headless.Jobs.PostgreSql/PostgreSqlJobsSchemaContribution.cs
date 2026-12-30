@@ -33,7 +33,8 @@ internal static class PostgreSqlJobsSchemaContribution
             _SignalKeys(tables),
             _SignalQuotaBuckets(tables),
             _CompensationDescriptors(tables),
-            _WorkflowEvents(tables)
+            _WorkflowEvents(tables),
+            _SchedulePolicies(tables)
         );
 
         return new SchemaContribution(
@@ -42,11 +43,12 @@ internal static class PostgreSqlJobsSchemaContribution
             createConnection: () => providerOptions.CreateConnection(dialect),
             schema: storageOptions.Schema,
             steps: [new SchemaStep(TablesStepVersion, "Create the job, workflow, and signal tables.", sql)],
-            // Cron definitions declared in code are written at host start, so a reset must not delete them.
-            hostStateTables: [tables.CronJobs.TableName],
+            // Cron definitions and schedule policies declared in code are written by a deploy step, so a reset keeps them.
+            hostStateTables: [tables.CronJobs.TableName, tables.SchedulePolicies.TableName],
             // Parents come first: purge and delete walk this list backwards.
             objects:
             [
+                SchemaObject.Table(tables.SchedulePolicies.TableName),
                 SchemaObject.Table(tables.CronJobs.TableName),
                 SchemaObject.Table(tables.CronJobOccurrences.TableName),
                 SchemaObject.Table(tables.TimeJobs.TableName),
@@ -139,6 +141,8 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.CompensationOrdinal} integer NULL,
                 {t.CompensationRound} integer NULL,
                 {t.CompensationAttemptTimeoutTicks} bigint NULL,
+                {t.RequestedScheduledAt} timestamptz NULL,
+                {t.SchedulePolicyName} {_Key(JobContract.NameMaxLength)} NULL,
                 CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY ({t.Id}),
                 CONSTRAINT {t.Identifier(t.KeyedMetadataCheck)} CHECK (
                     ({t.BusinessKey} IS NULL AND {t.IntentFingerprint} IS NULL AND {t.FingerprintAlgorithm} IS NULL
@@ -260,6 +264,8 @@ internal static class PostgreSqlJobsSchemaContribution
                 {t.OnNodeDeath} {_Text(JobsColumnLengths.Enum)} NOT NULL,
                 {t.WorkflowTemplate} bytea NULL,
                 {t.WorkflowTemplateHash} {_Text(64)} NULL,
+                {t.SchedulePolicyName} {_Key(JobContract.NameMaxLength)} NULL,
+                {t.SchedulePolicyVersion} bigint NOT NULL DEFAULT 0,
                 CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY ({t.Id})
             );
 
@@ -588,6 +594,23 @@ internal static class PostgreSqlJobsSchemaContribution
 
     // A tenant-scoped or system scope key is a two-character prefix followed by the tenant id.
     private const int _ScopeKeyMaxLength = 2 + JobsTenancyOptions.TenantIdMaxLength;
+
+    private static string _SchedulePolicies(JobsRelationalTables tables)
+    {
+        var t = tables.SchedulePolicies;
+
+        return $"""
+            CREATE TABLE IF NOT EXISTS {t.Sql} (
+                {t.Name} {_Key(JobContract.NameMaxLength)} NOT NULL,
+                {t.Version} bigint NOT NULL,
+                {t.SeedOwner} text NULL,
+                {t.Definition} text NOT NULL,
+                {t.CreatedAt} timestamptz NOT NULL,
+                {t.UpdatedAt} timestamptz NOT NULL,
+                CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY ({t.Name})
+            );
+            """;
+    }
 
     private static string _Text(int length) => string.Create(CultureInfo.InvariantCulture, $"varchar({length})");
 

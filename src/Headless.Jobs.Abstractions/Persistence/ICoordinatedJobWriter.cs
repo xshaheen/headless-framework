@@ -59,6 +59,17 @@ internal interface ICoordinatedJobWriter
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>
+    /// The job ID of the live reservation <paramref name="idempotencyKey"/> holds for the scope of
+    /// <paramref name="job"/>, read on the unit's connection, or <see langword="null"/>. Writes nothing.
+    /// </summary>
+    Task<Guid?> ReadIdempotentTimeJobIdAsync(
+        TimeJobEntity job,
+        string idempotencyKey,
+        IRelationalUnitOfWorkResource relationalResource,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Executes keyed scheduling inside the caller transaction. The result remains provisional until outer commit.</summary>
     Task<KeyedJobWriteResult> WriteKeyedTimeJobAsync(
         JobKey key,
@@ -146,6 +157,15 @@ internal interface ICoordinatedJobWriter
     /// invalidation, and the durable store remains authoritative if the cache layer is unavailable.
     /// </summary>
     Task InvalidateCronExpressionsCacheAsync();
+
+    /// <summary>
+    /// The stored schedule policies, read on the unit's connection: a second connection could block behind the unit's
+    /// own write lock.
+    /// </summary>
+    Task<SchedulePolicySnapshot> ReadSchedulePoliciesAsync(
+        IRelationalUnitOfWorkResource relationalResource,
+        CancellationToken cancellationToken = default
+    );
 
     /// <summary>
     /// Re-stamps the change marker of rows a coordinated write wrote, after the caller's transaction committed, so a

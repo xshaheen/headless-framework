@@ -51,7 +51,7 @@ public static class JobWorkflowOutcomeEvaluator
             return JobWorkflowStatus.Failed;
         }
 
-        if (recordedEndReason == JobWorkflowEndReason.MaxLateness)
+        if (recordedEndReason is JobWorkflowEndReason.MaxLateness or JobWorkflowEndReason.SchedulePolicy)
         {
             return JobWorkflowStatus.Skipped;
         }
@@ -359,9 +359,9 @@ public static class JobWorkflowOutcomeEvaluator
             return (JobWorkflowStatus.Failed, JobWorkflowEndReason.Deadline);
         }
 
-        if (recordedEndReason == JobWorkflowEndReason.MaxLateness)
+        if (recordedEndReason is JobWorkflowEndReason.MaxLateness or JobWorkflowEndReason.SchedulePolicy)
         {
-            return (JobWorkflowStatus.Skipped, JobWorkflowEndReason.MaxLateness);
+            return (JobWorkflowStatus.Skipped, recordedEndReason);
         }
 
         if (deadlineAt is { } deadline)

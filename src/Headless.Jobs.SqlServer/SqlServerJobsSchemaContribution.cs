@@ -46,7 +46,8 @@ internal static class SqlServerJobsSchemaContribution
             _SignalKeys(tables, schema),
             _SignalQuotaBuckets(tables, schema),
             _CompensationDescriptors(tables, schema),
-            _WorkflowEvents(tables, schema)
+            _WorkflowEvents(tables, schema),
+            _SchedulePolicies(tables, schema)
         );
 
         return new SchemaContribution(
@@ -55,11 +56,12 @@ internal static class SqlServerJobsSchemaContribution
             createConnection: () => providerOptions.CreateConnection(dialect),
             schema: schema,
             steps: [new SchemaStep(TablesStepVersion, "Create the job, workflow, and signal tables.", sql)],
-            // Cron definitions declared in code are written at host start, so a reset must not delete them.
-            hostStateTables: [tables.CronJobs.TableName],
+            // Cron definitions and schedule policies declared in code are written by a deploy step, so a reset keeps them.
+            hostStateTables: [tables.CronJobs.TableName, tables.SchedulePolicies.TableName],
             // Parents come first: purge and delete walk this list backwards.
             objects:
             [
+                SchemaObject.Table(tables.SchedulePolicies.TableName),
                 SchemaObject.Table(tables.CronJobs.TableName),
                 SchemaObject.Table(tables.CronJobOccurrences.TableName),
                 SchemaObject.Table(tables.TimeJobs.TableName),
@@ -155,6 +157,8 @@ internal static class SqlServerJobsSchemaContribution
                     {t.CompensationOrdinal} int NULL,
                     {t.CompensationRound} int NULL,
                     {t.CompensationAttemptTimeoutTicks} bigint NULL,
+                    {t.RequestedScheduledAt} datetimeoffset(7) NULL,
+                    {t.SchedulePolicyName} {_Key(JobContract.NameMaxLength)} NULL,
                     CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY CLUSTERED ({t.Id}),
                     CONSTRAINT {t.Identifier(t.KeyedMetadataCheck)} CHECK (
                         ({t.BusinessKey} IS NULL AND {t.IntentFingerprint} IS NULL AND {t.FingerprintAlgorithm} IS NULL
@@ -273,6 +277,8 @@ internal static class SqlServerJobsSchemaContribution
                     {t.OnNodeDeath} {_Text(JobsColumnLengths.Enum)} NOT NULL,
                     {t.WorkflowTemplate} varbinary(max) NULL,
                     {t.WorkflowTemplateHash} {_Text(64)} NULL,
+                    {t.SchedulePolicyName} {_Key(JobContract.NameMaxLength)} NULL,
+                    {t.SchedulePolicyVersion} bigint NOT NULL DEFAULT 0,
                     CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY CLUSTERED ({t.Id})
                 );
 
@@ -612,6 +618,24 @@ internal static class SqlServerJobsSchemaContribution
                     {t.Diagnostics} {_Text(JobWorkflowEventEntity.DiagnosticsMaxLength)} NULL,
                     {t.OccurredAt} datetimeoffset(7) NOT NULL,
                     CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY CLUSTERED ({t.WorkflowId}, {t.Revision})
+                );
+            """;
+    }
+
+    private static string _SchedulePolicies(JobsRelationalTables tables, string schema)
+    {
+        var t = tables.SchedulePolicies;
+
+        return $"""
+            IF OBJECT_ID(N'{schema}.{t.TableName}', N'U') IS NULL
+                CREATE TABLE {t.Sql} (
+                    {t.Name} {_Key(JobContract.NameMaxLength)} NOT NULL,
+                    {t.Version} bigint NOT NULL,
+                    {t.SeedOwner} nvarchar(max) NULL,
+                    {t.Definition} nvarchar(max) NOT NULL,
+                    {t.CreatedAt} datetimeoffset(7) NOT NULL,
+                    {t.UpdatedAt} datetimeoffset(7) NOT NULL,
+                    CONSTRAINT {t.Identifier(t.PrimaryKey)} PRIMARY KEY CLUSTERED ({t.Name})
                 );
             """;
     }

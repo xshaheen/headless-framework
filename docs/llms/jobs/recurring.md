@@ -281,6 +281,16 @@ private static Task ProcessSinceAsync(DateTimeOffset since, CancellationToken ca
 
 **Verify:** stop every node across two scheduled instants, restart, and assert one run with `IsRecoveryRun` true under `Coalesce`, or none under `Skip`.
 
+## Schedule policies
+
+A cron definition can name a [schedule policy](scheduling.md#schedule-policies) through `RecurringJobOptions.SchedulePolicyName`, on a seeded declaration (`SeedRecurringJob`) or at run time (`ScheduleRecurringAsync`). Recurring workflows take it from the same option.
+
+- **Excluded instants never fire.** The next due instant is the next cron instant the policy admits.
+- **A policy change moves the schedule.** Writing a policy re-derives the next due instant of every definition that uses it, directly or through a referenced policy, in the same transaction.
+- **Missed runs.** With `Coalesce`, a recovery that would run inside a blackout waits and runs once when the policy next admits it. That run reports the reopening instant as its scheduled instant, so lateness is measured from the reopening, not from the outage. `Skip` behaves as usual.
+- **Run now** bypasses the policy.
+- **Deleting** a policy a definition names, paused ones included, is refused.
+
 ## Overlap policy
 
 A cron definition's overlap policy decides what happens when an occurrence falls due while an earlier occurrence of the same definition is unfinished. It is independent of the missed-run policy and of `MaxConcurrency`.

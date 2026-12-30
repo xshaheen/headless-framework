@@ -16,7 +16,8 @@ namespace Headless.Jobs;
 /// Its object kinds are <c>run</c> (a time job or a cron occurrence), <c>cron-job</c>, <c>function</c>, and
 /// <c>node</c>, so its stream topics are <c>jobs.run</c> and <c>jobs.cron-job</c>. Its commands are
 /// <c>jobs.requeue</c>, <c>jobs.cancel</c>, and <c>jobs.delete</c> on a run, which also run over a filter as
-/// Operations, and <c>jobs.run-now</c>, <c>jobs.pause</c>, <c>jobs.resume</c>, and <c>jobs.edit-cron</c> on a cron job.
+/// Operations, and <c>jobs.run-now</c>, <c>jobs.pause</c>, <c>jobs.resume</c>, and <c>jobs.edit-cron</c> on a cron job, and <c>jobs.delete-schedule-policy</c> on a
+/// <c>schedule-policy</c>.
 /// Its own API is mapped by <see cref="JobsModuleApi"/> (reads) and <see cref="JobsCreateEndpoints"/> (creates).
 /// </remarks>
 internal sealed class JobsModule

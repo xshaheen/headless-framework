@@ -124,8 +124,14 @@ internal sealed class JobsSeeder(
         // cluster/node@incarnation ownership, and per-job leases are.
         if (!schedulerOptions.UseStorageLock)
         {
-            await internalJobsManager
-                .MigrateDefinedCronJobs(seedOwner, functionsToSeed, cancellationToken)
+            await _ReconcileAsync(
+                    scopedProvider,
+                    internalJobsManager,
+                    seedOwner,
+                    functionsToSeed,
+                    options,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             return;
         }
@@ -173,8 +179,86 @@ internal sealed class JobsSeeder(
 
         await using (lease.ConfigureAwait(false))
         {
-            await internalJobsManager
-                .MigrateDefinedCronJobs(seedOwner, functionsToSeed, cancellationToken)
+            await _ReconcileAsync(
+                    scopedProvider,
+                    internalJobsManager,
+                    seedOwner,
+                    functionsToSeed,
+                    options,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+    }
+
+    // Policies are written before the cron rows that name them, and retired ones are deleted after those rows stopped
+    // naming them.
+    private static async Task _ReconcileAsync(
+        IServiceProvider scopedProvider,
+        IInternalJobManager internalJobsManager,
+        string seedOwner,
+        CronSeedDefinition[] seeds,
+        IJobsOptionsSeeding? options,
+        CancellationToken cancellationToken
+    )
+    {
+        var provider = scopedProvider.GetRequiredService<IJobPersistenceProvider>();
+        var declared = options?.SchedulePolicyDeclarations ?? [];
+        var cron = scopedProvider.GetRequiredService<CronScheduleCache>();
+
+        if (declared.Count != 0)
+        {
+            var now = scopedProvider.GetRequiredService<TimeProvider>().GetUtcNow();
+            var dateProviders = scopedProvider.GetServices<IScheduleDateProvider>().ToArray();
+            var policies = new List<SchedulePolicy>(declared.Count);
+
+            foreach (var policy in declared)
+            {
+                policies.Add(
+                    await SchedulePolicyDates
+                        .MaterializeAsync(policy, dateProviders, now, cancellationToken)
+                        .ConfigureAwait(false)
+                );
+            }
+
+            await provider
+                .ChangeSchedulePoliciesAsync(
+                    state => SchedulePolicyPlanner.Upsert(state, policies, seedOwner, cron),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        // A definition's fingerprint covers the zones its policy reads, which the stored policies decide.
+        var calendars = new ScheduleCalendars(provider);
+
+        for (var i = 0; i < seeds.Length; i++)
+        {
+            if (seeds[i].SchedulePolicyName is { } policyName)
+            {
+                var calendar = await calendars.GetAsync(policyName, cancellationToken).ConfigureAwait(false);
+                seeds[i] = seeds[i] with
+                {
+                    EvaluationFingerprint = cron.ComputeEvaluationFingerprint(seeds[i].TimeZoneId, calendar),
+                };
+            }
+        }
+
+        await internalJobsManager.MigrateDefinedCronJobs(seedOwner, seeds, cancellationToken).ConfigureAwait(false);
+
+        var declaredNames = declared.Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
+        var stored = await provider.GetSchedulePoliciesAsync(cancellationToken).ConfigureAwait(false);
+        var retired = stored
+            .Policies.Where(x =>
+                string.Equals(x.SeedOwner, seedOwner, StringComparison.Ordinal) && !declaredNames.Contains(x.Name)
+            )
+            .Select(x => x.Name)
+            .ToArray();
+
+        if (retired.Length != 0)
+        {
+            await provider
+                .ChangeSchedulePoliciesAsync(state => SchedulePolicyPlanner.Retire(state, retired), cancellationToken)
                 .ConfigureAwait(false);
         }
     }
@@ -311,7 +395,10 @@ internal sealed class JobsSeeder(
                 options?.CausationId,
                 culture,
                 uiCulture
-            );
+            ) with
+            {
+                SchedulePolicyName = options?.SchedulePolicyName,
+            };
         }
 
         return seeds;
@@ -363,6 +450,7 @@ internal sealed class JobsSeeder(
         {
             WorkflowTemplate = compiled.Template,
             WorkflowTemplateHash = compiled.Hash,
+            SchedulePolicyName = options?.SchedulePolicyName,
         };
     }
 }

@@ -95,6 +95,7 @@ internal interface IJobsOptionsSeeding
     bool SeedDefinedCronJobs { get; }
     string SeedOwner { get; }
     IReadOnlyList<RecurringJobDeclaration> RecurringJobDeclarations { get; }
+    IReadOnlyList<SchedulePolicy> SchedulePolicyDeclarations { get; }
     Func<IServiceProvider, Task>? TimeSeederAction { get; }
     Func<IServiceProvider, Task>? CronSeederAction { get; }
 }

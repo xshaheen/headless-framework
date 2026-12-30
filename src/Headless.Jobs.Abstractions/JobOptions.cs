@@ -97,4 +97,15 @@ public sealed record JobOptions
     /// <see cref="MaxLateness"/>, and a host policy cannot set it.
     /// </summary>
     public bool DisableMaxLateness { get; init; }
+
+    /// <summary>
+    /// The stored schedule policy that admits the due time of a one-time job or workflow root.
+    /// <see langword="null"/> applies none.
+    /// </summary>
+    public string? SchedulePolicyName { get; init; }
+
+    /// <summary>
+    /// What to do when <see cref="SchedulePolicyName"/> excludes the due time. It has no effect without a policy name.
+    /// </summary>
+    public SchedulePolicyViolationAction SchedulePolicyViolationAction { get; init; }
 }

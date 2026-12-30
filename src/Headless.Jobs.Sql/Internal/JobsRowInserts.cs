@@ -150,6 +150,8 @@ internal static class JobsRowInserts
         row.Int32(job.CompensationOrdinal);
         row.Int32(job.CompensationRound);
         row.Int64(job.CompensationAttemptTimeoutTicks);
+        row.Instant(job.RequestedScheduledAt);
+        row.Text(job.SchedulePolicyName);
     }
 
     private static void _CronJobValues(RowValues row, CronJobEntity job)
@@ -185,6 +187,8 @@ internal static class JobsRowInserts
         row.Enum<NodeDeathPolicy>(job.OnNodeDeath);
         row.Binary(job.WorkflowTemplate);
         row.Text(job.WorkflowTemplateHash);
+        row.Text(job.SchedulePolicyName);
+        row.Int64(job.SchedulePolicyVersion);
     }
 
     private static void _CronJobOccurrenceValues(RowValues row, CronJobOccurrenceEntity occurrence)

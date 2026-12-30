@@ -51,6 +51,9 @@ internal sealed partial class InternalJobsManager(
     // exactly one process — the property that keeps a node-local timezone failure from becoming fleet-wide state.
     private readonly NodeLocalCronSuppressions _nodeLocalSuppressions = new();
 
+    // How long a definition with an unreadable policy stays out of selection before this node reads it again.
+    private static readonly TimeSpan _UnusablePolicyRetryDelay = TimeSpan.FromSeconds(30);
+
     private IJobsInstrumentation? _ResolveInstrumentation()
     {
         return _instrumentation ??= serviceProvider.GetService<IJobsInstrumentation>();
@@ -520,6 +523,7 @@ internal sealed partial class InternalJobsManager(
         // definition per the provider contract), so the two are independent and overlap instead of serializing —
         // matching how GetNextJobs already overlaps its cron and time-job reads. Both are uncached by construction,
         // so serializing them would cost a guaranteed extra round trip on every wake on every node.
+        var pollStartedAt = timeProvider.GetUtcNow();
         var candidatesTask = _ReadSelectableCandidatesAsync(cancellationToken);
         var earliestOccurrenceTask = persistenceProvider.GetEarliestAvailableCronOccurrenceAsync([], cancellationToken);
 
@@ -528,8 +532,25 @@ internal sealed partial class InternalJobsManager(
         var candidates = await candidatesTask.ConfigureAwait(false);
         var earliestAvailableCronOccurrence = await earliestOccurrenceTask.ConfigureAwait(false);
 
-        return await _EarliestCronJobGroupAsync(candidates, earliestAvailableCronOccurrence, cancellationToken)
+        var group = await _EarliestCronJobGroupAsync(candidates, earliestAvailableCronOccurrence, cancellationToken)
             .ConfigureAwait(false);
+
+        if (
+            candidates?.StoreNow is not { } storeNow
+            || _nodeLocalSuppressions.NextHoldExpiry(pollStartedAt) is not { } until
+        )
+        {
+            return group;
+        }
+
+        // A held definition leaves the candidate read, so its retry has to bound the sleep or nothing wakes for it.
+        var remaining = until - timeProvider.GetUtcNow();
+        var retryAt = storeNow + (remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+
+        // A due group with items was already advanced and must still be claimed.
+        return group is { } found && (found.Next <= retryAt || (found.Items.Length > 0 && found.Next <= storeNow))
+            ? found
+            : (retryAt, storeNow, []);
     }
 
     /// <summary>
@@ -551,6 +572,11 @@ internal sealed partial class InternalJobsManager(
     private async Task<CronDispatchCandidates?> _ReadSelectableCandidatesAsync(CancellationToken cancellationToken)
     {
         CronDispatchCandidateCursor? after = null;
+        DateTimeOffset? storeNow = null;
+
+        // Still anchored when every definition is set aside, so a held one's retry can be measured on the store clock.
+        CronDispatchCandidates? _NoneSelectable() =>
+            storeNow is { } anchor ? new CronDispatchCandidates { Candidates = [], StoreNow = anchor } : null;
 
         while (true)
         {
@@ -562,9 +588,10 @@ internal sealed partial class InternalJobsManager(
 
             if (page is not { Candidates.Count: > 0 })
             {
-                return null;
+                return _NoneSelectable();
             }
 
+            storeNow = page.StoreNow;
             var selectable = _SelectableOnThisNode(page.Candidates);
 
             if (selectable is null)
@@ -583,7 +610,7 @@ internal sealed partial class InternalJobsManager(
             // one and this node genuinely has no cron work to wake for.
             if (page.Candidates.Count < _MaxCronDispatchCandidates)
             {
-                return null;
+                return _NoneSelectable();
             }
 
             var last = page.Candidates[^1];
@@ -620,7 +647,10 @@ internal sealed partial class InternalJobsManager(
 
     private bool _IsSelectableHere(CronDispatchCandidate candidate)
     {
-        if (_nodeLocalSuppressions.IsSuppressed(candidate.CronJobId, candidate.ScheduleRevision))
+        if (
+            _nodeLocalSuppressions.IsSuppressed(candidate.CronJobId, candidate.ScheduleRevision)
+            || _nodeLocalSuppressions.IsHeld(candidate.CronJobId, candidate.ScheduleRevision, timeProvider.GetUtcNow())
+        )
         {
             return false;
         }
@@ -709,6 +739,8 @@ internal sealed partial class InternalJobsManager(
                 // Each candidate targets a disjoint row fenced by its own watermark/revision CAS, so concurrent
                 // materializations across definitions never contend and the exactly-one-winner guarantee is
                 // unchanged. The bound keeps an N-node cluster from opening N x group-size connections at once.
+                var calendars = new ScheduleCalendars(persistenceProvider);
+
                 for (var offset = 0; offset < tieGroup.Length; offset += _MaxAdvanceConcurrency)
                 {
                     var waveLength = Math.Min(_MaxAdvanceConcurrency, tieGroup.Length - offset);
@@ -724,8 +756,18 @@ internal sealed partial class InternalJobsManager(
                         // replay a backlog: an unset watermark sorts first and would otherwise look infinitely behind.
                         wave[index] =
                             candidate.NextDueAt == default
-                                ? _InitializeAndSkipDispatchAsync(candidate, candidates.StoreNow, cancellationToken)
-                                : _TryAdvanceForDispatchAsync(candidate, candidates.StoreNow, cancellationToken);
+                                ? _InitializeAndSkipDispatchAsync(
+                                    candidate,
+                                    candidates.StoreNow,
+                                    calendars,
+                                    cancellationToken
+                                )
+                                : _TryAdvanceForDispatchAsync(
+                                    candidate,
+                                    candidates.StoreNow,
+                                    calendars,
+                                    cancellationToken
+                                );
                     }
 
                     var waveResults = await Task.WhenAll(wave).ConfigureAwait(false);
@@ -822,10 +864,11 @@ internal sealed partial class InternalJobsManager(
     private async Task<JobManagerDispatchContext?> _InitializeAndSkipDispatchAsync(
         CronDispatchCandidate candidate,
         DateTimeOffset storeNow,
+        ScheduleCalendars calendars,
         CancellationToken cancellationToken
     )
     {
-        await _InitializeSchedulePositionAsync(candidate, storeNow, cancellationToken).ConfigureAwait(false);
+        await _InitializeSchedulePositionAsync(candidate, storeNow, calendars, cancellationToken).ConfigureAwait(false);
 
         return null;
     }
@@ -841,13 +884,23 @@ internal sealed partial class InternalJobsManager(
     private async Task _InitializeSchedulePositionAsync(
         CronDispatchCandidate candidate,
         DateTimeOffset storeNow,
+        ScheduleCalendars calendars,
         CancellationToken cancellationToken
     )
     {
+        var (usable, calendar) = await _TryGetCalendarAsync(candidate, calendars, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!usable)
+        {
+            return;
+        }
+
         var firstOccurrence = cronScheduleCache.GetNextOccurrenceOrDefault(
             candidate.Expression,
             storeNow,
-            candidate.TimeZoneId
+            candidate.TimeZoneId,
+            calendar
         );
 
         await persistenceProvider
@@ -862,11 +915,51 @@ internal sealed partial class InternalJobsManager(
                     NextDueAt = firstOccurrence ?? DateTimeOffset.MaxValue,
                     // Stamped with the position it describes, so the sweep can tell a definition positioned under
                     // current rules from one carrying no record of how it was positioned at all.
-                    EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(candidate.TimeZoneId),
+                    EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(
+                        candidate.TimeZoneId,
+                        calendar
+                    ),
+                    SchedulePolicyVersion = calendar?.Version,
                 },
                 cancellationToken
             )
             .ConfigureAwait(false);
+    }
+
+    // A definition whose policy cannot be read does not fire: running outside an unknown calendar is the one outcome
+    // a policy exists to prevent. It is also set aside for a while, because left in place it would stay the earliest
+    // due definition and keep every later one from being selected.
+    private async ValueTask<(bool Usable, ScheduleCalendar? Calendar)> _TryGetCalendarAsync(
+        CronDispatchCandidate candidate,
+        ScheduleCalendars calendars,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            var calendar = await calendars
+                .GetAsync(candidate.SchedulePolicyName, cancellationToken)
+                .ConfigureAwait(false);
+            _nodeLocalSuppressions.Release(candidate.CronJobId);
+
+            return (true, calendar);
+        }
+        catch (Exception exception) when (exception is JobSchedulePolicyNotFoundException or ArgumentException)
+        {
+            _HoldForUnusablePolicy(candidate, exception);
+
+            return (false, null);
+        }
+    }
+
+    private void _HoldForUnusablePolicy(CronDispatchCandidate candidate, Exception exception)
+    {
+        var until = timeProvider.GetUtcNow() + _UnusablePolicyRetryDelay;
+
+        if (_nodeLocalSuppressions.Hold(candidate.CronJobId, candidate.ScheduleRevision, until))
+        {
+            logger.LogUnusableSchedulePolicy(exception, candidate.CronJobId, candidate.FunctionName);
+        }
     }
 
     /// <summary>
@@ -883,6 +976,8 @@ internal sealed partial class InternalJobsManager(
         CronPendingEvaluation pending,
         DateTimeOffset earliestMissedAt,
         DateTimeOffset storeNow,
+        DateTimeOffset dueAt,
+        ScheduleCalendar? calendar,
         CancellationToken cancellationToken
     )
     {
@@ -891,21 +986,24 @@ internal sealed partial class InternalJobsManager(
         var nextAfterRecovery = cronScheduleCache.GetNextOccurrenceOrDefault(
             candidate.Expression,
             storeNow,
-            candidate.TimeZoneId
+            candidate.TimeZoneId,
+            calendar
         );
         var boundedProgressThrough = pending.LatestPendingAt ?? storeNow;
         var nextAfterBoundedProgress = cronScheduleCache.GetNextOccurrenceOrDefault(
             candidate.Expression,
             boundedProgressThrough,
-            candidate.TimeZoneId
+            candidate.TimeZoneId,
+            calendar
         );
 
         RecurringWorkflowRun? workflow = null;
 
         if (candidate.IsWorkflow && candidate.OnMissedRun == MissedRunPolicy.Coalesce)
         {
-            // Due at the recovery instant, so maximum lateness measures the wait from now, not the outage.
-            workflow = await _BuildRecurringWorkflowAsync(candidate, storeNow, cancellationToken).ConfigureAwait(false);
+            // Due at the recovery instant, or at the window opening a blackout deferred it to, so maximum lateness
+            // measures the wait from then and not the outage.
+            workflow = await _BuildRecurringWorkflowAsync(candidate, dueAt, cancellationToken).ConfigureAwait(false);
 
             if (workflow is null)
             {
@@ -923,7 +1021,10 @@ internal sealed partial class InternalJobsManager(
                     ExpectedScheduleRevision = candidate.ScheduleRevision,
                     RecoveredThrough = storeNow,
                     NextDueAt = nextAfterRecovery ?? DateTimeOffset.MaxValue,
-                    EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(candidate.TimeZoneId),
+                    EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(
+                        candidate.TimeZoneId,
+                        calendar
+                    ),
                     BoundedProgressThrough = boundedProgressThrough,
                     NextDueAfterBoundedProgress = nextAfterBoundedProgress ?? DateTimeOffset.MaxValue,
                     EvaluationSaturated = pending.CountSaturated,
@@ -1026,6 +1127,45 @@ internal sealed partial class InternalJobsManager(
         };
     }
 
+    // The coalesced catch-up run never fires inside a blackout. Only the projection moves, to the next admitted
+    // instant: the watermark keeps the backlog owed, so a restart or a policy change in between loses nothing.
+    private async Task _DeferRecoveryAsync(
+        CronDispatchCandidate candidate,
+        ScheduleCalendar calendar,
+        DateTimeOffset storeNow,
+        CancellationToken cancellationToken
+    )
+    {
+        var opening = calendar.NextAdmitted(storeNow) ?? DateTimeOffset.MaxValue;
+
+        if (candidate.NextDueAt == opening)
+        {
+            return;
+        }
+
+        var committed = await persistenceProvider
+            .AdvanceCronScheduleAsync(
+                new CronScheduleAdvance
+                {
+                    CronJobId = candidate.CronJobId,
+                    ObservedReconciledThrough = candidate.ReconciledThrough,
+                    ObservedNextDueAt = candidate.NextDueAt,
+                    ExpectedScheduleRevision = candidate.ScheduleRevision,
+                    ReconciledThrough = candidate.ReconciledThrough,
+                    NextDueAt = opening,
+                    EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(
+                        candidate.TimeZoneId,
+                        calendar
+                    ),
+                    SchedulePolicyVersion = calendar.Version,
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        _WakeSchedulerFor(committed?.NextDueAt);
+    }
+
     /// <summary>
     /// Atomically materializes one due definition's occurrence with its new schedule position and, when the result is
     /// non-terminal, returns the context that a later provider operation may claim.
@@ -1033,9 +1173,42 @@ internal sealed partial class InternalJobsManager(
     private async Task<JobManagerDispatchContext?> _TryAdvanceForDispatchAsync(
         CronDispatchCandidate candidate,
         DateTimeOffset storeNow,
+        ScheduleCalendars calendars,
         CancellationToken cancellationToken
     )
     {
+        var (usable, calendar) = await _TryGetCalendarAsync(candidate, calendars, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!usable)
+        {
+            return null;
+        }
+
+        // A projection made under another revision of the calendar, or one the calendar now excludes, is re-derived
+        // before anything fires. The watermark stays, so what the current rules still owe is not lost.
+        if (
+            calendar is not null
+            && (
+                candidate.SchedulePolicyVersion != calendar.Version
+                || (candidate.NextDueAt != DateTimeOffset.MaxValue && !calendar.IsAdmitted(candidate.NextDueAt))
+            )
+        )
+        {
+            var rebased = cronScheduleCache.GetNextOccurrenceOrDefault(
+                candidate.Expression,
+                candidate.ReconciledThrough,
+                candidate.TimeZoneId,
+                calendar
+            );
+            var fingerprint = cronScheduleCache.ComputeEvaluationFingerprint(candidate.TimeZoneId, calendar);
+            _WakeSchedulerFor(
+                await _RebaseAsync(candidate, fingerprint, rebased, calendar, cancellationToken).ConfigureAwait(false)
+            );
+
+            return null;
+        }
+
         // Misfire check before ordinary dispatch. A definition whose watermark fell behind must not be dispatched one
         // tick at a time — that would replay the whole backlog occurrence by occurrence, which is the behavior the
         // recovery policies exist to replace.
@@ -1044,12 +1217,49 @@ internal sealed partial class InternalJobsManager(
             candidate.TimeZoneId,
             candidate.ReconciledThrough,
             storeNow,
-            candidate.MissedRunGraceSeconds
+            candidate.MissedRunGraceSeconds,
+            calendar: calendar
         );
 
         if (pending.IsRecovery && pending.EarliestPendingAt is { } earliestMissed)
         {
-            return await _ApplyRecoveryForDispatchAsync(candidate, pending, earliestMissed, storeNow, cancellationToken)
+            var dueAt = storeNow;
+
+            if (calendar is not null && candidate.OnMissedRun == MissedRunPolicy.Coalesce)
+            {
+                if (!calendar.IsAdmitted(storeNow))
+                {
+                    await _DeferRecoveryAsync(candidate, calendar, storeNow, cancellationToken).ConfigureAwait(false);
+
+                    return null;
+                }
+
+                // A projection later than the first owed instant is a window opening an earlier pass deferred to; the
+                // one catch-up run belongs to that instant.
+                if (candidate.NextDueAt > earliestMissed && candidate.NextDueAt <= storeNow)
+                {
+                    dueAt = candidate.NextDueAt;
+                    earliestMissed = dueAt;
+                    // The backlog is now this one instant. Left saturated, the store would confine its inspection to
+                    // the walked prefix and miss a row already standing at the opening.
+                    pending = pending with
+                    {
+                        PendingInstants = [dueAt],
+                        CountSaturated = false,
+                        LatestPendingAt = dueAt,
+                    };
+                }
+            }
+
+            return await _ApplyRecoveryForDispatchAsync(
+                    candidate,
+                    pending,
+                    earliestMissed,
+                    storeNow,
+                    dueAt,
+                    calendar,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
@@ -1068,7 +1278,8 @@ internal sealed partial class InternalJobsManager(
                 : cronScheduleCache.GetNextOccurrenceOrDefault(
                     candidate.Expression,
                     candidate.NextDueAt,
-                    candidate.TimeZoneId
+                    candidate.TimeZoneId,
+                    calendar
                 );
 
         RecurringWorkflowRun? dueWorkflow = null;
@@ -1101,7 +1312,11 @@ internal sealed partial class InternalJobsManager(
                         NextDueAt = nextAfterDue ?? DateTimeOffset.MaxValue,
                         // The new projection was derived under this node's rules, so the row names them. Another
                         // node's fingerprint left in place would claim a projection its rules never produced.
-                        EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(candidate.TimeZoneId),
+                        EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(
+                            candidate.TimeZoneId,
+                            calendar
+                        ),
+                        SchedulePolicyVersion = calendar?.Version,
                         RequireProjectionDue = true,
                     },
                     ScheduledAt = candidate.NextDueAt,
@@ -1816,20 +2031,38 @@ internal sealed partial class InternalJobsManager(
         }
 
         var now = timeProvider.GetUtcNow();
-        var next = cronScheduleCache.GetNextOccurrenceOrDefault(definition.Expression, now, definition.TimeZoneId);
+        var calendar = await new ScheduleCalendars(persistenceProvider)
+            .GetAsync(definition.SchedulePolicyName, cancellationToken)
+            .ConfigureAwait(false);
+        var next = cronScheduleCache.GetNextOccurrenceOrDefault(
+            definition.Expression,
+            now,
+            definition.TimeZoneId,
+            calendar
+        );
         if (next is null)
         {
             return false;
         }
 
-        definition.EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(definition.TimeZoneId);
+        definition.EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(
+            definition.TimeZoneId,
+            calendar
+        );
+        definition.SchedulePolicyVersion = calendar?.Version ?? 0;
         definition.FingerprintFailureCount = 0;
         definition.FingerprintRetryAfter = null;
         var updated = await persistenceProvider
             .ResumeCronJobAsync(
                 definition.Id,
                 definition.ScheduleRevision,
-                CronJobOccurrenceFactory.CreateStoreAnchored(definition, cronScheduleCache, now, guidGenerator),
+                CronJobOccurrenceFactory.CreateStoreAnchored(
+                    definition,
+                    cronScheduleCache,
+                    now,
+                    guidGenerator,
+                    calendar
+                ),
                 now,
                 cancellationToken
             )
@@ -2152,6 +2385,7 @@ internal sealed partial class InternalJobsManager(
         var deferred = 0;
         var lostFence = 0;
         var skippedNodeLocal = 0;
+        var calendars = new ScheduleCalendars(persistenceProvider);
 
         foreach (var candidate in page.Candidates)
         {
@@ -2168,6 +2402,7 @@ internal sealed partial class InternalJobsManager(
             Exception? deterministicFailure = null;
             string? current = null;
             DateTimeOffset? rebasedNext = null;
+            ScheduleCalendar? candidateCalendar = null;
             var nodeLocalFailure = false;
 
             if (candidate.OnMissedRun is not MissedRunPolicy.Coalesce and not MissedRunPolicy.Skip)
@@ -2205,9 +2440,29 @@ internal sealed partial class InternalJobsManager(
                     // made an unresolvable zone indistinguishable from a genuinely invalid definition and got it
                     // written to durable, FLEET-VISIBLE defer state on the evidence of one host's timezone database.
                     // Whether a zone resolves is a property of this node, so it is classified before it can throw.
+                    ScheduleCalendar? calendar;
+
+                    try
+                    {
+                        calendar = await calendars
+                            .GetAsync(candidate.SchedulePolicyName, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception exception)
+                        when (exception is JobSchedulePolicyNotFoundException or ArgumentException)
+                    {
+                        // A missing policy has no position to derive, and a policy zone this host cannot resolve is
+                        // this node's own condition: neither may become durable defer state.
+                        _HoldForUnusablePolicy(candidate, exception);
+
+                        continue;
+                    }
+
+                    candidateCalendar = calendar;
                     nodeLocalFailure = !cronScheduleCache.TryComputeEvaluationFingerprint(
                         candidate.TimeZoneId,
-                        out current
+                        out current,
+                        calendar
                     );
 
                     if (!nodeLocalFailure)
@@ -2215,7 +2470,8 @@ internal sealed partial class InternalJobsManager(
                         rebasedNext = cronScheduleCache.GetNextOccurrenceOrDefault(
                             candidate.Expression,
                             candidate.ReconciledThrough,
-                            candidate.TimeZoneId
+                            candidate.TimeZoneId,
+                            calendar
                         );
                     }
                 }
@@ -2292,7 +2548,8 @@ internal sealed partial class InternalJobsManager(
             // infrastructure failures, not evidence that this row is malformed, so activation must fail closed rather
             // than durably deferring the row and allowing the scheduler to start.
             if (
-                await _RebaseAsync(candidate, current!, rebasedNext, cancellationToken).ConfigureAwait(false) is
+                await _RebaseAsync(candidate, current!, rebasedNext, candidateCalendar, cancellationToken)
+                    .ConfigureAwait(false) is
                 { } committedNextDue
             )
             {
@@ -2360,20 +2617,24 @@ internal sealed partial class InternalJobsManager(
             .GetAllCronJobExpressionsAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        var seenZones = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<(string? Zone, string? Policy)> { (null, null) };
+        var calendars = new ScheduleCalendars(persistenceProvider);
 
         foreach (var definition in definitions)
         {
-            if (definition.TimeZoneId is not { } zone || !seenZones.Add(zone))
+            if (!seen.Add((definition.TimeZoneId, definition.SchedulePolicyName)))
             {
                 continue;
             }
 
             try
             {
-                fingerprints.Add(cronScheduleCache.ComputeEvaluationFingerprint(zone));
+                var calendar = await calendars
+                    .GetAsync(definition.SchedulePolicyName, cancellationToken)
+                    .ConfigureAwait(false);
+                fingerprints.Add(cronScheduleCache.ComputeEvaluationFingerprint(definition.TimeZoneId, calendar));
             }
-            catch (ArgumentException)
+            catch (Exception exception) when (exception is ArgumentException or JobSchedulePolicyNotFoundException)
             {
                 // Unresolvable on this host. Contributing nothing is correct — there is no fingerprint that would make
                 // definitions in this zone look current — and the per-candidate guard reports it once per sweep with
@@ -2398,6 +2659,7 @@ internal sealed partial class InternalJobsManager(
         CronDispatchCandidate candidate,
         string currentFingerprint,
         DateTimeOffset? rebasedNext,
+        ScheduleCalendar? calendar,
         CancellationToken cancellationToken
     )
     {
@@ -2412,6 +2674,7 @@ internal sealed partial class InternalJobsManager(
                     ReconciledThrough = candidate.ReconciledThrough,
                     NextDueAt = rebasedNext ?? DateTimeOffset.MaxValue,
                     EvaluationFingerprint = currentFingerprint,
+                    SchedulePolicyVersion = calendar?.Version,
                     // Never gated on due-ness: a rule change that moves an occurrence earlier is invisible behind the
                     // stale later projection, which is exactly the case this sweep exists for.
                     RequireProjectionDue = false,
@@ -3364,6 +3627,18 @@ internal sealed partial class InternalJobsManager(
 
 internal static partial class InternalJobsManagerLog
 {
+    [LoggerMessage(
+        EventId = 3251,
+        Level = LogLevel.Warning,
+        Message = "Cron definition {CronJobId} ({Function}) did not fire because its schedule policy cannot be read."
+    )]
+    internal static partial void LogUnusableSchedulePolicy(
+        this ILogger logger,
+        Exception exception,
+        Guid cronJobId,
+        string function
+    );
+
     [LoggerMessage(
         EventId = 3212,
         Level = LogLevel.Warning,

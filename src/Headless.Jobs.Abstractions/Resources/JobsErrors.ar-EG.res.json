@@ -1,0 +1,7 @@
+{
+  "errors": {
+    "schedule_policy_rejected": "سياسة الجدولة مش بتسمح بالميعاد ده.",
+    "schedule_policy_in_use": "سياسة الجدولة مستخدمة دلوقتي ومينفعش تتمسح.",
+    "schedule_policy_not_found": "سياسة الجدولة مش موجودة."
+  }
+}

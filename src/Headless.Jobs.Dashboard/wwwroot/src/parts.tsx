@@ -697,6 +697,22 @@ export function RunFields({ run }: { run: Run }) {
           {/* A chain step has no due time of its own: it runs once its parent ends. */}
           <Timestamp value={run.scheduledAt} missing={run.parentId ? 'After its chain parent' : undefined} />
         </GridField>
+        {run.requestedScheduledAt && run.requestedScheduledAt !== run.scheduledAt ? (
+          <GridField label="Requested due" span={2}>
+            <Timestamp value={run.requestedScheduledAt} />
+          </GridField>
+        ) : null}
+        <Optional
+          label="Schedule policy"
+          span={2}
+          value={
+            run.schedulePolicyName ? (
+              <Link to={`/jobs/schedule-policies/${encodeURIComponent(run.schedulePolicyName)}`}>
+                <Mono>{run.schedulePolicyName}</Mono>
+              </Link>
+            ) : undefined
+          }
+        />
         <GridField label="Created">
           <Timestamp value={run.createdAt} />
         </GridField>

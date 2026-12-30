@@ -429,6 +429,35 @@ public sealed class JobsModuleApiTests : TestBase
     }
 
     [Fact]
+    public async Task should_answer_the_schedule_policies_and_preview_under_one()
+    {
+        // given
+        await using var host = await _StartAsync();
+        var scheduler = host.App.Services.GetRequiredService<IJobScheduler>();
+        await scheduler.UpsertSchedulePolicyAsync(
+            new SchedulePolicyBuilder("office").AllowWeekdays(DayOfWeek.Monday).Build(),
+            AbortToken
+        );
+        var expression = Uri.EscapeDataString("0 0 0 * * *");
+
+        // when
+        var list = await host.GetAsync("/schedule-policies");
+        var one = await host.GetAsync("/schedule-policies/office");
+        var preview = await host.GetAsync($"/cron-preview?expression={expression}&schedulePolicy=office");
+        using var missing = await host.GetRawAsync("/schedule-policies/nowhere");
+        using var missingPreview = await host.GetRawAsync(
+            $"/cron-preview?expression={expression}&schedulePolicy=nowhere"
+        );
+
+        // then
+        list.GetProperty("items").EnumerateArray().Should().ContainSingle();
+        one.GetProperty("name").GetString().Should().Be("office");
+        preview.GetProperty("skipped").GetArrayLength().Should().BePositive();
+        missing.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        missingPreview.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
     public async Task should_list_the_registered_functions_and_the_live_nodes()
     {
         // given

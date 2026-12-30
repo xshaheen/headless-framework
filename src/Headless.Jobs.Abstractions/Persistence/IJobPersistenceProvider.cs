@@ -123,6 +123,20 @@ public partial interface IJobPersistenceProvider
     );
 
     /// <summary>
+    /// The job ID of the live reservation <paramref name="idempotencyKey"/> holds for the scope of
+    /// <paramref name="job"/> (its function, contract version, and tenant), or <see langword="null"/>. Writes nothing.
+    /// </summary>
+    /// <remarks>
+    /// Judge expiry by the store's clock, as <see cref="AddIdempotentTimeJobAsync"/> does. The scheduler calls it only
+    /// when a schedule policy refuses an idempotent enqueue, so that a replay of accepted work returns its job.
+    /// </remarks>
+    Task<Guid?> FindIdempotentTimeJobIdAsync(
+        TimeJobEntity job,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Deletes idempotency reservations whose expiry is in the store's past, so a stream of distinct keys does not
     /// grow the reservation store without bound. The fallback sweep calls it once per fallback interval.
     /// </summary>

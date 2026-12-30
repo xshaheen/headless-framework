@@ -14,7 +14,8 @@ import { DashboardApiError } from '@headless/dashboard-sdk/data'
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery } from '@headless/dashboard-sdk/query'
 import { useState } from 'react'
-import { fetchPreview, type JobFunction, usableTimeZone } from '../cron.ts'
+import { SkippedFires } from '../cron-parts.tsx'
+import { fetchPreview, fetchSchedulePolicies, type JobFunction, usableTimeZone } from '../cron.ts'
 import { useFunctions, useStale } from '../parts.tsx'
 import { ArgumentsFields, changeFunction, readRequest, type RequestDraft, type RequestErrors } from '../schema-form.tsx'
 
@@ -56,6 +57,28 @@ function useFunctionOptions() {
     named: (name: string): JobFunction | undefined => registered.find((item) => item.name === name),
   }
 }
+
+function useSchedulePolicyOptions() {
+  const { api } = useDashboard()
+  const policies = useQuery({
+    queryKey: ['jobs', 'schedule-policies'],
+    staleTime: 0,
+    refetchOnMount: 'always',
+    queryFn: () => fetchSchedulePolicies(api),
+  })
+
+  return {
+    options: (policies.data ?? []).map((policy) => ({ value: policy.name, label: policy.name })),
+    failed: policies.isError,
+  }
+}
+
+/** What the server does with a due time the chosen policy excludes, in the words of `SchedulePolicyViolationAction`. */
+const violationActions = [
+  { value: 'Reject', label: 'Reject' },
+  { value: 'MoveForward', label: 'Move forward' },
+  { value: 'Skip', label: 'Skip' },
+] as const
 
 /**
  * Reads the retry delays field: seconds before each retry, separated by commas or spaces; empty sends none, so the
@@ -157,6 +180,9 @@ export function TimeJobForm({
   const { api } = useDashboard()
   const stale = useStale()
   const functions = useFunctionOptions()
+  const policies = useSchedulePolicyOptions()
+  const [schedulePolicyName, setSchedulePolicyName] = useState('')
+  const [violationAction, setViolationAction] = useState('Reject')
   const [root, setRoot] = useState<Step>(newStep)
   const [scheduledAt, setScheduledAt] = useState('')
   const [timeZoneId, setTimeZoneId] = useState('')
@@ -231,6 +257,7 @@ export function TimeJobForm({
           ...(scheduledAt ? { scheduledAt } : {}),
           ...(timeZoneId ? { timeZoneId } : {}),
           ...(description ? { description } : {}),
+          ...(schedulePolicyName ? { schedulePolicyName, violationAction } : {}),
           retries: Number(retries) || 0,
           ...(delays.value ? { retryDelaySeconds: delays.value } : {}),
         },
@@ -336,6 +363,24 @@ export function TimeJobForm({
           onChange={setTimeZoneId}
           error={fieldErrors.timeZoneId}
         />
+        <SelectField
+          label="Schedule policy"
+          description={policies.failed ? 'Could not load the schedule policies.' : undefined}
+          width="medium"
+          value={schedulePolicyName}
+          onChange={setSchedulePolicyName}
+          options={policies.options}
+        />
+        {schedulePolicyName ? (
+          <SelectField
+            label="When outside policy"
+            isRequired
+            width="medium"
+            value={violationAction}
+            onChange={setViolationAction}
+            options={violationActions}
+          />
+        ) : null}
         <TextInputField label="Retries" inputMode="numeric" width="short" value={retries} onChange={setRetries} />
         <TextInputField
           label="Retry delays (seconds)"
@@ -404,6 +449,8 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
   const format = useFormat()
   const stale = useStale()
   const functions = useFunctionOptions()
+  const policies = useSchedulePolicyOptions()
+  const [schedulePolicyName, setSchedulePolicyName] = useState('')
   const [fn, setFunction] = useState('')
   const [expression, setExpression] = useState('')
   const [timeZoneId, setTimeZoneId] = useState('')
@@ -420,8 +467,8 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const preview = useQuery({
-    queryKey: ['jobs', 'cron-preview', expression, timeZoneId],
-    queryFn: () => fetchPreview(api, expression, timeZoneId),
+    queryKey: ['jobs', 'cron-preview', expression, timeZoneId, schedulePolicyName],
+    queryFn: () => fetchPreview(api, expression, timeZoneId, schedulePolicyName),
     enabled: expression.trim() !== '',
     staleTime: 0,
   })
@@ -452,6 +499,7 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
           function: fn,
           expression,
           ...(timeZoneId ? { timeZoneId } : {}),
+          ...(schedulePolicyName ? { schedulePolicyName } : {}),
           ...(request.value !== undefined ? { request: request.value } : {}),
           ...(description ? { description } : {}),
           retries: Number(retries) || 0,
@@ -528,6 +576,14 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
           onChange={setTimeZoneId}
           error={fieldErrors.timeZoneId}
         />
+        <SelectField
+          label="Schedule policy"
+          description={policies.failed ? 'Could not load the schedule policies.' : undefined}
+          width="medium"
+          value={schedulePolicyName}
+          onChange={setSchedulePolicyName}
+          options={policies.options}
+        />
         <ArgumentsFields
           key={fn}
           item={functions.named(fn)}
@@ -569,6 +625,7 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
                 <li key={fire}>{previewZone ? format.zonedTime(fire, previewZone) : format.exactTime(fire)}</li>
               ))}
             </ol>
+            <SkippedFires skipped={answer.skipped} zone={previewZone} />
           </>
         ) : (
           <Text as="p" tone="hint">

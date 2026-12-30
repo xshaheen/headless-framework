@@ -8,6 +8,7 @@ using Headless.Features;
 using Headless.FluentValidation;
 using Headless.Http;
 using Headless.Idempotency;
+using Headless.Jobs;
 using Headless.MultiTenancy;
 using Headless.Permissions;
 using Headless.Primitives;
@@ -40,6 +41,7 @@ internal static class FrameworkErrorCodes
         typeof(FeatureErrors),
         typeof(PermissionErrors),
         typeof(SettingErrors),
+        typeof(JobsErrors),
     ];
 
     /// <summary>

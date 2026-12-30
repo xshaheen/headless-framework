@@ -102,6 +102,15 @@ internal static class JobsKeyLock
         return _AcquireAsync(session, identities, DefaultLockTimeout, cancellationToken);
     }
 
+    /// <summary>Serializes schedule-policy changes, whose versions are computed from the whole stored graph.</summary>
+    internal static Task AcquireSchedulePoliciesAsync(JobsSession session, CancellationToken cancellationToken)
+    {
+        // SQLite's database write lock already serializes every writer.
+        return session.Tables.IsSqlite
+            ? Task.CompletedTask
+            : _AcquireAsync(session, ["jobs:schedule-policies"], DefaultLockTimeout, cancellationToken);
+    }
+
     /// <summary>
     /// Locks workflow signal keys in stable ordinal order. Call before acquiring any row lock, so concurrent enqueues
     /// and signal deliveries cannot deadlock.

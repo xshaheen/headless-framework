@@ -61,6 +61,7 @@ The default path:
 | Commit a job with business writes | `unit.Jobs` inside `IUnitOfWorkFactory.RunAsync(db, ...)` | The injected `IJobScheduler` |
 | A recurring job known at startup | `[Job(Cron = ...)]` or `SeedRecurringJob`, plus the `seed` step | `ScheduleRecurringAsync` at startup |
 | A recurring job a user creates | `ScheduleRecurringAsync` | A seeded declaration |
+| Keep jobs off weekends, holidays, or out-of-hours | A [schedule policy](jobs/scheduling.md#schedule-policies) | Checking the calendar inside the handler |
 | Deduplicate repeated enqueues for a while | `JobOptions.IdempotencyKey` plus `IdempotencyTtl` | A keyed schedule |
 | One deadline per business key, replaceable | `ScheduleKeyedAsync`, `ReplaceKeyedAsync`, `CancelKeyedAsync` | An idempotency key |
 | Run step B after A succeeds or fails | `JobWorkflow` with `Then` and `Catch` | Scheduling B from inside A |
@@ -244,7 +245,7 @@ Read this file on every Jobs task. Read a topic file when its row matches the ta
 | Read when | Topic |
 | --- | --- |
 | Declaring a job class, registering a project's or a library's jobs, tuning a job per host, splitting jobs between hosts with `RunOnly`, versioning job arguments, adding Jobs middleware, or publishing trimmed or native AOT | [declaring.md](jobs/declaring.md) |
-| Scheduling a job now, later, or at an instant; setting per-call or startup options; deduplicating enqueues; scheduling a keyed deadline; cancelling a job; building a job chain; or using `ITimeJobManager` or `ICronJobManager` | [scheduling.md](jobs/scheduling.md) |
+| Scheduling a job now, later, or at an instant; setting per-call or startup options; deduplicating enqueues; restricting jobs to a business calendar (schedule policies); scheduling a keyed deadline; cancelling a job; building a job chain; or using `ITimeJobManager` or `ICronJobManager` | [scheduling.md](jobs/scheduling.md) |
 | Committing a job in the same transaction as business writes, or deciding between `unit.Jobs` and the injected scheduler | [atomic-enqueue.md](jobs/atomic-enqueue.md) |
 | Running jobs in a multi-tenant host, or fanning a cron job out per tenant | [tenancy.md](jobs/tenancy.md) |
 | Adding a cron job, seeding recurring jobs, creating one at run time, publishing a message from one, pausing or resuming one, or handling missed runs, overlap, time zones, or DST | [recurring.md](jobs/recurring.md) |

@@ -476,6 +476,11 @@ internal partial class JobsManager
             var workflowId = root.Id;
             _StampWorkflowId(root, workflowId);
 
+            var violationAction = root.SchedulePolicyViolationAction;
+            await _AdmitAsync(root, delay: null, coordinated, keyed: false, cancellationToken).ConfigureAwait(false);
+            var skippedByPolicy =
+                violationAction == SchedulePolicyViolationAction.Skip && root.Status == JobStatus.Skipped;
+
             var dueTimes = new RelativeDueTimes();
             _ResolveRootDueTime(root, TimeSpan.Zero, dueTimes);
             _StoreScheduledTimesInUtc(root);
@@ -519,6 +524,17 @@ internal partial class JobsManager
             if (completionJob.ScheduledAt is null)
             {
                 dueTimes.Add(completionJob.Id, TimeSpan.Zero);
+            }
+
+            // A skipped workflow is stored already ended: no step runs, so nothing is left to compensate.
+            if (skippedByPolicy)
+            {
+                instance.Status = JobWorkflowStatus.Skipped;
+                instance.EndReason = JobWorkflowEndReason.SchedulePolicy;
+                instance.CompletedAt = now;
+                instance.PurgeAfter = instance.RetentionSeconds is { } retention ? now.AddSeconds(retention) : null;
+                descriptors.Clear();
+                _SkipTree(completionJob, root.SkippedReason!, now);
             }
 
             var seeder = dueTimes.Seeder;

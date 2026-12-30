@@ -699,6 +699,16 @@ function WorkflowOverviewTab({
         </GridField>
         <GridField label="Revision">{formatNumber(workflow.revision)}</GridField>
         <GridField label="Cause">{workflow.endReason ?? 'None'}</GridField>
+        {workflow.schedulePolicyName ? (
+          <GridField label="Schedule policy">
+            <Mono>{workflow.schedulePolicyName}</Mono>
+          </GridField>
+        ) : null}
+        {workflow.requestedScheduledAt && workflow.requestedScheduledAt !== workflow.scheduledAt ? (
+          <GridField label="Requested due">
+            <Timestamp value={workflow.requestedScheduledAt} />
+          </GridField>
+        ) : null}
         <GridField label="Deadline">
           {workflow.deadlineAt ? <Timestamp value={workflow.deadlineAt} /> : 'None'}
         </GridField>

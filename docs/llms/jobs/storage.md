@@ -79,13 +79,14 @@ Names follow the database. PostgreSQL uses snake_case, such as `time_jobs.schedu
 | Time jobs | `time_jobs` | `TimeJobs` |
 | Cron definitions | `cron_jobs` | `CronJobs` |
 | Cron runs | `cron_job_occurrences` | `CronJobOccurrences` |
+| Schedule policies | `schedule_policies` | `SchedulePolicies` |
 | Attempt history | `time_job_attempts`, `cron_job_occurrence_attempts` | `TimeJobAttempts`, `CronJobOccurrenceAttempts` |
 | Idempotency reservations | `time_job_idempotency_reservations` | `TimeJobIdempotencyReservations` |
 | Workflows | `workflow_instances`, `job_workflow_events`, `job_compensation_descriptors` | `WorkflowInstances`, `JobWorkflowEvents`, `JobCompensationDescriptors` |
 | Step results, checkpoints, and signals | `job_values`, `job_signal_keys`, `job_signal_quota_buckets` | `JobValues`, `JobSignalKeys`, `JobSignalQuotaBuckets` |
 
 - **Time columns hold UTC instants.** PostgreSQL uses `timestamptz`, and SQL Server uses `datetimeoffset(7)` with offset zero. Read a SQL Server value with `GetFieldValue<DateTimeOffset>`, because `SqlDataReader.GetDateTime` throws on it. SQLite stores text as `yyyy-MM-dd HH:mm:ss.ffffff+00:00`, so text order is time order.
-- **A `resources purge` keeps `cron_jobs`.** The table is host state.
+- **A `resources purge` keeps `cron_jobs` and `schedule_policies`.** Both tables are host state.
 - **Status and time indexes** serve due-time and retention reads. The `(Status, ScheduledAt)` index leaves out `Succeeded` runs. When your own SQL Server query filters by status, compare with a literal: SQL Server ignores a filtered index for a parameter.
 - **No index leads with `TenantId` for run lists.** If your app lists runs by tenant over a long history, add an index with your own script after `resources provision`.
 - **Finished-run retention** reads a filtered `(Status, ExecutedAt, Id)` index, so the [purge](operations.md#finished-run-retention) reads the oldest expired runs without scanning the history.

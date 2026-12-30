@@ -295,6 +295,29 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         copy.ScheduledAt!.Value.Should().BeOnOrBefore(_time.GetUtcNow());
     }
 
+    [Theory]
+    [InlineData("closed")]
+    [InlineData("deleted")]
+    public async Task should_refuse_duplicating_a_job_its_schedule_policy_does_not_admit(string policyName)
+    {
+        // given
+        await using var node = JobsModuleNode.Create(_time);
+        var today = DateOnly.FromDateTime(_time.GetUtcNow().UtcDateTime);
+        await node
+            .Services.GetRequiredService<IJobScheduler>()
+            .UpsertSchedulePolicyAsync(new SchedulePolicyBuilder("closed").ExcludeDate(today).Build(), AbortToken);
+        var source = JobsModuleNode.FailedJob(_time.GetUtcNow());
+        source.SchedulePolicyName = policyName;
+        await node.Store.AddTimeJobsAsync([source], AbortToken);
+
+        // when
+        var result = await node.Module.ExecuteAsync(_Request("jobs.duplicate", source.Id), AbortToken);
+
+        // then
+        result.Refusal.Should().Contain(policyName);
+        result.Rows.Should().ContainSingle().Which.Created.Should().BeNull();
+    }
+
     [Fact]
     public async Task should_refuse_duplicating_a_chain_step()
     {

@@ -132,6 +132,15 @@ public sealed record JobRunSummary
     /// </summary>
     public DateTimeOffset? ScheduledAt { get; init; }
 
+    /// <summary>
+    /// Gets the instant the caller asked for, which a schedule policy may have moved, or <see langword="null"/> for a
+    /// run without a policy.
+    /// </summary>
+    public DateTimeOffset? RequestedScheduledAt { get; init; }
+
+    /// <summary>Gets the schedule policy the run was admitted under, or <see langword="null"/>.</summary>
+    public string? SchedulePolicyName { get; init; }
+
     /// <summary>Gets when the run was created.</summary>
     public DateTimeOffset CreatedAt { get; init; }
 

@@ -140,4 +140,10 @@ public class CronJobEntity : BaseJobEntity
     /// <see langword="null"/> when the definition runs one job.
     /// </summary>
     public virtual string? WorkflowTemplateHash { get; internal set; }
+
+    /// <summary>Gets or sets the schedule policy that filters the definition's fire instants.</summary>
+    public virtual string? SchedulePolicyName { get; set; }
+
+    /// <summary>Gets the policy version <see cref="NextDueAt"/> was projected with.</summary>
+    public virtual long SchedulePolicyVersion { get; internal set; }
 }

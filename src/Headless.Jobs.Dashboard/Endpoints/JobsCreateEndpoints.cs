@@ -90,6 +90,15 @@ internal sealed class JobsCreateEndpoints(
         {
             return _Refused(exception);
         }
+        catch (Exception exception)
+            when (exception is JobSchedulePolicyRejectedException or JobSchedulePolicyNotFoundException)
+        {
+            return DashboardValidation.Problem(
+                "schedulePolicyName",
+                DashboardValidation.InvalidRule,
+                exception.Message
+            );
+        }
     }
 
     private async Task<Results<JsonHttpResult<JobsCreated>, ValidationProblem>> _AddCronJobAsync(
@@ -150,6 +159,9 @@ internal sealed class JobsCreateEndpoints(
                         Function = function,
                         Expression = expression,
                         TimeZoneId = zone,
+                        SchedulePolicyName = string.IsNullOrWhiteSpace(body.SchedulePolicyName)
+                            ? null
+                            : body.SchedulePolicyName,
                         RequestJson = _Json(body.Request),
                         Description = body.Description,
                         Retries = body.Retries,
@@ -168,6 +180,15 @@ internal sealed class JobsCreateEndpoints(
         catch (JobValidationException exception)
         {
             return _Refused(exception);
+        }
+        catch (Exception exception)
+            when (exception is JobSchedulePolicyRejectedException or JobSchedulePolicyNotFoundException)
+        {
+            return DashboardValidation.Problem(
+                "schedulePolicyName",
+                DashboardValidation.InvalidRule,
+                exception.Message
+            );
         }
     }
 
@@ -268,6 +289,8 @@ internal sealed class JobsCreateEndpoints(
             Retries = body.Retries,
             RetryDelays = JobsRequestRules.ToRetryDelays(body.RetryDelaySeconds),
             RunCondition = body.RunCondition,
+            SchedulePolicyName = string.IsNullOrWhiteSpace(body.SchedulePolicyName) ? null : body.SchedulePolicyName,
+            ViolationAction = body.ViolationAction,
             Children =
             [
                 .. (body.Children ?? []).Select(

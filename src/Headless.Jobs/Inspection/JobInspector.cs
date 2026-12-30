@@ -31,6 +31,26 @@ internal sealed class JobInspector(IJobPersistenceProvider persistenceProvider, 
         return persistenceProvider.ListJobRunsAsync(scoped, after, pageSize, cancellationToken);
     }
 
+    public async Task<SchedulePolicy?> GetSchedulePolicyAsync(
+        string name,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(name);
+        var policies = await ListSchedulePoliciesAsync(cancellationToken).ConfigureAwait(false);
+
+        return policies.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal));
+    }
+
+    public async Task<IReadOnlyList<SchedulePolicy>> ListSchedulePoliciesAsync(
+        CancellationToken cancellationToken = default
+    )
+    {
+        var snapshot = await persistenceProvider.GetSchedulePoliciesAsync(cancellationToken).ConfigureAwait(false);
+
+        return [.. snapshot.Policies.OrderBy(x => x.Name, StringComparer.Ordinal)];
+    }
+
     public Task<JobRunCount> CountRunsAsync(
         JobRunQuery query,
         int cap = JobRunCount.DefaultCap,

@@ -21,4 +21,7 @@ public enum JobWorkflowEndReason
 
     /// <summary>The workflow root did not start within its maximum lateness.</summary>
     MaxLateness = 3,
+
+    /// <summary>The workflow's schedule policy excluded its start instant and the caller chose to skip it.</summary>
+    SchedulePolicy = 4,
 }

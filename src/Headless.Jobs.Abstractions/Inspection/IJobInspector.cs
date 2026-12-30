@@ -277,6 +277,17 @@ public interface IJobInspector
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>Returns the schedule policy with <paramref name="name"/>.</summary>
+    /// <param name="name">The policy name.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The policy, or <see langword="null"/> when no policy has the name.</returns>
+    /// <remarks>Policies are shared by every tenant.</remarks>
+    Task<SchedulePolicy?> GetSchedulePolicyAsync(string name, CancellationToken cancellationToken = default);
+
+    /// <summary>Returns every schedule policy, ordered by name.</summary>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    Task<IReadOnlyList<SchedulePolicy>> ListSchedulePoliciesAsync(CancellationToken cancellationToken = default);
+
     /// <summary>Returns the current generation of the keyed job with <paramref name="key"/>, terminal or not.</summary>
     /// <param name="scope">The function and tenant the key is unique in.</param>
     /// <param name="key">The business key.</param>

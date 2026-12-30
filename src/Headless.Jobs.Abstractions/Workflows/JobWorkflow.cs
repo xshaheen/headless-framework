@@ -35,11 +35,15 @@ public sealed class JobWorkflow
         string? name = null,
         TimeSpan? deadlineDuration = null,
         DateTimeOffset? deadlineAt = null,
-        TimeSpan? maxLateness = null
+        TimeSpan? maxLateness = null,
+        string? schedulePolicyName = null,
+        SchedulePolicyViolationAction schedulePolicyViolationAction = SchedulePolicyViolationAction.Reject
     )
     {
         Root = root;
         MaxLateness = maxLateness;
+        SchedulePolicyName = schedulePolicyName;
+        SchedulePolicyViolationAction = schedulePolicyViolationAction;
         Depth = depth;
         Name = name;
         DeadlineDuration = deadlineDuration;
@@ -72,6 +76,15 @@ public sealed class JobWorkflow
     /// <see cref="JobWorkflowBuilder.MaxLateness(TimeSpan)"/>. A workflow whose root misses it is skipped.
     /// </summary>
     public TimeSpan? MaxLateness { get; }
+
+    /// <summary>
+    /// The schedule policy that admits the root's due time, declared via
+    /// <see cref="JobWorkflowBuilder.SchedulePolicy"/>.
+    /// </summary>
+    public string? SchedulePolicyName { get; }
+
+    /// <summary>What happens when <see cref="SchedulePolicyName"/> excludes the root's due time.</summary>
+    public SchedulePolicyViolationAction SchedulePolicyViolationAction { get; }
 
     /// <summary>
     /// The number of nodes on the longest root-to-leaf path (on-success and on-failure edges both count). Computed once

@@ -4621,6 +4621,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                         {
                             updated.Expression = entry.Expression;
                             updated.TimeZoneId = entry.TimeZoneId;
+                            updated.SchedulePolicyName = entry.SchedulePolicyName;
+                            updated.SchedulePolicyVersion = 0;
 
                             if (JobsSeedId.IsRetiredMarkerOf(current.InitIdentifier, entry.Marker))
                             {
@@ -4716,6 +4718,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                 Retries = entry.Retries,
                 RetryDelays = entry.RetryDelays?.ToArray(),
                 OnNodeDeath = entry.OnNodeDeath,
+                SchedulePolicyName = entry.SchedulePolicyName,
                 Description = entry.Description,
                 EvaluationFingerprint = entry.EvaluationFingerprint,
                 WorkflowTemplate = entry.WorkflowTemplate?.ToArray(),
@@ -5192,6 +5195,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
                         OnMissedRun = x.OnMissedRun,
                         EvaluationFingerprint = x.EvaluationFingerprint,
                         IsWorkflow = x.WorkflowTemplate is not null,
+                        SchedulePolicyName = x.SchedulePolicyName,
+                        SchedulePolicyVersion = x.SchedulePolicyVersion,
                     }),
             ];
         }
@@ -5245,6 +5250,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             var updated = _CloneCronJob(current);
             updated.ReconciledThrough = advance.ReconciledThrough;
             updated.NextDueAt = advance.NextDueAt;
+            updated.SchedulePolicyVersion = advance.SchedulePolicyVersion ?? updated.SchedulePolicyVersion;
             _ApplyEvaluationFingerprint(updated, advance.EvaluationFingerprint);
 
             _SetCronJob(updated);
@@ -5426,6 +5432,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             var updated = _CloneCronJob(current);
             updated.ReconciledThrough = advance.ReconciledThrough;
             updated.NextDueAt = advance.NextDueAt;
+            updated.SchedulePolicyVersion = advance.SchedulePolicyVersion ?? updated.SchedulePolicyVersion;
             _ApplyEvaluationFingerprint(updated, advance.EvaluationFingerprint);
             _SetCronJob(updated);
 
@@ -5536,6 +5543,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             updated.ReconciledThrough = scheduleAnchor;
             updated.NextDueAt = nextOccurrence.ScheduledAt;
             updated.EvaluationFingerprint = nextOccurrence.CronJob?.EvaluationFingerprint;
+            updated.SchedulePolicyVersion = nextOccurrence.CronJob?.SchedulePolicyVersion ?? 0;
             updated.FingerprintFailureCount = 0;
             updated.FingerprintRetryAfter = null;
 
@@ -5598,7 +5606,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
 
                 var changed =
                     !string.Equals(current.Expression, update.Definition.Expression, StringComparison.Ordinal)
-                    || !string.Equals(current.TimeZoneId, update.Definition.TimeZoneId, StringComparison.Ordinal);
+                    || !string.Equals(current.TimeZoneId, update.Definition.TimeZoneId, StringComparison.Ordinal)
+                    || !string.Equals(
+                        current.SchedulePolicyName,
+                        update.Definition.SchedulePolicyName,
+                        StringComparison.Ordinal
+                    );
                 var recoveryChanged =
                     current.OnMissedRun != update.Definition.OnMissedRun
                     || current.MissedRunGraceSeconds != update.Definition.MissedRunGraceSeconds;
@@ -7276,6 +7289,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider : IJobPersistenceP
             SignalOccurrence = job.SignalOccurrence,
             WaitTimeoutTicks = job.WaitTimeoutTicks,
             MaxLatenessTicks = job.MaxLatenessTicks,
+            SchedulePolicyName = job.SchedulePolicyName,
+            RequestedScheduledAt = job.RequestedScheduledAt,
             WaitArmedAt = job.WaitArmedAt,
             HasDirectWaitChild = job.HasDirectWaitChild,
             HasStaticCompensation = job.HasStaticCompensation,

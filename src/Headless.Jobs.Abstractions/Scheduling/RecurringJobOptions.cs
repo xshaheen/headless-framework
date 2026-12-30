@@ -58,4 +58,10 @@ public sealed record RecurringJobOptions
     /// <c>[Job]</c> value, else the scheduler default. Applied only when the definition is created.
     /// </summary>
     public int? MissedRunGraceSeconds { get; init; }
+
+    /// <summary>
+    /// The stored schedule policy that filters the definition's fire instants. Excluded instants are skipped without a
+    /// run row. <see langword="null"/> applies none.
+    /// </summary>
+    public string? SchedulePolicyName { get; init; }
 }

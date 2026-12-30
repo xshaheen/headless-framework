@@ -62,6 +62,7 @@ public sealed class PostgreSqlSharedSchemaTests(PostgreSqlSharedSchemaFixture fi
                 "job_signal_quota_buckets",
                 "job_values",
                 "job_workflow_events",
+                "schedule_policies",
                 "time_job_attempts",
                 "time_job_idempotency_reservations",
                 "time_jobs",
