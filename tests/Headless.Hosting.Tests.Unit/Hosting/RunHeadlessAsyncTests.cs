@@ -461,6 +461,89 @@ public sealed class RunHeadlessAsyncTests : TestBase
         run.StandardError.Should().Contain("Host stopped:").And.Contain("queue is missing");
     }
 
+    [Fact]
+    public async Task should_exit_0_when_the_caller_cancels_during_startup_and_a_background_service_faults_on_it()
+    {
+        // given: a service that throws as soon as its stopping token is cancelled, and the caller's token cancelled
+        // while the host is still starting, once that service is listening
+        using var service = new FaultingOnCancellationBackgroundService();
+        using var cancellation = new CancellationTokenSource();
+        var canceller = new CancelDuringStartHostedService(service, cancellation);
+
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.AddHostedService(_ => service);
+                builder.Services.AddHostedService(_ => canceller);
+            },
+            [],
+            cancellation.Token
+        );
+
+        // then
+        service
+            .ExecuteTask!.IsFaulted.Should()
+            .BeTrue("the service must have thrown for the exit code to mean anything");
+        run.ExitCode.Should().Be(0, "a fault raised by the stop itself must not turn a clean stop into a failure");
+        run.StandardError.Should().NotContain("Host stopped:");
+    }
+
+    [Fact]
+    public async Task should_exit_1_when_an_ignored_background_service_fault_happens_while_the_host_is_starting()
+    {
+        // given: a host that ignores background faults, and is stopped cleanly only after the service has faulted
+        var faulting = new FaultingBackgroundService();
+
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Services.Configure<HostOptions>(options =>
+                    options.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore
+                );
+                builder.Services.AddHostedService(_ => faulting);
+                builder.Services.AddHostedService(sp => new StopAfterFaultHostedService(
+                    faulting,
+                    sp.GetRequiredService<IHostApplicationLifetime>()
+                ));
+            },
+            [],
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(1);
+        run.StandardError.Should().Contain("Host stopped:").And.Contain("queue is missing");
+    }
+
+    private sealed class CancelDuringStartHostedService(
+        FaultingOnCancellationBackgroundService service,
+        CancellationTokenSource run
+    ) : IHostedService
+    {
+        public async Task StartAsync(CancellationToken cancellationToken)
+        {
+            await service.Listening.Bounded();
+            await run.CancelAsync();
+            await service.ExecuteTask!.ContinueWith(static _ => { }, TaskScheduler.Default).Bounded();
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class StopAfterFaultHostedService(BackgroundService faulting, IHostApplicationLifetime lifetime)
+        : IHostedService
+    {
+        public async Task StartAsync(CancellationToken cancellationToken)
+        {
+            await faulting.ExecuteTask!.ContinueWith(static _ => { }, TaskScheduler.Default).Bounded();
+            lifetime.StopApplication();
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
     // Stands in for the lifetime a test host installs to stop the entry point before the start.
     private sealed class AbortingHostLifetime : IHostLifetime
     {

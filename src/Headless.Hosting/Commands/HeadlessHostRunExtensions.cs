@@ -109,16 +109,17 @@ public static class HeadlessHostRunExtensions
 
             // A stop requested while the host is still starting also cancels the token the host passed each
             // StartAsync, and that cancellation can run, and fault a service, before the count below. A fault the
-            // stop caused is always thrown after ApplicationStopping reports cancellation, which happens before any of
-            // its callbacks run, so where an exception was first thrown tells the stop's faults apart whatever order
-            // the callbacks run in. Throws before the stop are remembered while the host starts, because the count
+            // stop caused is always thrown after ApplicationStopping or the caller's token reports cancellation, which
+            // happens before any of their callbacks run, so where an exception was first thrown tells the stop's
+            // faults apart whatever order the callbacks run in. The caller's token needs its own check: while the host
+            // starts, cancelling it does not cancel ApplicationStopping. Throws before the stop are remembered while the host starts, because the count
             // waits for the start to finish and a fault rethrown meanwhile must not read as the stop's. Recording ends
             // at the count, so the process-wide event does no work while the host runs.
             var firstThrown = new ConditionalWeakTable<Exception, object>();
 
             void recordThrown(object? sender, FirstChanceExceptionEventArgs e)
             {
-                if (lifetime.ApplicationStopping.IsCancellationRequested)
+                if (lifetime.ApplicationStopping.IsCancellationRequested || cancellationToken.IsCancellationRequested)
                 {
                     firstThrown.TryAdd(e.Exception, _ThrownWhileStopping);
                 }
@@ -135,7 +136,6 @@ public static class HeadlessHostRunExtensions
                 // A failed start escapes as it does from RunAsync, and no hosted service is read after it: the host may
                 // not have built them.
                 await host.StartAsync(cancellationToken).ConfigureAwait(false);
-                Volatile.Write(ref starting, false);
 
                 var backgroundServices = host
                     .Services.GetServices<IHostedService>()
@@ -161,6 +161,10 @@ public static class HeadlessHostRunExtensions
                     // fault its task unrecorded and read as a running fault.
                     AppDomain.CurrentDomain.FirstChanceException -= recordThrown;
                 });
+
+                // Cleared only once the callback is registered, or has already run: a fault thrown before the stop
+                // stays remembered until then.
+                Volatile.Write(ref starting, false);
 
                 await using (stopping.ConfigureAwait(false))
                 {
