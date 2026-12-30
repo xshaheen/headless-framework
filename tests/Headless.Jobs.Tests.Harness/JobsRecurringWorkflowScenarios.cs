@@ -70,6 +70,37 @@ public static class JobsRecurringWorkflowScenarios
     }
 
     /// <summary>
+    /// A firing's workflow finishes when no single worker may run all of its steps. <paramref name="services" /> must
+    /// belong to a host filtered to the first step, beside a running host filtered to the second.
+    /// </summary>
+    public static async Task SplitRolesScenarioAsync(IServiceProvider services, CancellationToken ct)
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = services.GetRequiredService<IJobPersistenceProvider>();
+
+        var cronJobId = await scheduler.ScheduleRecurringAsync(
+            _Workflow(Guid.NewGuid().ToString("N")),
+            _EverySecond,
+            new RecurringJobOptions { OnOverlap = CronOverlapPolicy.Skip },
+            ct
+        );
+
+        var occurrences = await _WaitForOccurrencesAsync(
+            store,
+            cronJobId,
+            x => x.Any(o => o.WorkflowInstanceId != null),
+            ct
+        );
+        (await store.PauseCronJobAsync(cronJobId, _Now(), ct)).Should().NotBeNull();
+
+        await _WaitForWorkflowAsync(
+            scheduler,
+            occurrences.First(x => x.WorkflowInstanceId != null).WorkflowInstanceId!.Value,
+            ct
+        );
+    }
+
+    /// <summary>
     /// Run now and coalesced recovery each write the receipt and its workflow together. <paramref name="services" />
     /// must run no job background services, so nothing else touches the rows.
     /// </summary>

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Jobs;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -138,5 +139,33 @@ public abstract class JobsRecurringWorkflowConformanceTests<TFixture>(TFixture f
         var unchanged = await JobsRecurringWorkflowScenarios.SeedAsync(second.Services, AbortToken);
         unchanged.WorkflowTemplateHash.Should().Be(drifted.WorkflowTemplateHash);
         unchanged.ScheduleRevision.Should().Be(drifted.ScheduleRevision);
+    }
+
+    [Fact]
+    public virtual async Task recurring_workflow_steps_split_across_worker_roles()
+    {
+        await using var first = await fixture.StartHostAsync(
+            "recurring-workflow-role-first",
+            configureJobs: static jobs => _ConfigureRole(jobs, RecurringWorkflowTestModule.First),
+            runBackgroundServices: true,
+            cancellationToken: AbortToken
+        );
+        await using var second = await fixture.StartHostAsync(
+            "recurring-workflow-role-second",
+            resetDatabase: false,
+            createSchema: false,
+            configureJobs: static jobs => _ConfigureRole(jobs, RecurringWorkflowTestModule.Second),
+            runBackgroundServices: true,
+            cancellationToken: AbortToken
+        );
+
+        await JobsRecurringWorkflowScenarios.SplitRolesScenarioAsync(first.Services, AbortToken);
+    }
+
+    private static void _ConfigureRole(JobsOptionsBuilder jobs, string function)
+    {
+        jobs.AddModule<RecurringWorkflowTestModule>();
+        jobs.RunOnly(function);
+        jobs.ConfigureScheduler(static scheduler => scheduler.FallbackIntervalChecker = TimeSpan.FromMilliseconds(100));
     }
 }
