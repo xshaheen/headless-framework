@@ -25,9 +25,9 @@ namespace Headless.OpenApi;
 /// third-party packages are excluded and the tables do not change with runtime assembly load order. Any error code
 /// declared on an endpoint via <see cref="ProducesErrorCodeAttribute"/> or <see cref="HttpContractMetadata"/> also
 /// joins <c>x-headless-error-codes</c> so every code an operation lists in <c>x-headless-problem-codes</c> appears in
-/// the document catalog. Generated error catalog entries also publish their declared JSON "params" schema using
-/// the application's <see cref="JsonSerializerOptions"/>; hand-written <c>*ErrorCodes</c> classes and endpoint-only
-/// codes omit that member because their parameter shape is unknown.
+/// the document catalog. Generated error catalog entries also publish their declared JSON "params" schema (using
+/// the application's <see cref="JsonSerializerOptions"/>) and optional "description" (also published on generated
+/// message codes); hand-written <c>*ErrorCodes</c> classes and endpoint-only codes omit those members.
 /// </remarks>
 internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
 {
@@ -80,7 +80,7 @@ internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
 
         if (messageCodes.Count > 0)
         {
-            extensions[ClientSemanticExtensions.MessageCodes] = new JsonNodeExtension(_MessageCodes(messageCodes));
+            extensions[ClientSemanticExtensions.MessageCodes] = new JsonNodeExtension(BuildMessageCodes(messageCodes));
         }
 
         extensions[ClientSemanticExtensions.Headers] = new JsonNodeExtension(
@@ -117,6 +117,11 @@ internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
         foreach (var code in codes)
         {
             var row = new JsonObject { ["code"] = code.Code, ["constants"] = _Constants(code.Constants) };
+
+            if (code.Description is not null)
+            {
+                row["description"] = code.Description;
+            }
 
             if (code.Params is not null)
             {
@@ -370,13 +375,20 @@ internal sealed class WireContractTransformer : IOpenApiDocumentTransformer
         return false;
     }
 
-    private static JsonArray _MessageCodes(IReadOnlyList<WireMessageCode> codes)
+    internal static JsonArray BuildMessageCodes(IReadOnlyList<WireMessageCode> codes)
     {
         var table = new JsonArray();
 
         foreach (var code in codes)
         {
-            table.Add(new JsonObject { ["code"] = code.Code, ["constants"] = _Constants(code.Constants) });
+            var row = new JsonObject { ["code"] = code.Code, ["constants"] = _Constants(code.Constants) };
+
+            if (code.Description is not null)
+            {
+                row["description"] = code.Description;
+            }
+
+            table.Add(row);
         }
 
         return table;

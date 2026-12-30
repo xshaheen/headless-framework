@@ -387,7 +387,7 @@ public sealed class WireOnlyErrorParamsTests : TestBase
                 null,
                 [1L, "كتب", "ord-99", 3, CultureInfo.GetCultureInfo("ar"), CultureInfo.InvariantCulture]
             )!;
-        arOne.Message.Should().Be("يسمح بعنصر واحد فقط للفئة كتب.");
+        arOne.Message.Should().Be("يسمح بعنصر واحد فقط للفئة \u2068كتب\u2069.");
         arOne.Params!["orderId"].Should().Be("ord-99");
         arOne.Params["maxAllowed"].Should().Be(3);
     }
@@ -574,7 +574,7 @@ public sealed class WireOnlyErrorParamsTests : TestBase
             localizer
                 .Localize(new ConflictError("order:limit_reached", "fallback", ("limit", 5)))
                 .Should()
-                .Be("تم الوصول للحد 5.");
+                .Be("تم الوصول للحد \u20685\u2069.");
 
             // Hybrid entry still returns null when required captured template param is missing.
             localizer.Localize(new ConflictError("order:limit_reached", "fallback")).Should().BeNull();
@@ -788,7 +788,7 @@ public sealed class WireOnlyErrorParamsTests : TestBase
     [Theory]
     [InlineData("\"Dup.\"", "42", "must be a JSON object.")]
     [InlineData("\"Dup.\"", "[]", "must be a JSON object.")]
-    [InlineData("\"Dup.\"", "{}", "must define a non-empty 'params' object")]
+    [InlineData("\"Dup.\"", "{}", "must define at least one of 'params', 'description', or 'isolate'")]
     [InlineData("\"Dup.\"", """{ "extra": true, "params": { "@id": "Guid" } }""", "Unknown property 'extra'")]
     [InlineData("\"Dup.\"", """{ "$params": { "@id": "Guid" } }""", "Unknown property '$params'")]
     [InlineData("\"Dup.\"", """{ "params": ["id"] }""", "array form is no longer supported")]

@@ -114,8 +114,8 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
             )!;
         retryArEg.Code.Should().Be("order:payment:retry_limit_exceeded");
         retryArEg.RetryAfter.Should().Be(TimeSpan.FromSeconds(30));
-        // ar-EG did not override retry_limit_exceeded, so it falls back to ar!
-        retryArEg.Message.Should().Be("تجاوزت الحد المسموح (5). حاول بعد 30s.");
+        // ar-EG did not override retry_limit_exceeded, so it falls back to ar (with RTL bidi isolation on placeholders).
+        retryArEg.Message.Should().Be("تجاوزت الحد المسموح (\u20685\u2069). حاول بعد \u206830s\u2069.");
         retryArEg
             .Params.Should()
             .ContainSingle()
@@ -297,14 +297,14 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
             localizer
                 .Localize(new ConflictError("billing:limit_exceeded", "fallback", ("limit", 10)))
                 .Should()
-                .Be("تم تجاوز الحد 10.");
+                .Be("تم تجاوز الحد \u206810\u2069.");
             localizer.Localize(new ConflictError("billing:limit_exceeded", "fallback")).Should().BeNull();
             localizer.Localize(new ConflictError("unknown:code", "fallback")).Should().BeNull();
             localizer.Localize(Error.RateLimited("billing:slow_down", "fallback", default)).Should().Be("أبطئ.");
             localizer
                 .Localize(Error.RateLimited("billing:daily_limit", "fallback", default).WithParam("limit", 3))
                 .Should()
-                .Be("الحد اليومي 3.");
+                .Be("الحد اليومي \u20683\u2069.");
         }
         finally
         {

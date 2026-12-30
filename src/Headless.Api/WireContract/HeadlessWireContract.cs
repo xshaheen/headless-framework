@@ -117,6 +117,7 @@ public static class HeadlessWireContract
 
         var constants = new List<WireCodeConstant>();
         var paramsByCode = new Dictionary<string, IReadOnlyList<ResourceCatalogParam>?>(StringComparer.Ordinal);
+        var descriptionByCode = new Dictionary<string, string?>(StringComparer.Ordinal);
 
         foreach (
             var entry in catalogEntries
@@ -127,20 +128,20 @@ public static class HeadlessWireContract
         {
             constants.Add(new WireCodeConstant(entry.Code, entry.Package, entry.TypeName, entry.Name, entry.Group));
 
-            if (entry.Params is null)
+            if (entry.Params is not null)
             {
-                continue;
+                if (!paramsByCode.TryGetValue(entry.Code, out var existing))
+                {
+                    paramsByCode[entry.Code] = entry.Params;
+                }
+                else if (existing is not null && !existing.SequenceEqual(entry.Params))
+                {
+                    // Two catalogs disagree on the parameter contract for the same code; treat it as unknown.
+                    paramsByCode[entry.Code] = null;
+                }
             }
 
-            if (!paramsByCode.TryGetValue(entry.Code, out var existing))
-            {
-                paramsByCode[entry.Code] = entry.Params;
-            }
-            else if (existing is not null && !existing.SequenceEqual(entry.Params))
-            {
-                // Two catalogs disagree on the parameter contract for the same code; treat it as unknown.
-                paramsByCode[entry.Code] = null;
-            }
+            _MergeDescription(descriptionByCode, entry.Code, entry.Description);
         }
 
         foreach (var type in errorCodeClasses)
@@ -148,7 +149,7 @@ public static class HeadlessWireContract
             _ReadConstants(type, constants);
         }
 
-        return _GroupErrorCodes(constants, paramsByCode);
+        return _GroupErrorCodes(constants, paramsByCode, descriptionByCode);
     }
 
     /// <summary>
@@ -182,19 +183,36 @@ public static class HeadlessWireContract
     {
         Argument.IsNotNull(assemblies);
 
-        var constants = ReadResourceCatalogs(assemblies)
-            .Where(entry => entry.Kind == ResourceCatalogKind.Message)
-            .Select(entry => new WireCodeConstant(entry.Code, entry.Package, entry.TypeName, entry.Name, entry.Group))
-            .Distinct()
-            .ToList();
+        return ReadMessageCodes(ReadResourceCatalogs(assemblies));
+    }
+
+    internal static IReadOnlyList<WireMessageCode> ReadMessageCodes(IEnumerable<ResourceCatalogEntry> catalogEntries)
+    {
+        Argument.IsNotNull(catalogEntries);
+
+        var constants = new List<WireCodeConstant>();
+        var descriptionByCode = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+        foreach (
+            var entry in catalogEntries
+                .Where(entry => entry.Kind == ResourceCatalogKind.Message)
+                .OrderBy(entry => entry.QualifiedName, StringComparer.Ordinal)
+                .ThenBy(entry => entry.Package, StringComparer.Ordinal)
+        )
+        {
+            constants.Add(new WireCodeConstant(entry.Code, entry.Package, entry.TypeName, entry.Name, entry.Group));
+            _MergeDescription(descriptionByCode, entry.Code, entry.Description);
+        }
 
         return
         [
             .. constants
+                .Distinct()
                 .GroupBy(constant => constant.Code, StringComparer.Ordinal)
                 .Select(group => new WireMessageCode(
                     group.Key,
-                    [.. group.OrderBy(constant => constant.QualifiedName, StringComparer.Ordinal)]
+                    [.. group.OrderBy(constant => constant.QualifiedName, StringComparer.Ordinal)],
+                    descriptionByCode.TryGetValue(group.Key, out var description) ? description : null
                 ))
                 .OrderBy(entry => entry.Code, StringComparer.Ordinal),
         ];
@@ -214,9 +232,32 @@ public static class HeadlessWireContract
         ];
     }
 
+    private static void _MergeDescription(
+        Dictionary<string, string?> descriptionByCode,
+        string code,
+        string? description
+    )
+    {
+        if (string.IsNullOrWhiteSpace(description))
+        {
+            return;
+        }
+
+        if (!descriptionByCode.TryGetValue(code, out var existing))
+        {
+            descriptionByCode[code] = description;
+        }
+        else if (existing is not null && !string.Equals(existing, description, StringComparison.Ordinal))
+        {
+            // Two catalogs disagree on the description for the same code; omit rather than picking one arbitrarily.
+            descriptionByCode[code] = null;
+        }
+    }
+
     private static List<WireErrorCode> _GroupErrorCodes(
         List<WireCodeConstant> constants,
-        Dictionary<string, IReadOnlyList<ResourceCatalogParam>?>? paramsByCode = null
+        Dictionary<string, IReadOnlyList<ResourceCatalogParam>?>? paramsByCode = null,
+        Dictionary<string, string?>? descriptionByCode = null
     )
     {
         return
@@ -229,6 +270,9 @@ public static class HeadlessWireContract
                     [.. group.OrderBy(constant => constant.QualifiedName, StringComparer.Ordinal)],
                     paramsByCode is not null && paramsByCode.TryGetValue(group.Key, out var parameters)
                         ? parameters
+                        : null,
+                    descriptionByCode is not null && descriptionByCode.TryGetValue(group.Key, out var description)
+                        ? description
                         : null
                 ))
                 .OrderBy(entry => entry.Code, StringComparer.Ordinal),
@@ -315,16 +359,23 @@ public static class HeadlessWireContract
 /// <see langword="null"/> when unknown (such as a hand-written <c>*ErrorCodes</c> class or an endpoint-only
 /// <see cref="ProducesErrorCodeAttribute"/>).
 /// </param>
+/// <param name="Description">Optional description declared in the neutral resource catalog.</param>
 public sealed record WireErrorCode(
     string Code,
     IReadOnlyList<WireCodeConstant> Constants,
-    IReadOnlyList<ResourceCatalogParam>? Params = null
+    IReadOnlyList<ResourceCatalogParam>? Params = null,
+    string? Description = null
 );
 
 /// <summary>One message code of the wire contract, with every constant that declares it.</summary>
 /// <param name="Code">The code, such as <c>order:cancelled</c>.</param>
 /// <param name="Constants">The constants that declare the code, ordered by qualified name.</param>
-public sealed record WireMessageCode(string Code, IReadOnlyList<WireCodeConstant> Constants);
+/// <param name="Description">Optional description declared in the neutral resource catalog.</param>
+public sealed record WireMessageCode(
+    string Code,
+    IReadOnlyList<WireCodeConstant> Constants,
+    string? Description = null
+);
 
 /// <summary>One <c>public const string</c> that declares an error or message code.</summary>
 /// <param name="Code">The code it holds.</param>

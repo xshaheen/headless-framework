@@ -41,7 +41,7 @@ public static partial class OrderErrors
             {
                 return __ui.TwoLetterISOLanguageName switch
                 {
-                    "ar" => string.Create(__fmt, $"تجاوزت الحد المسموح ({maxAttempts}). حاول مرة أخرى بعد {wait}."),
+                    "ar" => string.Create(__fmt, $"تجاوزت الحد المسموح (\u2068{maxAttempts}\u2069). حاول مرة أخرى بعد \u2068{wait}\u2069."),
                     _ => string.Create(__fmt, $"Too many attempts ({maxAttempts}). Try again in {wait}."),
                 };
             }
