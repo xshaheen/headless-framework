@@ -139,6 +139,7 @@ public sealed class InMemoryJobsRecurringWorkflowConformanceTests : TestBase
     [Fact]
     public async Task recurring_workflow_failed_start()
     {
+        // wall-clock: the scenario stamps its rows from the real clock, so the fake one starts there.
         var time = new FakeTimeProvider(TimeProvider.System.GetUtcNow());
         using var host = new HostBuilder()
             .UseEnvironment(EnvironmentNames.Test)
