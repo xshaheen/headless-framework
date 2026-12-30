@@ -33,6 +33,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
             new TabularImportRunTable(dialect, HeadlessStorageDefaults.Schema)
         );
         var services = new ServiceCollection();
+        services.AddUnitOfWork();
         services.AddSingleton(storage);
         services.AddSingleton(TimeProvider.System);
         await using var sp = services.BuildServiceProvider();
@@ -59,6 +60,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
             new TabularImportRunTable(dialect, HeadlessStorageDefaults.Schema)
         );
         var services = new ServiceCollection();
+        services.AddUnitOfWork();
         services.AddSingleton(storage);
         services.AddSingleton(TimeProvider.System);
         await using var sp = services.BuildServiceProvider();
@@ -205,6 +207,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
             new TabularImportRunTable(readDialect, HeadlessStorageDefaults.Schema)
         );
         var readServices = new ServiceCollection();
+        readServices.AddUnitOfWork();
         readServices.AddSingleton(readStorage);
         readServices.AddSingleton<TimeProvider>(appClock);
         await using var readSp = readServices.BuildServiceProvider();
@@ -234,6 +237,7 @@ public sealed class RelationalTabularImportStoreTests : TestBase
             new TabularImportRunTable(writeDialect, HeadlessStorageDefaults.Schema)
         );
         var writeServices = new ServiceCollection();
+        writeServices.AddUnitOfWork();
         writeServices.AddSingleton(writeStorage);
         writeServices.AddSingleton<TimeProvider>(appClock);
         await using var writeSp = writeServices.BuildServiceProvider();

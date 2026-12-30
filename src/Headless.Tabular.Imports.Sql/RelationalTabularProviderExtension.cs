@@ -4,6 +4,7 @@ using System.Data.Common;
 using FluentValidation;
 using Headless.Hosting.Schema;
 using Headless.Sql;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -73,7 +74,8 @@ internal sealed class RelationalTabularProviderExtension<TOptions, TOptionsValid
                 provider.PackageName,
                 () => options.CreateConnection(provider.Dialect),
                 options.CommandTimeoutSeconds,
-                new TabularImportRunTable(provider.Dialect, schema)
+                new TabularImportRunTable(provider.Dialect, schema),
+                provider.EnlistUnitOfWork
             );
         });
 
@@ -94,7 +96,8 @@ internal sealed class RelationalTabularStorage(
     string packageName,
     Func<DbConnection> createConnection,
     int commandTimeoutSeconds,
-    TabularImportRunTable table
+    TabularImportRunTable table,
+    Func<IUnitOfWorkFactory, DbConnection, DbTransaction, IUnitOfWork>? enlistUnitOfWork = null
 )
 {
     public ISqlDialect Dialect { get; } = dialect;
@@ -103,11 +106,34 @@ internal sealed class RelationalTabularStorage(
     public TabularImportRunTable Table { get; } = table;
 
     public DbConnection CreateConnection() => createConnection();
+
+    public IUnitOfWork EnlistUnitOfWork(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        DbTransaction transaction
+    ) =>
+        enlistUnitOfWork is not null
+            ? enlistUnitOfWork(factory, connection, transaction)
+            : factory.Enlist(new FallbackRelationalUnitOfWorkResource(connection, transaction));
+
+    private sealed class FallbackRelationalUnitOfWorkResource(DbConnection connection, DbTransaction transaction)
+        : IRelationalUnitOfWorkResource
+    {
+        public DbConnection Connection => connection;
+        public DbTransaction Transaction => transaction;
+        public bool IsOwned => false;
+        public bool IsTransactionCompleted => transaction.Connection is null;
+
+        public ValueTask CommitAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+        public ValueTask RollbackAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
 }
 
 internal sealed record RelationalTabularProvider(
     ISqlDialect Dialect,
     string PackageName,
     Action<IServiceCollection> AddUnitOfWork,
-    Func<RelationalTabularOptions, TabularStorageOptions, SchemaContribution> SchemaContribution
+    Func<RelationalTabularOptions, TabularStorageOptions, SchemaContribution> SchemaContribution,
+    Func<IUnitOfWorkFactory, DbConnection, DbTransaction, IUnitOfWork> EnlistUnitOfWork
 );

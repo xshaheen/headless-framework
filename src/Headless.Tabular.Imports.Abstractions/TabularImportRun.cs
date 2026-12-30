@@ -310,7 +310,7 @@ public sealed record TabularImportSweepResult
     /// </summary>
     public required int ExpiredRuns { get; init; }
 
-    /// <summary>Number of staged blobs deleted during this sweep pass across expired, cancelled, and (when enabled) completed runs.</summary>
+    /// <summary>Number of staged blobs deleted during this sweep pass across expired, cancelled, failed, and (when enabled) completed runs.</summary>
     public required int DeletedBlobs { get; init; }
 
     /// <summary>Number of runs whose staged blob deletion failed transiently and will be retried on a future sweep.</summary>

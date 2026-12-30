@@ -88,6 +88,103 @@ public sealed class PostgreSqlTabularConformanceTests(PostgreSqlTabularFixture f
     }
 
     [Fact]
+    public async Task should_fail_completion_instead_of_reporting_completed_when_hook_leaves_postgresql_transaction_aborted()
+    {
+        var hookState = new AbortedTransactionHookState { AbortFirst = true };
+        var (sp, _, _) = await CreateHostAsync(configureServices: services =>
+        {
+            services.AddSingleton(hookState);
+            services.AddScoped<ITabularImportExecutionHook, AbortedTransactionCompletingHook>();
+        });
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\nPG-ABORT,5.00\n"));
+        var staged = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "catalog.products",
+                Format = TabularFormat.Csv,
+                FileName = "pg-abort.csv",
+                Content = stream,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+
+        // Hook swallows a SQL error that leaves the PostgreSQL transaction in 25P02 aborted state and returns normally.
+        // CompleteConfirmAsync must detect the aborted transaction before COMMIT and fail rather than silently rolling back.
+        var actFirst = () =>
+            pipeline
+                .ConfirmAsync(
+                    staged.ImportId,
+                    new TabularImportConfirmRequest
+                    {
+                        ExpectedContentSha256 = staged.ContentSha256,
+                        Mode = TabularConfirmMode.Inline,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+
+        var ex = await actFirst.Should().ThrowAsync<PostgresException>();
+        ex.Which.SqlState.Should().Be("25P02");
+
+        var afterAborted = await inspector.GetAsync(staged.ImportId, AbortToken);
+        afterAborted!.Status.Should().Be(TabularImportStatus.Confirming);
+        hookState.PostCommitCalls.Should().Be(0);
+
+        // Retry succeeds cleanly once the hook no longer aborts the transaction.
+        var completed = await pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken);
+        completed.Status.Should().Be(TabularImportStatus.Completed);
+        hookState.PostCommitCalls.Should().Be(1);
+    }
+
+    private sealed class AbortedTransactionHookState
+    {
+        public bool AbortFirst { get; set; }
+        public int PostCommitCalls { get; set; }
+    }
+
+    private sealed class AbortedTransactionCompletingHook(AbortedTransactionHookState state)
+        : ITabularImportExecutionHook
+    {
+        public async ValueTask OnCompletingAsync(
+            Headless.UnitOfWork.IUnitOfWork unitOfWork,
+            TabularImportRun completingRun,
+            CancellationToken cancellationToken
+        )
+        {
+            if (!state.AbortFirst)
+            {
+                return;
+            }
+
+            state.AbortFirst = false;
+            var relational = (Headless.UnitOfWork.IRelationalUnitOfWorkResource)unitOfWork.Resource!;
+            await using var badCmd = relational.Connection.CreateCommand();
+            badCmd.Transaction = relational.Transaction;
+            badCmd.CommandText = "SELECT 1 / 0;";
+            try
+            {
+                await badCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (PostgresException)
+            {
+                // Intentionally swallow SQL error to simulate a hook leaving the PG transaction aborted.
+            }
+        }
+
+        public ValueTask OnCompletedAsync(TabularImportRun run, CancellationToken cancellationToken)
+        {
+            state.PostCommitCalls++;
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [Fact]
     public async Task should_skip_locked_expired_run_during_sweep_claim()
     {
         var (sp, _, _) = await CreateHostAsync(previewTtl: TimeSpan.FromMinutes(10));

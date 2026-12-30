@@ -31,6 +31,7 @@
     <InternalsVisibleTo Include="Headless.Sql.SqlServer" />
     <InternalsVisibleTo Include="Headless.Sql.Sqlite" />
     <InternalsVisibleTo Include="Headless.Tabular.Imports.InMemory" />
+    <InternalsVisibleTo Include="Headless.Tabular.Imports.Sql" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.EntityFramework" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.Tests.Harness" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.Tests.Unit" />

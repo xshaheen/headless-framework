@@ -158,7 +158,6 @@ public sealed class CsvTabularTests : TestBase
     [Theory]
     [InlineData("\"\"\nAlice\nBob\n", "", "Alice", "Bob")]
     [InlineData("   \n \nname\nAlice\n   \nBob\n", "name", "Alice", "Bob")]
-    [InlineData("a\tb\n1\t2\n\t\n", "a", "1", "")]
     public async Task should_tell_a_blank_line_from_an_empty_cell(
         string csv,
         string header,
@@ -177,6 +176,109 @@ public sealed class CsvTabularTests : TestBase
 
         rowReader.Headers[0].Should().Be(header);
         (await _ReadAllAsync(rowReader)).Select(static r => r.GetString(0)).Should().Equal(firstCell, lastCell);
+    }
+
+    [Fact]
+    public async Task should_skip_separator_only_padding_rows_when_skip_empty_rows_is_true_and_preserve_row_numbers_and_max_rows()
+    {
+        var (reader, _) = _CreateServices();
+
+        // Trailing and middle comma-only / whitespace-only-cell padding rows are skipped, while physical row numbers
+        // stay 1-based and skipped padding rows do not count toward MaxRows.
+        const string csv = "sku,name,note\nA-1,Widget,ok\n,,\n , , \nB-2,Gadget,\n,,\n,,\n";
+        await using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(csv)))
+        await using (
+            var rowReader = await reader.OpenAsync(
+                stream,
+                TabularFormat.Csv,
+                new TabularReadOptions
+                {
+                    SkipEmptyRows = true,
+                    TrimWhitespace = true,
+                    Limits = new TabularLimitsOptions { MaxRows = 2 },
+                },
+                AbortToken
+            )
+        )
+        {
+            rowReader.Headers.Should().Equal("sku", "name", "note");
+            var rows = await _ReadAllAsync(rowReader);
+            rows.Select(static r => (r.RowNumber, r.GetString("sku"), r.GetString("name")))
+                .Should()
+                .Equal((2, "A-1", "Widget"), (5, "B-2", "Gadget"));
+            rowReader.Errors.Should().BeEmpty();
+        }
+
+        // Without TrimWhitespace, pure empty separator rows (,,) are skipped, whereas whitespace cells (" , ") remain
+        // non-empty data rows.
+        const string untrimmedCsv = "sku,name\nA-1,Widget\n,\n , \nB-2,Gadget\n,\n";
+        await using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(untrimmedCsv)))
+        await using (
+            var rowReader = await reader.OpenAsync(
+                stream,
+                TabularFormat.Csv,
+                new TabularReadOptions { SkipEmptyRows = true, TrimWhitespace = false },
+                AbortToken
+            )
+        )
+        {
+            var rows = await _ReadAllAsync(rowReader);
+            rows.Select(static r => (r.RowNumber, r.GetString("sku"), r.GetString("name")))
+                .Should()
+                .Equal((2, "A-1", "Widget"), (4, " ", " "), (5, "B-2", "Gadget"));
+        }
+
+        // Tab-separated empty padding rows ("\t") are skipped under SkipEmptyRows = true and yielded under SkipEmptyRows = false.
+        const string tsv = "a\tb\n1\t2\n\t\n3\t4\n";
+        await using (var skipStream = new MemoryStream(Encoding.UTF8.GetBytes(tsv)))
+        await using (
+            var skipReader = await reader.OpenAsync(
+                skipStream,
+                TabularFormat.Csv,
+                new TabularReadOptions { SkipEmptyRows = true, TrimWhitespace = true },
+                AbortToken
+            )
+        )
+        {
+            var rows = await _ReadAllAsync(skipReader);
+            rows.Select(static r => (r.RowNumber, r.GetString("a"))).Should().Equal((2, "1"), (4, "3"));
+        }
+
+        await using (var keepStream = new MemoryStream(Encoding.UTF8.GetBytes(tsv)))
+        await using (
+            var keepReader = await reader.OpenAsync(
+                keepStream,
+                TabularFormat.Csv,
+                new TabularReadOptions { SkipEmptyRows = false, TrimWhitespace = true },
+                AbortToken
+            )
+        )
+        {
+            var rows = await _ReadAllAsync(keepReader);
+            rows.Select(static r => (r.RowNumber, r.GetString("a"))).Should().Equal((2, "1"), (3, ""), (4, "3"));
+        }
+
+        // HasHeaderRow = false also skips leading separator-only padding rows and preserves physical row numbers.
+        const string noHeaderCsv = ",,\nA-1,Widget,ok\n,,\nB-2,Gadget,ok\n";
+        await using (var noHeaderStream = new MemoryStream(Encoding.UTF8.GetBytes(noHeaderCsv)))
+        await using (
+            var noHeaderReader = await reader.OpenAsync(
+                noHeaderStream,
+                TabularFormat.Csv,
+                new TabularReadOptions
+                {
+                    HasHeaderRow = false,
+                    SkipEmptyRows = true,
+                    Limits = new TabularLimitsOptions { MaxRows = 2 },
+                },
+                AbortToken
+            )
+        )
+        {
+            noHeaderReader.Headers.Should().Equal("Column1", "Column2", "Column3");
+            var rows = await _ReadAllAsync(noHeaderReader);
+            rows.Select(static r => (r.RowNumber, r.GetString(0))).Should().Equal((2, "A-1"), (4, "B-2"));
+        }
     }
 
     [Theory]

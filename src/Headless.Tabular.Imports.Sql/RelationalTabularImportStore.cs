@@ -10,6 +10,7 @@ using Headless.Checks;
 using Headless.Fencing;
 using Headless.Sql;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 
 namespace Headless.Tabular.Storage;
 
@@ -37,11 +38,13 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
     ];
 
     private readonly RelationalTabularStorage _storage;
+    private readonly IUnitOfWorkFactory _unitOfWorkFactory;
     private readonly ISqlDialect _dialect;
     private readonly TabularImportRunTable _t;
     private readonly FencedRowTable<TabularImportRunKey> _leases;
     private readonly string _selectColumns;
     private readonly string _insertSql;
+    private readonly string _deleteStagedRunSql;
     private readonly string _lockSql;
     private readonly string _getSql;
     private readonly string _recordPreviewSql;
@@ -71,9 +74,10 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
 
     internal string DeleteLockedRunsSql { get; }
 
-    public RelationalTabularImportStore(RelationalTabularStorage storage)
+    public RelationalTabularImportStore(RelationalTabularStorage storage, IUnitOfWorkFactory unitOfWorkFactory)
     {
         _storage = storage;
+        _unitOfWorkFactory = unitOfWorkFactory;
         _dialect = storage.Dialect;
         _t = storage.Table;
         _leases = storage.Table.CreateLeaseTable(storage.Dialect, storage.CommandTimeoutSeconds);
@@ -178,6 +182,9 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 allCols
             )
         );
+
+        _deleteStagedRunSql =
+            $"DELETE FROM {t.Table} WHERE {t.TenantId} = @TenantId AND {t.ImportId} = @ImportId AND {t.BlobContainer} = @BlobContainer AND {t.BlobPath} = @BlobPath AND {t.Status} IN ({staged}, {cancelled}, {expired});";
 
         _lockSql =
             _dialect.Render(new SqlLockedRead(t.Table, t.KeyColumns, allCols))
@@ -303,9 +310,9 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         ];
 
         var baseSweepPredicate =
-            $"({t.Status} IN ({staged}, {previewed}) AND {t.ExpiresAt} <= {now}) OR ({t.Status} IN ({expired}, {cancelled}) AND {t.BlobDeleted} = {boolFalse})";
+            $"({t.Status} IN ({staged}, {previewed}) AND {t.ExpiresAt} <= {now}) OR ({t.Status} IN ({expired}, {cancelled}, {failed}) AND {t.BlobDeleted} = {boolFalse})";
         var completedSweepPredicate =
-            $"({t.Status} IN ({staged}, {previewed}) AND {t.ExpiresAt} <= {now}) OR ({t.Status} IN ({expired}, {cancelled}, {completed}) AND {t.BlobDeleted} = {boolFalse})";
+            $"({t.Status} IN ({staged}, {previewed}) AND {t.ExpiresAt} <= {now}) OR ({t.Status} IN ({expired}, {cancelled}, {failed}, {completed}) AND {t.BlobDeleted} = {boolFalse})";
 
         _selectUnclaimedBlobsSql = _dialect.Render(
             new SqlLockBatch(t.Table, sweepColumns, baseSweepPredicate, sweepOrderBy, "BatchSize")
@@ -553,6 +560,36 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                         ex
                     );
                 }
+            },
+            cancellationToken
+        );
+    }
+
+    public ValueTask<bool> DeleteStagedRunAsync(
+        TabularImportRunKey key,
+        BlobLocation expectedBlob,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _RunAutonomousAsync(
+            "tabular.delete-staged",
+            async (connection, transaction, ct) =>
+            {
+                await using var command = _Command(_deleteStagedRunSql, connection, transaction, key);
+                _dialect.AddParameter(
+                    command,
+                    "BlobContainer",
+                    SqlColumnType.Text(TabularImportFieldLimits.BlobContainerMaxLength),
+                    expectedBlob.Container
+                );
+                _dialect.AddParameter(
+                    command,
+                    "BlobPath",
+                    SqlColumnType.Text(TabularImportFieldLimits.BlobPathMaxLength),
+                    expectedBlob.Path
+                );
+
+                return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
             },
             cancellationToken
         );
@@ -1358,50 +1395,77 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
     public ValueTask<TabularImportRun> CompleteConfirmAsync(
         TabularImportRunKey key,
         long leaseGeneration,
+        Func<IUnitOfWork, TabularImportRun, CancellationToken, ValueTask>? onCompleting = null,
         CancellationToken cancellationToken = default
     )
     {
-        return _RunAutonomousAsync(
+        if (onCompleting is null)
+        {
+            return _RunAutonomousAsync(
+                "tabular.complete",
+                (connection, transaction, ct) =>
+                    _CompleteConfirmCoreAsync(connection, transaction, key, leaseGeneration, ct),
+                cancellationToken
+            );
+        }
+
+        // Enlist the completion hook inside the same transaction as the Completed settlement through an observed
+        // unit of work so hook writes (audit rows, unit.Outbox, unit.Jobs) commit or roll back atomically.
+        return _RunAutonomousWithUnitAsync(
             "tabular.complete",
-            async (connection, transaction, ct) =>
+            async (connection, transaction, unitOfWork, ct) =>
             {
-                var fencedRow = new FencedRow<TabularImportRunKey>(_leases.Name, key, leaseGeneration);
-                var completed = TabularImportRunTable.StatusLiteral(TabularImportStatus.Completed);
-
-                var write = new FencedRowWrite(
-                    Set: $"{_t.Status} = {completed}, {_t.CompletedAt} = {SqlDialectTokens.Now}, {_t.UpdatedAt} = {SqlDialectTokens.Now}"
-                );
-
-                var status = await FencedRows
-                    .SettleAsync(_leases, connection, transaction, fencedRow, write, ct)
+                var run = await _CompleteConfirmCoreAsync(connection, transaction, key, leaseGeneration, ct)
                     .ConfigureAwait(false);
-
-                if (status != LeaseSettlementStatus.Settled)
-                {
-                    throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(key.ImportId));
-                }
-
-                await _DeleteRowResultsInBatchesAsync(
-                        connection,
-                        transaction,
-                        _deleteAllPreviewRowResultsSql,
-                        key,
-                        lastRow: null,
-                        ct
-                    )
-                    .ConfigureAwait(false);
-
-                var refreshed = await _LockAsync(connection, transaction, key, ct).ConfigureAwait(false);
-                var run = refreshed!.Value.Stored.Run;
-                if (run.Status != TabularImportStatus.Completed)
-                {
-                    throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(key.ImportId));
-                }
-
+                await onCompleting(unitOfWork, run, ct).ConfigureAwait(false);
                 return run;
             },
             cancellationToken
         );
+    }
+
+    private async Task<TabularImportRun> _CompleteConfirmCoreAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        TabularImportRunKey key,
+        long leaseGeneration,
+        CancellationToken cancellationToken
+    )
+    {
+        var fencedRow = new FencedRow<TabularImportRunKey>(_leases.Name, key, leaseGeneration);
+        var completed = TabularImportRunTable.StatusLiteral(TabularImportStatus.Completed);
+
+        var write = new FencedRowWrite(
+            Set: $"{_t.Status} = {completed}, {_t.CompletedAt} = {SqlDialectTokens.Now}, {_t.UpdatedAt} = {SqlDialectTokens.Now}"
+        );
+
+        var status = await FencedRows
+            .SettleAsync(_leases, connection, transaction, fencedRow, write, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (status != LeaseSettlementStatus.Settled)
+        {
+            throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(key.ImportId));
+        }
+
+        await _DeleteRowResultsInBatchesAsync(
+                connection,
+                transaction,
+                _deleteAllPreviewRowResultsSql,
+                key,
+                lastRow: null,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        var refreshed = await _LockAsync(connection, transaction, key, cancellationToken).ConfigureAwait(false);
+        var run = refreshed!.Value.Stored.Run;
+        if (run.Status != TabularImportStatus.Completed)
+        {
+            throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(key.ImportId));
+        }
+
+        return run;
     }
 
     public ValueTask<TabularImportRun> FailConfirmAsync(
@@ -2034,6 +2098,85 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             _storage.CreateConnection,
             body,
             TimeProvider.System,
+            cancellationToken
+        );
+
+    private ValueTask<T> _RunAutonomousWithUnitAsync<T>(
+        string operation,
+        Func<DbConnection, DbTransaction, IUnitOfWork, CancellationToken, Task<T>> body,
+        CancellationToken cancellationToken
+    ) =>
+        SqlAutonomousTransaction.RetryAsync(
+            operation,
+            async (attempt, ct) =>
+            {
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                await using var connection = _storage.CreateConnection();
+                await connection.OpenAsync(ct).ConfigureAwait(false);
+                attempt.MarkConnectionOpened();
+                await using var transaction = await connection
+                    .BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
+                    .ConfigureAwait(false);
+
+                await using var unitOfWork = _storage.EnlistUnitOfWork(_unitOfWorkFactory, connection, transaction);
+
+                T result;
+                try
+                {
+                    result = await body(connection, transaction, unitOfWork, ct).ConfigureAwait(false);
+
+                    if (unitOfWork.RollbackOnlyError is { } rollbackError)
+                    {
+                        await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                        await unitOfWork.RollbackAsync().ConfigureAwait(false);
+                        throw new UnitOfWorkRollbackOnlyException(rollbackError);
+                    }
+
+                    if (unitOfWork.State != UnitOfWorkState.Active)
+                    {
+                        await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                        await unitOfWork.RollbackAsync().ConfigureAwait(false);
+                        throw new InvalidOperationException(
+                            $"The completion hook ended the unit of work ({unitOfWork.State}); completion did not commit."
+                        );
+                    }
+
+                    // PostgreSQL answers COMMIT on an aborted transaction with ROLLBACK without throwing; probe first.
+                    await PostgreSqlCommitHealthCheck.VerifyAsync(transaction, ct).ConfigureAwait(false);
+                }
+                catch (UnitOfWorkRollbackOnlyException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    try
+                    {
+                        await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+#pragma warning disable ERP022 // Surface the primary fault even if rollback throws on a broken connection.
+                    catch { }
+#pragma warning restore ERP022
+
+                    await unitOfWork.RollbackAsync().ConfigureAwait(false);
+                    throw;
+                }
+
+                attempt.MarkCommitStarted();
+                await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+
+                try
+                {
+                    await unitOfWork.CompleteAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+#pragma warning disable ERP022 // Transaction is already durably committed; post-commit fast-path drain errors never undo it.
+                catch { }
+#pragma warning restore ERP022
+
+                return result;
+            },
+            TimeProvider.System,
+            onRetry: null,
             cancellationToken
         );
 

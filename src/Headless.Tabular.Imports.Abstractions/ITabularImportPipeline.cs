@@ -10,7 +10,7 @@ namespace Headless.Tabular;
 /// </summary>
 public interface ITabularImportPipeline
 {
-    /// <summary>Streams the upload into blob storage, computes its SHA-256 digest, and persists a staged import run.</summary>
+    /// <summary>Computes the upload's SHA-256 digest, persists a staged import run, and streams the bytes into blob storage.</summary>
     ValueTask<TabularImportRun> StageAsync(
         TabularImportStageRequest request,
         CancellationToken cancellationToken = default
@@ -29,8 +29,9 @@ public interface ITabularImportPipeline
     /// <summary>
     /// Confirms a previewed import run after verifying its SHA-256 digest and expiry. Repeating confirmation with the
     /// same digest is idempotent: while the run is still <see cref="TabularImportStatus.Confirming" />, a repeated call
-    /// re-dispatches using the run's stored confirm mode (or continues inline execution if no lease is held), so callers
-    /// can retry after a dispatch failure without a unit of work.
+    /// re-dispatches using the run's stored confirm mode (enqueuing a fresh confirm job if a prior confirm job reached a
+    /// terminal state, or continuing inline execution if no lease is held), so callers can retry after a dispatch or job
+    /// failure without a unit of work.
     /// </summary>
     ValueTask<TabularImportConfirmResult> ConfirmAsync(
         string importId,

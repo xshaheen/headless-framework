@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Data.Common;
 using System.Globalization;
 using System.Text;
 using System.Transactions;
@@ -1232,7 +1233,8 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
         var store = sp.GetRequiredService<ITabularImportStore>();
         var missingKey = new TabularImportRunKey(string.Empty, $"missing-{Guid.NewGuid():N}");
 
-        var actComplete = () => store.CompleteConfirmAsync(missingKey, leaseGeneration: 1, AbortToken).AsTask();
+        var actComplete = () =>
+            store.CompleteConfirmAsync(missingKey, leaseGeneration: 1, cancellationToken: AbortToken).AsTask();
         (await actComplete.Should().ThrowAsync<TabularException>())
             .Which.Code.Should()
             .Be(TabularImportsErrors.Codes.TabularImportLeaseConflict);
@@ -1583,7 +1585,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
         var retriedFailA = await store.FailConfirmAsync(keyA, genA, "err:code", "boom", AbortToken);
         retriedFailA.Status.Should().Be(TabularImportStatus.Failed);
 
-        var completeAfterFail = () => store.CompleteConfirmAsync(keyA, genA, AbortToken).AsTask();
+        var completeAfterFail = () => store.CompleteConfirmAsync(keyA, genA, cancellationToken: AbortToken).AsTask();
         (await completeAfterFail.Should().ThrowAsync<TabularException>())
             .Which.Code.Should()
             .Be(TabularImportsErrors.Codes.TabularImportLeaseConflict);
@@ -1602,10 +1604,10 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
         var leaseB = await store.AcquireConfirmLeaseAsync(keyB, "worker-b", TimeSpan.FromMinutes(2), AbortToken);
         var genB = leaseB.LeaseGeneration!.Value;
 
-        var completedB = await store.CompleteConfirmAsync(keyB, genB, AbortToken);
+        var completedB = await store.CompleteConfirmAsync(keyB, genB, cancellationToken: AbortToken);
         completedB.Status.Should().Be(TabularImportStatus.Completed);
 
-        var retriedCompleteB = await store.CompleteConfirmAsync(keyB, genB, AbortToken);
+        var retriedCompleteB = await store.CompleteConfirmAsync(keyB, genB, cancellationToken: AbortToken);
         retriedCompleteB.Status.Should().Be(TabularImportStatus.Completed);
 
         var failAfterComplete = () => store.FailConfirmAsync(keyB, genB, "err:code", "boom", AbortToken).AsTask();
@@ -2354,6 +2356,192 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
         await Fixture.ResetAsync(AbortToken);
 
         return (sp, blobs, state);
+    }
+
+    [Fact]
+    public async Task should_sweep_staged_blob_of_failed_run_promptly()
+    {
+        var (sp, blobs, _) = await _CreateHostAsync(configureOptions: static options =>
+            options.DeleteStagedBlobOnComplete = false
+        );
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var sweeper = sp.GetRequiredService<ITabularImportSweeper>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+        var store = sp.GetRequiredService<ITabularImportStore>();
+
+        var staged = await _StageAndPreviewAsync(pipeline, "sku,price\nFAIL-1,10.00\n");
+        var key = new TabularImportRunKey(staged.TenantId, staged.ImportId);
+
+        await store.TryBeginConfirmAsync(
+            unitOfWork: null,
+            key,
+            staged.ContentSha256,
+            TabularConfirmMode.Inline,
+            allowInvalidRows: false,
+            cancellationToken: AbortToken
+        );
+        var lease = await store.AcquireConfirmLeaseAsync(key, "worker-fail", TimeSpan.FromMinutes(2), AbortToken);
+        var failed = await store.FailConfirmAsync(
+            key,
+            lease.LeaseGeneration!.Value,
+            TabularErrors.Codes.TabularInvalidEncoding,
+            "Simulated terminal failure",
+            AbortToken
+        );
+        failed.Status.Should().Be(TabularImportStatus.Failed);
+        failed.BlobDeleted.Should().BeFalse();
+        (await blobs.ExistsAsync(staged.StagedBlob, AbortToken)).Should().BeTrue();
+
+        // Sweeping promptly deletes the staged PII blob of the Failed run without waiting for preview TTL or retention.
+        var sweep = await sweeper.SweepExpiredAsync(cancellationToken: AbortToken);
+        sweep.ExpiredRuns.Should().Be(0);
+        sweep.DeletedBlobs.Should().Be(1);
+        sweep.FailedBlobDeletes.Should().Be(0);
+
+        (await blobs.ExistsAsync(staged.StagedBlob, AbortToken)).Should().BeFalse();
+        var persisted = await inspector.GetAsync(staged.ImportId, AbortToken);
+        persisted!.Status.Should().Be(TabularImportStatus.Failed);
+        persisted.BlobDeleted.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_run_on_completing_hook_inside_complete_confirm_transaction_across_providers()
+    {
+        var hookState = new ConformanceCompletingHookState { FailFirst = true };
+        var (sp, _, _) = await _CreateHostAsync(configureServices: services =>
+        {
+            services.AddSingleton(hookState);
+            services.AddScoped<ITabularImportExecutionHook, ConformanceCompletingHook>();
+        });
+        await using var _ = sp;
+
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+
+        var staged = await _StageAndPreviewAsync(pipeline, "sku,price\nHOOK-1,5.00\n");
+
+        // First attempt throws inside OnCompletingAsync -> Completed transition rolls back and run stays Confirming.
+        var actFirst = () => _ConfirmInlineAsync(pipeline, staged);
+        await actFirst
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*Simulated conformance OnCompleting failure*");
+
+        var afterRollback = await inspector.GetAsync(staged.ImportId, AbortToken);
+        afterRollback!.Status.Should().Be(TabularImportStatus.Confirming);
+        afterRollback.CompletedAt.Should().BeNull();
+        hookState.CommittedRuns.Should().BeEmpty();
+        hookState.PostCommitRuns.Should().BeEmpty();
+
+        // Retry runs OnCompletingAsync inside the active transaction, commits both atomically, then runs OnCompletedAsync.
+        var completed = await pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken);
+        completed.Status.Should().Be(TabularImportStatus.Completed);
+        completed.CompletedAt.Should().NotBeNull();
+        hookState.ObservedActiveUnit.Should().BeTrue();
+        if (Fixture.IsRelational)
+        {
+            hookState.ObservedRelationalResource.Should().BeTrue();
+            hookState.ObservedConnectionBinding.Should().BeTrue();
+            hookState.ObservedTransactionRollbackOnFail.Should().BeTrue();
+            hookState.ObservedCommittedAuditRow.Should().BeTrue();
+        }
+
+        hookState.CommittedRuns.Should().Equal(staged.ImportId);
+        hookState.PostCommitRuns.Should().Equal(staged.ImportId);
+    }
+
+    private sealed class ConformanceCompletingHookState
+    {
+        public bool FailFirst { get; set; }
+        public bool ObservedActiveUnit { get; set; }
+        public bool ObservedRelationalResource { get; set; }
+        public bool ObservedConnectionBinding { get; set; }
+        public bool ObservedTransactionRollbackOnFail { get; set; }
+        public bool ObservedCommittedAuditRow { get; set; }
+        public List<string> CommittedRuns { get; } = [];
+        public List<string> PostCommitRuns { get; } = [];
+    }
+
+    private sealed class ConformanceCompletingHook(ConformanceCompletingHookState state) : ITabularImportExecutionHook
+    {
+        public async ValueTask OnCompletingAsync(
+            IUnitOfWork unitOfWork,
+            TabularImportRun completingRun,
+            CancellationToken cancellationToken
+        )
+        {
+            state.ObservedActiveUnit = unitOfWork.State == UnitOfWorkState.Active;
+            state.ObservedRelationalResource = unitOfWork.Resource is IRelationalUnitOfWorkResource;
+
+            unitOfWork.OnCompleted(() =>
+            {
+                state.CommittedRuns.Add(completingRun.ImportId);
+                return ValueTask.CompletedTask;
+            });
+
+            if (unitOfWork.Resource is IRelationalUnitOfWorkResource relational)
+            {
+                state.ObservedConnectionBinding = ReferenceEquals(
+                    HeadlessDbConnectionUnitOfWorkExtensions.UnitOfWork(relational.Connection),
+                    unitOfWork
+                );
+
+                // Verify the hook shares the exact same open database transaction as CompleteConfirmAsync:
+                // execute a real write inside the transaction and verify rollback on failure / commit on success.
+                await using (var createCmd = relational.Connection.CreateCommand())
+                {
+                    createCmd.Transaction = relational.Transaction;
+                    var isPostgres = relational.Connection.GetType().Name.Contains("Npgsql", StringComparison.Ordinal);
+                    createCmd.CommandText = isPostgres
+                        ? "CREATE TABLE IF NOT EXISTS tabular_completion_audit_test (import_id varchar(128) NOT NULL);"
+                        : "IF OBJECT_ID(N'dbo.tabular_completion_audit_test', N'U') IS NULL CREATE TABLE dbo.tabular_completion_audit_test (import_id nvarchar(128) NOT NULL);";
+                    await createCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                await using (var insertCmd = relational.Connection.CreateCommand())
+                {
+                    insertCmd.Transaction = relational.Transaction;
+                    insertCmd.CommandText = "INSERT INTO tabular_completion_audit_test (import_id) VALUES (@id);";
+                    var p = insertCmd.CreateParameter();
+                    p.ParameterName = "@id";
+                    p.Value = completingRun.ImportId;
+                    insertCmd.Parameters.Add(p);
+                    await insertCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                if (!state.FailFirst)
+                {
+                    // On retry after rollback, only this attempt's row must exist (not 2 rows from the rolled-back first attempt).
+                    await using var countCmd = relational.Connection.CreateCommand();
+                    countCmd.Transaction = relational.Transaction;
+                    countCmd.CommandText = "SELECT COUNT(*) FROM tabular_completion_audit_test WHERE import_id = @id;";
+                    var p = countCmd.CreateParameter();
+                    p.ParameterName = "@id";
+                    p.Value = completingRun.ImportId;
+                    countCmd.Parameters.Add(p);
+                    var count = Convert.ToInt32(
+                        await countCmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
+                        CultureInfo.InvariantCulture
+                    );
+                    state.ObservedTransactionRollbackOnFail = count == 1;
+                    state.ObservedCommittedAuditRow = count == 1;
+                }
+            }
+
+            if (state.FailFirst)
+            {
+                state.FailFirst = false;
+                throw new InvalidOperationException("Simulated conformance OnCompleting failure.");
+            }
+        }
+
+        public ValueTask OnCompletedAsync(TabularImportRun run, CancellationToken cancellationToken)
+        {
+            state.PostCommitRuns.Add(run.ImportId);
+            return ValueTask.CompletedTask;
+        }
     }
 
     protected sealed record TestProductRow(string Sku, decimal Price);

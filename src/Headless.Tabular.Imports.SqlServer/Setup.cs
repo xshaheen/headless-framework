@@ -6,6 +6,7 @@ using Headless.Sql.SqlServer;
 using Headless.Tabular.Imports.SqlServer;
 using Headless.Tabular.Storage;
 using Headless.UnitOfWork;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
 using Extension = Headless.Tabular.Storage.RelationalTabularProviderExtension<
     Headless.Tabular.Imports.SqlServer.SqlServerTabularOptions,
@@ -64,6 +65,8 @@ public static class SetupTabularImportsSqlServer
         SqlServerDialect.Instance,
         "Headless.Tabular.Imports.SqlServer",
         static services => services.AddUnitOfWork(),
-        SqlServerTabularSchemaContribution.Create
+        SqlServerTabularSchemaContribution.Create,
+        static (factory, connection, transaction) =>
+            factory.Enlist((SqlConnection)connection, (SqlTransaction)transaction)
     );
 }
