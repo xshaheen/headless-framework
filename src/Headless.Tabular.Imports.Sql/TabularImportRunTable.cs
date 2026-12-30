@@ -43,6 +43,8 @@ internal sealed class TabularImportRunTable
         ContentSha256 = col("ContentSha256");
         ByteLength = col("ByteLength");
         OwnerId = col("OwnerId");
+        ConfirmedBy = col("ConfirmedBy");
+        MetadataJson = col("MetadataJson");
         CultureName = col("CultureName");
         OptionsJson = col("OptionsJson");
         Status = col("Status");
@@ -69,8 +71,11 @@ internal sealed class TabularImportRunTable
         BlobDeleted = col("BlobDeleted");
         BlobDeleteAttempts = col("BlobDeleteAttempts");
         RowNumber = col("RowNumber");
+        IssueIndex = col("IssueIndex");
         Outcome = col("Outcome");
+        ColumnName = col("ColumnName");
         Code = col("Code");
+        IsPreview = col("IsPreview");
 
         LeaseGeneration = dialect.Quote(LeaseColumns.Generation);
         LeaseState = dialect.Quote(LeaseColumns.State);
@@ -114,6 +119,8 @@ internal sealed class TabularImportRunTable
     public string ContentSha256 { get; }
     public string ByteLength { get; }
     public string OwnerId { get; }
+    public string ConfirmedBy { get; }
+    public string MetadataJson { get; }
     public string CultureName { get; }
     public string OptionsJson { get; }
     public string Status { get; }
@@ -141,8 +148,11 @@ internal sealed class TabularImportRunTable
     public string BlobDeleteAttempts { get; }
 
     public string RowNumber { get; }
+    public string IssueIndex { get; }
     public string Outcome { get; }
+    public string ColumnName { get; }
     public string Code { get; }
+    public string IsPreview { get; }
 
     public string LeaseGeneration { get; }
     public string LeaseState { get; }

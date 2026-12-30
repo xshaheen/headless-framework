@@ -4,7 +4,8 @@
   "prefix": "g",
   "errors": {
     "invalid_request": {
-      "tabular_import_handler_not_found": "No tabular import handler is registered for import type '{@importType}'."
+      "tabular_import_handler_not_found": "No tabular import handler is registered for import type '{@importType}'.",
+      "tabular_import_invalid_headers": "The uploaded file headers do not match the expected columns."
     },
     "not_found": {
       "tabular_import_not_found": "The tabular import run was not found."

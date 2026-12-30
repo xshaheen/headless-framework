@@ -61,6 +61,15 @@ public sealed class TabularImportsOptions
     public bool DeleteStagedBlobOnComplete { get; set; }
 
     /// <summary>
+    /// Optional timeout after which an unleased <see cref="TabularImportStatus.Confirming" /> run with no progress
+    /// (never leased, released without resuming, or whose lease expired more than this duration ago) is transitioned
+    /// to <see cref="TabularImportStatus.Expired" /> by <see cref="ITabularImportSweeper" /> so its staged blob can be
+    /// deleted and retention can later purge the run. <see langword="null" /> disables stalled-confirm sweeping
+    /// (default). Must be positive and at most 3,650 days when set.
+    /// </summary>
+    public TimeSpan? StalledConfirmTimeout { get; set; }
+
+    /// <summary>
     /// Opt-in row-level retention policy for terminal import runs (<see cref="TabularImportStatus.Completed" />,
     /// <see cref="TabularImportStatus.Failed" />, <see cref="TabularImportStatus.Expired" />, and
     /// <see cref="TabularImportStatus.Cancelled" />) and their child row results. Defaults to
@@ -109,6 +118,11 @@ internal sealed class TabularImportsOptionsValidator : AbstractValidator<Tabular
                 "SweepInterval must be positive and must not exceed the maximum .NET timer interval when set."
             );
         RuleFor(x => x.SweepBatchSize).InclusiveBetween(1, 5_000);
+        RuleFor(x => x.StalledConfirmTimeout)
+            .Must(static timeout =>
+                timeout is null || (timeout.Value > TimeSpan.Zero && timeout.Value <= _MaxPreviewTtl)
+            )
+            .WithMessage("StalledConfirmTimeout must be positive and must not exceed 3,650 days when set.");
         RuleFor(x => x.Retention).NotNull().SetValidator(new RetentionPolicyOptionsValidator());
     }
 

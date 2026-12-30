@@ -53,6 +53,8 @@ internal interface ITabularImportStore
         string expectedContentSha256,
         TabularConfirmMode mode,
         bool allowInvalidRows,
+        string? confirmedBy = null,
+        IReadOnlyDictionary<string, string>? metadata = null,
         CancellationToken cancellationToken = default
     );
 
@@ -95,6 +97,7 @@ internal interface ITabularImportStore
     ValueTask<TabularSweepClaimResult> ClaimExpiredForSweepAsync(
         int batchSize,
         bool includeCompleted,
+        TimeSpan? stalledConfirmTimeout = null,
         CancellationToken cancellationToken = default
     );
 
@@ -185,7 +188,7 @@ internal sealed record TabularImportStageInsert
     public required TimeSpan PreviewTtl { get; init; }
 }
 
-/// <summary>Counts computed during a validate-only preview pass.</summary>
+/// <summary>Counts and non-written row results computed during a validate-only preview pass.</summary>
 internal sealed record TabularImportPreviewUpdate
 {
     public required int TotalRows { get; init; }
@@ -199,6 +202,8 @@ internal sealed record TabularImportPreviewUpdate
     public required int PreviewInvalidCount { get; init; }
 
     public required int PreviewErrorCount { get; init; }
+
+    public IReadOnlyList<TabularImportRowResult> RowResults { get; init; } = [];
 }
 
 /// <summary>Result of attempting a compare-and-set transition from <c>Previewed</c> to <c>Confirming</c>.</summary>

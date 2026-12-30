@@ -36,7 +36,12 @@ internal sealed class TabularImportSweeper(
         }
 
         var claim = await store
-            .ClaimExpiredForSweepAsync(limit, current.DeleteStagedBlobOnComplete, cancellationToken)
+            .ClaimExpiredForSweepAsync(
+                limit,
+                current.DeleteStagedBlobOnComplete,
+                current.StalledConfirmTimeout,
+                cancellationToken
+            )
             .ConfigureAwait(false);
         var expiredCount = claim.ExpiredRuns;
         var candidates = claim.Candidates;

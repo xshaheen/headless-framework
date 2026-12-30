@@ -36,10 +36,73 @@ public sealed class TabularImportChunkTests : TestBase
                 new TabularImportRowResult
                 {
                     RowNumber = 2,
+                    IssueIndex = 0,
                     Outcome = TabularRowOutcome.Skip,
                     Code = "item:last",
                 }
             );
+    }
+
+    [Fact]
+    public async Task should_append_multiple_column_issues_for_same_row_and_count_row_once()
+    {
+        TabularImportCheckpoint? seen = null;
+        await _ImportAsync("A\nB\n", (chunk, _, _) =>
+        {
+            chunk.Report(2, TabularRowOutcome.Invalid, "import:invalid", "national_id");
+            chunk.Report(2, TabularRowOutcome.Invalid, "import:invalid", "phone");
+            seen = chunk.Checkpoint;
+            return ValueTask.CompletedTask;
+        });
+
+        seen!.DeltaNewCount.Should().Be(1);
+        seen.DeltaInvalidCount.Should().Be(1);
+        seen.RowResults.Should()
+            .Equal(
+                new TabularImportRowResult
+                {
+                    RowNumber = 2,
+                    IssueIndex = 0,
+                    Outcome = TabularRowOutcome.Invalid,
+                    Column = "national_id",
+                    Code = "import:invalid",
+                },
+                new TabularImportRowResult
+                {
+                    RowNumber = 2,
+                    IssueIndex = 1,
+                    Outcome = TabularRowOutcome.Invalid,
+                    Column = "phone",
+                    Code = "import:invalid",
+                }
+            );
+    }
+
+    [Fact]
+    public async Task should_refuse_invalid_column_values_in_report()
+    {
+        await _ImportAsync("A\n", (chunk, _, _) =>
+        {
+            var blankCol = () => chunk.Report(2, TabularRowOutcome.Invalid, "item:bad", " ");
+            blankCol.Should().Throw<ArgumentException>().WithParameterName("column");
+
+            var longCol = () =>
+                chunk.Report(
+                    2,
+                    TabularRowOutcome.Invalid,
+                    "item:bad",
+                    new string('c', TabularImportFieldLimits.RowResultColumnMaxLength + 1)
+                );
+            longCol.Should().Throw<ArgumentException>().WithParameterName("column");
+
+            var nulCol = () => chunk.Report(2, TabularRowOutcome.Invalid, "item:bad", "col\0name");
+            nulCol.Should().Throw<ArgumentException>().WithParameterName("column");
+
+            var surrogateCol = () => chunk.Report(2, TabularRowOutcome.Invalid, "item:bad", "col\uD800name");
+            surrogateCol.Should().Throw<ArgumentException>().WithParameterName("column");
+
+            return ValueTask.CompletedTask;
+        });
     }
 
     [Fact]

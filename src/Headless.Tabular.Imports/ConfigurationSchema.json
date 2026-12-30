@@ -103,6 +103,14 @@
                   "description": "Key prefix applied inside StagingContainer for staged blobs. Default: \"staged\".",
                   "default": "staged"
                 },
+                "StalledConfirmTimeout": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "Optional timeout after which an unleased TabularImportStatus.Confirming run with no progress (never leased, released without resuming, or whose lease expired more than this duration ago) is transitioned to TabularImportStatus.Expired by ITabularImportSweeper so its staged blob can be deleted and retention can later purge the run. null disables stalled-confirm sweeping (default). Must be positive and at most 3,650 days when set."
+                },
                 "SweepBatchSize": {
                   "type": "integer",
                   "description": "Maximum number of expired runs processed per sweep call. Default: 100.",

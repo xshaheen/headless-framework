@@ -137,6 +137,10 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
                     string.IsNullOrWhiteSpace(query.OwnerId)
                     || string.Equals(r.OwnerId, query.OwnerId, StringComparison.Ordinal)
                 )
+                && (
+                    string.IsNullOrWhiteSpace(query.ContentSha256)
+                    || string.Equals(r.ContentSha256, query.ContentSha256, StringComparison.Ordinal)
+                )
             )
             .OrderByDescending(static r => r.CreatedAt)
             .ThenByDescending(static r => r.ImportId, StringComparer.Ordinal)
@@ -168,10 +172,17 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         }
 
         var matched = entry
-            .RowResults.Where(r =>
-                r.RowNumber > query.AfterRowNumber && (query.Outcome is null || r.Outcome == query.Outcome.Value)
+            .RowResults.Select(static stored => stored.Result)
+            .Where(r =>
+                (
+                    query.AfterIssueIndex is { } afterIssue
+                        ? r.RowNumber > query.AfterRowNumber
+                            || (r.RowNumber == query.AfterRowNumber && r.IssueIndex > afterIssue)
+                        : r.RowNumber > query.AfterRowNumber
+                ) && (query.Outcome is null || r.Outcome == query.Outcome.Value)
             )
             .OrderBy(static r => r.RowNumber)
+            .ThenBy(static r => r.IssueIndex)
             .Take(pageSize + 1)
             .ToList();
 
@@ -295,7 +306,12 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
             },
         };
 
-        _table.Write(key, entry with { Run = updated });
+        var previewRows =
+            update.RowResults.Count == 0
+                ? ImmutableList<StoredRowResult>.Empty
+                : [.. update.RowResults.Select(static r => new StoredRowResult(r, IsPreview: true))];
+
+        _table.Write(key, entry with { Run = updated, RowResults = previewRows });
         return updated;
     }
 
@@ -305,6 +321,8 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         string expectedContentSha256,
         TabularConfirmMode mode,
         bool allowInvalidRows,
+        string? confirmedBy = null,
+        IReadOnlyDictionary<string, string>? metadata = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -322,6 +340,8 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
                 expectedContentSha256,
                 mode,
                 allowInvalidRows,
+                confirmedBy,
+                metadata,
                 now
             );
 
@@ -343,6 +363,8 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
             expectedContentSha256,
             mode,
             allowInvalidRows,
+            confirmedBy,
+            metadata,
             currentNow
         );
 
@@ -360,6 +382,8 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         string expectedContentSha256,
         TabularConfirmMode mode,
         bool allowInvalidRows,
+        string? confirmedBy,
+        IReadOnlyDictionary<string, string>? metadata,
         DateTimeOffset now
     )
     {
@@ -405,6 +429,8 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         {
             Status = TabularImportStatus.Confirming,
             ConfirmMode = mode,
+            ConfirmedBy = confirmedBy,
+            Metadata = metadata,
             ConfirmedAt = now,
             UpdatedAt = now,
         };
@@ -499,7 +525,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         var released = RowLeaseRules.Release(entry.Lease, leaseGeneration, now);
         if (released.Wrote)
         {
-            _table.Write(key, entry with { Lease = released.Next });
+            _table.Write(key, entry with { Run = entry.Run with { UpdatedAt = now }, Lease = released.Next });
         }
     }
 
@@ -557,12 +583,19 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
             throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(checkpoint.ImportId));
         }
 
-        if (checkpoint.RowResults.Count > 0 && entry.RowResults.Count > 0)
+        var retained = entry.RowResults.RemoveAll(r =>
+            r.IsPreview && r.Result.RowNumber <= checkpoint.LastCommittedRow
+        );
+
+        if (checkpoint.RowResults.Count > 0 && retained.Count > 0)
         {
-            var existingRows = entry.RowResults.Select(static r => r.RowNumber).ToHashSet();
+            var existingKeys = retained
+                .Where(static r => !r.IsPreview)
+                .Select(static r => (r.Result.RowNumber, r.Result.IssueIndex))
+                .ToHashSet();
             foreach (var result in checkpoint.RowResults)
             {
-                if (existingRows.Contains(result.RowNumber))
+                if (existingKeys.Contains((result.RowNumber, result.IssueIndex)))
                 {
                     throw new TabularException(TabularImportsErrors.TabularImportLeaseConflict(checkpoint.ImportId));
                 }
@@ -570,7 +603,9 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         }
 
         var nextRowResults =
-            checkpoint.RowResults.Count == 0 ? entry.RowResults : entry.RowResults.AddRange(checkpoint.RowResults);
+            checkpoint.RowResults.Count == 0
+                ? retained
+                : retained.AddRange(checkpoint.RowResults.Select(static r => new StoredRowResult(r, IsPreview: false)));
 
         var nextRun = entry.Run with
         {
@@ -622,8 +657,9 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         }
 
         var nextRun = entry.Run with { Status = TabularImportStatus.Completed, CompletedAt = now, UpdatedAt = now };
+        var finalRowResults = entry.RowResults.RemoveAll(static r => r.IsPreview);
 
-        _table.Write(key, entry with { Run = nextRun, Lease = settled.Next });
+        _table.Write(key, entry with { Run = nextRun, Lease = settled.Next, RowResults = finalRowResults });
         return nextRun;
     }
 
@@ -705,6 +741,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
     public ValueTask<TabularSweepClaimResult> ClaimExpiredForSweepAsync(
         int batchSize,
         bool includeCompleted,
+        TimeSpan? stalledConfirmTimeout = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -712,7 +749,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         var now = timeProvider.GetUtcNow();
 
         var candidates = _table
-            .Rows.Where(kv => _IsSweepCandidate(kv.Value.Run, now, includeCompleted))
+            .Rows.Where(kv => _IsSweepCandidate(kv.Value, now, includeCompleted, stalledConfirmTimeout))
             .OrderBy(static kv => kv.Value.BlobDeleteAttempts)
             .ThenBy(static kv => kv.Value.Run.ExpiresAt)
             .ThenBy(static kv => kv.Key)
@@ -740,20 +777,35 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
             }
 
             var currentNow = timeProvider.GetUtcNow();
-            if (_table.Read(key) is not { } entry || !_IsSweepCandidate(entry.Run, currentNow, includeCompleted))
+            if (
+                _table.Read(key) is not { } entry
+                || !_IsSweepCandidate(entry, currentNow, includeCompleted, stalledConfirmTimeout)
+            )
             {
                 continue;
             }
 
             claimed++;
-            var newlyExpired = entry.Run.Status is TabularImportStatus.Staged or TabularImportStatus.Previewed;
+            var newlyExpired =
+                entry.Run.Status is TabularImportStatus.Staged or TabularImportStatus.Previewed
+                || (
+                    stalledConfirmTimeout is { } timeout
+                    && entry.Run.Status == TabularImportStatus.Confirming
+                    && _IsStalledConfirm(entry, currentNow, timeout)
+                );
             if (newlyExpired)
             {
+                var nextLease =
+                    entry.Run.Status == TabularImportStatus.Confirming && entry.Lease.State == RowLeaseState.Active
+                        ? RowLeaseRules.AbandonIfExpired(entry.Lease, currentNow).Next
+                        : entry.Lease;
+
                 _table.Write(
                     key,
                     entry with
                     {
                         Run = entry.Run with { Status = TabularImportStatus.Expired, UpdatedAt = currentNow },
+                        Lease = nextLease,
                     }
                 );
                 expiredRuns++;
@@ -903,15 +955,36 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         return new TabularRetentionDeleteResult(deletedRuns, deletedRowResults);
     }
 
-    private static bool _IsSweepCandidate(TabularImportRun run, DateTimeOffset now, bool includeCompleted) =>
-        (run.Status is TabularImportStatus.Staged or TabularImportStatus.Previewed && run.ExpiresAt <= now)
-        || (
-            !run.BlobDeleted
-            && (
-                run.Status is TabularImportStatus.Expired or TabularImportStatus.Cancelled
-                || (includeCompleted && run.Status == TabularImportStatus.Completed)
+    private static bool _IsSweepCandidate(
+        StoredEntry entry,
+        DateTimeOffset now,
+        bool includeCompleted,
+        TimeSpan? stalledConfirmTimeout
+    )
+    {
+        var run = entry.Run;
+        return (run.Status is TabularImportStatus.Staged or TabularImportStatus.Previewed && run.ExpiresAt <= now)
+            || (
+                stalledConfirmTimeout is { } timeout
+                && run.Status == TabularImportStatus.Confirming
+                && _IsStalledConfirm(entry, now, timeout)
             )
-        );
+            || (
+                !run.BlobDeleted
+                && (
+                    run.Status is TabularImportStatus.Expired or TabularImportStatus.Cancelled
+                    || (includeCompleted && run.Status == TabularImportStatus.Completed)
+                )
+            );
+    }
+
+    private static bool _IsStalledConfirm(StoredEntry entry, DateTimeOffset now, TimeSpan stalledConfirmTimeout)
+    {
+        var cutoff = now - stalledConfirmTimeout;
+        return entry.Lease.State == RowLeaseState.Active
+            ? entry.Lease.ExpiresAt <= cutoff
+            : entry.Run.UpdatedAt <= cutoff;
+    }
 
     private static bool _IsTerminal(TabularImportStatus status) =>
         status
@@ -920,11 +993,13 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
                 or TabularImportStatus.Expired
                 or TabularImportStatus.Cancelled;
 
+    private readonly record struct StoredRowResult(TabularImportRowResult Result, bool IsPreview);
+
     private sealed record StoredEntry(
         TabularImportRun Run,
         TabularImportStoredOptions ReadOptions,
         RowLeaseSnapshot Lease,
-        ImmutableList<TabularImportRowResult> RowResults,
+        ImmutableList<StoredRowResult> RowResults,
         int BlobDeleteAttempts = 0
     );
 }

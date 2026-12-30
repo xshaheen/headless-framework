@@ -1648,6 +1648,8 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
             string expectedContentSha256,
             TabularConfirmMode mode,
             bool allowInvalidRows,
+            string? confirmedBy = null,
+            IReadOnlyDictionary<string, string>? metadata = null,
             CancellationToken cancellationToken = default
         ) =>
             inner.TryBeginConfirmAsync(
@@ -1656,6 +1658,8 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
                 expectedContentSha256,
                 mode,
                 allowInvalidRows,
+                confirmedBy,
+                metadata,
                 cancellationToken
             );
 
@@ -1721,8 +1725,9 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         public ValueTask<TabularSweepClaimResult> ClaimExpiredForSweepAsync(
             int batchSize,
             bool includeCompleted,
+            TimeSpan? stalledConfirmTimeout = null,
             CancellationToken cancellationToken = default
-        ) => inner.ClaimExpiredForSweepAsync(batchSize, includeCompleted, cancellationToken);
+        ) => inner.ClaimExpiredForSweepAsync(batchSize, includeCompleted, stalledConfirmTimeout, cancellationToken);
 
         public ValueTask MarkBlobDeletedAsync(TabularImportRunKey key, CancellationToken cancellationToken = default) =>
             inner.MarkBlobDeletedAsync(key, cancellationToken);
@@ -2162,7 +2167,7 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
             staged.ContentSha256,
             TabularConfirmMode.Job,
             allowInvalidRows: false,
-            AbortToken
+            cancellationToken: AbortToken
         );
 
         var act = () => secondPipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken).AsTask();
@@ -2202,6 +2207,495 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         zeroPreview.Errors.Should().BeEmpty();
         zeroPreview.ErrorsTruncated.Should().BeTrue();
         zeroPreview.Run.Progress.PreviewErrorCount.Should().Be(2);
+    }
+
+    [Fact]
+    public void should_validate_stalled_confirm_timeout_option_bounds()
+    {
+        var valid = new ServiceCollection();
+        valid.AddHeadlessTabularImports(t =>
+        {
+            t.UseInMemory();
+            t.ConfigureOptions(o => o.StalledConfirmTimeout = TimeSpan.FromHours(24));
+        });
+        using (var sp = valid.BuildServiceProvider())
+        {
+            sp.GetRequiredService<IOptions<TabularImportsOptions>>()
+                .Value.StalledConfirmTimeout.Should()
+                .Be(TimeSpan.FromHours(24));
+        }
+
+        foreach (var bad in new[] { TimeSpan.Zero, TimeSpan.FromSeconds(-1), TimeSpan.FromDays(3651) })
+        {
+            var invalid = new ServiceCollection();
+            invalid.AddHeadlessTabularImports(t =>
+            {
+                t.UseInMemory();
+                t.ConfigureOptions(o => o.StalledConfirmTimeout = bad);
+            });
+            using var sp = invalid.BuildServiceProvider();
+            var act = () => sp.GetRequiredService<IOptions<TabularImportsOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+    }
+
+    [Fact]
+    public async Task should_reject_zero_row_file_with_missing_headers_in_preview_and_fail_confirm_when_headers_invalid()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var headerState = new HeaderValidatingState();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddSingleton(headerState);
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
+            tabular.AddImportHandler<HeaderValidatingHandler, SimpleItem>("strict-headers");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+
+        // 0-row file with wrong headers must be rejected during PreviewAsync and remain Staged.
+        await using var badHeaderStream = new MemoryStream(Encoding.UTF8.GetBytes("wrong_col\n"));
+        var stagedBad = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "strict-headers",
+                Format = TabularFormat.Csv,
+                FileName = "bad-headers.csv",
+                Content = badHeaderStream,
+            },
+            AbortToken
+        );
+
+        var actPreviewBad = () => pipeline.PreviewAsync(stagedBad.ImportId, cancellationToken: AbortToken).AsTask();
+        var badEx = await actPreviewBad.Should().ThrowAsync<TabularException>();
+        badEx.Which.Code.Should().Be(TabularImportsErrors.Codes.TabularImportInvalidHeaders);
+        headerState.SeenHeaders.Should().ContainSingle().Which.Should().Equal("wrong_col");
+        (await inspector.GetAsync(stagedBad.ImportId, AbortToken))!.Status.Should().Be(TabularImportStatus.Staged);
+
+        // 0-row file with required headers passes preview cleanly with TotalRows = 0.
+        await using var okHeaderStream = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\n"));
+        var stagedOk = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "strict-headers",
+                Format = TabularFormat.Csv,
+                FileName = "empty-valid.csv",
+                Content = okHeaderStream,
+            },
+            AbortToken
+        );
+
+        var previewOk = await pipeline.PreviewAsync(stagedOk.ImportId, cancellationToken: AbortToken);
+        previewOk.Run.Status.Should().Be(TabularImportStatus.Previewed);
+        previewOk.Run.Progress.TotalRows.Should().Be(0);
+
+        // If header requirements tighten before confirm, ExecuteConfirmAsync settles the run as Failed and calls OnFailedAsync.
+        headerState.RequireExtraColumn = "department";
+        var actConfirm = () =>
+            pipeline
+                .ConfirmAsync(
+                    stagedOk.ImportId,
+                    new TabularImportConfirmRequest
+                    {
+                        ExpectedContentSha256 = stagedOk.ContentSha256,
+                        Mode = TabularConfirmMode.Inline,
+                    },
+                    AbortToken
+                )
+                .AsTask();
+        var confirmEx = await actConfirm.Should().ThrowAsync<TabularException>();
+        confirmEx.Which.Code.Should().Be("import:missing_department");
+
+        var failed = await inspector.GetAsync(stagedOk.ImportId, AbortToken);
+        failed!.Status.Should().Be(TabularImportStatus.Failed);
+        failed.FailureCode.Should().Be("import:missing_department");
+        headerState.FailedRunIds.Should().Equal(stagedOk.ImportId);
+    }
+
+    [Fact]
+    public async Task should_invoke_execution_hooks_around_confirm_job_with_flowing_asynclocal_and_terminal_callbacks()
+    {
+        var blobs = new InMemoryTestBlobStorage();
+        var hookState = new HookObservationState();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IBlobStorage>(blobs);
+        services.AddSingleton(hookState);
+        services.AddHeadlessJobs(jobs =>
+        {
+            jobs.DisableBackgroundServices();
+            jobs.DisableStartupInitialization();
+        });
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+            tabular.UseJobsConfirm();
+            tabular.AddImportHandler<HookAwareImportHandler, SimpleItem>("hooked-items");
+            tabular.AddExecutionHook<PrincipalRestoringExecutionHook>();
+            tabular.AddExecutionHook<ThrowingCompletionExecutionHook>();
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nA-1,4\n"));
+        var staged = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "hooked-items",
+                Format = TabularFormat.Csv,
+                FileName = "hooked.csv",
+                OwnerId = "uploader-1",
+                Content = ms,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+
+        var confirm = await pipeline.ConfirmAsync(
+            staged.ImportId,
+            new TabularImportConfirmRequest
+            {
+                ExpectedContentSha256 = staged.ContentSha256,
+                Mode = TabularConfirmMode.Job,
+                ConfirmedBy = "approver-9",
+                Metadata = new Dictionary<string, string>(StringComparer.Ordinal) { ["actor_role"] = "reviewer" },
+            },
+            AbortToken
+        );
+        confirm.NewlyConfirmed.Should().BeTrue();
+        confirm.Run.ConfirmedBy.Should().Be("approver-9");
+        confirm.Run.Metadata.Should().ContainKey("actor_role").WhoseValue.Should().Be("reviewer");
+
+        // Execute through TabularImportConfirmJob to prove background job execution flows ambient context and hooks.
+        var job = ActivatorUtilities.CreateInstance<TabularImportConfirmJob>(sp);
+        await job.ExecuteAsync(
+            new JobContext<TabularImportConfirmArgs>(
+                new JobContext { FunctionName = "tabular.import-confirm" },
+                new TabularImportConfirmArgs(staged.TenantId, staged.ImportId)
+            ),
+            AbortToken
+        );
+
+        var finalRun = await inspector.GetAsync(staged.ImportId, AbortToken);
+        finalRun!.Status.Should().Be(TabularImportStatus.Completed);
+
+        // Ambient AsyncLocal flowed into header validation, parse, classify, commit, and both OnCompleted hooks
+        // despite async suspension inside OnExecuteConfirmAsync, and disposed after execution.
+        HookObservationState.AmbientActor.Value.Should().BeNull();
+        hookState
+            .ObservedActorsInHandler.Should()
+            .Equal(
+                "headers:approver-9:reviewer",
+                "parse:approver-9:reviewer",
+                "classify:approver-9:reviewer",
+                "commit:approver-9:reviewer"
+            );
+        hookState
+            .CompletedEvents.Should()
+            .Equal(
+                $"outer:{staged.ImportId}:Completed:approver-9:reviewer",
+                $"handler:{staged.ImportId}:Completed:approver-9:reviewer"
+            );
+        hookState.FailedEvents.Should().BeEmpty();
+
+        // Now verify coded TabularException triggers OnFailedAsync inside the restored ambient scope.
+        hookState.Reset();
+        await using var ms2 = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nA-2,5\n"));
+        var staged2 = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "hooked-items",
+                Format = TabularFormat.Csv,
+                FileName = "missing-blob.csv",
+                Content = ms2,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(staged2.ImportId, cancellationToken: AbortToken);
+        await pipeline.ConfirmAsync(
+            staged2.ImportId,
+            new TabularImportConfirmRequest
+            {
+                ExpectedContentSha256 = staged2.ContentSha256,
+                Mode = TabularConfirmMode.Job,
+                ConfirmedBy = "approver-11",
+                Metadata = new Dictionary<string, string>(StringComparer.Ordinal) { ["actor_role"] = "ops" },
+            },
+            AbortToken
+        );
+        await blobs.DeleteAsync(staged2.StagedBlob, AbortToken);
+
+        var actMissing = () => pipeline.ExecuteConfirmAsync(staged2.ImportId, AbortToken).AsTask();
+        await actMissing.Should().ThrowAsync<TabularException>();
+
+        HookObservationState.AmbientActor.Value.Should().BeNull();
+        hookState.CompletedEvents.Should().BeEmpty();
+        hookState
+            .FailedEvents.Should()
+            .Equal(
+                $"outer:{staged2.ImportId}:Failed:{TabularImportsErrors.Codes.TabularImportBlobMissing}:approver-11:ops",
+                $"handler:{staged2.ImportId}:Failed:{TabularImportsErrors.Codes.TabularImportBlobMissing}:approver-11:ops"
+            );
+
+        // Verify transient non-tabular failure triggers neither OnCompletedAsync nor OnFailedAsync.
+        hookState.Reset();
+        hookState.ThrowTransientInCommit = true;
+        await using var ms3 = new MemoryStream(Encoding.UTF8.GetBytes("code,qty\nA-3,5\n"));
+        var staged3 = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "hooked-items",
+                Format = TabularFormat.Csv,
+                FileName = "transient.csv",
+                Content = ms3,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(staged3.ImportId, cancellationToken: AbortToken);
+        var actTransient = () =>
+            pipeline
+                .ConfirmAsync(
+                    staged3.ImportId,
+                    new TabularImportConfirmRequest
+                    {
+                        ExpectedContentSha256 = staged3.ContentSha256,
+                        Mode = TabularConfirmMode.Inline,
+                        ConfirmedBy = "approver-12",
+                    },
+                    AbortToken
+                )
+                .AsTask();
+        await actTransient.Should().ThrowAsync<IOException>();
+        HookObservationState.AmbientActor.Value.Should().BeNull();
+        hookState.CompletedEvents.Should().BeEmpty();
+        hookState.FailedEvents.Should().BeEmpty();
+    }
+
+    private sealed class HeaderValidatingState
+    {
+        public List<IReadOnlyList<string>> SeenHeaders { get; } = [];
+        public string? RequireExtraColumn { get; set; }
+        public List<string> FailedRunIds { get; } = [];
+    }
+
+    private sealed class HeaderValidatingHandler(HeaderValidatingState state)
+        : ITabularImportHandler<SimpleItem>,
+            ITabularImportExecutionHook
+    {
+        public string ImportType => "strict-headers";
+
+        public ValueTask<Error?> ValidateHeadersAsync(
+            IReadOnlyList<string> headers,
+            CancellationToken cancellationToken
+        )
+        {
+            state.SeenHeaders.Add([.. headers]);
+            if (
+                !headers.Contains("code", StringComparer.OrdinalIgnoreCase)
+                || !headers.Contains("qty", StringComparer.OrdinalIgnoreCase)
+            )
+            {
+                return ValueTask.FromResult<Error?>(TabularImportsErrors.TabularImportInvalidHeaders());
+            }
+
+            if (state.RequireExtraColumn is { } extra && !headers.Contains(extra, StringComparer.OrdinalIgnoreCase))
+            {
+                return ValueTask.FromResult<Error?>(
+                    Error.InvalidRequest("import:missing_department", "Missing required department column.")
+                );
+            }
+
+            return ValueTask.FromResult<Error?>(null);
+        }
+
+        public ValueTask<TabularImportValidationResult<SimpleItem>> ParseAndValidateAsync(
+            TabularRow row,
+            CultureInfo culture,
+            CancellationToken cancellationToken
+        ) =>
+            ValueTask.FromResult(
+                TabularImportValidationResult<SimpleItem>.Valid(
+                    new SimpleItem(row.GetString("code")!, int.Parse(row.GetString("qty")!, culture)),
+                    row.GetString("code")!
+                )
+            );
+
+        public ValueTask<IReadOnlyDictionary<string, TabularRowOutcome>> ClassifyBatchAsync(
+            IReadOnlyList<TabularImportRowMatch<SimpleItem>> rows,
+            CancellationToken cancellationToken
+        ) =>
+            ValueTask.FromResult<IReadOnlyDictionary<string, TabularRowOutcome>>(
+                rows.ToDictionary(static r => r.MatchKey, static _ => TabularRowOutcome.New, StringComparer.Ordinal)
+            );
+
+        public ValueTask CommitChunkAsync(TabularImportChunk<SimpleItem> chunk, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnFailedAsync(TabularImportRun run, Exception exception, CancellationToken cancellationToken)
+        {
+            state.FailedRunIds.Add(run.ImportId);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class HookObservationState
+    {
+        public static AsyncLocal<string?> AmbientActor { get; } = new();
+        public List<string> ObservedActorsInHandler { get; } = [];
+        public List<string> CompletedEvents { get; } = [];
+        public List<string> FailedEvents { get; } = [];
+        public bool ThrowTransientInCommit { get; set; }
+
+        public void Reset()
+        {
+            ObservedActorsInHandler.Clear();
+            CompletedEvents.Clear();
+            FailedEvents.Clear();
+            ThrowTransientInCommit = false;
+        }
+    }
+
+    private sealed class PrincipalRestoringExecutionHook(HookObservationState state) : ITabularImportExecutionHook
+    {
+        public async ValueTask OnExecuteConfirmAsync(
+            TabularImportRun run,
+            Func<CancellationToken, ValueTask> next,
+            CancellationToken cancellationToken
+        )
+        {
+            // Yield asynchronously before setting AsyncLocal to prove ExecutionContext flows down into next().
+            await Task.Yield();
+            var previous = HookObservationState.AmbientActor.Value;
+            var role = run.Metadata?.GetValueOrDefault("actor_role") ?? "none";
+            HookObservationState.AmbientActor.Value = $"{run.ConfirmedBy}:{role}";
+            try
+            {
+                await next(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                HookObservationState.AmbientActor.Value = previous;
+            }
+        }
+
+        public ValueTask OnCompletedAsync(TabularImportRun run, CancellationToken cancellationToken)
+        {
+            state.CompletedEvents.Add($"outer:{run.ImportId}:{run.Status}:{HookObservationState.AmbientActor.Value}");
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask OnFailedAsync(TabularImportRun run, Exception exception, CancellationToken cancellationToken)
+        {
+            var code = exception is TabularException tex ? tex.Code : exception.GetType().Name;
+            state.FailedEvents.Add(
+                $"outer:{run.ImportId}:{run.Status}:{code}:{HookObservationState.AmbientActor.Value}"
+            );
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class ThrowingCompletionExecutionHook : ITabularImportExecutionHook
+    {
+        public ValueTask OnCompletedAsync(TabularImportRun run, CancellationToken cancellationToken) =>
+            ValueTask.FromException(new InvalidOperationException("Simulated notification failure."));
+
+        public ValueTask OnFailedAsync(
+            TabularImportRun run,
+            Exception exception,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromException(new InvalidOperationException("Simulated failure notification error."));
+    }
+
+    private sealed class HookAwareImportHandler(HookObservationState state)
+        : ITabularImportHandler<SimpleItem>,
+            ITabularImportExecutionHook
+    {
+        public string ImportType => "hooked-items";
+
+        public ValueTask<Error?> ValidateHeadersAsync(
+            IReadOnlyList<string> headers,
+            CancellationToken cancellationToken
+        )
+        {
+            if (HookObservationState.AmbientActor.Value is { } actor)
+            {
+                state.ObservedActorsInHandler.Add($"headers:{actor}");
+            }
+
+            return ValueTask.FromResult<Error?>(null);
+        }
+
+        public ValueTask<TabularImportValidationResult<SimpleItem>> ParseAndValidateAsync(
+            TabularRow row,
+            CultureInfo culture,
+            CancellationToken cancellationToken
+        )
+        {
+            if (HookObservationState.AmbientActor.Value is { } actor)
+            {
+                state.ObservedActorsInHandler.Add($"parse:{actor}");
+            }
+
+            return ValueTask.FromResult(
+                TabularImportValidationResult<SimpleItem>.Valid(
+                    new SimpleItem(row.GetString("code")!, int.Parse(row.GetString("qty")!, culture)),
+                    row.GetString("code")!
+                )
+            );
+        }
+
+        public ValueTask<IReadOnlyDictionary<string, TabularRowOutcome>> ClassifyBatchAsync(
+            IReadOnlyList<TabularImportRowMatch<SimpleItem>> rows,
+            CancellationToken cancellationToken
+        )
+        {
+            if (HookObservationState.AmbientActor.Value is { } actor)
+            {
+                state.ObservedActorsInHandler.Add($"classify:{actor}");
+            }
+
+            return ValueTask.FromResult<IReadOnlyDictionary<string, TabularRowOutcome>>(
+                rows.ToDictionary(static r => r.MatchKey, static _ => TabularRowOutcome.New, StringComparer.Ordinal)
+            );
+        }
+
+        public ValueTask CommitChunkAsync(TabularImportChunk<SimpleItem> chunk, CancellationToken cancellationToken)
+        {
+            if (HookObservationState.AmbientActor.Value is { } actor)
+            {
+                state.ObservedActorsInHandler.Add($"commit:{actor}");
+            }
+
+            if (state.ThrowTransientInCommit)
+            {
+                return ValueTask.FromException(new IOException("Simulated transient DB failure."));
+            }
+
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask OnCompletedAsync(TabularImportRun run, CancellationToken cancellationToken)
+        {
+            state.CompletedEvents.Add($"handler:{run.ImportId}:{run.Status}:{HookObservationState.AmbientActor.Value}");
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask OnFailedAsync(TabularImportRun run, Exception exception, CancellationToken cancellationToken)
+        {
+            var code = exception is TabularException tex ? tex.Code : exception.GetType().Name;
+            state.FailedEvents.Add(
+                $"handler:{run.ImportId}:{run.Status}:{code}:{HookObservationState.AmbientActor.Value}"
+            );
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class RecordingLogger<T>(List<int> eventIds) : ILogger<T>

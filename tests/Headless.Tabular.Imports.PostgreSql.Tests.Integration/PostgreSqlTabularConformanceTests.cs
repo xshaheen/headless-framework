@@ -68,13 +68,23 @@ public sealed class PostgreSqlTabularConformanceTests(PostgreSqlTabularFixture f
         var step4 = contributions
             .SelectMany(static c => c.Steps)
             .Single(static s => string.Equals(s.Version, "4", StringComparison.Ordinal));
+        var step5 = contributions
+            .SelectMany(static c => c.Steps)
+            .Single(static s => string.Equals(s.Version, "5", StringComparison.Ordinal));
 
         await using var connection = (NpgsqlConnection)Fixture.CreateConnection();
         await connection.OpenAsync(AbortToken);
-        await using var cmd = new NpgsqlCommand(step4.Sql, connection);
+        await using (var cmd = new NpgsqlCommand(step4.Sql, connection))
+        {
+            var act = () => cmd.ExecuteNonQueryAsync(AbortToken);
+            await act.Should().NotThrowAsync();
+        }
 
-        var act = () => cmd.ExecuteNonQueryAsync(AbortToken);
-        await act.Should().NotThrowAsync();
+        await using (var cmd = new NpgsqlCommand(step5.Sql, connection))
+        {
+            var act = () => cmd.ExecuteNonQueryAsync(AbortToken);
+            await act.Should().NotThrowAsync();
+        }
     }
 
     [Fact]
@@ -142,13 +152,21 @@ public sealed class PostgreSqlTabularConformanceTests(PostgreSqlTabularFixture f
             lockedRow.Should().NotBeNull();
         }
 
-        var firstClaim = await store.ClaimExpiredForSweepAsync(batchSize: 10, includeCompleted: false, AbortToken);
+        var firstClaim = await store.ClaimExpiredForSweepAsync(
+            batchSize: 10,
+            includeCompleted: false,
+            cancellationToken: AbortToken
+        );
         firstClaim.Candidates.Select(static c => c.Key.ImportId).Should().Contain(unlockedRun.ImportId);
         firstClaim.Candidates.Select(static c => c.Key.ImportId).Should().NotContain(lockedRun.ImportId);
 
         await lockTx.RollbackAsync(AbortToken);
 
-        var secondClaim = await store.ClaimExpiredForSweepAsync(batchSize: 10, includeCompleted: false, AbortToken);
+        var secondClaim = await store.ClaimExpiredForSweepAsync(
+            batchSize: 10,
+            includeCompleted: false,
+            cancellationToken: AbortToken
+        );
         secondClaim.Candidates.Select(static c => c.Key.ImportId).Should().Contain(lockedRun.ImportId);
     }
 }

@@ -297,6 +297,7 @@ internal sealed class TabularImportPipeline(
                     PreviewSkipCount = previewResult.SkipCount,
                     PreviewInvalidCount = previewResult.InvalidCount,
                     PreviewErrorCount = previewResult.ErrorCount,
+                    RowResults = previewResult.RowResults,
                 },
                 cancellationToken
             )
@@ -343,6 +344,18 @@ internal sealed class TabularImportPipeline(
             request.ExpectedContentSha256,
             nameof(request.ExpectedContentSha256)
         );
+
+        if (request.ConfirmedBy is not null)
+        {
+            TabularRequestResolver.ValidatePortableKeyText(
+                request.ConfirmedBy,
+                TabularImportFieldLimits.ConfirmedByMaxLength,
+                allowEmpty: true,
+                nameof(request.ConfirmedBy)
+            );
+        }
+
+        var metadata = TabularRequestResolver.ValidateAndCloneMetadata(request.Metadata, nameof(request.Metadata));
         var mode = request.Mode ?? resolver.CurrentOptions.DefaultConfirmMode;
 
         if (!Enum.IsDefined(mode))
@@ -361,7 +374,16 @@ internal sealed class TabularImportPipeline(
         var queue = unitOfWork is null && mode == TabularConfirmMode.Outbox ? _ResolveQueue() : null;
 
         var transition = await store
-            .TryBeginConfirmAsync(unitOfWork, key, normalizedSha, mode, request.AllowInvalidRows, cancellationToken)
+            .TryBeginConfirmAsync(
+                unitOfWork,
+                key,
+                normalizedSha,
+                mode,
+                request.AllowInvalidRows,
+                request.ConfirmedBy,
+                metadata,
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         if (!transition.NewlyConfirmed && transition.Run.Status != TabularImportStatus.Confirming)
@@ -521,55 +543,119 @@ internal sealed class TabularImportPipeline(
             adapter = handlers.GetRequired(run.ImportType);
         }
 
-        TabularImportRun completedRun;
+        TabularImportRun? completedRun = null;
         IBlobStorage blobStorage;
+        List<ITabularImportExecutionHook> hooks = [];
+        var settledFailed = false;
 
         try
         {
             blobStorage = _ResolveBlobStorage(options);
 
-            await using var download = await blobStorage
-                .OpenReadStreamAsync(run.StagedBlob, cancellationToken)
-                .ConfigureAwait(false)
-                ?? throw new TabularException(TabularImportsErrors.TabularImportBlobMissing(importId));
+            await using var scope = scopeFactory.CreateAsyncScope();
+            hooks = _ResolveExecutionHooks(scope.ServiceProvider, adapter);
 
-            var culture = _ResolveCulture(run.CultureName);
-            var readOptions = _BuildReadOptions(
-                stored.ReadOptions,
-                culture,
-                resolver.CurrentFormatOptions.Limits,
-                includeCellValues: false
-            );
+            async ValueTask executeCoreAsync(CancellationToken ct)
+            {
+                try
+                {
+                    await using var download = await blobStorage
+                        .OpenReadStreamAsync(run.StagedBlob, ct)
+                        .ConfigureAwait(false)
+                        ?? throw new TabularException(TabularImportsErrors.TabularImportBlobMissing(importId));
 
-            await using var rowReader = await reader
-                .OpenAsync(download.Stream, run.Format, readOptions, cancellationToken)
-                .ConfigureAwait(false);
+                    var culture = _ResolveCulture(run.CultureName);
+                    var readOptions = _BuildReadOptions(
+                        stored.ReadOptions,
+                        culture,
+                        resolver.CurrentFormatOptions.Limits,
+                        includeCellValues: false
+                    );
 
-            using var scope = scopeFactory.CreateScope();
-            await adapter
-                .ExecuteConfirmAsync(
-                    run,
-                    leaseGeneration,
-                    rowReader,
-                    culture,
-                    options.ChunkSize,
-                    (uow, checkpoint, ct) =>
-                        uow is not null
-                            ? uow.Tabular.RecordChunkCheckpointAsync(checkpoint, ct)
-                            : store.RecordChunkCheckpointAsync(
-                                unitOfWork: null,
-                                checkpoint,
-                                options.ConfirmLeaseDuration,
-                                ct
-                            ),
-                    scope.ServiceProvider,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+                    await using var rowReader = await reader
+                        .OpenAsync(download.Stream, run.Format, readOptions, ct)
+                        .ConfigureAwait(false);
 
-            completedRun = await store
-                .CompleteConfirmAsync(key, leaseGeneration, CancellationToken.None)
-                .ConfigureAwait(false);
+                    await adapter
+                        .ExecuteConfirmAsync(
+                            run,
+                            leaseGeneration,
+                            rowReader,
+                            culture,
+                            options.ChunkSize,
+                            (uow, checkpoint, checkpointCt) =>
+                                uow is not null
+                                    ? uow.Tabular.RecordChunkCheckpointAsync(checkpoint, checkpointCt)
+                                    : store.RecordChunkCheckpointAsync(
+                                        unitOfWork: null,
+                                        checkpoint,
+                                        options.ConfirmLeaseDuration,
+                                        checkpointCt
+                                    ),
+                            scope.ServiceProvider,
+                            ct
+                        )
+                        .ConfigureAwait(false);
+
+                    completedRun = await store
+                        .CompleteConfirmAsync(key, leaseGeneration, CancellationToken.None)
+                        .ConfigureAwait(false);
+
+                    await _InvokeOnCompletedHooksAsync(hooks, completedRun).ConfigureAwait(false);
+                }
+                catch (TabularException ex)
+                    when (!string.Equals(
+                            ex.Code,
+                            TabularImportsErrors.Codes.TabularImportLeaseConflict,
+                            StringComparison.Ordinal
+                        )
+                    )
+                {
+                    TabularImportRun failedRun;
+                    try
+                    {
+                        failedRun = await store
+                            .FailConfirmAsync(key, leaseGeneration, ex.Code, ex.Message, CancellationToken.None)
+                            .ConfigureAwait(false);
+                        settledFailed = true;
+                    }
+                    catch
+                    {
+                        // The run is still Confirming, so the caller must see a failure it retries, not the coded one that says
+                        // the run is settled. With the lease released, that retry records the failure at once.
+                        TabularLog.FailedToRecordTerminalFailure(logger, key.ImportId, ex.Code, ex);
+                        await _TryReleaseLeaseSafelyAsync(key, leaseGeneration).ConfigureAwait(false);
+                        throw;
+                    }
+
+                    await _InvokeOnFailedHooksAsync(hooks, failedRun, ex).ConfigureAwait(false);
+                    throw;
+                }
+            }
+
+            if (hooks.Count == 0)
+            {
+                await executeCoreAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                Func<CancellationToken, ValueTask> next = executeCoreAsync;
+                for (var i = hooks.Count - 1; i >= 0; i--)
+                {
+                    var hook = hooks[i];
+                    var currentNext = next;
+                    next = ct => hook.OnExecuteConfirmAsync(run, currentNext, ct);
+                }
+
+                await next(cancellationToken).ConfigureAwait(false);
+            }
+
+            if (completedRun is null)
+            {
+                throw new InvalidOperationException(
+                    $"An {nameof(ITabularImportExecutionHook)} returned from {nameof(ITabularImportExecutionHook.OnExecuteConfirmAsync)} without invoking next for tabular import '{key.ImportId}'."
+                );
+            }
         }
         catch (OperationCanceledException)
         {
@@ -588,11 +674,16 @@ internal sealed class TabularImportPipeline(
             // Another worker already took over the lease; do not overwrite its state or release its lease.
             throw;
         }
+        catch (TabularException) when (settledFailed)
+        {
+            throw;
+        }
         catch (TabularException ex)
         {
+            TabularImportRun failedRun;
             try
             {
-                await store
+                failedRun = await store
                     .FailConfirmAsync(key, leaseGeneration, ex.Code, ex.Message, CancellationToken.None)
                     .ConfigureAwait(false);
             }
@@ -605,6 +696,7 @@ internal sealed class TabularImportPipeline(
                 throw;
             }
 
+            await _InvokeOnFailedHooksAsync(hooks, failedRun, ex).ConfigureAwait(false);
             throw;
         }
         catch (Exception ex)
@@ -636,6 +728,68 @@ internal sealed class TabularImportPipeline(
     {
         var key = resolver.ResolveKey(importId);
         return store.CancelAsync(key, cancellationToken);
+    }
+
+    private static List<ITabularImportExecutionHook> _ResolveExecutionHooks(
+        IServiceProvider scopedServices,
+        ITabularImportHandlerAdapter adapter
+    )
+    {
+        var hooks = new List<ITabularImportExecutionHook>();
+        foreach (var hook in scopedServices.GetServices<ITabularImportExecutionHook>())
+        {
+            if (!hooks.Exists(existing => ReferenceEquals(existing, hook)))
+            {
+                hooks.Add(hook);
+            }
+        }
+
+        if (
+            adapter.ResolveExecutionHook(scopedServices) is { } handlerHook
+            && !hooks.Exists(existing => ReferenceEquals(existing, handlerHook))
+        )
+        {
+            hooks.Add(handlerHook);
+        }
+
+        return hooks;
+    }
+
+    private async ValueTask _InvokeOnCompletedHooksAsync(
+        List<ITabularImportExecutionHook> hooks,
+        TabularImportRun completedRun
+    )
+    {
+        foreach (var hook in hooks)
+        {
+            try
+            {
+                await hook.OnCompletedAsync(completedRun, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                TabularLog.ExecutionHookFailed(logger, completedRun.ImportId, hook.GetType().Name, "OnCompleted", ex);
+            }
+        }
+    }
+
+    private async ValueTask _InvokeOnFailedHooksAsync(
+        List<ITabularImportExecutionHook> hooks,
+        TabularImportRun failedRun,
+        Exception failure
+    )
+    {
+        foreach (var hook in hooks)
+        {
+            try
+            {
+                await hook.OnFailedAsync(failedRun, failure, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                TabularLog.ExecutionHookFailed(logger, failedRun.ImportId, hook.GetType().Name, "OnFailed", ex);
+            }
+        }
     }
 
     private string _ResolveConfirmLeaseHolder()
@@ -837,4 +991,17 @@ internal static partial class TabularLog
         Message = "Tabular import '{ImportId}' requires handler '{ImportType}', which is not registered on this host; releasing lease so another host can resume it."
     )]
     public static partial void ConfirmHandlerNotRegistered(ILogger logger, string importId, string importType);
+
+    [LoggerMessage(
+        EventId = 8110,
+        Level = LogLevel.Warning,
+        Message = "Tabular import execution hook '{HookType}' failed during {Phase} for import '{ImportId}'."
+    )]
+    public static partial void ExecutionHookFailed(
+        ILogger logger,
+        string importId,
+        string hookType,
+        string phase,
+        Exception exception
+    );
 }
