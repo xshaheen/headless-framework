@@ -859,6 +859,125 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         written.Detail.Should().NotContain("charity-a").And.NotContain("charity-b");
     }
 
+    public static TheoryData<string, int, LogLevel> AnsweredWithoutAnEntryOfTheirOwn =>
+        new()
+        {
+            { "conflict", StatusCodes.Status409Conflict, LogLevel.Debug },
+            { "version-mismatch-with-if-match", StatusCodes.Status412PreconditionFailed, LogLevel.Debug },
+            { "if-match-required", StatusCodes.Status428PreconditionRequired, LogLevel.Debug },
+            { "if-match-invalid", StatusCodes.Status400BadRequest, LogLevel.Debug },
+            { "validation", StatusCodes.Status422UnprocessableEntity, LogLevel.Debug },
+            { "mapped-402", StatusCodes.Status402PaymentRequired, LogLevel.Debug },
+            { "mapped-502", StatusCodes.Status502BadGateway, LogLevel.Warning },
+            { "not-implemented", StatusCodes.Status501NotImplemented, LogLevel.Warning },
+        };
+
+    // ASP.NET Core logs nothing for an exception an IExceptionHandler answered, so this entry is the only record of why.
+    [Theory]
+    [MemberData(nameof(AnsweredWithoutAnEntryOfTheirOwn))]
+    public async Task should_log_an_answered_exception_once_by_the_severity_of_its_status(
+        string scenario,
+        int expectedStatus,
+        LogLevel expectedLevel
+    )
+    {
+        // given
+        var mappings = new HeadlessProblemDetailsOptions();
+        if (scenario.StartsWith("mapped-", StringComparison.Ordinal))
+        {
+            mappings.MapException<LedgerException>(expectedStatus);
+        }
+
+        var harness = _CreateHarness(mappings: mappings);
+        var httpContext = new DefaultHttpContext();
+        if (string.Equals(scenario, "version-mismatch-with-if-match", StringComparison.Ordinal))
+        {
+            httpContext.Features.Set(IfMatchTagAccepted.Instance);
+        }
+
+        var exception = _CreateAnsweredException(scenario);
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
+
+        // then
+        result.Should().BeTrue();
+        _AssertWrittenProblem(harness, httpContext, expectedStatus);
+        var entry = harness.Logger.Entries.Should().ContainSingle().Subject;
+        entry.EventId.Id.Should().Be(5017);
+        entry.Level.Should().Be(expectedLevel);
+        entry.Exception.Should().BeSameAs(exception);
+    }
+
+    private static Exception _CreateAnsweredException(string scenario)
+    {
+        return scenario switch
+        {
+            "conflict" => new ConflictException(
+                new ConflictError("orders:shipped", "The order has shipped."),
+                "Order 42 has shipped.",
+                new InvalidOperationException("cause")
+            ),
+            "version-mismatch-with-if-match" => new VersionMismatchException(
+                new ConflictError("g:setting_version_mismatch", "The version changed.")
+            ),
+            "if-match-required" => new IfMatchRequiredException(),
+            "if-match-invalid" => new IfMatchInvalidException(),
+            "validation" => new FluentValidation.ValidationException([new ValidationFailure("Name", "Required")]),
+            "mapped-402" or "mapped-502" => new LedgerException(new InvalidOperationException("cause")),
+            "not-implemented" => new NotImplementedException("later"),
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, message: null),
+        };
+    }
+
+    [Fact]
+    public async Task should_log_an_answered_exception_when_the_client_accepts_no_json()
+    {
+        // given
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Headers.Accept = "text/html";
+        var exception = new NotImplementedException("later");
+
+        // when
+        await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
+
+        // then
+        harness.Written.Should().BeEmpty();
+        harness.Logger.Entries.Should().ContainSingle(e => e.EventId.Id == 5017 && e.Exception == exception);
+    }
+
+    [Fact]
+    public async Task should_not_log_a_second_entry_for_an_exception_with_its_own()
+    {
+        // given
+        Exception[] exceptions =
+        [
+            new UnavailableException(new UnavailableError("billing:down", "Billing is down.")),
+            new MissingTenantContextException(),
+            new DbUpdateConcurrencyException("stale"),
+            new DbUpdateException("save failed", _CreateProviderException("sqlserver", "2627")),
+            new LedgerException(_CreateProviderException("postgresql", "40P01")),
+            new TimeoutException("timed out"),
+            _CreateDatabaseTimeout("postgresql"),
+            _CreateDatabaseTimeout("sqlserver"),
+            new BadHttpRequestException("unreadable"),
+            _CreateFormLimitException(),
+        ];
+
+        foreach (var exception in exceptions)
+        {
+            var harness = _CreateHarness();
+
+            // when
+            var result = await harness.Handler.TryHandleAsync(new DefaultHttpContext(), exception, AbortToken);
+
+            // then
+            result.Should().BeTrue();
+            harness.Logger.Entries.Should().NotBeEmpty().And.NotContain(e => e.EventId.Id == 5017);
+        }
+    }
+
     [Fact]
     public async Task should_map_timeout_exception_to_503_without_retry_after_and_log_5004()
     {
