@@ -760,6 +760,11 @@ public static class JobsWorkflowRetentionScenarios
         // No workflow may be double-purged across two concurrent nodes.
         r1.PurgedWorkflowIds.Should().NotIntersectWith(r2.PurgedWorkflowIds);
 
+        // On SQL Server a pass skips a workflow row another transaction has locked, the other node's included, so two
+        // concurrent passes can leave an expired workflow behind. The next pass owes it.
+        var next = await backend.Store.PurgeExpiredWorkflowsAsync(maxBatchSize: 20, cancellationToken);
+        next.PurgedWorkflowIds.Intersect(r1.PurgedWorkflowIds.Concat(r2.PurgedWorkflowIds)).Should().BeEmpty();
+
         foreach (var id in expiredIds)
         {
             (await backend.Store.GetWorkflowAsync(id, cancellationToken)).Should().BeNull();
