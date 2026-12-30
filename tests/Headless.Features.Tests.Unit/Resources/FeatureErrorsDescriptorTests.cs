@@ -18,7 +18,11 @@ public sealed class FeatureErrorsDescriptorTests : TestBase
         _sut.ProviderIsReadonly("Default").Code.Should().Be(FeatureErrors.Codes.FeatureProviderReadonly);
         _sut.ProviderNotAllowed("Reports", "Tenant").Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotAllowed);
         _sut.VersionMismatch("Tenant").Code.Should().Be(FeatureErrors.Codes.FeatureVersionMismatch);
-        FeatureErrors.FeatureCurrentlyNotAvailable().Code.Should().Be(FeatureErrors.Codes.FeatureCurrentlyNotAvailable);
+        _sut.VersionMismatch("Tenant").Params!["providerName"].Should().Be("Tenant");
+        FeatureErrors
+            .FeatureCurrentlyNotAvailable("Single", new[] { "Reports" })
+            .Code.Should()
+            .Be(FeatureErrors.Codes.FeatureCurrentlyNotAvailable);
     }
 
     [Fact]

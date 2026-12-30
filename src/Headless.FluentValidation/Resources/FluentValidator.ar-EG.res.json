@@ -9,7 +9,7 @@
     "invalid_egyptian_national_id": "الرقم القومي ده مش صحيح.",
     "invalid_url": "الرابط ده مش صحيح.",
     "invalid_origin_format": "عنوان الموقع \"{{PropertyValue}}\" مش صحيح. اكتب الرابط كامل، زي: https://example.com",
-    "invalid_origin_scheme": "عنوان الموقع لازم يبدأ بـ http:// أو https://. القيمة الحالية بتبدأ بـ {{Scheme}}.",
+    "invalid_origin_scheme": "عنوان الموقع لازم يبدأ بـ http:// أو https://. القيمة الحالية بتبدأ بـ {@scheme}.",
     "invalid_origin_path": "اكتب عنوان الموقع بس، من غير صفحات داخلية أو علامات استفهام أو أجزاء زيادة.",
     "invalid_origin_trailing_slash": "احذف علامة / من آخر عنوان الموقع.",
     "invalid_latitude": "قيمة خط العرض مش صحيحة. لازم تكون من -90 لـ 90.",

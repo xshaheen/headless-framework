@@ -5,7 +5,11 @@ using Headless;
 using Headless.Api;
 using Headless.Api.Identity;
 using Headless.Api.Resources;
+using Headless.Features;
+using Headless.FluentValidation;
+using Headless.Permissions;
 using Headless.Primitives;
+using Headless.Settings;
 using Headless.Testing.Tests;
 using File = System.IO.File;
 
@@ -237,6 +241,44 @@ public sealed partial class HeadlessWireContractTests : TestBase
         // Hand-written *ErrorCodes catalogs and reflected classes keep Params null (unknown).
         frameworkCodes[CommonErrorCodes.Conflict].Params.Should().BeNull();
         HeadlessWireContract.ReadErrorCodes([typeof(ExtraErrorCodes)]).Single().Params.Should().BeNull();
+    }
+
+    // Each of these sends params to clients, so an undeclared one publishes an empty schema in x-headless-error-codes.
+    [Theory]
+    [InlineData(IdentityErrors.Codes.Auth.InvalidUsername, "userName:String")]
+    [InlineData(IdentityErrors.Codes.Auth.InvalidEmail, "email:String")]
+    [InlineData(IdentityErrors.Codes.Auth.InvalidRole, "name:String")]
+    [InlineData(IdentityErrors.Codes.Auth.DuplicateRoleName, "name:String")]
+    [InlineData(IdentityErrors.Codes.Auth.AlreadyInRole, "name:String")]
+    [InlineData(IdentityErrors.Codes.Auth.NotInRole, "name:String")]
+    [InlineData(IdentityErrors.Codes.Auth.PasswordTooShort, "minLength:Int")]
+    [InlineData(IdentityErrors.Codes.Auth.PasswordRequiresUniqueChars, "uniqueChars:Int")]
+    [InlineData(IdentityErrors.Codes.Auth.RequestForgetPasswordAttemptsExceeded, "period:TimeSpan,maxAttempts:Int")]
+    [InlineData(
+        IdentityErrors.Codes.Auth.RequestForgetPasswordCooldown,
+        "timeUntilNextRequest:TimeSpan,timeToCooldown:TimeSpan"
+    )]
+    [InlineData(IdentityErrors.Codes.Auth.RequestVerifyEmailAttemptsExceeded, "maxAttempts:Int,period:TimeSpan")]
+    [InlineData(
+        IdentityErrors.Codes.Auth.RequestVerifyEmailCooldown,
+        "timeUntilNextRequest:TimeSpan,timeToCooldown:TimeSpan"
+    )]
+    [InlineData(IdentityErrors.Codes.User.DuplicateUsername, "userName:String")]
+    [InlineData(IdentityErrors.Codes.User.DuplicateEmail, "email:String")]
+    [InlineData(PermissionErrors.Codes.PermissionSomeNotDefined, "permissionNames:Any")]
+    [InlineData(PermissionErrors.Codes.PermissionSomeDisabled, "permissionNames:Any")]
+    [InlineData(PermissionErrors.Codes.PermissionProviderNotAllowedForSome, "providerName:String,permissionNames:Any")]
+    [InlineData(PermissionErrors.Codes.PermissionVersionMismatch, "providerName:String")]
+    [InlineData(FeatureErrors.Codes.FeatureCurrentlyNotAvailable, "type:String,featureNames:Any")]
+    [InlineData(FeatureErrors.Codes.FeatureVersionMismatch, "providerName:String")]
+    [InlineData(SettingErrors.Codes.SettingVersionMismatch, "providerName:String")]
+    [InlineData(FluentValidatorErrors.Codes.InvalidOriginScheme, "scheme:String")]
+    public void should_declare_every_param_that_a_framework_catalog_error_sends(string code, string expected)
+    {
+        var entry = FrameworkErrorCodes.Read().Single(e => string.Equals(e.Code, code, StringComparison.Ordinal));
+
+        string.Join(',', entry.Params!.Select(param => $"{param.Name}:{param.Type}")).Should().Be(expected);
+        entry.Params!.Should().OnlyContain(param => !param.IsNullable);
     }
 
     [Fact]

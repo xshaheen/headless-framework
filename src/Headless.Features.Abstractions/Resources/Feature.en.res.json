@@ -5,6 +5,7 @@
   "errors": {
     "conflict": {
       "feature_currently_not_available": "This feature is currently unavailable.",
+      "@feature_currently_not_available": { "params": { "@type": "string", "@featureNames": "any" } },
       "feature_not_defined": "The feature '{@featureName}' is undefined.",
       "@feature_not_defined": { "params": { "@featureName": "string" } },
       "feature_provider_not_found": "No feature value provider named '{@providerName}' is registered.",
@@ -13,7 +14,8 @@
       "@feature_provider_readonly": { "params": { "@providerKey": "string" } },
       "feature_provider_not_allowed": "Feature {@featureName} does not allow the {@providerName} provider.",
       "@feature_provider_not_allowed": { "params": { "@featureName": "string", "@providerName": "string" } },
-      "feature_version_mismatch": "The features changed after they were read. Read them again and retry."
+      "feature_version_mismatch": "The features changed after they were read. Read them again and retry.",
+      "@feature_version_mismatch": { "params": { "@providerName": "string" } }
     }
   }
 }

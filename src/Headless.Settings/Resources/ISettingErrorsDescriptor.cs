@@ -115,7 +115,7 @@ internal sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
     public ConflictError VersionMismatch(string providerName) => CreateVersionMismatch(providerName);
 
     internal static ConflictError CreateVersionMismatch(string providerName) =>
-        SettingErrors.SettingVersionMismatch().WithParam("providerName", providerName);
+        SettingErrors.SettingVersionMismatch(providerName);
 
     /// <inheritdoc/>
     public ConflictError DecryptionFailed(string settingName) =>

@@ -7,6 +7,6 @@
     "permission_some_disabled": "بعض الصلاحيات معطّلة.",
     "permission_provider_not_found": "مقدم الصلاحيات غير معروف: {@providerName}.",
     "permission_provider_not_allowed": "الصلاحية '{@permissionName}' لا تدعم مقدم الصلاحيات '{@providerName}'.",
-    "permission_provider_not_allowed_for_some": "مقدم الصلاحيات '{providerName}' غير مدعوم في بعض الصلاحيات."
+    "permission_provider_not_allowed_for_some": "مقدم الصلاحيات '{@providerName}' غير مدعوم في بعض الصلاحيات."
   }
 }

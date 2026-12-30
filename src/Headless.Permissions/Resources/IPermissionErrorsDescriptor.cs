@@ -40,23 +40,20 @@ public interface IPermissionErrorsDescriptor
 internal sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescriptor
 {
     public ConflictError SomePermissionsAreNotDefined(IReadOnlyCollection<string> permissionNames) =>
-        PermissionErrors.PermissionSomeNotDefined().WithParam("permissionNames", permissionNames);
+        PermissionErrors.PermissionSomeNotDefined(permissionNames);
 
     public ConflictError SomePermissionsAreDisabled(IReadOnlyCollection<string> permissionNames) =>
-        PermissionErrors.PermissionSomeDisabled().WithParam("permissionNames", permissionNames);
+        PermissionErrors.PermissionSomeDisabled(permissionNames);
 
     public ConflictError ProviderNotDefinedForSomePermissions(
         IReadOnlyCollection<string> permissionNames,
         string providerName
-    )
-    {
-        // providerName is formatted into the description but not captured by the catalog, so the params keep the
-        // permissionNames-then-providerName order callers already read.
-        return PermissionErrors
-            .PermissionProviderNotAllowedForSome(providerName, formatCulture: CultureInfo.InvariantCulture)
-            .WithParam("permissionNames", permissionNames)
-            .WithParam("providerName", providerName);
-    }
+    ) =>
+        PermissionErrors.PermissionProviderNotAllowedForSome(
+            providerName,
+            permissionNames,
+            formatCulture: CultureInfo.InvariantCulture
+        );
 
     public ConflictError PermissionIsNotDefined(string permissionName) =>
         PermissionErrors.PermissionNotDefined(permissionName, formatCulture: CultureInfo.InvariantCulture);
@@ -71,7 +68,7 @@ internal sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescr
     public ConflictError VersionMismatch(string providerName) => CreateVersionMismatch(providerName);
 
     internal static ConflictError CreateVersionMismatch(string providerName) =>
-        PermissionErrors.PermissionVersionMismatch().WithParam("providerName", providerName);
+        PermissionErrors.PermissionVersionMismatch(providerName);
 
     public ConflictError PermissionProviderNotDefined(string permissionName, string providerName) =>
         PermissionErrors.PermissionProviderNotAllowed(

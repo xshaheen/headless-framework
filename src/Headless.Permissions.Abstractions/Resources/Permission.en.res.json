@@ -5,17 +5,21 @@
   "errors": {
     "conflict": {
       "permission_version_mismatch": "The permissions changed after they were read. Read them again and retry.",
+      "@permission_version_mismatch": { "params": { "@providerName": "string" } },
       "permission_not_defined": "The permission '{@permissionName}' is undefined.",
       "@permission_not_defined": { "params": { "@permissionName": "string" } },
       "permission_some_not_defined": "Some permissions are not defined.",
+      "@permission_some_not_defined": { "params": { "@permissionNames": "any" } },
       "permission_disabled": "The permission '{@permissionName}' is disabled.",
       "@permission_disabled": { "params": { "@permissionName": "string" } },
       "permission_some_disabled": "Some permissions are disabled.",
+      "@permission_some_disabled": { "params": { "@permissionNames": "any" } },
       "permission_provider_not_found": "Unknown permission management provider: {@providerName}.",
       "@permission_provider_not_found": { "params": { "@providerName": "string" } },
       "permission_provider_not_allowed": "The permission '{@permissionName}' does not have a provider '{@providerName}'.",
       "@permission_provider_not_allowed": { "params": { "@permissionName": "string", "@providerName": "string" } },
-      "permission_provider_not_allowed_for_some": "The provider '{providerName}' is not defined for some permissions."
+      "permission_provider_not_allowed_for_some": "The provider '{@providerName}' is not defined for some permissions.",
+      "@permission_provider_not_allowed_for_some": { "params": { "@providerName": "string", "@permissionNames": "any" } }
     }
   }
 }

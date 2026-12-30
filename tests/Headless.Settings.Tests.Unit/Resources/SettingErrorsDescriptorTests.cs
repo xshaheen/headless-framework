@@ -21,5 +21,6 @@ public sealed class SettingErrorsDescriptorTests : TestBase
         _sut.CurrentTenantNotAvailable().Code.Should().Be(SettingErrors.Codes.SettingTenantNotAvailable);
         _sut.DecryptionFailed("App.Secret").Code.Should().Be(SettingErrors.Codes.SettingDecryptionFailed);
         _sut.VersionMismatch("Tenant").Code.Should().Be(SettingErrors.Codes.SettingVersionMismatch);
+        _sut.VersionMismatch("Tenant").Params!["providerName"].Should().Be("Tenant");
     }
 }

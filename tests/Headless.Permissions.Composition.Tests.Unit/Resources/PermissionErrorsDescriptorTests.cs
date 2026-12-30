@@ -31,4 +31,19 @@ public sealed class PermissionErrorsDescriptorTests : TestBase
             .Be(PermissionErrors.Codes.PermissionProviderNotAllowed);
         _sut.VersionMismatch("Role").Code.Should().Be(PermissionErrors.Codes.PermissionVersionMismatch);
     }
+
+    [Fact]
+    public void should_send_permission_and_provider_names_as_params()
+    {
+        string[] names = ["Orders.View"];
+
+        _sut.SomePermissionsAreNotDefined(names).Params!["permissionNames"].Should().BeSameAs(names);
+        _sut.SomePermissionsAreDisabled(names).Params!["permissionNames"].Should().BeSameAs(names);
+        _sut.VersionMismatch("Role").Params!["providerName"].Should().Be("Role");
+
+        var notAllowed = _sut.ProviderNotDefinedForSomePermissions(names, "Role");
+        notAllowed.Message.Should().Be("The provider 'Role' is not defined for some permissions.");
+        notAllowed.Params!["permissionNames"].Should().BeSameAs(names);
+        notAllowed.Params!["providerName"].Should().Be("Role");
+    }
 }

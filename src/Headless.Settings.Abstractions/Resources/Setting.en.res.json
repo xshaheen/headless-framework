@@ -5,6 +5,7 @@
   "errors": {
     "conflict": {
       "setting_version_mismatch": "The settings changed after they were read. Read them again and retry.",
+      "@setting_version_mismatch": { "params": { "@providerName": "string" } },
       "setting_not_defined": "Setting definition not found for setting name: {@settingName}.",
       "@setting_not_defined": { "params": { "@settingName": "string" } },
       "setting_provider_not_found": "Setting provider not found for provider name: {@providerName}.",
