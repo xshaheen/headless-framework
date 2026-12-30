@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Jobs;
 
 /// <summary>
@@ -135,10 +137,7 @@ public sealed class JobWorkflowBuilder
             throw new InvalidOperationException("A schedule policy has already been declared on this builder.");
         }
 
-        if (!Enum.IsDefined(violationAction))
-        {
-            throw new ArgumentOutOfRangeException(nameof(violationAction));
-        }
+        Argument.IsInEnum(violationAction);
 
         _schedulePolicyName = JobContract.ValidateName(policyName);
         _schedulePolicyViolationAction = violationAction;

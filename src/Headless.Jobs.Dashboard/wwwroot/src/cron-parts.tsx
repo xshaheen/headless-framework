@@ -242,16 +242,7 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
               </li>
             ))}
           </ol>
-          {shown.skipped?.length ? (
-            <ol aria-label="Skipped by the schedule policy">
-              {shown.skipped.map((skip) => (
-                <li key={skip.at}>
-                  <Mono>{previewZone ? format.zonedTime(skip.at, previewZone) : format.exactTime(skip.at)}</Mono>{' '}
-                  {skip.reason}
-                </li>
-              ))}
-            </ol>
-          ) : null}
+          <SkippedFires skipped={shown.skipped} zone={previewZone} />
         </span>
       )
     ) : undefined
@@ -549,7 +540,26 @@ function CronOccurrences({ cronJob }: { cronJob: CronJob }) {
   )
 }
 
-/** `read` is the cron job's own read, the only one that carries its next fires. */
+export function SkippedFires({
+  skipped,
+  zone,
+}: {
+  skipped: { at: string; reason: string }[] | undefined
+  zone: ReturnType<typeof usableTimeZone>
+}) {
+  const format = useFormat()
+
+  return skipped?.length ? (
+    <ol aria-label="Skipped by the schedule policy">
+      {skipped.map((skip) => (
+        <li key={skip.at}>
+          <Mono>{zone ? format.zonedTime(skip.at, zone) : format.exactTime(skip.at)}</Mono> {skip.reason}
+        </li>
+      ))}
+    </ol>
+  ) : null
+}
+
 function PolicyLink({ name }: { name: string | undefined }) {
   return name ? (
     <Link to={`/jobs/schedule-policies/${encodeURIComponent(name)}`}>
@@ -560,6 +570,7 @@ function PolicyLink({ name }: { name: string | undefined }) {
   )
 }
 
+/** `read` is the cron job's own read, the only one that carries its next fires. */
 export function CronPanel({
   cronJob,
   read,

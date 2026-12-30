@@ -22,6 +22,32 @@ namespace Headless.Jobs;
 internal sealed class NodeLocalCronSuppressions
 {
     private readonly ConcurrentDictionary<Guid, long> _suppressedRevisions = new();
+    private readonly ConcurrentDictionary<Guid, (long Revision, DateTimeOffset Until)> _held = new();
+
+    /// <summary>
+    /// Sets <paramref name="cronJobId"/> aside until <paramref name="until"/>, for a condition that can be repaired
+    /// without changing the definition, such as an unreadable schedule policy.
+    /// </summary>
+    /// <returns><see langword="true"/> the first time at this revision, so the caller logs once.</returns>
+    public bool Hold(Guid cronJobId, long scheduleRevision, DateTimeOffset until)
+    {
+        var first = !_held.TryGetValue(cronJobId, out var held) || held.Revision != scheduleRevision;
+        _held[cronJobId] = (scheduleRevision, until);
+
+        return first;
+    }
+
+    /// <summary>Whether <see cref="Hold"/> still sets this revision aside at <paramref name="now"/>.</summary>
+    public bool IsHeld(Guid cronJobId, long scheduleRevision, DateTimeOffset now)
+    {
+        return _held.TryGetValue(cronJobId, out var held) && held.Revision == scheduleRevision && now < held.Until;
+    }
+
+    /// <summary>Forgets a hold once the definition can be evaluated again, so a later failure is logged again.</summary>
+    public void Release(Guid cronJobId)
+    {
+        _held.TryRemove(cronJobId, out _);
+    }
 
     /// <summary>
     /// Records that this node cannot evaluate <paramref name="cronJobId"/> at

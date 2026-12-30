@@ -117,6 +117,34 @@ public sealed class SchedulePolicyCalendarTests : TestBase
         missing.Should().Throw<JobSchedulePolicyNotFoundException>();
     }
 
+    [Fact]
+    public void should_keep_a_wrapped_window_open_past_midnight()
+    {
+        var calendar = _Compile(_Window("night", "UTC", "22:00", "06:00"));
+
+        calendar.IsAdmitted(_At("2026-01-06T01:00:00Z")).Should().BeTrue();
+        calendar.IsAdmitted(_At("2026-01-06T06:00:00Z")).Should().BeFalse();
+        calendar.NextAdmitted(_At("2026-01-06T06:00:00Z")).Should().Be(_At("2026-01-06T22:00:00Z"));
+    }
+
+    [Fact]
+    public void should_refuse_a_policy_that_cannot_mean_anything()
+    {
+        SchedulePolicy[] invalid =
+        [
+            new SchedulePolicyBuilder("zone").InTimeZone("Nowhere/City").Build(),
+            _Window("empty", "UTC", "09:00", "09:00"),
+            new SchedulePolicyBuilder("month").ExcludeAnnualDate(13, 1).Build(),
+        ];
+
+        foreach (var policy in invalid)
+        {
+            var normalize = () => SchedulePolicyValidator.Normalize(policy);
+
+            normalize.Should().Throw<ArgumentException>(policy.Name);
+        }
+    }
+
     private static ScheduleCalendar _Compile(params SchedulePolicy[] policies)
     {
         return ScheduleCalendar.Compile(

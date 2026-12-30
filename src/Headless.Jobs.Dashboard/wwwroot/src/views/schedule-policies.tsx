@@ -22,7 +22,12 @@ import { useJobsCommands } from '../runs.ts'
 export default function SchedulePoliciesView() {
   const { api } = useDashboard()
   const format = useFormat()
-  const policies = useQuery({ queryKey: ['jobs', 'schedule-policies'], queryFn: () => fetchSchedulePolicies(api) })
+  const policies = useQuery({
+    queryKey: ['jobs', 'schedule-policies'],
+    staleTime: 0,
+    refetchOnMount: 'always',
+    queryFn: () => fetchSchedulePolicies(api),
+  })
   const rows = (policies.data ?? []).map((policy) => ({ ...policy, id: policy.name }))
   const frame = usePageFrame({ viewId: 'jobs.schedule-policies', rows })
   const open = rows.find((row) => row.id === frame.openId)

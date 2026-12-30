@@ -16,7 +16,8 @@ internal partial class JobsManager
         TimeSpan? delay,
         CoordinatedJobContext? coordinated,
         bool keyed,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ScheduleCalendars? batch = null
     )
     {
         if (root.SchedulePolicyName is not { } policyName)
@@ -32,7 +33,7 @@ internal partial class JobsManager
             );
         }
 
-        var calendars = _CalendarsFor(coordinated);
+        var calendars = batch ?? _CalendarsFor(coordinated);
         var calendar = (await calendars.GetAsync(policyName, cancellationToken).ConfigureAwait(false))!;
         var now = await calendars.GetStoreNowAsync(cancellationToken).ConfigureAwait(false);
         var requested = root.ScheduledAt?.ToUniversalTime() ?? (now + (delay ?? TimeSpan.Zero));
@@ -72,7 +73,7 @@ internal partial class JobsManager
     /// Refuses an edit that moves a job to an instant its policy excludes. An edit reports the violation whatever the
     /// job was scheduled with: the action belongs to the scheduling call and is not stored.
     /// </summary>
-    private async Task _AdmitEditAsync(TimeJobEntity job, CancellationToken cancellationToken)
+    private async Task _AdmitEditAsync(TimeJobEntity job, ScheduleCalendars? batch, CancellationToken cancellationToken)
     {
         if (job.SchedulePolicyName is null)
         {
@@ -88,7 +89,8 @@ internal partial class JobsManager
         }
 
         job.SchedulePolicyViolationAction = SchedulePolicyViolationAction.Reject;
-        await _AdmitAsync(job, delay: null, coordinated: null, keyed: false, cancellationToken).ConfigureAwait(false);
+        await _AdmitAsync(job, delay: null, coordinated: null, keyed: false, cancellationToken, batch)
+            .ConfigureAwait(false);
     }
 
     private static void _SkipTree(TimeJobEntity root, string reason, DateTimeOffset now)

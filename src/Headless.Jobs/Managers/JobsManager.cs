@@ -298,8 +298,39 @@ internal partial class JobsManager(
             _EnsureValidRetries(entity);
             _EnsureValidJoinGroups(entity);
 
-            delay = await _AdmitAsync(entity, delay, coordinated, keyed: false, cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                delay = await _AdmitAsync(entity, delay, coordinated, keyed: false, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (JobSchedulePolicyRejectedException) when (idempotency is not null)
+            {
+                // A replay of accepted work must return that job, even once the window has closed. The read
+                // reserves nothing, so a first call that is refused still leaves the key free.
+                var existing = coordinated is { } readContext
+                    ? await readContext
+                        .Writer.ReadIdempotentTimeJobIdAsync(
+                            entity,
+                            idempotency.Value.Key,
+                            readContext.Relational,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false)
+                    : await persistenceProvider
+                        .FindIdempotentTimeJobIdAsync(entity, idempotency.Value.Key, cancellationToken)
+                        .ConfigureAwait(false);
+
+                if (existing is not { } existingId)
+                {
+                    throw;
+                }
+
+                _logger.IdempotentEnqueueHit(entity.Function, existingId);
+                entity.Id = existingId;
+                persisted = true;
+
+                return entity;
+            }
 
             var dueTimes = new RelativeDueTimes();
             _ResolveRootDueTime(entity, delay ?? TimeSpan.Zero, dueTimes);
@@ -795,7 +826,7 @@ internal partial class JobsManager(
         try
         {
             _EnsureAcyclicTimeJobTree(timeJob);
-            await _AdmitEditAsync(timeJob, cancellationToken).ConfigureAwait(false);
+            await _AdmitEditAsync(timeJob, batch: null, cancellationToken).ConfigureAwait(false);
 
             // The store stamps UpdatedAt from its own clock: it is the token a claim compares, so the node clock never
             // sets it.
@@ -1523,6 +1554,8 @@ internal partial class JobsManager(
         // treat a stale captured value as an explicit one.
         var tenantSnapshot = _SnapshotTreeTenants(entities);
         var persisted = false;
+        var admissionCalendars = _CalendarsFor(coordinated);
+
         try
         {
             foreach (var entity in entities)
@@ -1582,7 +1615,14 @@ internal partial class JobsManager(
 
                 try
                 {
-                    await _AdmitAsync(entity, delay: null, coordinated, keyed: false, cancellationToken)
+                    await _AdmitAsync(
+                            entity,
+                            delay: null,
+                            coordinated,
+                            keyed: false,
+                            cancellationToken,
+                            admissionCalendars
+                        )
                         .ConfigureAwait(false);
                 }
                 catch (JobSchedulePolicyRejectedException ex)
@@ -2035,6 +2075,7 @@ internal partial class JobsManager(
         var validTickers = new List<TimeJobEntity>();
         var errors = new List<Exception>();
         var needsRestart = false;
+        var editCalendars = _CalendarsFor(coordinated: null);
 
         foreach (var timeJob in timeJobs)
         {
@@ -2065,7 +2106,7 @@ internal partial class JobsManager(
                     _RejectReservedWorkflowFieldsOnTree(child);
                 }
 
-                await _AdmitEditAsync(timeJob, cancellationToken).ConfigureAwait(false);
+                await _AdmitEditAsync(timeJob, editCalendars, cancellationToken).ConfigureAwait(false);
 
                 // The store stamps UpdatedAt from its own clock, as on the single-job path.
                 _StoreScheduledTimesInUtc(timeJob);

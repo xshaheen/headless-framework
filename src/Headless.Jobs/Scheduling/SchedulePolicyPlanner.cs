@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Jobs.Internal;
+
 namespace Headless.Jobs;
 
 /// <summary>
@@ -28,6 +30,7 @@ internal static class SchedulePolicyPlanner
         {
             var candidate = SchedulePolicyValidator.Normalize(policy);
             var existing = stored.GetValueOrDefault(candidate.Name);
+            candidate = _KeepElapsedDates(candidate, existing, state.StoreNow);
             var owner = seedOwner ?? existing?.SeedOwner;
             var changed = existing is null || !SchedulePolicyValidator.HasSameContent(existing, candidate);
 
@@ -124,6 +127,31 @@ internal static class SchedulePolicyPlanner
         };
     }
 
+    // Providers are read from yesterday on. A date dropped for having passed would make the run it excluded due again,
+    // because skipped runs never move a definition's watermark.
+    private static SchedulePolicy _KeepElapsedDates(
+        SchedulePolicy candidate,
+        SchedulePolicy? existing,
+        DateTimeOffset storeNow
+    )
+    {
+        if (existing is null || candidate.DateProviderNames.Count == 0)
+        {
+            return candidate;
+        }
+
+        var yesterday = DateOnly.FromDateTime(storeNow.UtcDateTime).AddDays(-1);
+        var oldest = yesterday.AddDays(-ScheduleCalendar.Horizon.Days);
+        var elapsed = existing.ProvidedExcludedDates.Where(x => x >= oldest && x < yesterday).ToArray();
+
+        return elapsed.Length == 0
+            ? candidate
+            : candidate with
+            {
+                ProvidedExcludedDates = [.. elapsed.Union(candidate.ProvidedExcludedDates).Order()],
+            };
+    }
+
     /// <summary>Deletes <paramref name="name"/> when nothing references it.</summary>
     /// <exception cref="JobSchedulePolicyInUseException">A cron definition or a policy references it.</exception>
     public static SchedulePolicyChange Delete(SchedulePolicyState state, string name)
@@ -142,17 +170,40 @@ internal static class SchedulePolicyPlanner
     }
 
     /// <summary>
-    /// Deletes several policies together, so ones that reference only each other can all go.
+    /// Deletes several policies together, so ones that reference only each other can all go. A policy still named by
+    /// a retired seeded definition, which lasts while its run does, stays for a later seed, with everything it
+    /// references.
     /// </summary>
     /// <exception cref="JobSchedulePolicyInUseException">
-    /// A cron definition, or a policy that stays, references one of them.
+    /// A live cron definition, or a policy that stays, references one of them.
     /// </exception>
     public static SchedulePolicyChange Retire(SchedulePolicyState state, IReadOnlyList<string> names)
     {
         var retiring = names.ToHashSet(StringComparer.Ordinal);
+        var awaited = new Stack<string>(
+            state
+                .CronJobs.Where(x => JobsSeedId.IsRetiredMarker(x.InitIdentifier))
+                .Select(x => x.SchedulePolicyName)
+                .OfType<string>()
+        );
+
+        while (awaited.TryPop(out var name))
+        {
+            if (
+                retiring.Remove(name)
+                && state.Policies.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal)) is { } kept
+            )
+            {
+                foreach (var referenced in kept.RequiredPolicyNames.Concat(kept.ExcludedPolicyNames))
+                {
+                    awaited.Push(referenced);
+                }
+            }
+        }
+
         var staying = state.Policies.Where(x => !retiring.Contains(x.Name)).ToArray();
 
-        foreach (var name in names)
+        foreach (var name in retiring)
         {
             var cronCount = state.CronJobs.Count(x =>
                 string.Equals(x.SchedulePolicyName, name, StringComparison.Ordinal)
@@ -165,7 +216,7 @@ internal static class SchedulePolicyPlanner
             }
         }
 
-        return new SchedulePolicyChange { Deletes = [.. names] };
+        return new SchedulePolicyChange { Deletes = [.. retiring.Order(StringComparer.Ordinal)] };
     }
 
     public static string[] ReferencingPolicies(IEnumerable<SchedulePolicy> policies, string name)

@@ -99,12 +99,13 @@ public readonly record struct CronSeedDefinition(
     string? UICulture = null
 )
 {
+    /// <summary>The schedule policy the definition follows, or <see langword="null"/> for none.</summary>
+    public string? SchedulePolicyName { get; internal init; }
+
     /// <summary>
     /// The compiled workflow a <c>SeedRecurringWorkflow</c> declaration stores, or <see langword="null"/> for an entry
     /// that runs one job. A declaration's workflow is restored whenever it differs, as its arguments are.
     /// </summary>
-    public string? SchedulePolicyName { get; internal init; }
-
     public byte[]? WorkflowTemplate { get; internal init; }
 
     /// <summary>Canonical hash of <see cref="WorkflowTemplate"/>, or <see langword="null"/> for an entry that runs one job.</summary>

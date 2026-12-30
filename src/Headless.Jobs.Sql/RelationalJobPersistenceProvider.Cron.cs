@@ -193,10 +193,10 @@ internal sealed partial class RelationalJobPersistenceProvider
 
                     cron.WorkflowTemplate = entry.WorkflowTemplate?.ToArray();
                     cron.WorkflowTemplateHash = entry.WorkflowTemplateHash;
-                    cron.SchedulePolicyName = entry.SchedulePolicyName;
-                    cron.SchedulePolicyVersion = 0;
                 }
 
+                cron.SchedulePolicyName = entry.SchedulePolicyName;
+                cron.SchedulePolicyVersion = 0;
                 cron.ScheduleRevision++;
                 cron.UpdatedAt = now;
                 cron.ReconciledThrough = default;

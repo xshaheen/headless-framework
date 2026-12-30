@@ -23,6 +23,9 @@ public static class JobsSchedulePolicyScenarios
     // wall-clock: the stores judge admission by their real clock, so blackouts have to surround the real today.
     private static DateTimeOffset _Now() => DateTimeOffset.UtcNow;
 
+    // Each scenario reads the date once, so a run that crosses midnight still agrees with what it excluded.
+    private static DateOnly _Today() => DateOnly.FromDateTime(_Now().UtcDateTime);
+
     /// <summary>Registers what the scenarios expect of the host.</summary>
     public static void Configure(JobsOptionsBuilder jobs)
     {
@@ -33,10 +36,11 @@ public static class JobsSchedulePolicyScenarios
 
     public static async Task PolicyLifecycleScenarioAsync(IServiceProvider services, CancellationToken ct)
     {
+        var today = _Today();
         var scheduler = services.GetRequiredService<IJobScheduler>();
         var inspector = services.GetRequiredService<IJobInspector>();
         var suffix = Guid.NewGuid().ToString("N");
-        var holidays = _Closed($"holidays-{suffix}", days: 1);
+        var holidays = _Closed($"holidays-{suffix}", today, days: 1);
         var office = new SchedulePolicyBuilder($"office-{suffix}").ExceptWhen($"closed-{suffix}").Build();
 
         // Seeding is a deploy step, so the scenario runs it the way the seed verb does.
@@ -53,12 +57,12 @@ public static class JobsSchedulePolicyScenarios
 
         // An unchanged write is not a new revision, and a changed one is.
         (await scheduler.UpsertSchedulePolicyAsync(holidays, ct)).Version.Should().Be(1);
-        var widened = _Closed(holidays.Name, days: 2);
+        var widened = _Closed(holidays.Name, today, days: 2);
         (await scheduler.UpsertSchedulePolicyAsync(widened, ct)).Version.Should().Be(2);
 
-        await scheduler.UpsertSchedulePolicyAsync(_Closed($"closed-{suffix}", days: 1), ct);
+        await scheduler.UpsertSchedulePolicyAsync(_Closed($"closed-{suffix}", today, days: 1), ct);
         (await scheduler.UpsertSchedulePolicyAsync(office, ct)).Version.Should().Be(1);
-        await scheduler.UpsertSchedulePolicyAsync(_Closed($"closed-{suffix}", days: 2), ct);
+        await scheduler.UpsertSchedulePolicyAsync(_Closed($"closed-{suffix}", today, days: 2), ct);
         (await inspector.GetSchedulePolicyAsync(office.Name, ct))!.Version.Should().Be(2);
 
         var names = (await inspector.ListSchedulePoliciesAsync(ct)).Select(x => x.Name).ToList();
@@ -92,13 +96,14 @@ public static class JobsSchedulePolicyScenarios
 
     public static async Task TimeJobAdmissionScenarioAsync(IServiceProvider services, CancellationToken ct)
     {
+        var today = _Today();
         var scheduler = services.GetRequiredService<IJobScheduler>();
         var manager = services.GetRequiredService<ITimeJobManager>();
         var store = services.GetRequiredService<IJobPersistenceProvider>();
         var suffix = Guid.NewGuid().ToString("N");
-        var closed = _Closed($"closed-{suffix}", days: 3);
+        var closed = _Closed($"closed-{suffix}", today, days: 3);
         await scheduler.UpsertSchedulePolicyAsync(closed, ct);
-        var opening = _Opening(days: 3);
+        var opening = _Opening(today, days: 3);
         var asked = _Now().AddHours(1);
 
         // Reject, the default, throws and writes nothing.
@@ -201,11 +206,40 @@ public static class JobsSchedulePolicyScenarios
         await unknown.Should().ThrowAsync<JobSchedulePolicyNotFoundException>();
     }
 
-    public static async Task WorkflowAdmissionScenarioAsync(IServiceProvider services, CancellationToken ct)
+    public static async Task IdempotentReplayScenarioAsync(IServiceProvider services, CancellationToken ct)
     {
+        var today = _Today();
         var scheduler = services.GetRequiredService<IJobScheduler>();
         var suffix = Guid.NewGuid().ToString("N");
-        var closed = _Closed($"closed-{suffix}", days: 3);
+        var asked = _Now().AddHours(1);
+        var shifts = $"shifts-{suffix}";
+        await scheduler.UpsertSchedulePolicyAsync(new SchedulePolicyBuilder(shifts).Build(), ct);
+        var keyed = new JobOptions
+        {
+            SchedulePolicyName = shifts,
+            IdempotencyKey = $"accepted-{suffix}",
+            IdempotencyTtl = TimeSpan.FromHours(1),
+        };
+        var acceptedId = await scheduler.ScheduleAsync(new PolicyArgs(suffix), asked, keyed, ct);
+        await scheduler.UpsertSchedulePolicyAsync(_Closed(shifts, today, days: 3), ct);
+
+        (await scheduler.ScheduleAsync(new PolicyArgs(suffix), asked, keyed, ct)).Should().Be(acceptedId);
+
+        var fresh = keyed with { IdempotencyKey = $"refused-{suffix}" };
+        var refused = () => scheduler.ScheduleAsync(new PolicyArgs(suffix), asked, fresh, ct);
+        await refused.Should().ThrowAsync<JobSchedulePolicyRejectedException>();
+
+        // The refusal reserved nothing, so the same key still creates a job.
+        var later = await scheduler.ScheduleAsync(new PolicyArgs(suffix), _Opening(today, days: 3), fresh, ct);
+        later.Should().NotBe(acceptedId);
+    }
+
+    public static async Task WorkflowAdmissionScenarioAsync(IServiceProvider services, CancellationToken ct)
+    {
+        var today = _Today();
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var suffix = Guid.NewGuid().ToString("N");
+        var closed = _Closed($"closed-{suffix}", today, days: 3);
         await scheduler.UpsertSchedulePolicyAsync(closed, ct);
         var builder = JobWorkflow
             .Start(new PolicyArgs(suffix), _Now().AddHours(1))
@@ -229,11 +263,12 @@ public static class JobsSchedulePolicyScenarios
 
     public static async Task CronProjectionScenarioAsync(IServiceProvider services, CancellationToken ct)
     {
+        var today = _Today();
         var scheduler = services.GetRequiredService<IJobScheduler>();
         var store = services.GetRequiredService<IJobPersistenceProvider>();
         var suffix = Guid.NewGuid().ToString("N");
         var name = $"cron-{suffix}";
-        await scheduler.UpsertSchedulePolicyAsync(_Closed(name, days: 2), ct);
+        await scheduler.UpsertSchedulePolicyAsync(_Closed(name, today, days: 2), ct);
 
         var cronJobId = await scheduler.ScheduleRecurringAsync(
             new PolicyArgs(suffix),
@@ -246,19 +281,40 @@ public static class JobsSchedulePolicyScenarios
         cronJob.SchedulePolicyName.Should().Be(name);
 
         // The dispatcher positions a new definition on its own pass.
-        cronJob = await _WaitForPositionAsync(store, cronJobId, _Opening(days: 2), ct);
-        cronJob.NextDueAt.Should().Be(_Opening(days: 2));
+        cronJob = await _WaitForPositionAsync(store, cronJobId, _Opening(today, days: 2), ct);
+        cronJob.NextDueAt.Should().Be(_Opening(today, days: 2));
 
         (await scheduler.PauseCronAsync(cronJobId, ct)).Should().BeTrue();
-        await scheduler.UpsertSchedulePolicyAsync(_Closed(name, days: 4), ct);
+        await scheduler.UpsertSchedulePolicyAsync(_Closed(name, today, days: 4), ct);
 
         cronJob = (await store.GetCronJobByIdAsync(cronJobId, ct))!;
-        cronJob.NextDueAt.Should().Be(_Opening(days: 4));
+        cronJob.NextDueAt.Should().Be(_Opening(today, days: 4));
         cronJob.SchedulePolicyVersion.Should().Be(2);
 
         var inUse = () => scheduler.DeleteSchedulePolicyAsync(name, ct);
         (await inUse.Should().ThrowAsync<JobSchedulePolicyInUseException>()).Which.CronJobCount.Should().Be(1);
         SchedulePolicyTestModule.Invocations(suffix).Should().Be(0);
+
+        var owner = $"policy-owner-{suffix}";
+        var declared = new CronSeedDefinition(
+            Id: Guid.NewGuid(),
+            Marker: $"headless.jobs.seed:{owner}:decl:yearly",
+            Function: SchedulePolicyTestModule.Function,
+            Expression: "0 0 0 1 1 *",
+            OnMissedRun: MissedRunPolicy.Skip,
+            MissedRunGraceSeconds: 0,
+            OnOverlap: CronOverlapPolicy.Allow,
+            EvaluationFingerprint: "fp",
+            ContractVersion: JobContract.InitialVersion
+        );
+
+        foreach (var policyName in new[] { null, name, null })
+        {
+            await store.MigrateDefinedCronJobsAsync(owner, [declared with { SchedulePolicyName = policyName }], ct);
+            (await store.GetCronJobByIdAsync(declared.Id, ct))!.SchedulePolicyName.Should().Be(policyName);
+        }
+
+        await store.MigrateDefinedCronJobsAsync(owner, [], ct);
     }
 
     private static Task<CronJobEntity> _WaitForPositionAsync(
@@ -278,9 +334,8 @@ public static class JobsSchedulePolicyScenarios
     }
 
     // Excludes today and the following days - 1, in UTC.
-    private static SchedulePolicy _Closed(string name, int days)
+    private static SchedulePolicy _Closed(string name, DateOnly today, int days)
     {
-        var today = DateOnly.FromDateTime(_Now().UtcDateTime);
         var builder = new SchedulePolicyBuilder(name);
 
         // Yesterday too, so a run that crosses midnight still finds today excluded.
@@ -292,9 +347,9 @@ public static class JobsSchedulePolicyScenarios
         return builder.Build();
     }
 
-    private static DateTimeOffset _Opening(int days)
+    private static DateTimeOffset _Opening(DateOnly today, int days)
     {
-        return new DateTimeOffset(_Now().UtcDateTime.Date.AddDays(days), TimeSpan.Zero);
+        return new DateTimeOffset(today.AddDays(days).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
     }
 }
 

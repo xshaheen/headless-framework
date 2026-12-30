@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+
 namespace Headless.Jobs;
 
 /// <summary>
@@ -9,6 +11,7 @@ namespace Headless.Jobs;
 internal sealed class ScheduleCalendars(Func<CancellationToken, Task<SchedulePolicySnapshot>> read)
 {
     private readonly Lock _lock = new();
+    private readonly ConcurrentDictionary<string, ScheduleCalendar> _compiled = new(StringComparer.Ordinal);
     private Task<(Dictionary<string, SchedulePolicy> Policies, DateTimeOffset StoreNow)>? _snapshot;
 
     public ScheduleCalendars(IJobPersistenceProvider provider)
@@ -26,7 +29,11 @@ internal sealed class ScheduleCalendars(Func<CancellationToken, Task<SchedulePol
 
         var (policies, _) = await _SnapshotAsync(cancellationToken).ConfigureAwait(false);
 
-        return ScheduleCalendar.Compile(policyName, policies);
+        return _compiled.GetOrAdd(
+            policyName,
+            static (name, stored) => ScheduleCalendar.Compile(name, stored),
+            policies
+        );
     }
 
     /// <summary>The store's clock as of this pass's policy read.</summary>

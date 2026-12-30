@@ -18,6 +18,9 @@ public sealed class InMemoryJobsSchedulePolicyConformanceTests : TestBase
     public Task time_job_admission() => _RunAsync(JobsSchedulePolicyScenarios.TimeJobAdmissionScenarioAsync);
 
     [Fact]
+    public Task idempotent_replay() => _RunAsync(JobsSchedulePolicyScenarios.IdempotentReplayScenarioAsync);
+
+    [Fact]
     public Task workflow_admission() => _RunAsync(JobsSchedulePolicyScenarios.WorkflowAdmissionScenarioAsync);
 
     [Fact]

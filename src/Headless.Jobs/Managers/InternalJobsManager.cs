@@ -51,6 +51,9 @@ internal sealed partial class InternalJobsManager(
     // exactly one process — the property that keeps a node-local timezone failure from becoming fleet-wide state.
     private readonly NodeLocalCronSuppressions _nodeLocalSuppressions = new();
 
+    // How long a definition with an unreadable policy stays out of selection before this node reads it again.
+    private static readonly TimeSpan _UnusablePolicyRetryDelay = TimeSpan.FromSeconds(30);
+
     private IJobsInstrumentation? _ResolveInstrumentation()
     {
         return _instrumentation ??= serviceProvider.GetService<IJobsInstrumentation>();
@@ -620,7 +623,10 @@ internal sealed partial class InternalJobsManager(
 
     private bool _IsSelectableHere(CronDispatchCandidate candidate)
     {
-        if (_nodeLocalSuppressions.IsSuppressed(candidate.CronJobId, candidate.ScheduleRevision))
+        if (
+            _nodeLocalSuppressions.IsSuppressed(candidate.CronJobId, candidate.ScheduleRevision)
+            || _nodeLocalSuppressions.IsHeld(candidate.CronJobId, candidate.ScheduleRevision, timeProvider.GetUtcNow())
+        )
         {
             return false;
         }
@@ -897,7 +903,8 @@ internal sealed partial class InternalJobsManager(
     }
 
     // A definition whose policy cannot be read does not fire: running outside an unknown calendar is the one outcome
-    // a policy exists to prevent. The next pass retries it.
+    // a policy exists to prevent. It is also set aside for a while, because left in place it would stay the earliest
+    // due definition and keep every later one from being selected.
     private async ValueTask<(bool Usable, ScheduleCalendar? Calendar)> _TryGetCalendarAsync(
         CronDispatchCandidate candidate,
         ScheduleCalendars calendars,
@@ -906,16 +913,28 @@ internal sealed partial class InternalJobsManager(
     {
         try
         {
-            return (
-                true,
-                await calendars.GetAsync(candidate.SchedulePolicyName, cancellationToken).ConfigureAwait(false)
-            );
+            var calendar = await calendars
+                .GetAsync(candidate.SchedulePolicyName, cancellationToken)
+                .ConfigureAwait(false);
+            _nodeLocalSuppressions.Release(candidate.CronJobId);
+
+            return (true, calendar);
         }
         catch (Exception exception) when (exception is JobSchedulePolicyNotFoundException or ArgumentException)
         {
-            logger.LogUnusableSchedulePolicy(exception, candidate.CronJobId, candidate.FunctionName);
+            _HoldForUnusablePolicy(candidate, exception);
 
             return (false, null);
+        }
+    }
+
+    private void _HoldForUnusablePolicy(CronDispatchCandidate candidate, Exception exception)
+    {
+        var until = timeProvider.GetUtcNow() + _UnusablePolicyRetryDelay;
+
+        if (_nodeLocalSuppressions.Hold(candidate.CronJobId, candidate.ScheduleRevision, until))
+        {
+            logger.LogUnusableSchedulePolicy(exception, candidate.CronJobId, candidate.FunctionName);
         }
     }
 
@@ -2390,9 +2409,24 @@ internal sealed partial class InternalJobsManager(
                     // made an unresolvable zone indistinguishable from a genuinely invalid definition and got it
                     // written to durable, FLEET-VISIBLE defer state on the evidence of one host's timezone database.
                     // Whether a zone resolves is a property of this node, so it is classified before it can throw.
-                    var calendar = await calendars
-                        .GetAsync(candidate.SchedulePolicyName, cancellationToken)
-                        .ConfigureAwait(false);
+                    ScheduleCalendar? calendar;
+
+                    try
+                    {
+                        calendar = await calendars
+                            .GetAsync(candidate.SchedulePolicyName, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception exception)
+                        when (exception is JobSchedulePolicyNotFoundException or ArgumentException)
+                    {
+                        // A missing policy has no position to derive, and a policy zone this host cannot resolve is
+                        // this node's own condition: neither may become durable defer state.
+                        _HoldForUnusablePolicy(candidate, exception);
+
+                        continue;
+                    }
+
                     candidateCalendar = calendar;
                     nodeLocalFailure = !cronScheduleCache.TryComputeEvaluationFingerprint(
                         candidate.TimeZoneId,
@@ -2409,13 +2443,6 @@ internal sealed partial class InternalJobsManager(
                             calendar
                         );
                     }
-                }
-                catch (JobSchedulePolicyNotFoundException exception)
-                {
-                    // Dispatch already refuses to fire it; a sweep has no position to derive either.
-                    logger.LogUnusableSchedulePolicy(exception, candidate.CronJobId, candidate.FunctionName);
-
-                    continue;
                 }
                 catch (ArgumentException exception)
                 {

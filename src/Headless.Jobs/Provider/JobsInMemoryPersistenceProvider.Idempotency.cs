@@ -15,6 +15,31 @@ internal sealed partial class JobsInMemoryPersistenceProvider
         (Guid JobId, DateTimeOffset ExpiresAt)
     > _idempotencyReservations = [];
 
+    public Task<Guid?> FindIdempotentTimeJobIdAsync(
+        TimeJobEntity job,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(job);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_keyedOperations)
+        {
+            var identity = (
+                JobContract.CanonicalScopeKey(job.TenantId),
+                job.Function,
+                job.ContractVersion,
+                idempotencyKey
+            );
+            var live =
+                _idempotencyReservations.TryGetValue(identity, out var reservation)
+                && reservation.ExpiresAt > _timeProvider.GetUtcNow();
+
+            return Task.FromResult(live ? reservation!.JobId : (Guid?)null);
+        }
+    }
+
     public Task<JobIdempotencyEnqueueResult> AddIdempotentTimeJobAsync(
         TimeJobEntity job,
         string idempotencyKey,

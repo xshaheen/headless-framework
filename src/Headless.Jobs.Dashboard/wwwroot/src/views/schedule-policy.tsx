@@ -14,6 +14,8 @@ export default function SchedulePolicyPage() {
   const name = useParams().name ?? ''
   const policy = useQuery({
     queryKey: ['jobs', 'schedule-policies', name],
+    staleTime: 0,
+    refetchOnMount: 'always',
     queryFn: () => fetchSchedulePolicy(api, name),
   })
   const isGone = policy.error instanceof DashboardApiError && policy.error.status === 404

@@ -80,6 +80,64 @@ internal sealed partial class RelationalJobPersistenceProvider
         }
     }
 
+    public async Task<Guid?> FindIdempotentTimeJobIdAsync(
+        TimeJobEntity job,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(job);
+
+        return await _runner
+            .ReadAsync(
+                "jobs.find-idempotent",
+                (session, ct) => _FindIdempotentJobIdAsync(session, job, idempotencyKey, ct),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public Task<Guid?> ReadIdempotentTimeJobIdAsync(
+        TimeJobEntity job,
+        string idempotencyKey,
+        IRelationalUnitOfWorkResource relationalResource,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ValidateContext(relationalResource, CoordinatedContextValidation.Idempotency);
+        var session = _runner.Session(relationalResource.Connection, relationalResource.Transaction);
+
+        return _FindIdempotentJobIdAsync(session, job, idempotencyKey, cancellationToken);
+    }
+
+    private async Task<Guid?> _FindIdempotentJobIdAsync(
+        JobsSession session,
+        TimeJobEntity job,
+        string idempotencyKey,
+        CancellationToken cancellationToken
+    )
+    {
+        var table = Tables.IdempotencyReservations;
+        await using var command = session.Command(
+            $"SELECT {table.ColumnList} FROM {table.Sql} WHERE {table.ScopeKey} = @scopeKey "
+                + $"AND {table.Function} = @function AND {table.ContractVersion} = @contractVersion "
+                + $"AND {table.IdempotencyKey} = @idempotencyKey"
+        );
+        var reservation = await command
+            .Text("scopeKey", JobContract.CanonicalScopeKey(job.TenantId), JobsColumnLengths.Name)
+            .Text("function", job.Function, JobsColumnLengths.Name)
+            .Text("contractVersion", job.ContractVersion, JobsColumnLengths.Version)
+            .Text("idempotencyKey", idempotencyKey, JobsColumnLengths.Name)
+            .ReadFirstAsync(JobsRows.IdempotencyReservation, cancellationToken)
+            .ConfigureAwait(false);
+
+        return
+            reservation is not null
+            && reservation.ExpiresAt > await _StoreNowAsync(session, cancellationToken).ConfigureAwait(false)
+            ? reservation.JobId
+            : null;
+    }
+
     public async Task<int> DeleteExpiredIdempotencyReservationsAsync(CancellationToken cancellationToken = default)
     {
         // An engine without idempotent enqueue has never taken a reservation.

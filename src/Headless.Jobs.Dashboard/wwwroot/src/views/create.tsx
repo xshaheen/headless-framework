@@ -14,6 +14,7 @@ import { DashboardApiError } from '@headless/dashboard-sdk/data'
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery } from '@headless/dashboard-sdk/query'
 import { useState } from 'react'
+import { SkippedFires } from '../cron-parts.tsx'
 import { fetchPreview, fetchSchedulePolicies, type JobFunction, usableTimeZone } from '../cron.ts'
 import { useFunctions, useStale } from '../parts.tsx'
 import { ArgumentsFields, changeFunction, readRequest, type RequestDraft, type RequestErrors } from '../schema-form.tsx'
@@ -59,7 +60,12 @@ function useFunctionOptions() {
 
 function useSchedulePolicyOptions() {
   const { api } = useDashboard()
-  const policies = useQuery({ queryKey: ['jobs', 'schedule-policies'], queryFn: () => fetchSchedulePolicies(api) })
+  const policies = useQuery({
+    queryKey: ['jobs', 'schedule-policies'],
+    staleTime: 0,
+    refetchOnMount: 'always',
+    queryFn: () => fetchSchedulePolicies(api),
+  })
 
   return {
     options: (policies.data ?? []).map((policy) => ({ value: policy.name, label: policy.name })),
@@ -619,6 +625,7 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
                 <li key={fire}>{previewZone ? format.zonedTime(fire, previewZone) : format.exactTime(fire)}</li>
               ))}
             </ol>
+            <SkippedFires skipped={answer.skipped} zone={previewZone} />
           </>
         ) : (
           <Text as="p" tone="hint">
