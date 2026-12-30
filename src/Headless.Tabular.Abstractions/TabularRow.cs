@@ -29,8 +29,9 @@ public sealed class TabularRow
     }
 
     /// <summary>
-    /// Gets the 1-based data row number. CSV counts every record after the header, including blank lines and malformed
-    /// records the reader skips. <c>.xlsx</c> reports the worksheet row number, which counts the header rows too.
+    /// Gets the 1-based file or worksheet row number, counting header rows, blank lines, and skipped or malformed
+    /// records before it. In CSV, an Excel <c>sep=</c> directive line is not counted as a row, and a quoted field
+    /// spanning multiple lines is one row.
     /// </summary>
     public int RowNumber { get; }
 
@@ -74,7 +75,7 @@ public sealed class TabularRow
 /// <summary>A row- or cell-level parse or validation error suitable for problem details reporting.</summary>
 public sealed record TabularRowError
 {
-    /// <summary>1-based data row number where the error occurred.</summary>
+    /// <summary>1-based file or worksheet row number where the error occurred.</summary>
     public required int RowNumber { get; init; }
 
     /// <summary>

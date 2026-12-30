@@ -65,7 +65,7 @@ public sealed record TabularImportProgress
     /// <summary>Total data rows scanned during preview.</summary>
     public int TotalRows { get; init; }
 
-    /// <summary>1-based data row index of the last durably committed row (0 when no chunk has committed yet).</summary>
+    /// <summary>1-based file or worksheet row number of the last durably committed row (0 when no chunk has committed yet).</summary>
     public int LastCommittedRow { get; init; }
 
     /// <summary>Rows classified as <see cref="TabularRowOutcome.New" /> during preview.</summary>
@@ -135,6 +135,12 @@ public sealed record TabularImportStageRequest
 
     /// <summary>Optional explicit single-character CSV delimiter override (cannot be <c>\r</c>, <c>\n</c>, or <c>"</c>).</summary>
     public string? Delimiter { get; init; }
+
+    /// <summary>
+    /// Quoting policy applied when reading CSV files. Ignored for <c>.xlsx</c>. Default:
+    /// <see cref="TabularQuoteMode.Strict" />.
+    /// </summary>
+    public TabularQuoteMode QuoteMode { get; init; } = TabularQuoteMode.Strict;
 
     /// <summary>Optional <c>.xlsx</c> worksheet name.</summary>
     public string? SheetName { get; init; }

@@ -64,6 +64,12 @@ public sealed class TabularReadOptions
     /// </summary>
     public string? Delimiter { get; init; }
 
+    /// <summary>
+    /// Quoting policy applied when reading CSV files. Ignored for <c>.xlsx</c>. Default:
+    /// <see cref="TabularQuoteMode.Strict" />.
+    /// </summary>
+    public TabularQuoteMode QuoteMode { get; init; } = TabularQuoteMode.Strict;
+
     /// <summary>Optional <c>.xlsx</c> worksheet name to read. When <see langword="null" />, <see cref="SheetIndex" /> is used.</summary>
     public string? SheetName { get; init; }
 

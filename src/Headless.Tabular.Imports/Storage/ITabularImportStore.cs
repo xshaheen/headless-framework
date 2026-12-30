@@ -144,6 +144,8 @@ internal sealed record TabularImportStoredOptions
 
     public string? Delimiter { get; init; }
 
+    public TabularQuoteMode QuoteMode { get; init; } = TabularQuoteMode.Strict;
+
     public string? SheetName { get; init; }
 
     public int SheetIndex { get; init; }

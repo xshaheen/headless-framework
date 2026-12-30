@@ -91,7 +91,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
 
         confirmed.NewlyConfirmed.Should().BeTrue();
         confirmed.Run.Status.Should().Be(TabularImportStatus.Completed);
-        confirmed.Run.Progress.LastCommittedRow.Should().Be(4);
+        confirmed.Run.Progress.LastCommittedRow.Should().Be(5);
         confirmed.Run.Progress.CommittedNewCount.Should().Be(2);
         confirmed.Run.Progress.CommittedUpdateCount.Should().Be(1);
         confirmed.Run.Progress.CommittedSkipCount.Should().Be(1);
@@ -159,7 +159,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
 
         await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
 
-        // Simulate a worker crash during chunk 3 (after chunks 1 and 2 — rows 1..4 — committed durably).
+        // Simulate a worker crash during chunk 3 (after chunks 1 and 2 — rows 2..5 — committed durably).
         state.FailOnChunkNumber = 3;
 
         var actCrash = () =>
@@ -181,7 +181,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
         var midRun = await inspector.GetAsync(staged.ImportId, AbortToken);
         midRun.Should().NotBeNull();
         midRun!.Status.Should().Be(TabularImportStatus.Confirming);
-        midRun.Progress.LastCommittedRow.Should().Be(4);
+        midRun.Progress.LastCommittedRow.Should().Be(5);
         state.CommittedSkus.Should().Equal("A1", "A2", "A3", "A4");
 
         // Clear simulated crash and advance store clock past lease duration so a new worker takes over.
@@ -190,7 +190,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
 
         var resumed = await pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken);
         resumed.Status.Should().Be(TabularImportStatus.Completed);
-        resumed.Progress.LastCommittedRow.Should().Be(6);
+        resumed.Progress.LastCommittedRow.Should().Be(7);
         resumed.Progress.CommittedNewCount.Should().Be(6);
 
         // Zero duplicate rows: chunks 1 and 2 were skipped on resume; only chunk 3 (A5, A6) executed.
@@ -268,7 +268,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
         var resumed = await pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken);
 
         resumed.Status.Should().Be(TabularImportStatus.Completed);
-        resumed.Progress.LastCommittedRow.Should().Be(6);
+        resumed.Progress.LastCommittedRow.Should().Be(7);
         resumed.Progress.CommittedNewCount.Should().Be(6);
         state.CommittedSkus.Should().Equal("I1", "I2", "I3", "I4", "I5", "I6");
     }
@@ -303,12 +303,12 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
         );
 
         confirmed.Run.Status.Should().Be(TabularImportStatus.Completed);
-        confirmed.Run.Progress.LastCommittedRow.Should().Be(2);
+        confirmed.Run.Progress.LastCommittedRow.Should().Be(3);
         confirmed.Run.Progress.CommittedNewCount.Should().Be(2);
 
         var persisted = await inspector.GetAsync(staged.ImportId, AbortToken);
         persisted!.Status.Should().Be(TabularImportStatus.Completed);
-        persisted.Progress.LastCommittedRow.Should().Be(2);
+        persisted.Progress.LastCommittedRow.Should().Be(3);
     }
 
     [Fact]
@@ -349,14 +349,14 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
 
         var mid = await inspector.GetAsync(staged.ImportId, AbortToken);
         mid!.Status.Should().Be(TabularImportStatus.Confirming);
-        mid.Progress.LastCommittedRow.Should().Be(1);
+        mid.Progress.LastCommittedRow.Should().Be(2);
         mid.Progress.CommittedNewCount.Should().Be(1);
 
-        // Lease was released on cancellation, so retry resumes immediately at row 2 without advancing the clock.
+        // Lease was released on cancellation, so retry resumes immediately at row 3 without advancing the clock.
         state.AfterDomainWrite = null;
         var completed = await pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken);
         completed.Status.Should().Be(TabularImportStatus.Completed);
-        completed.Progress.LastCommittedRow.Should().Be(2);
+        completed.Progress.LastCommittedRow.Should().Be(3);
         completed.Progress.CommittedNewCount.Should().Be(2);
         state.CommittedSkus.Should().Equal("P1", "P2");
     }
@@ -404,9 +404,9 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Rolled back chunk*");
 
-        // Chunk 1 committed (LastCommittedRow = 2); chunk 2 rolled back so LastCommittedRow stayed at 2!
+        // Chunk 1 committed (LastCommittedRow = 3); chunk 2 rolled back so LastCommittedRow stayed at 3!
         var mid = await inspector.GetAsync(staged.ImportId, AbortToken);
-        mid!.Progress.LastCommittedRow.Should().Be(2);
+        mid!.Progress.LastCommittedRow.Should().Be(3);
         mid.Progress.CommittedNewCount.Should().Be(2);
 
         state.RollbackAfterEnlistedCheckpointOnChunk = null;
@@ -414,7 +414,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
 
         var finished = await pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken);
         finished.Status.Should().Be(TabularImportStatus.Completed);
-        finished.Progress.LastCommittedRow.Should().Be(4);
+        finished.Progress.LastCommittedRow.Should().Be(5);
         finished.Progress.CommittedNewCount.Should().Be(4);
     }
 
@@ -852,7 +852,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
         state.Existing["R2"] = 2.00m;
         state.RefusedAtCommit["R4"] = "product:duplicate_sku";
 
-        // Rows: 1 new, 2 already present, 3 invalid, 4 refused by the commit, 5 malformed CSV, 6 new.
+        // Row 1 is the header; data rows 2..7 are R1 (new), R2 (skip), R3 (invalid), R4 (refused), R5 (malformed), R6 (new).
         var staged = await _StageAndPreviewAsync(
             pipeline,
             "sku,price\nR1,1.00\nR2,2.00\nR3,bad\nR4,4.00\n\"R5\"x,5.00\nR6,6.00\n"
@@ -863,13 +863,13 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
             .Equal(
                 new TabularImportRowResult
                 {
-                    RowNumber = 2,
+                    RowNumber = 3,
                     IssueIndex = 0,
                     Outcome = TabularRowOutcome.Skip,
                 },
                 new TabularImportRowResult
                 {
-                    RowNumber = 3,
+                    RowNumber = 4,
                     IssueIndex = 0,
                     Outcome = TabularRowOutcome.Invalid,
                     Column = "price",
@@ -877,7 +877,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
                 },
                 new TabularImportRowResult
                 {
-                    RowNumber = 5,
+                    RowNumber = 6,
                     IssueIndex = 0,
                     Outcome = TabularRowOutcome.Invalid,
                     Code = TabularErrors.Codes.TabularMalformedRecord,
@@ -897,13 +897,13 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
             .Equal(
                 new TabularImportRowResult
                 {
-                    RowNumber = 2,
+                    RowNumber = 3,
                     IssueIndex = 0,
                     Outcome = TabularRowOutcome.Skip,
                 },
                 new TabularImportRowResult
                 {
-                    RowNumber = 3,
+                    RowNumber = 4,
                     IssueIndex = 0,
                     Outcome = TabularRowOutcome.Invalid,
                     Column = "price",
@@ -911,14 +911,14 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
                 },
                 new TabularImportRowResult
                 {
-                    RowNumber = 4,
+                    RowNumber = 5,
                     IssueIndex = 0,
                     Outcome = TabularRowOutcome.Invalid,
                     Code = "product:duplicate_sku",
                 },
                 new TabularImportRowResult
                 {
-                    RowNumber = 5,
+                    RowNumber = 6,
                     IssueIndex = 0,
                     Outcome = TabularRowOutcome.Invalid,
                     Code = TabularErrors.Codes.TabularMalformedRecord,
@@ -931,7 +931,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
             AbortToken
         );
         firstPage.HasMore.Should().BeTrue();
-        firstPage.Items.Select(static r => r.RowNumber).Should().Equal(3, 4);
+        firstPage.Items.Select(static r => r.RowNumber).Should().Equal(4, 5);
 
         var lastPage = await inspector.ListRowResultsAsync(
             staged.ImportId,
@@ -939,12 +939,12 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
             {
                 Outcome = TabularRowOutcome.Invalid,
                 PageSize = 2,
-                AfterRowNumber = 4,
+                AfterRowNumber = 5,
             },
             AbortToken
         );
         lastPage.HasMore.Should().BeFalse();
-        lastPage.Items.Select(static r => r.RowNumber).Should().Equal(5);
+        lastPage.Items.Select(static r => r.RowNumber).Should().Equal(6);
 
         using (sp.GetRequiredService<ICurrentTenant>().Change($"other-{Guid.NewGuid():N}"))
         {
@@ -968,7 +968,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Rolled back chunk*");
 
         var mid = await inspector.ListRowResultsAsync(staged.ImportId, cancellationToken: AbortToken);
-        mid.Items.Select(static r => r.RowNumber).Should().Equal(1);
+        mid.Items.Select(static r => r.RowNumber).Should().Equal(2);
 
         state.RollbackAfterEnlistedCheckpointOnChunk = null;
         await Fixture.AdvanceStoreClockAsync(staged.TenantId, staged.ImportId, TimeSpan.FromMinutes(10), AbortToken);
@@ -977,7 +977,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
         finished.Status.Should().Be(TabularImportStatus.Completed);
         finished.Progress.CommittedInvalidCount.Should().Be(2);
         var results = await inspector.ListRowResultsAsync(staged.ImportId, cancellationToken: AbortToken);
-        results.Items.Select(static r => r.RowNumber).Should().Equal(1, 4);
+        results.Items.Select(static r => r.RowNumber).Should().Equal(2, 5);
     }
 
     [Fact]
@@ -996,7 +996,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
         confirmed.Run.Status.Should().Be(TabularImportStatus.Completed);
         confirmed.Run.Progress.CommittedNewCount.Should().Be(2);
         var results = await inspector.ListRowResultsAsync(staged.ImportId, cancellationToken: AbortToken);
-        results.Items.Select(static r => r.RowNumber).Should().Equal(2);
+        results.Items.Select(static r => r.RowNumber).Should().Equal(3);
     }
 
     [Fact]
@@ -1051,11 +1051,48 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
 
         var page = await inspector.ListRowResultsAsync(
             staged.ImportId,
-            new TabularImportRowResultQuery { AfterRowNumber = 1, PageSize = 1_000 },
+            new TabularImportRowResultQuery { AfterRowNumber = 2, PageSize = 1_000 },
             AbortToken
         );
         page.HasMore.Should().BeFalse();
-        page.Items.Select(static r => r.RowNumber).Should().Equal(Enumerable.Range(2, 1_000));
+        page.Items.Select(static r => r.RowNumber).Should().Equal(Enumerable.Range(3, 1_000));
+    }
+
+    [Fact]
+    public async Task should_persist_lenient_quote_mode_across_stage_preview_and_confirm()
+    {
+        var (sp, _, state) = await _CreateHostAsync();
+        await using var _ = sp;
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+
+        await using var ms = new MemoryStream(Encoding.UTF8.GetBytes("sku,price\n12\" PIPE,5.00\n"));
+        var staged = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "catalog.products",
+                Format = TabularFormat.Csv,
+                FileName = "lenient.csv",
+                Content = ms,
+                QuoteMode = TabularQuoteMode.Lenient,
+            },
+            AbortToken
+        );
+
+        var preview = await pipeline.PreviewAsync(
+            staged.ImportId,
+            new TabularImportPreviewRequest { IncludeCellValues = true },
+            AbortToken
+        );
+        preview.Errors.Should().BeEmpty();
+        preview.SampleRows.Should().ContainSingle();
+        preview.SampleRows[0].RowNumber.Should().Be(2);
+        preview.SampleRows[0].Key.Should().Be("12\" PIPE");
+
+        var confirmed = await _ConfirmInlineAsync(pipeline, staged);
+        confirmed.Run.Status.Should().Be(TabularImportStatus.Completed);
+        confirmed.Run.Progress.CommittedNewCount.Should().Be(1);
+        confirmed.Run.Progress.LastCommittedRow.Should().Be(2);
+        state.CommittedSkus.Should().Equal("12\" PIPE");
     }
 
     [Fact]
@@ -1723,20 +1760,20 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
         state.Existing["DUP-1"] = 10.00m;
         state.MultiRefusedAtCommit["REF-1"] = [("sku", "product:reserved_sku"), ("price", "product:price_out_of_band")];
 
-        // Row 1: invalid on BOTH sku and price; Row 2: Skip; Row 3: multi-issue refused at commit; Row 4: New.
+        // Row 1 is the header; Row 2: invalid on BOTH sku and price; Row 3: Skip; Row 4: multi-issue refused at commit; Row 5: New.
         var staged = await _StageAndPreviewAsync(
             pipeline,
             "sku,price\n,not-a-price\nDUP-1,10.00\nREF-1,20.00\nOK-1,5.00\n"
         );
 
-        // Previewed state exposes both issues on row 1 with their columns plus skipped row 2.
+        // Previewed state exposes both issues on row 2 with their columns plus skipped row 3.
         var previewedResults = await inspector.ListRowResultsAsync(staged.ImportId, cancellationToken: AbortToken);
         previewedResults
             .Items.Should()
             .Equal(
                 new TabularImportRowResult
                 {
-                    RowNumber = 1,
+                    RowNumber = 2,
                     IssueIndex = 0,
                     Outcome = TabularRowOutcome.Invalid,
                     Column = "sku",
@@ -1744,7 +1781,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
                 },
                 new TabularImportRowResult
                 {
-                    RowNumber = 1,
+                    RowNumber = 2,
                     IssueIndex = 1,
                     Outcome = TabularRowOutcome.Invalid,
                     Column = "price",
@@ -1752,7 +1789,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
                 },
                 new TabularImportRowResult
                 {
-                    RowNumber = 2,
+                    RowNumber = 3,
                     IssueIndex = 0,
                     Outcome = TabularRowOutcome.Skip,
                 }
@@ -1778,7 +1815,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
         var whileConfirming = await inspector.ListRowResultsAsync(staged.ImportId, cancellationToken: AbortToken);
         whileConfirming.Items.Should().HaveCount(2);
 
-        // Execute confirm: row 1 (2 validation issues) and row 3 (2 commit reports) each count ONCE in CommittedInvalidCount.
+        // Execute confirm: row 2 (2 validation issues) and row 4 (2 commit reports) each count ONCE in CommittedInvalidCount.
         var completed = await pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken);
         completed.Status.Should().Be(TabularImportStatus.Completed);
         completed.Progress.CommittedInvalidCount.Should().Be(2);
@@ -1816,7 +1853,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
             .Equal(
                 new TabularImportRowResult
                 {
-                    RowNumber = 1,
+                    RowNumber = 2,
                     IssueIndex = 0,
                     Outcome = TabularRowOutcome.Invalid,
                     Column = "sku",
@@ -1824,7 +1861,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
                 },
                 new TabularImportRowResult
                 {
-                    RowNumber = 1,
+                    RowNumber = 2,
                     IssueIndex = 1,
                     Outcome = TabularRowOutcome.Invalid,
                     Column = "price",
@@ -1832,7 +1869,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
                 },
                 new TabularImportRowResult
                 {
-                    RowNumber = 3,
+                    RowNumber = 4,
                     IssueIndex = 0,
                     Outcome = TabularRowOutcome.Invalid,
                     Column = "sku",
@@ -1840,7 +1877,7 @@ public abstract partial class TabularImportConformanceTests<TFixture>(TFixture f
                 },
                 new TabularImportRowResult
                 {
-                    RowNumber = 3,
+                    RowNumber = 4,
                     IssueIndex = 1,
                     Outcome = TabularRowOutcome.Invalid,
                     Column = "price",
