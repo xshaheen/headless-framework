@@ -29,7 +29,7 @@ public static partial class OrderErrors
         private static global::Headless.Primitives.RateLimitedError _RetryLimitExceeded<TMaxAttempts, TWait>(TMaxAttempts maxAttempts, TWait wait, global::System.TimeSpan retryAfter, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
         {
             var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
-            var __fmt = formatCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
+            var __fmt = formatCulture ?? uiCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
             var __message = __ui.TwoLetterISOLanguageName switch
             {
                 "ar" => string.Create(__fmt, $"تجاوزت الحد المسموح ({maxAttempts}). حاول مرة أخرى بعد {wait}."),

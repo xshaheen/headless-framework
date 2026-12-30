@@ -283,6 +283,7 @@ internal static class CatalogModelBuilder
         "cop",
         "crh",
         "csb",
+        "csw",
         "dav",
         "dje",
         "doi",
@@ -298,9 +299,11 @@ internal static class CatalogModelBuilder
         "gaa",
         "gez",
         "gsw",
+        "guw",
         "guz",
         "haw",
         "hmn",
+        "hnj",
         "hsb",
         "ibb",
         "ilo",
@@ -330,6 +333,7 @@ internal static class CatalogModelBuilder
         "lag",
         "lij",
         "lkt",
+        "lld",
         "lmo",
         "lou",
         "lrc",
@@ -349,6 +353,7 @@ internal static class CatalogModelBuilder
         "mua",
         "mus",
         "mzn",
+        "nah",
         "naq",
         "nds",
         "nmg",
@@ -385,9 +390,11 @@ internal static class CatalogModelBuilder
         "sid",
         "skr",
         "sma",
+        "smi",
         "smj",
         "smn",
         "sms",
+        "ssy",
         "syr",
         "szl",
         "teo",
@@ -553,6 +560,7 @@ internal static class CatalogModelBuilder
 
             var catalog = _BuildCatalog(
                 groupStem,
+                neutralCultureSetting,
                 neutralFile,
                 siblings,
                 globalOptions,
@@ -580,6 +588,7 @@ internal static class CatalogModelBuilder
 
     private static CatalogEmitModel? _BuildCatalog(
         string stem,
+        string neutralCultureSetting,
         ParsedFileEntry neutralFile,
         List<ParsedFileEntry> siblings,
         ResourceCatalogGlobalOptions globalOptions,
@@ -692,6 +701,9 @@ internal static class CatalogModelBuilder
         }
 
         var ns = _ComputeNamespace(jsonNamespace, neutralFile.Input, globalOptions, environment.AssemblyName);
+        var effectiveNeutralCulture = string.IsNullOrEmpty(neutralFile.Culture)
+            ? neutralCultureSetting
+            : neutralFile.Culture;
 
         var siblingCultureSet = new HashSet<string>(siblings.Select(s => s.Culture), StringComparer.OrdinalIgnoreCase);
         if (!string.IsNullOrEmpty(neutralFile.Culture))
@@ -707,6 +719,7 @@ internal static class CatalogModelBuilder
             visibility,
             prefix,
             separator,
+            effectiveNeutralCulture,
             neutralFile,
             siblings,
             siblingCultureSet,
@@ -726,6 +739,7 @@ internal static class CatalogModelBuilder
             visibility,
             prefix,
             separator,
+            effectiveNeutralCulture,
             neutralFile,
             siblings,
             siblingCultureSet,
@@ -745,6 +759,7 @@ internal static class CatalogModelBuilder
             visibility,
             prefix,
             separator,
+            effectiveNeutralCulture,
             neutralFile,
             siblings,
             siblingCultureSet,
@@ -768,7 +783,7 @@ internal static class CatalogModelBuilder
             ns,
             baseName,
             visibility,
-            neutralFile.Culture,
+            effectiveNeutralCulture,
             siblings.Select(s => s.Culture).ToEquatableArray(),
             errorsSection,
             messagesSection,
@@ -784,6 +799,7 @@ internal static class CatalogModelBuilder
         string visibility,
         string prefix,
         string separator,
+        string effectiveNeutralCulture,
         ParsedFileEntry neutralFile,
         List<ParsedFileEntry> siblings,
         HashSet<string> siblingCultureSet,
@@ -886,6 +902,7 @@ internal static class CatalogModelBuilder
             wireCodePrefix: prefix,
             separator: separator,
             neutralCulture: neutralFile.Culture,
+            effectiveNeutralCulture: effectiveNeutralCulture,
             neutralObject: neutralSection.Value,
             siblingObjects: siblingSections,
             usedMembersByType: usedMembersByType,
@@ -949,6 +966,7 @@ internal static class CatalogModelBuilder
         string wireCodePrefix,
         string separator,
         string neutralCulture,
+        string effectiveNeutralCulture,
         JsonNode neutralObject,
         List<(ParsedFileEntry File, JsonNode? Node, bool IsRegionalOverride)> siblingObjects,
         Dictionary<string, Dictionary<string, (bool IsGroup, string Source)>> usedMembersByType,
@@ -971,6 +989,7 @@ internal static class CatalogModelBuilder
         var neutralLocaleLabel = neutralCulture.Length == 0 ? "neutral" : neutralCulture;
         var neutralMembers = _ReadNeutralMembers(
             kind,
+            catalogDisplayName,
             keyPathPrefix,
             neutralLocaleLabel,
             neutralObject,
@@ -1126,6 +1145,7 @@ internal static class CatalogModelBuilder
                     codesTypePath,
                     keyPath,
                     neutralCulture,
+                    effectiveNeutralCulture,
                     prop,
                     metadataProp,
                     siblingObjects,
@@ -1176,6 +1196,7 @@ internal static class CatalogModelBuilder
                     wireCodePrefix: nextWireCode,
                     separator: separator,
                     neutralCulture: neutralCulture,
+                    effectiveNeutralCulture: effectiveNeutralCulture,
                     neutralObject: prop.Value,
                     siblingObjects: childSiblings,
                     usedMembersByType: usedMembersByType,
@@ -1222,6 +1243,22 @@ internal static class CatalogModelBuilder
 
             foreach (var sibProp in sibNode.Properties)
             {
+                if (sibProp.Name.StartsWith("$", StringComparison.Ordinal))
+                {
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.InvalidJson,
+                            sibProp.NameLocation,
+                            new[]
+                            {
+                                Path.GetFileName(sibFile.Input.Path),
+                                _FormatReservedDirectiveMessage(sibProp.Name, keyPathPrefix),
+                            }.ToEquatableArray()
+                        )
+                    );
+                    continue;
+                }
+
                 if (sibProp.Name.StartsWith("@", StringComparison.Ordinal))
                 {
                     var reason =
@@ -1273,6 +1310,7 @@ internal static class CatalogModelBuilder
         JsonProperty? MetadataProperty
     )> _ReadNeutralMembers(
         CatalogSectionKind kind,
+        string catalogDisplayName,
         string keyPathPrefix,
         string neutralLocaleLabel,
         JsonNode neutralObject,
@@ -1291,6 +1329,22 @@ internal static class CatalogModelBuilder
         foreach (var prop in neutralObject.Properties ?? [])
         {
             var path = $"{keyPathPrefix}.{prop.Name}";
+
+            if (prop.Name.StartsWith("$", StringComparison.Ordinal))
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidJson,
+                        prop.NameLocation,
+                        new[]
+                        {
+                            catalogDisplayName,
+                            _FormatReservedDirectiveMessage(prop.Name, keyPathPrefix),
+                        }.ToEquatableArray()
+                    )
+                );
+                continue;
+            }
 
             if (prop.Name.StartsWith("@", StringComparison.Ordinal))
             {
@@ -1348,7 +1402,11 @@ internal static class CatalogModelBuilder
                     // translation then holds that entry at this level.
                     neutralKeys.UnionWith(
                         (prop.Value.Properties ?? [])
-                            .Where(p => !p.Name.StartsWith("@", StringComparison.Ordinal) && _IsEntry(p.Value))
+                            .Where(p =>
+                                !p.Name.StartsWith("@", StringComparison.Ordinal)
+                                && !p.Name.StartsWith("$", StringComparison.Ordinal)
+                                && _IsEntry(p.Value)
+                            )
                             .Select(p => p.Name)
                     );
                 }
@@ -1361,6 +1419,22 @@ internal static class CatalogModelBuilder
 
             foreach (var entry in prop.Value.Properties ?? [])
             {
+                if (entry.Name.StartsWith("$", StringComparison.Ordinal))
+                {
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.InvalidJson,
+                            entry.NameLocation,
+                            new[]
+                            {
+                                catalogDisplayName,
+                                _FormatReservedDirectiveMessage(entry.Name, path),
+                            }.ToEquatableArray()
+                        )
+                    );
+                    continue;
+                }
+
                 if (entry.Name.StartsWith("@", StringComparison.Ordinal))
                 {
                     if (entry.Name.Length == 1)
@@ -1393,6 +1467,11 @@ internal static class CatalogModelBuilder
             {
                 var entryPath = $"{path}.{entry.Name}";
 
+                if (entry.Name.StartsWith("$", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
                 if (entry.Name.StartsWith("@", StringComparison.Ordinal))
                 {
                     if (entry.Name.Length > 1)
@@ -1422,6 +1501,39 @@ internal static class CatalogModelBuilder
 
                 if (entry.Value.Kind == JsonNodeKind.Object && !_IsEntry(entry.Value))
                 {
+                    var directiveChildren = (entry.Value.Properties ?? [])
+                        .Where(p => p.Name.StartsWith("$", StringComparison.Ordinal))
+                        .ToList();
+
+                    if (directiveChildren.Count > 0)
+                    {
+                        foreach (var directive in directiveChildren)
+                        {
+                            diagnostics.Add(
+                                new DiagnosticInfo(
+                                    DiagnosticDescriptors.InvalidJson,
+                                    directive.NameLocation,
+                                    new[]
+                                    {
+                                        catalogDisplayName,
+                                        _FormatReservedDirectiveMessage(directive.Name, entryPath),
+                                    }.ToEquatableArray()
+                                )
+                            );
+                        }
+
+                        // Keep any sibling entries inside a misplaced nested kind out of false HRESX004 orphan warnings.
+                        neutralKeys.UnionWith(
+                            (entry.Value.Properties ?? [])
+                                .Where(p =>
+                                    !p.Name.StartsWith("@", StringComparison.Ordinal)
+                                    && !p.Name.StartsWith("$", StringComparison.Ordinal)
+                                )
+                                .Select(p => p.Name)
+                        );
+                        continue;
+                    }
+
                     diagnostics.Add(
                         new DiagnosticInfo(
                             DiagnosticDescriptors.ErrorKindUsedAsGroup,
@@ -1433,7 +1545,10 @@ internal static class CatalogModelBuilder
                     // A correct translation of a kind inside a kind holds the entries at this level.
                     neutralKeys.UnionWith(
                         (entry.Value.Properties ?? [])
-                            .Where(p => !p.Name.StartsWith("@", StringComparison.Ordinal))
+                            .Where(p =>
+                                !p.Name.StartsWith("@", StringComparison.Ordinal)
+                                && !p.Name.StartsWith("$", StringComparison.Ordinal)
+                            )
                             .Select(p => p.Name)
                     );
                     continue;
@@ -1476,6 +1591,7 @@ internal static class CatalogModelBuilder
                 && _IsPluralObject(m.Property.Value)
                 && prop.Value.Properties?.Exists(child =>
                     !child.Name.StartsWith("@", StringComparison.Ordinal)
+                    && !child.Name.StartsWith("$", StringComparison.Ordinal)
                     && (
                         child.Value.Kind == JsonNodeKind.Object
                         || (neutralKeys.Contains(child.Name) && !_ValidPluralCategories.Contains(child.Name))
@@ -1753,6 +1869,7 @@ internal static class CatalogModelBuilder
         string codesTypePath,
         string keyPath,
         string neutralCulture,
+        string effectiveNeutralCulture,
         JsonProperty neutralProp,
         JsonProperty? metadataProp,
         List<(ParsedFileEntry File, JsonNode? Node, bool IsRegionalOverride)> siblingObjects,
@@ -1823,9 +1940,10 @@ internal static class CatalogModelBuilder
         var pluralParamName = TemplateParser.ToCamelCase(rawPluralParam);
         var neutralForms = _ParsePluralForms(
             neutralProp.Value,
+            catalogDisplayName,
             keyPath,
             neutralLocaleLabel,
-            pluralCulture: neutralCulture,
+            pluralCulture: effectiveNeutralCulture,
             isNeutral: true,
             pluralParamName,
             pluralIsParam,
@@ -1989,6 +2107,7 @@ internal static class CatalogModelBuilder
 
             var sibForms = _ParsePluralForms(
                 sibProp.Value,
+                Path.GetFileName(sibFile.Input.Path),
                 keyPath,
                 sibFile.Culture,
                 pluralCulture: sibFile.Culture,
@@ -2134,6 +2253,7 @@ internal static class CatalogModelBuilder
 
     private static List<PluralFormTemplateModel>? _ParsePluralForms(
         JsonNode pluralObject,
+        string fileDisplayName,
         string keyPath,
         string localeLabel,
         string pluralCulture,
@@ -2146,7 +2266,25 @@ internal static class CatalogModelBuilder
         List<DiagnosticInfo> diagnostics
     )
     {
+        if (!CldrPluralEmitter.IsSupportedLocale(pluralCulture))
+        {
+            diagnostics.Add(
+                new DiagnosticInfo(
+                    DiagnosticDescriptors.InvalidPluralEntry,
+                    pluralObject.Location,
+                    new[]
+                    {
+                        keyPath,
+                        localeLabel,
+                        $"Locale '{pluralCulture}' has no built-in CLDR cardinal plural rule; plural entries require a locale with a defined CLDR cardinal rule.",
+                    }.ToEquatableArray()
+                )
+            );
+            return null;
+        }
+
         var formsByCategory = new Dictionary<string, ParsedTemplateModel>(StringComparer.Ordinal);
+        var hasOtherProperty = false;
         var hasError = false;
 
         foreach (var prop in pluralObject.Properties ?? [])
@@ -2250,6 +2388,23 @@ internal static class CatalogModelBuilder
                 continue;
             }
 
+            if (prop.Name.StartsWith("$", StringComparison.Ordinal))
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidJson,
+                        prop.NameLocation,
+                        new[]
+                        {
+                            fileDisplayName,
+                            $"Reserved directive key '{prop.Name}' in '{keyPath}' is not supported; only '$plural' is allowed in plural objects.",
+                        }.ToEquatableArray()
+                    )
+                );
+                hasError = true;
+                continue;
+            }
+
             if (!_ValidPluralCategories.Contains(prop.Name))
             {
                 diagnostics.Add(
@@ -2268,8 +2423,17 @@ internal static class CatalogModelBuilder
                 continue;
             }
 
+            if (string.Equals(prop.Name, "other", StringComparison.Ordinal))
+            {
+                hasOtherProperty = true;
+            }
+
             if (!CldrPluralEmitter.IsSupportedCategory(pluralCulture, prop.Name))
             {
+                var cultureHint =
+                    isNeutral && string.Equals(localeLabel, "neutral", StringComparison.Ordinal)
+                        ? $"locale '{localeLabel}' (resolved as '{pluralCulture}')"
+                        : $"locale '{pluralCulture}'";
                 diagnostics.Add(
                     new DiagnosticInfo(
                         DiagnosticDescriptors.InvalidPluralEntry,
@@ -2278,7 +2442,7 @@ internal static class CatalogModelBuilder
                         {
                             keyPath,
                             localeLabel,
-                            $"CLDR plural category '{prop.Name}' is not supported for locale '{localeLabel}' and would never match.",
+                            $"CLDR plural category '{prop.Name}' is not supported for {cultureHint} and would never match.",
                         }.ToEquatableArray()
                     )
                 );
@@ -2368,7 +2532,7 @@ internal static class CatalogModelBuilder
             formsByCategory[prop.Name] = template;
         }
 
-        if (!formsByCategory.ContainsKey("other"))
+        if (!hasOtherProperty)
         {
             diagnostics.Add(
                 new DiagnosticInfo(
@@ -2388,6 +2552,35 @@ internal static class CatalogModelBuilder
         if (hasError)
         {
             return null;
+        }
+
+        var expectedCategories = CldrPluralEmitter.GetExpectedCategories(pluralCulture);
+        if (expectedCategories.Count > 0)
+        {
+            var missing = new List<string>();
+            foreach (var expected in expectedCategories)
+            {
+                if (!formsByCategory.ContainsKey(expected))
+                {
+                    missing.Add(expected);
+                }
+            }
+
+            if (missing.Count > 0)
+            {
+                var label =
+                    missing.Count == 1
+                        ? $"category '{missing[0]}'"
+                        : $"categories {string.Join(", ", missing.Select(c => $"'{c}'"))}";
+
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.MissingPluralCategory,
+                        pluralObject.Location,
+                        new[] { keyPath, localeLabel, label }.ToEquatableArray()
+                    )
+                );
+            }
         }
 
         var ordered = new List<PluralFormTemplateModel>(formsByCategory.Count);
@@ -2627,6 +2820,22 @@ internal static class CatalogModelBuilder
                 continue;
             }
 
+            if (prop.Name.StartsWith("$", StringComparison.Ordinal))
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidJson,
+                        prop.NameLocation,
+                        new[]
+                        {
+                            Path.GetFileName(file.Input.Path),
+                            $"Reserved directive key '{prop.Name}' is not supported at the catalog root; only '$schema' is allowed at the root.",
+                        }.ToEquatableArray()
+                    )
+                );
+                continue;
+            }
+
             diagnostics.Add(
                 new DiagnosticInfo(
                     isNeutral ? DiagnosticDescriptors.InvalidJson : DiagnosticDescriptors.OrphanLocaleKey,
@@ -2642,6 +2851,11 @@ internal static class CatalogModelBuilder
             );
         }
     }
+
+    private static string _FormatReservedDirectiveMessage(string directiveName, string parentPath) =>
+        string.Equals(directiveName, "$plural", StringComparison.Ordinal)
+            ? $"Directive '$plural' is only valid inside a plural entry object, not directly under '{parentPath}'."
+            : $"Reserved directive key '{directiveName}' under '{parentPath}' is not supported; keys starting with '$' are reserved for generator directives.";
 
     private static string? _ReadOptionalStringProperty(
         JsonNode root,

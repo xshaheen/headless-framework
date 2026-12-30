@@ -126,6 +126,12 @@
   <data name="InvalidParamsEntryMessage" xml:space="preserve">
     <value>Entry metadata for '{0}' in locale '{1}' is invalid: {2}</value>
   </data>
+  <data name="MissingPluralCategoryTitle" xml:space="preserve">
+    <value>Missing CLDR plural category</value>
+  </data>
+  <data name="MissingPluralCategoryMessage" xml:space="preserve">
+    <value>Plural entry '{0}' in locale '{1}' is missing CLDR cardinal plural {2}; counts in those categories fall back to 'other'.</value>
+  </data>
   <data name="RawErrorCodeLiteralTitle" xml:space="preserve">
     <value>Avoid raw string literals for error codes</value>
   </data>

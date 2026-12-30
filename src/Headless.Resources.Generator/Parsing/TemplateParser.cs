@@ -103,6 +103,15 @@ internal static class TemplateParser
                     pluralParameterName is not null
                     && string.Equals(camelName, pluralParameterName, StringComparison.Ordinal);
 
+                if (isPluralCount && format is not null)
+                {
+                    var pluralFormatError = _ValidatePluralCountFormat(rawName!, format);
+                    if (pluralFormatError is not null)
+                    {
+                        return new(template: null, pluralFormatError, invalidParamOutsideErrors: null);
+                    }
+                }
+
                 if (paramByName.TryGetValue(camelName, out var existingIndex))
                 {
                     var priorRawName = rawNameByCamel[camelName];
@@ -277,6 +286,225 @@ internal static class TemplateParser
         }
 
         name = rawName;
+        return true;
+    }
+
+    private static string? _ValidatePluralCountFormat(string rawName, string format)
+    {
+        if (_TryParseStandardNumericFormat(format, out var spec, out var precision))
+        {
+            return char.ToUpperInvariant(spec) switch
+            {
+                'D' or 'X' or 'B' => null,
+                'N' or 'F' or 'C' => precision == 0
+                    ? null
+                    : $"Format specifier '{format}' on plural count placeholder '{{{rawName}:{format}}}' can produce fractional digits, which contradicts integer CLDR plural selection; use '{spec}0' or 'D'.",
+                'E' =>
+                    $"Format specifier '{format}' on plural count placeholder '{{{rawName}:{format}}}' rounds or scales the value in scientific notation, which contradicts integer CLDR plural selection; use 'N0' or 'D'.",
+                'P' =>
+                    $"Format specifier '{format}' on plural count placeholder '{{{rawName}:{format}}}' scales the value and contradicts integer CLDR plural selection; use an integer format such as 'N0' or 'D'.",
+                'G' => precision is null or 0 or >= 19
+                    ? null
+                    : $"Format specifier '{format}' on plural count placeholder '{{{rawName}:{format}}}' can produce fractional digits, which contradicts integer CLDR plural selection; use 'G', 'N0', or 'D'.",
+                _ =>
+                    $"Format specifier '{format}' is not a valid integer format for plural count placeholder '{{{rawName}:{format}}}'; use an integer format such as 'N0' or 'D'.",
+            };
+        }
+
+        // Custom numeric format string: scan each ';' section outside escapes and quoted literals for decimal points,
+        // scaling commas (',' after a digit placeholder with no later '0'/'#' in the section), percent/per-mille, or
+        // scientific notation (E0 / E+0 / E-0).
+        var sectionStart = 0;
+        while (sectionStart <= format.Length)
+        {
+            var sectionEnd = _FindCustomSectionEnd(format, sectionStart);
+            var sectionError = _ValidateCustomPluralCountSection(rawName, format, sectionStart, sectionEnd);
+            if (sectionError is not null)
+            {
+                return sectionError;
+            }
+
+            if (sectionEnd >= format.Length)
+            {
+                break;
+            }
+
+            sectionStart = sectionEnd + 1;
+        }
+
+        return null;
+    }
+
+    private static int _FindCustomSectionEnd(string format, int start)
+    {
+        var i = start;
+        while (i < format.Length)
+        {
+            var ch = format[i];
+            if (ch == '\\')
+            {
+                i += 2;
+                continue;
+            }
+
+            if (ch is '\'' or '"')
+            {
+                i = _SkipQuotedLiteral(format, i);
+                continue;
+            }
+
+            if (ch == ';')
+            {
+                return i;
+            }
+
+            i++;
+        }
+
+        return format.Length;
+    }
+
+    private static string? _ValidateCustomPluralCountSection(string rawName, string format, int start, int end)
+    {
+        // Track the last unescaped digit placeholder ('0' or '#') in this section so we can distinguish group-separator
+        // commas ('#,##0') from thousand-scaling commas ('0,', '#,##0,', '0,,K').
+        var lastDigitIndex = -1;
+        var i = start;
+        while (i < end)
+        {
+            var ch = format[i];
+            if (ch == '\\')
+            {
+                i += 2;
+                continue;
+            }
+
+            if (ch is '\'' or '"')
+            {
+                i = _SkipQuotedLiteral(format, i);
+                continue;
+            }
+
+            if (ch is '0' or '#')
+            {
+                lastDigitIndex = i;
+            }
+
+            i++;
+        }
+
+        var seenDigit = false;
+        i = start;
+        while (i < end)
+        {
+            var ch = format[i];
+            if (ch == '\\')
+            {
+                i += 2;
+                continue;
+            }
+
+            if (ch is '\'' or '"')
+            {
+                i = _SkipQuotedLiteral(format, i);
+                continue;
+            }
+
+            if (ch is '0' or '#')
+            {
+                seenDigit = true;
+                i++;
+                continue;
+            }
+
+            if (ch == '.')
+            {
+                return $"Custom format specifier '{format}' on plural count placeholder '{{{rawName}:{format}}}' contains a decimal point '.', which contradicts integer CLDR plural selection; use an integer format such as '#,##0' or 'N0' (escape a literal period as '\\.').";
+            }
+
+            if (ch is '%' or '‰')
+            {
+                return $"Custom format specifier '{format}' on plural count placeholder '{{{rawName}:{format}}}' scales the value with '{ch}', which contradicts integer CLDR plural selection; escape a literal symbol with '\\' or quotes.";
+            }
+
+            if (ch == ',' && seenDigit && i > lastDigitIndex)
+            {
+                return $"Custom format specifier '{format}' on plural count placeholder '{{{rawName}:{format}}}' scales the value by 1,000 with a trailing ',', which contradicts integer CLDR plural selection; escape a literal comma with '\\,' or quotes.";
+            }
+
+            if (ch is 'E' or 'e' && _IsCustomExponentSpecifier(format, i, end))
+            {
+                return $"Custom format specifier '{format}' on plural count placeholder '{{{rawName}:{format}}}' uses scientific notation, which contradicts integer CLDR plural selection; use an integer format such as '#,##0' or 'N0'.";
+            }
+
+            i++;
+        }
+
+        return null;
+    }
+
+    private static int _SkipQuotedLiteral(string format, int quoteIndex)
+    {
+        var quote = format[quoteIndex];
+        var i = quoteIndex + 1;
+        while (i < format.Length && format[i] != quote)
+        {
+            i++;
+        }
+
+        return i < format.Length ? i + 1 : format.Length;
+    }
+
+    private static bool _IsCustomExponentSpecifier(string format, int index, int end)
+    {
+        var next = index + 1;
+        if (next < end && format[next] is '+' or '-')
+        {
+            next++;
+        }
+
+        return next < end && format[next] == '0';
+    }
+
+    private static bool _TryParseStandardNumericFormat(string format, out char spec, out int? precision)
+    {
+        spec = default;
+        precision = null;
+
+        if (format.Length == 0)
+        {
+            return false;
+        }
+
+        var first = format[0];
+        if (first is not ((>= 'A' and <= 'Z') or (>= 'a' and <= 'z')))
+        {
+            return false;
+        }
+
+        if (format.Length == 1)
+        {
+            spec = first;
+            return true;
+        }
+
+        for (var i = 1; i < format.Length; i++)
+        {
+            if (format[i] is < '0' or > '9')
+            {
+                return false;
+            }
+        }
+
+        spec = first;
+        precision = int.TryParse(
+            format.Substring(1),
+            NumberStyles.None,
+            CultureInfo.InvariantCulture,
+            out var parsedPrecision
+        )
+            ? parsedPrecision
+            : int.MaxValue;
         return true;
     }
 

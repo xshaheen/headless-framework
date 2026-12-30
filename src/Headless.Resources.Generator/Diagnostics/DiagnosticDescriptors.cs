@@ -253,6 +253,18 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor MissingPluralCategory = new(
+        "HRESX020",
+        _Resource("MissingPluralCategoryTitle"),
+        _Resource("MissingPluralCategoryMessage"),
+        _Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: _Resource("MissingPluralCategoryMessage"),
+        helpLinkUri: _HelpLinkBase + "hresx020",
+        customTags: _CustomTags
+    );
+
     public static readonly DiagnosticDescriptor RawErrorCodeLiteral = new(
         "HRESX100",
         _Resource("RawErrorCodeLiteralTitle"),

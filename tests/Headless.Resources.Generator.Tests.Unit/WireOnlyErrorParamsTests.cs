@@ -498,12 +498,12 @@ public sealed class WireOnlyErrorParamsTests : TestBase
     [InlineData("\"Limit {@limit} reached.\"", """{ "params": ["limit"] }""", "already captured by '{@limit}'")]
     [InlineData("\"Order {orderId}.\"", """{ "params": ["orderid"] }""", "use '{@orderId}' in the message instead")]
     [InlineData(
-        """{ "$plural": "count", "other": "{count}." }""",
+        """{ "$plural": "count", "one": "1.", "other": "{count}." }""",
         """{ "params": ["count"] }""",
         "use '\"$plural\": \"@count\"' instead"
     )]
     [InlineData(
-        """{ "$plural": "@count", "other": "{@count}." }""",
+        """{ "$plural": "@count", "one": "1.", "other": "{@count}." }""",
         """{ "params": ["count"] }""",
         "already captured by '$plural' ('@count')"
     )]
@@ -641,6 +641,7 @@ public sealed class WireOnlyErrorParamsTests : TestBase
                   "@duplicate_reference": { "params": ["existingOrderId"] },
                   "too_many": {
                     "$plural": "@count",
+                    "one": "1 item.",
                     "other": "{@count} items."
                   },
                   "@too_many": { "params": ["orderId"] }
@@ -655,7 +656,11 @@ public sealed class WireOnlyErrorParamsTests : TestBase
                 "duplicate_reference": "يوجد طلب بالفعل.",
                 "@duplicate_reference": { "params": ["existingOrderId"] },
                 "too_many": {
-                  "other": "{@count} عناصر."
+                  "one": "عنصر واحد.",
+                  "two": "عنصران.",
+                  "few": "{@count} عناصر.",
+                  "many": "{@count} عنصراً.",
+                  "other": "{@count} عنصر."
                 },
                 "@too_many": { "params": ["orderId"] }
               }
@@ -686,6 +691,7 @@ public sealed class WireOnlyErrorParamsTests : TestBase
                   "@duplicate_reference": { "params": ["existingOrderId"] },
                   "too_many": {
                     "$plural": "@count",
+                    "one": "1 item.",
                     "other": "{@count} items."
                   },
                   "@too_many": { "params": ["orderId"] }
@@ -699,7 +705,11 @@ public sealed class WireOnlyErrorParamsTests : TestBase
               "errors": {
                 "duplicate_reference": "الطلب {existingOrderId} موجود بالفعل.",
                 "too_many": {
-                  "other": "{@count} عناصر للطلب {orderId}."
+                  "one": "عنصر للطلب {orderId}.",
+                  "two": "عنصران للطلب {orderId}.",
+                  "few": "{@count} عناصر للطلب {orderId}.",
+                  "many": "{@count} عنصراً للطلب {orderId}.",
+                  "other": "{@count} عنصر للطلب {orderId}."
                 }
               }
             }
@@ -938,8 +948,8 @@ public sealed class WireOnlyErrorParamsTests : TestBase
               "name": "Order",
               "errors": {
                 "conflict": {
-                  "conflict": { "$plural": "@n", "other": "{@n}." },
-                  "items": { "$plural": "@n", "other": "{@n}." }
+                  "conflict": { "$plural": "@n", "one": "1.", "other": "{@n}." },
+                  "items": { "$plural": "@n", "one": "1.", "other": "{@n}." }
                 }
               }
             }

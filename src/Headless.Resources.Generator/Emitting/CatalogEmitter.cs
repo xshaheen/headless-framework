@@ -630,7 +630,7 @@ internal static class CatalogEmitter
         if (hasFormattedParameters)
         {
             sb.AppendLine(
-                $"var __fmt = {formatCultureParamName} ?? global::System.Globalization.CultureInfo.CurrentCulture;"
+                $"var __fmt = {formatCultureParamName} ?? {uiCultureParamName} ?? global::System.Globalization.CultureInfo.CurrentCulture;"
             );
         }
 
