@@ -45,6 +45,8 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
         "_IsDbUpdateConcurrencyException",
         "_IsUniqueConstraintViolation",
         "_IsTransactionConflict",
+        // Runs after the application's mappings, so a mapping of the driver's exception, or of one wrapping it, wins.
+        "RelationalFaults.IsClientTimeout",
         "FormLimitExceeded.Is",
         "MalformedForm.Is",
         "problemMappings.Value.TryGetMapping",

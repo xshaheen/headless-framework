@@ -9,7 +9,8 @@ namespace Microsoft.Data.SqlClient
     /// no public constructor, and Headless.Extensions references no driver. Like the real one, it reports the first
     /// error as <see cref="Number" /> and every error through <see cref="Errors" />.
     /// </summary>
-    internal sealed class SqlException(string? message, SqlError[] errors) : DbException(message ?? errors[0].Message)
+    internal sealed class SqlException(string? message, SqlError[] errors, Exception? inner = null)
+        : DbException(message ?? errors[0].Message, inner)
     {
         public SqlException(params SqlError[] errors)
             : this(null, errors) { }

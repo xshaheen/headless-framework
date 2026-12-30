@@ -91,6 +91,7 @@ public static class SetupApiServices
         /// <item><description>A deadlock or serialization failure (<see cref="RelationalFaults.IsConcurrencyConflict"/>, unique violations aside) → 409 with <c>g:concurrency_failure</c>, with or without an <c>If-Match</c> tag</description></item>
         /// <item><description><c>Microsoft.EntityFrameworkCore.DbUpdateException</c> (matched by name) caused by a PostgreSQL, SQL Server, or SQLite unique-constraint violation → 409 with <c>g:unique_violation</c></description></item>
         /// <item><description><see cref="TimeoutException"/> → 503 without <c>Retry-After</c> (a server-side wait ran out, not a slow client)</description></item>
+        /// <item><description>A database driver's timeout (<see cref="RelationalFaults.IsClientTimeout"/>) → 503 without <c>Retry-After</c></description></item>
         /// <item><description><see cref="NotImplementedException"/> → 501</description></item>
         /// <item><description><see cref="Microsoft.AspNetCore.Http.BadHttpRequestException"/> → its <c>StatusCode</c> (400 for an unbindable body, 413 for an oversized one), or 413 when it wraps a form over its <see cref="FormOptions"/> limits</description></item>
         /// <item><description><see cref="InvalidDataException"/> thrown by ASP.NET Core's form reader for a form over its <see cref="FormOptions"/> limits → 413 (one the application throws is left to the next handler)</description></item>

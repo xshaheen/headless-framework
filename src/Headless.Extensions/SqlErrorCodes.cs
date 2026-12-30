@@ -71,6 +71,12 @@ public static class SqlErrorCodes
     public static class SqlServer
     {
         /// <summary>
+        /// The client stopped waiting: a command, a commit, or opening a connection exceeded its timeout. SqlClient reports
+        /// this number itself, so it is not in <c>sys.messages</c>.
+        /// </summary>
+        public const int ClientTimeout = -2;
+
+        /// <summary>
         /// A constraint (foreign key or check constraint) prevented the statement. Distinct from the unique-key
         /// violations below, which raise 2601/2627 instead.
         /// </summary>

@@ -125,6 +125,25 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         await _AssertDefaultCodeAsync(response, status, code);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_answer_503_to_a_database_timeout_on_minimal_api_and_mvc(bool useMvc)
+    {
+        // given
+        await using var app = useMvc
+            ? await _CreateMvcAppAsync()
+            : await _CreateAppAsync(handlerSetup: _ => { }, endpoint: () => throw DatabaseTimeout());
+        using var client = _CreateClient(app);
+
+        // when
+        using var response = await client.GetAsync(useMvc ? "/mvc/throw-database-timeout" : "/throw", AbortToken);
+
+        // then
+        response.Headers.RetryAfter.Should().BeNull();
+        await _AssertDefaultCodeAsync(response, 503, "g:unavailable");
+    }
+
     [Fact]
     public async Task should_map_conflict_exception_to_normalized_409()
     {
@@ -588,6 +607,12 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         return app;
     }
 
+    // What Npgsql throws when a command exceeds its timeout.
+    internal static Exception DatabaseTimeout()
+    {
+        return new Npgsql.NpgsqlException("Exception while reading from stream", new TimeoutException("timed out"));
+    }
+
     internal static Exception MessageOnlyException(string kind)
     {
         return kind switch
@@ -648,5 +673,11 @@ public sealed class TenancyThrowingController : Microsoft.AspNetCore.Mvc.Control
     public Microsoft.AspNetCore.Mvc.IActionResult ThrowMessageOnly(string kind)
     {
         throw HeadlessApiExceptionHandlerEndToEndTests.MessageOnlyException(kind);
+    }
+
+    [Microsoft.AspNetCore.Mvc.HttpGet("throw-database-timeout")]
+    public Microsoft.AspNetCore.Mvc.IActionResult ThrowDatabaseTimeout()
+    {
+        throw HeadlessApiExceptionHandlerEndToEndTests.DatabaseTimeout();
     }
 }
