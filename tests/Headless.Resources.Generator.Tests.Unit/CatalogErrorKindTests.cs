@@ -160,7 +160,7 @@ public sealed class CatalogErrorKindTests : TestBase
         diagnostic
             .GetMessage(CultureInfo.InvariantCulture)
             .Should()
-            .Contain("'errors.conflict.limit' must be a string or plural object.");
+            .Contain("'errors.conflict.limit' must be a string, plural object, or '$params' object.");
     }
 
     [Theory]

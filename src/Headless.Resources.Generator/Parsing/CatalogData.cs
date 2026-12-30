@@ -46,7 +46,8 @@ internal sealed record CatalogParameterModel(
     string GenericTypeName,
     bool IsParam,
     bool IsPluralCount,
-    string RawName = ""
+    string RawName = "",
+    bool IsWireOnly = false
 );
 
 internal sealed record TemplateSegmentModel(bool IsPlaceholder, string LiteralOrName, int? Alignment, string? Format);

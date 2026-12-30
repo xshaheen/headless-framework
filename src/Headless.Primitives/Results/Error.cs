@@ -26,7 +26,7 @@ namespace Headless.Primitives;
 /// <para>
 /// An error is immutable, so one instance is safe to share; change a copy with <see langword="with"/>. Two errors are
 /// equal when their kind, <see cref="Code"/>, <see cref="Message"/>, and the kind's own members are; <see cref="Params"/>
-/// does not count, because the message was built from it.
+/// is ignored by equality.
 /// </para>
 /// </remarks>
 public closed record Error
@@ -80,8 +80,9 @@ public closed record Error
     }
 
     /// <summary>
-    /// The values the message was built from, or <see langword="null"/> when there are none. A problem response writes
-    /// them as <c>"params"</c>, so a client can build its own message.
+    /// Structured parameters sent alongside the error (values captured from the message or attached as wire-only
+    /// metadata), or <see langword="null"/> when there are none. A problem response writes them as <c>"params"</c>, so
+    /// a client can build its own message or act on structured fields.
     /// </summary>
     /// <remarks>
     /// The error keeps a read-only copy. Keys are stored camelCase (<c>MinLength</c> becomes <c>minLength</c>) and

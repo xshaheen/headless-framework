@@ -1054,7 +1054,7 @@ internal static class CatalogModelBuilder
                 continue;
             }
 
-            var isGroup = prop.Value.Kind == JsonNodeKind.Object && !_IsPluralObject(prop.Value);
+            var isGroup = prop.Value.Kind == JsonNodeKind.Object && !_IsEntry(prop.Value);
             if (globalTypeMembers.TryGetValue(memberName, out var existingGlobal))
             {
                 if (!existingGlobal.IsGroup || !isGroup)
@@ -1085,9 +1085,53 @@ internal static class CatalogModelBuilder
                 ? prop.Name
                 : wireCodePrefix + separator + prop.Name;
 
-            if (prop.Value.Kind == JsonNodeKind.String)
+            if (
+                prop.Value.Kind == JsonNodeKind.Object
+                && _HasParamsProperty(prop.Value)
+                && kind != CatalogSectionKind.Errors
+            )
+            {
+                var neutralLocaleLabel = neutralCulture.Length == 0 ? "neutral" : neutralCulture;
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidParamsEntry,
+                        _GetProperty(prop.Value, "$params")!.NameLocation,
+                        new[]
+                        {
+                            keyPath,
+                            neutralLocaleLabel,
+                            "'$params' is only supported in the 'errors' section.",
+                        }.ToEquatableArray()
+                    )
+                );
+            }
+            else if (prop.Value.Kind == JsonNodeKind.String)
             {
                 var entry = _BuildStringEntry(
+                    kind,
+                    catalogDisplayName,
+                    memberName,
+                    kind == CatalogSectionKind.Text ? null : nextWireCode,
+                    codesTypePath,
+                    keyPath,
+                    neutralCulture,
+                    prop,
+                    messageValueNode: prop.Value,
+                    paramsProp: null,
+                    siblingObjects,
+                    allWireCodes,
+                    wireCodeOwners,
+                    diagnostics
+                );
+
+                if (entry is not null)
+                {
+                    entries.Add(entry with { ErrorKind = errorKind });
+                }
+            }
+            else if (prop.Value.Kind == JsonNodeKind.Object && _IsPluralObject(prop.Value))
+            {
+                var entry = _BuildPluralEntry(
                     kind,
                     catalogDisplayName,
                     memberName,
@@ -1107,9 +1151,9 @@ internal static class CatalogModelBuilder
                     entries.Add(entry with { ErrorKind = errorKind });
                 }
             }
-            else if (prop.Value.Kind == JsonNodeKind.Object && _IsPluralObject(prop.Value))
+            else if (prop.Value.Kind == JsonNodeKind.Object && _HasParamsProperty(prop.Value))
             {
-                var entry = _BuildPluralEntry(
+                var entry = _BuildStructuredStringEntry(
                     kind,
                     catalogDisplayName,
                     memberName,
@@ -1191,7 +1235,8 @@ internal static class CatalogModelBuilder
                             catalogDisplayName,
                             (kind, errorKind) switch
                             {
-                                (_, not null) => $"Key '{neutralPath}' must be a string or plural object.",
+                                (_, not null) =>
+                                    $"Key '{neutralPath}' must be a string, plural object, or '$params' object.",
                                 (CatalogSectionKind.Errors, _) =>
                                     $"Key '{neutralPath}' must be a JSON object: an error kind or a group.",
                                 _ => $"Key '{neutralPath}' must be a string, plural object, or nested object.",
@@ -1292,7 +1337,7 @@ internal static class CatalogModelBuilder
                 neutralKeys.Add(entry.Name);
                 var entryPath = $"{path}.{entry.Name}";
 
-                if (entry.Value.Kind == JsonNodeKind.Object && !_IsPluralObject(entry.Value))
+                if (entry.Value.Kind == JsonNodeKind.Object && !_IsEntry(entry.Value))
                 {
                     diagnostics.Add(
                         new DiagnosticInfo(
@@ -1326,21 +1371,35 @@ internal static class CatalogModelBuilder
         List<DiagnosticInfo> diagnostics
     )
     {
-        // A translated plural entry may omit "$plural", so a plural entry named like a kind is told from a kind level by
-        // the neutral catalog and by what it holds: a kind level holds a declared entry or an object. Anything else is
-        // left to the plural check, which names a misspelled or missing category.
+        // A translated plural entry may omit "$plural", and a translator may copy a structured "$params" entry and
+        // drop "$params" leaving `{ "message": "..." }`, so a kind-named entry is told from a kind level by the neutral
+        // catalog and by what it holds: a kind level holds a declared entry or an object.
         bool isKindLevel(JsonProperty prop) =>
             _ErrorKinds.ContainsKey(prop.Name)
             && prop.Value.Kind == JsonNodeKind.Object
             && !_IsPluralObject(prop.Value)
+            && !_HasParamsProperty(prop.Value)
             && !neutralMembers.Exists(m =>
                 string.Equals(m.Property.Name, prop.Name, StringComparison.Ordinal)
-                && _IsPluralObject(m.Property.Value)
-                && prop.Value.Properties?.Exists(child =>
-                    child.Value.Kind == JsonNodeKind.Object
-                    || (neutralKeys.Contains(child.Name) && !_ValidPluralCategories.Contains(child.Name))
+                && (
+                    (
+                        _IsPluralObject(m.Property.Value)
+                        && prop.Value.Properties?.Exists(child =>
+                            child.Value.Kind == JsonNodeKind.Object
+                            || (neutralKeys.Contains(child.Name) && !_ValidPluralCategories.Contains(child.Name))
+                        )
+                            is not true
+                    )
+                    || (
+                        _HasParamsProperty(m.Property.Value)
+                        && !_IsPluralObject(m.Property.Value)
+                        && _GetProperty(prop.Value, "message") is { Value.Kind: JsonNodeKind.String }
+                        && prop.Value.Properties?.Exists(child =>
+                            child.Value.Kind == JsonNodeKind.Object || neutralKeys.Contains(child.Name)
+                        )
+                            is not true
+                    )
                 )
-                    is not true
             );
 
         var result = new List<(ParsedFileEntry File, JsonNode? Node, bool IsRegionalOverride)>(siblingObjects.Count);
@@ -1381,7 +1440,7 @@ internal static class CatalogModelBuilder
         return result;
     }
 
-    private static CatalogEntryModel? _BuildStringEntry(
+    private static CatalogEntryModel? _BuildStructuredStringEntry(
         CatalogSectionKind kind,
         string catalogDisplayName,
         string memberName,
@@ -1396,7 +1455,102 @@ internal static class CatalogModelBuilder
         List<DiagnosticInfo> diagnostics
     )
     {
-        var neutralText = neutralProp.Value.StringValue ?? string.Empty;
+        var neutralLocaleLabel = neutralCulture.Length == 0 ? "neutral" : neutralCulture;
+        var hasStructureError = false;
+
+        foreach (var child in neutralProp.Value.Properties ?? [])
+        {
+            if (
+                !string.Equals(child.Name, "$params", StringComparison.Ordinal)
+                && !string.Equals(child.Name, "message", StringComparison.Ordinal)
+            )
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidParamsEntry,
+                        child.NameLocation,
+                        new[]
+                        {
+                            keyPath,
+                            neutralLocaleLabel,
+                            $"Unknown property '{child.Name}' in a '$params' entry; allowed properties are '$params' and 'message'.",
+                        }.ToEquatableArray()
+                    )
+                );
+                hasStructureError = true;
+            }
+        }
+
+        var messageProp = _GetProperty(neutralProp.Value, "message");
+        if (messageProp is null)
+        {
+            diagnostics.Add(
+                new DiagnosticInfo(
+                    DiagnosticDescriptors.InvalidParamsEntry,
+                    neutralProp.Value.Location,
+                    new[]
+                    {
+                        keyPath,
+                        neutralLocaleLabel,
+                        "A non-plural '$params' entry must define a string 'message' property.",
+                    }.ToEquatableArray()
+                )
+            );
+            hasStructureError = true;
+        }
+        else if (messageProp.Value.Kind != JsonNodeKind.String)
+        {
+            diagnostics.Add(
+                new DiagnosticInfo(
+                    DiagnosticDescriptors.InvalidParamsEntry,
+                    messageProp.Value.Location,
+                    new[] { keyPath, neutralLocaleLabel, "'message' must be a string." }.ToEquatableArray()
+                )
+            );
+            hasStructureError = true;
+        }
+
+        if (hasStructureError)
+        {
+            return null;
+        }
+
+        return _BuildStringEntry(
+            kind,
+            catalogDisplayName,
+            memberName,
+            wireCode,
+            codesTypePath,
+            keyPath,
+            neutralCulture,
+            neutralProp,
+            messageValueNode: messageProp!.Value,
+            paramsProp: _GetProperty(neutralProp.Value, "$params"),
+            siblingObjects,
+            allWireCodes,
+            wireCodeOwners,
+            diagnostics
+        );
+    }
+
+    private static CatalogEntryModel? _BuildStringEntry(
+        CatalogSectionKind kind,
+        string catalogDisplayName,
+        string memberName,
+        string? wireCode,
+        string codesTypePath,
+        string keyPath,
+        string neutralCulture,
+        JsonProperty neutralProp,
+        JsonNode messageValueNode,
+        JsonProperty? paramsProp,
+        List<(ParsedFileEntry File, JsonNode? Node, bool IsRegionalOverride)> siblingObjects,
+        List<CatalogWireCodeRegistration> allWireCodes,
+        Dictionary<string, CatalogWireCodeRegistration> wireCodeOwners,
+        List<DiagnosticInfo> diagnostics
+    )
+    {
+        var neutralText = messageValueNode.StringValue ?? string.Empty;
         var neutralLocaleLabel = neutralCulture.Length == 0 ? "neutral" : neutralCulture;
 
         if (string.IsNullOrWhiteSpace(neutralText))
@@ -1404,7 +1558,7 @@ internal static class CatalogModelBuilder
             diagnostics.Add(
                 new DiagnosticInfo(
                     DiagnosticDescriptors.EmptyTranslationValue,
-                    neutralProp.Value.Location,
+                    messageValueNode.Location,
                     new[] { keyPath, neutralLocaleLabel }.ToEquatableArray()
                 )
             );
@@ -1417,7 +1571,7 @@ internal static class CatalogModelBuilder
             diagnostics.Add(
                 new DiagnosticInfo(
                     DiagnosticDescriptors.ParamPlaceholderOutsideErrors,
-                    neutralProp.Value.Location,
+                    messageValueNode.Location,
                     new[] { neutralParsed.InvalidParamOutsideErrors, keyPath, neutralLocaleLabel }.ToEquatableArray()
                 )
             );
@@ -1429,7 +1583,7 @@ internal static class CatalogModelBuilder
             diagnostics.Add(
                 new DiagnosticInfo(
                     DiagnosticDescriptors.InvalidPlaceholder,
-                    neutralProp.Value.Location,
+                    messageValueNode.Location,
                     new[]
                     {
                         keyPath,
@@ -1439,6 +1593,32 @@ internal static class CatalogModelBuilder
                 )
             );
             return null;
+        }
+
+        var neutralTemplateParams = neutralParsed.Template.Parameters;
+        EquatableArray<CatalogParameterModel> entryParams;
+        if (paramsProp is not null)
+        {
+            var wireOnlyParams = _ParseWireOnlyParams(
+                paramsProp,
+                keyPath,
+                neutralLocaleLabel,
+                neutralTemplateParams,
+                diagnostics
+            );
+            if (wireOnlyParams is null)
+            {
+                return null;
+            }
+
+            var combined = new List<CatalogParameterModel>(neutralTemplateParams.Count + wireOnlyParams.Count);
+            combined.AddRange(neutralTemplateParams);
+            combined.AddRange(wireOnlyParams);
+            entryParams = combined.ToEquatableArray();
+        }
+        else
+        {
+            entryParams = neutralTemplateParams;
         }
 
         if (wireCode is not null)
@@ -1456,7 +1636,6 @@ internal static class CatalogModelBuilder
         }
 
         var localeTemplates = new List<LocaleTemplateModel>();
-        var neutralParams = neutralParsed.Template.Parameters;
 
         foreach (var (sibFile, sibNode, isRegionalOverride) in siblingObjects)
         {
@@ -1474,6 +1653,22 @@ internal static class CatalogModelBuilder
                     );
                 }
 
+                continue;
+            }
+
+            if (sibProp.Value.Kind == JsonNodeKind.Object && _HasParamsProperty(sibProp.Value))
+            {
+                var reason =
+                    kind == CatalogSectionKind.Errors
+                        ? "Declare '$params' only in the neutral catalog; translation files must use a plain string."
+                        : "'$params' is only supported in the 'errors' section.";
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidParamsEntry,
+                        _GetProperty(sibProp.Value, "$params")!.NameLocation,
+                        new[] { keyPath, sibFile.Culture, reason }.ToEquatableArray()
+                    )
+                );
                 continue;
             }
 
@@ -1535,7 +1730,7 @@ internal static class CatalogModelBuilder
                 continue;
             }
 
-            var mismatch = _CheckPlaceholderParity(neutralParams, sibParsed.Template.Parameters);
+            var mismatch = _CheckPlaceholderParity(neutralTemplateParams, sibParsed.Template.Parameters);
             if (mismatch is not null)
             {
                 diagnostics.Add(
@@ -1571,7 +1766,7 @@ internal static class CatalogModelBuilder
             memberName,
             wireCode,
             neutralText,
-            neutralParams,
+            entryParams,
             localeTemplates.ToEquatableArray(),
             IsPlural: false,
             PluralParameterName: null
@@ -1747,6 +1942,17 @@ internal static class CatalogModelBuilder
                     paramMap.Add(p.Name, p);
                 }
             }
+        }
+
+        if (_GetProperty(neutralProp.Value, "$params") is { } paramsProp)
+        {
+            var wireOnlyParams = _ParseWireOnlyParams(paramsProp, keyPath, neutralLocaleLabel, paramList, diagnostics);
+            if (wireOnlyParams is null)
+            {
+                return null;
+            }
+
+            paramList.AddRange(wireOnlyParams);
         }
 
         if (wireCode is not null)
@@ -2062,6 +2268,48 @@ internal static class CatalogModelBuilder
                     }
                 }
 
+                continue;
+            }
+
+            if (string.Equals(prop.Name, "$params", StringComparison.Ordinal))
+            {
+                if (!isNeutral)
+                {
+                    var reason = allowParamCapture
+                        ? "Declare '$params' only in the neutral catalog; translation plural entries must omit '$params'."
+                        : "'$params' is only supported in the 'errors' section.";
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.InvalidParamsEntry,
+                            prop.NameLocation,
+                            new[] { keyPath, localeLabel, reason }.ToEquatableArray()
+                        )
+                    );
+                    hasError = true;
+                }
+
+                continue;
+            }
+
+            if (
+                isNeutral
+                && _HasParamsProperty(pluralObject)
+                && string.Equals(prop.Name, "message", StringComparison.Ordinal)
+            )
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidParamsEntry,
+                        prop.NameLocation,
+                        new[]
+                        {
+                            keyPath,
+                            localeLabel,
+                            "'message' cannot be combined with '$plural'; put localized text in CLDR categories such as 'one' and 'other'.",
+                        }.ToEquatableArray()
+                    )
+                );
+                hasError = true;
                 continue;
             }
 
@@ -2486,14 +2734,174 @@ internal static class CatalogModelBuilder
         return prop.Value.StringValue;
     }
 
+    private static List<CatalogParameterModel>? _ParseWireOnlyParams(
+        JsonProperty paramsProp,
+        string keyPath,
+        string localeLabel,
+        IReadOnlyList<CatalogParameterModel> templateParameters,
+        List<DiagnosticInfo> diagnostics
+    )
+    {
+        if (paramsProp.Value.Kind != JsonNodeKind.Array || paramsProp.Value.Elements is not { Count: > 0 } elements)
+        {
+            diagnostics.Add(
+                new DiagnosticInfo(
+                    DiagnosticDescriptors.InvalidParamsEntry,
+                    paramsProp.Value.Location,
+                    new[]
+                    {
+                        keyPath,
+                        localeLabel,
+                        "'$params' must be a non-empty array of parameter name strings.",
+                    }.ToEquatableArray()
+                )
+            );
+            return null;
+        }
+
+        var templateByName = new Dictionary<string, CatalogParameterModel>(StringComparer.OrdinalIgnoreCase);
+        foreach (var tp in templateParameters)
+        {
+            if (!templateByName.ContainsKey(tp.Name))
+            {
+                templateByName.Add(tp.Name, tp);
+            }
+        }
+
+        var result = new List<CatalogParameterModel>(elements.Count);
+        var seenByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var hasError = false;
+
+        foreach (var element in elements)
+        {
+            if (element.Kind != JsonNodeKind.String)
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidParamsEntry,
+                        element.Location,
+                        new[] { keyPath, localeLabel, "'$params' elements must be strings." }.ToEquatableArray()
+                    )
+                );
+                hasError = true;
+                continue;
+            }
+
+            var raw = element.StringValue ?? string.Empty;
+            if (raw.StartsWith("@", StringComparison.Ordinal))
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidParamsEntry,
+                        element.Location,
+                        new[]
+                        {
+                            keyPath,
+                            localeLabel,
+                            $"Remove '@' from '{raw}'; '$params' entries are already wire parameters.",
+                        }.ToEquatableArray()
+                    )
+                );
+                hasError = true;
+                continue;
+            }
+
+            if (!TemplateParser.IsValidPlaceholderIdentifier(raw))
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidParamsEntry,
+                        element.Location,
+                        new[]
+                        {
+                            keyPath,
+                            localeLabel,
+                            $"Parameter name '{raw}' is not a valid identifier.",
+                        }.ToEquatableArray()
+                    )
+                );
+                hasError = true;
+                continue;
+            }
+
+            var camelName = TemplateParser.ToCamelCase(raw);
+            if (seenByName.TryGetValue(camelName, out var existingRaw))
+            {
+                var reason = string.Equals(existingRaw, raw, StringComparison.Ordinal)
+                    ? $"Duplicate parameter '{raw}' in '$params'."
+                    : $"Parameters '{existingRaw}' and '{raw}' in '$params' collide on wire parameter name '{camelName}'.";
+
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidParamsEntry,
+                        element.Location,
+                        new[] { keyPath, localeLabel, reason }.ToEquatableArray()
+                    )
+                );
+                hasError = true;
+                continue;
+            }
+
+            if (templateByName.TryGetValue(camelName, out var existingTemplate))
+            {
+                var existingName = string.IsNullOrEmpty(existingTemplate.RawName)
+                    ? existingTemplate.Name
+                    : existingTemplate.RawName;
+
+                var reason = (existingTemplate.IsPluralCount, existingTemplate.IsParam) switch
+                {
+                    (true, true) =>
+                        $"Parameter '{raw}' is already captured by '$plural' ('@{existingName}') and must not also be declared in '$params'.",
+                    (true, false) =>
+                        $"Parameter '{raw}' collides with '$plural' parameter '{existingName}'; use '\"$plural\": \"@{existingName}\"' instead of declaring it in '$params'.",
+                    (false, true) =>
+                        $"Parameter '{raw}' is already captured by '{{@{existingName}}}' and must not also be declared in '$params'.",
+                    (false, false) =>
+                        $"Parameter '{raw}' collides with template placeholder '{{{existingName}}}'; use '{{@{existingName}}}' in the message instead of declaring it in '$params'.",
+                };
+
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidParamsEntry,
+                        element.Location,
+                        new[] { keyPath, localeLabel, reason }.ToEquatableArray()
+                    )
+                );
+                hasError = true;
+                continue;
+            }
+
+            seenByName.Add(camelName, raw);
+            result.Add(
+                new CatalogParameterModel(
+                    camelName,
+                    TemplateParser.EscapeParameterName(camelName),
+                    "T" + TemplateParser.ToPascalCase(camelName),
+                    IsParam: true,
+                    IsPluralCount: false,
+                    RawName: raw,
+                    IsWireOnly: true
+                )
+            );
+        }
+
+        return hasError ? null : result;
+    }
+
     private static bool _IsEntry(JsonNode node)
     {
-        return node.Kind == JsonNodeKind.String || (node.Kind == JsonNodeKind.Object && _IsPluralObject(node));
+        return node.Kind == JsonNodeKind.String
+            || (node.Kind == JsonNodeKind.Object && (_IsPluralObject(node) || _HasParamsProperty(node)));
     }
 
     private static bool _IsPluralObject(JsonNode node)
     {
         return _GetProperty(node, "$plural") is not null;
+    }
+
+    private static bool _HasParamsProperty(JsonNode node)
+    {
+        return _GetProperty(node, "$params") is not null;
     }
 
     private static bool _IsRegionalOverride(string culture, HashSet<string> siblingCultureSet)
