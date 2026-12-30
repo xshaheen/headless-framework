@@ -17,7 +17,7 @@ namespace Headless.EntityFramework;
 /// </remarks>
 public static class HeadlessQueryFilters
 {
-    /// <summary>Named tag for the <c>IMultiTenant.TenantId</c> equality filter applied by the Headless runtime.</summary>
+    /// <summary>Named tag for the tenant-ownership equality filter applied by the Headless runtime.</summary>
     public const string MultiTenancyFilter = "MultiTenantFilter";
 
     /// <summary>Named tag for the <c>IDeleteAudit.IsDeleted == false</c> soft-delete filter.</summary>

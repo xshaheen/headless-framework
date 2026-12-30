@@ -307,13 +307,11 @@ public sealed class TypedTenantKeyTests : TestBase
         object? Key { get; }
     }
 
-    private sealed class Row<TKey> : IMultiTenant, IRow
+    private sealed class Row<TKey> : IMultiTenant<TKey?>, IRow
     {
         public Guid Id { get; set; } = Guid.NewGuid();
 
         public TKey? TenantId { get; set; }
-
-        string? IMultiTenant.TenantId => TenantId?.ToString();
 
         object? IRow.Key => TenantId;
     }

@@ -32,6 +32,8 @@ public abstract class TypedTenantConformanceTests<TFixture>(TFixture fixture) : 
         // No navigation links them: only the modeled relationship can order the inserts.
         db.Add(new TypedMember());
         db.Add(new TypedSetting());
+        db.Add(new GenericTypedOrder { TenantId = default });
+        db.Add(new GenericTypedHostSetting());
         db.Add(new TypedOrganization { Id = new OrganizationKey("tenant-a") });
         await db.SaveChangesAsync(AbortToken);
 
@@ -40,6 +42,12 @@ public abstract class TypedTenantConformanceTests<TFixture>(TFixture fixture) : 
         member.OrganizationId.Should().Be(new OrganizationKey("tenant-a"));
         member.Organization!.Id.Should().Be(member.OrganizationId);
         (await db.Set<TypedSetting>().SingleAsync(AbortToken)).TenantId.Should().Be(new OrganizationKey("tenant-a"));
+        (await db.Set<GenericTypedOrder>().SingleAsync(AbortToken))
+            .TenantId.Should()
+            .Be(new OrganizationKey("tenant-a"));
+        (await db.Set<GenericTypedHostSetting>().SingleAsync(AbortToken))
+            .TenantId.Should()
+            .Be(new OrganizationKey("tenant-a"));
     }
 
     [Fact]
@@ -84,17 +92,22 @@ public abstract class TypedTenantConformanceTests<TFixture>(TFixture fixture) : 
         await using var scope = fixture.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TypedTenantContext>();
         var host = new TypedSetting();
+        var genericHost = new GenericTypedHostSetting();
 
         using (scope.ServiceProvider.GetRequiredService<ITenantWriteGuardBypass>().BeginBypass())
         {
             db.Add(host);
+            db.Add(genericHost);
             await db.SaveChangesAsync(AbortToken);
         }
 
         db.ChangeTracker.Clear();
         (await db.Set<TypedSetting>().SingleAsync(AbortToken)).Id.Should().Be(host.Id);
         host.TenantId.Should().BeNull();
+        (await db.Set<GenericTypedHostSetting>().SingleAsync(AbortToken)).Id.Should().Be(genericHost.Id);
+        genericHost.TenantId.Should().BeNull();
         (await db.Set<TypedMember>().ToListAsync(AbortToken)).Should().BeEmpty();
+        (await db.Set<GenericTypedOrder>().ToListAsync(AbortToken)).Should().BeEmpty();
         (await db.Set<TypedDocument>().ToListAsync(AbortToken)).Should().BeEmpty();
     }
 
@@ -129,6 +142,8 @@ public abstract class TypedTenantConformanceTests<TFixture>(TFixture fixture) : 
             {
                 new TypedMember { OrganizationId = new OrganizationKey("tenant-b") },
                 new TypedSetting { TenantId = new OrganizationKey("tenant-b") },
+                new GenericTypedOrder { TenantId = new OrganizationKey("tenant-b") },
+                new GenericTypedHostSetting { TenantId = new OrganizationKey("tenant-b") },
                 new TypedDocument { Account = new AccountId("tenant-b") },
             }
         )
@@ -237,6 +252,18 @@ public abstract class TypedTenantConformanceTests<TFixture>(TFixture fixture) : 
 
         await TenantIsolationDbAssertions.ShouldNotSeeAcrossTenantsAsync<TypedMember>(world, create, id, AbortToken);
         await TenantIsolationDbAssertions.ShouldNotSeeAcrossTenantsAsync<TypedSetting>(world, create, id, AbortToken);
+        await TenantIsolationDbAssertions.ShouldNotSeeAcrossTenantsAsync<GenericTypedOrder>(
+            world,
+            create,
+            id,
+            AbortToken
+        );
+        await TenantIsolationDbAssertions.ShouldNotSeeAcrossTenantsAsync<GenericTypedHostSetting>(
+            world,
+            create,
+            id,
+            AbortToken
+        );
         await TenantIsolationDbAssertions.ShouldNotSeeAcrossTenantsAsync<TypedDocument>(world, create, id, AbortToken);
     }
 
@@ -248,6 +275,8 @@ public abstract class TypedTenantConformanceTests<TFixture>(TFixture fixture) : 
         var id = Guid.NewGuid();
         db.Add(new TypedMember { Id = id, Code = code ?? id.ToString() });
         db.Add(new TypedSetting { Id = id });
+        db.Add(new GenericTypedOrder { Id = id, TenantId = default });
+        db.Add(new GenericTypedHostSetting { Id = id });
         db.Add(new TypedDocument { Id = id });
         db.Add(new TypedOrganization { Id = new OrganizationKey(tenant) });
         await db.SaveChangesAsync(AbortToken);

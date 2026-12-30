@@ -735,7 +735,7 @@ result.CreatedAt.Should().BeCloseTo(expected, TimeSpan.FromMicroseconds(1));
 
 | Interface | Filter | Effect |
 | --- | --- | --- |
-| `IMultiTenant` | `TenantId == ICurrentTenant.Id` | Rows of other tenants are hidden. |
+| `IMultiTenant`, `IMultiTenant<TTenantId>` | `TenantId == ICurrentTenant.Id` | Rows of other tenants are hidden. |
 | `IDeleteAudit` | `IsDeleted == false` | Soft-deleted rows are hidden. |
 
 Use `IgnoreQueryFilters()` only when a test seeds `IsDeleted = true` and reads the row back, or tests the filter itself. To act as another tenant, change the tenant in a scope instead of bypassing the filter:
@@ -1153,7 +1153,7 @@ await TenantIsolationDbAssertions.ShouldNotSeeAcrossTenantsAsync<Order>(
 - Every assertion first reads the row as tenant A and fails when it finds nothing, so a wrong key or a row seeded under the wrong tenant cannot pass.
 - The key is the entity's single primary-key value, of the key property's CLR type. A composite key throws `ArgumentException`.
 - The assertion calls the context factory inside each tenant scope and disposes each context. The factory must return a new context on each call. A factory that picks a schema or database by the current tenant gets the probing tenant's placement.
-- Tenant B's probes identify tenant A's row by key and tenant, so under per-tenant placement a row tenant B owns under the same key is not mistaken for tenant A's. When tenant B's context cannot reach tenant A's row with every query filter off, the data is physically separate and the write check passes without writing. When another query filter hides the row from tenant B, the write check fails: the tenant write guard covers only entities marked `IsTenantOwned(...)` or implementing `IMultiTenant`.
+- Tenant B's probes identify tenant A's row by key and tenant, so under per-tenant placement a row tenant B owns under the same key is not mistaken for tenant A's. When tenant B's context cannot reach tenant A's row with every query filter off, the data is physically separate and the write check passes without writing. When another query filter hides the row from tenant B, the write check fails: the tenant write guard covers only entities marked `IsTenantOwned(...)` or implementing `IMultiTenant` / `IMultiTenant<TTenantId>`.
 
 ### HTTP assertion
 

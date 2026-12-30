@@ -57,8 +57,7 @@ public static class HeadlessTenantPolicyExtensions
     public static bool IsTenantOwned(this IReadOnlyEntityType entityType)
     {
         var root = entityType.GetTenantOwnerEntityType();
-        return root[HeadlessModelAnnotations.Tenancy.IsOwned] as bool?
-            ?? typeof(IMultiTenant).IsAssignableFrom(root.ClrType);
+        return root[HeadlessModelAnnotations.Tenancy.IsOwned] as bool? ?? IsMultiTenantType(root.ClrType);
     }
 
     /// <summary>Returns the tenant property name on the owning root, or null for an excluded entity.</summary>
@@ -80,5 +79,56 @@ public static class HeadlessTenantPolicyExtensions
         }
 
         return root;
+    }
+
+    internal static bool IsMultiTenantType(Type clrType)
+    {
+        if (typeof(IMultiTenant).IsAssignableFrom(clrType))
+        {
+            return true;
+        }
+
+        if (clrType.IsGenericType && clrType.GetGenericTypeDefinition() == typeof(IMultiTenant<>))
+        {
+            return true;
+        }
+
+        foreach (var iface in clrType.GetInterfaces())
+        {
+            if (iface.IsGenericType && iface.GetGenericTypeDefinition() == typeof(IMultiTenant<>))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static Type? FindMultiTenantKeyType(Type clrType)
+    {
+        if (clrType.IsGenericType && clrType.GetGenericTypeDefinition() == typeof(IMultiTenant<>))
+        {
+            return clrType.GetGenericArguments()[0];
+        }
+
+        Type? keyType = null;
+
+        foreach (var iface in clrType.GetInterfaces())
+        {
+            if (!iface.IsGenericType || iface.GetGenericTypeDefinition() != typeof(IMultiTenant<>))
+            {
+                continue;
+            }
+
+            var candidate = iface.GetGenericArguments()[0];
+
+            // Prefer a strongly typed key over string when a type implements both IMultiTenant and IMultiTenant<T>.
+            if (keyType is null || keyType == typeof(string))
+            {
+                keyType = candidate;
+            }
+        }
+
+        return keyType;
     }
 }

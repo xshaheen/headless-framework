@@ -50,7 +50,7 @@ Neither tier is registered by default. No startup check covers them: a save thro
 - Name your own query filter anything but a Headless filter name: not `HeadlessQueryFilters.NotDeletedFilter` on an `IDeleteAudit` root, and not `HeadlessQueryFilters.MultiTenancyFilter` on a tenant-owned root. Use your own name, for example `entity.HasQueryFilter("ActiveOnly", x => x.IsActive)`. EF Core applies every named filter, so yours and the Headless filter both apply. A filter of your own under a Headless name fails the model build with `InvalidOperationException` naming the entity, because the Headless filter would otherwise replace it.
 - Model suspension as your own domain state with your own filter. The framework has no suspension audit or filter.
 - Make a navigation to a filtered principal optional, or bypass the filter on that query. A required navigation becomes an inner join and drops the dependent row too.
-- Declare tenant ownership of a third-party root with `IsTenantOwned()` after `base.OnModelCreating(modelBuilder)`. `IMultiTenant` is the default ownership signal, and `IsNotTenantOwned()` excludes a root.
+- Declare tenant ownership of a third-party root with `IsTenantOwned()` after `base.OnModelCreating(modelBuilder)`. `IMultiTenant` and `IMultiTenant<TTenantId>` are the default ownership signals, and `IsNotTenantOwned()` excludes a root.
 - Wrap a host or admin write in `ITenantWriteGuardBypass.BeginBypass()` when `GuardTenantWrites()` is on. `IgnoreMultiTenancyFilter()` lifts only the read filter, and the two bypasses are independent.
 - Create a fresh `DbContext` for each tenant scope. The tenant filter reads the current tenant on every query, but `FindAsync` can return an entity already tracked under another tenant.
 - Add explicit tenant predicates and authorization to raw SQL and stored procedures. They bypass the query filters and the write guard, and `BeginBypass()` has no effect on them. Bulk `ExecuteUpdate` and `ExecuteDelete` apply the query filters but skip the write guard.
@@ -116,7 +116,7 @@ Plain EF registrations (`AddDbContext<TDbContext>()`, `AddDbContextFactory<TDbCo
 
 | Applies to | Filter name constant | Bypass extension |
 | --- | --- | --- |
-| `IsTenantOwned()` roots, or `IMultiTenant` by default | `HeadlessQueryFilters.MultiTenancyFilter` | `IgnoreMultiTenancyFilter()` |
+| `IsTenantOwned()` roots, or `IMultiTenant` / `IMultiTenant<TTenantId>` by default | `HeadlessQueryFilters.MultiTenancyFilter` | `IgnoreMultiTenancyFilter()` |
 | `IDeleteAudit` roots | `HeadlessQueryFilters.NotDeletedFilter` | `IgnoreNotDeletedFilter()` |
 
 The constants are EF Core named-filter names (for example, `"MultiTenantFilter"`). Your own filters under other names stay in place. A filter of your own under the Headless name for its root fails the model build: `NotDeletedFilter` on an `IDeleteAudit` root, or `MultiTenantFilter` on a tenant-owned root. A bypass applies to one `IQueryable<T>` chain and writes a `[SECURITY AUDIT]` trace through `Debug.WriteLine` with the caller member and file.
@@ -275,7 +275,7 @@ Choose the lock by what you protect. Use a row lock when the protected state is 
 | **Storage model** | Relational (PostgreSQL, SQL Server, SQLite) | Document (Couchbase bucket and collections) |
 | **Use when** | Strong consistency, rich queries, schema-enforced invariants, auditing, multi-tenancy, DDD aggregates, outbox integration events | Flexible schema, horizontal scaling, key-value access, N1QL queries |
 | **Avoid when** | Schema-less documents or extreme horizontal write scale | ACID transactions across many entities, relational queries, or auditing |
-| **Global filters** | `IMultiTenant` and `IDeleteAudit`, automatic | None; write your own predicates |
+| **Global filters** | `IMultiTenant` / `IMultiTenant<TTenantId>` and `IDeleteAudit`, automatic | None; write your own predicates |
 | **Auditing** | Automatic through `ICreateAudit`, `IUpdateAudit`, `IDeleteAudit` | None |
 | **Events** | Domain events (in process) and integration events (outbox) | None |
 | **Transactions** | `IUnitOfWorkFactory.RunAsync(db, …)` under the EF execution strategy | Couchbase Transactions through `ExecuteTransactionAsync(Func<AttemptContext, Task>)` |
@@ -489,7 +489,7 @@ builder.AddHeadlessTenancy(tenancy => tenancy.EntityFramework(ef => ef.GuardTena
 
 - With the guard on, a missing tenant is stamped from `ICurrentTenant.Id` when the entry becomes `Added`, including a detached-to-Added transition. A supplied tenant value is kept. Adding under tenant A and saving under tenant B fails instead of changing ownership.
 - A missing ambient tenant, or a missing required tenant on an `Added` entry, throws `MissingTenantContextException`. A cross-tenant write, or a mismatch between an existing row's original and current tenant, throws `CrossTenantWriteException`. This covers updates, physical deletes, soft deletes, and changes inside supported owned graphs. A required tenant key can fail during tracking, before `SaveChanges`.
-- Entities owned only through metadata (`IsTenantOwned()` with no `IMultiTenant`) are stamped only under the guard. Without it, assign the tenant property before tracking. Without the guard, save-time stamping covers only `IMultiTenant` entities.
+- Entities owned only through metadata (`IsTenantOwned()` with no `IMultiTenant` or `IMultiTenant<TTenantId>`) are stamped only under the guard. Without it, assign the tenant property before tracking. Without the guard, save-time stamping covers only `IMultiTenant` and `IMultiTenant<TTenantId>` entities.
 - The first guard check runs before domain-event handlers. When a handler or custom processor runs, the guard checks the resulting writes again before EF Core persists them. A final guard error or SQL concurrency failure can occur after handlers ran. A failed save prevents the outbox rows from persisting, but does not undo local or external handler effects.
 
 For an intentional host or admin write, use `ITenantWriteGuardBypass.BeginBypass()`:
@@ -546,7 +546,7 @@ protected override void OnModelCreating(ModelBuilder modelBuilder)
 `TenantRow` has `Id`, `Owner`, and `Code` properties. `ShadowTenantRow` has an `Id` and no tenant CLR member. Neither needs `IMultiTenant`.
 
 - `IsTenantOwned(propertyName = "TenantId")` and `IsNotTenantOwned()` work on generic and non-generic entity builders. Explicit root configuration overrides interface defaults. The metadata readers `IsTenantOwned()`, `GetTenantPropertyName()`, and `GetTenantOwnerEntityType()` return the resolved policy.
-- Roots owned only through metadata require a tenant. `IMultiTenant` keeps its existing nullability outside tenant-owned Identity, so nullable host rows remain.
+- Roots owned only through metadata require a tenant. `IMultiTenant` and `IMultiTenant<TTenantId>` keep the tenant property's own nullability outside tenant-owned Identity, so a non-nullable key (`IMultiTenant<OrganizationId>`, `IMultiTenant<string>`) is required and a nullable key (`IMultiTenant<OrganizationId?>`, `IMultiTenant`) allows host rows.
 - Configure ownership on the hierarchy root. Shared-row and JSON owned graphs inherit it and cannot declare their own.
 - Supported roots are keyed, non-shared CLR types mapped to one table, with TPH for inheritance. Model finalization rejects keyless or shared CLR types, TPT and TPC, table fragments, separate roots sharing a table, and separately stored owned entities. The tenant property must be a `string`, or a [strongly typed key](#strongly-typed-tenant-keys) whose value converter stores a string. It must not be database-generated.
 - `IsTenantScoped()` adds the tenant column once, ascending, to one selected unique index. It keeps the index's property order, directions, names, filters, uniqueness, and supported annotations. Other indexes, primary keys, and relationships stay unchanged. The index can list scalar properties and scalar members of complex properties, nested ones included, so `row.HasIndex(x => x.Address.City).IsUnique().IsTenantScoped()` makes the city unique per tenant. A whole complex property, or a member of one stored as JSON, fails model validation. An unsupported positional provider annotation fails model validation instead of changing the index.
@@ -558,9 +558,14 @@ protected override void OnModelCreating(ModelBuilder modelBuilder)
 
 Use a typed tenant property when tenant-owned rows reference an entity whose primary key is a strongly typed ID. EF rejects a foreign key between a `string` property and a typed key, so with a `string` tenant property it cannot model the relationship or order the inserts.
 
-Give the key a value converter that stores a string, then map the tenant property and the relationship as usual:
+Give the key a value converter that stores a string, then declare `IMultiTenant<OrganizationId>` (or `IMultiTenant<OrganizationId?>` for host-optional rows) when the property is named `TenantId`, or `IsTenantOwned(nameof(Member.OrganizationId))` when it has another name:
 
 ```csharp
+public sealed class Order : AggregateRoot<OrderId>, IMultiTenant<OrganizationId>
+{
+    public required OrganizationId TenantId { get; init; }
+}
+
 protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
 {
     base.ConfigureConventions(configurationBuilder);
@@ -570,6 +575,8 @@ protected override void ConfigureConventions(ModelConfigurationBuilder configura
 protected override void OnModelCreating(ModelBuilder modelBuilder)
 {
     base.OnModelCreating(modelBuilder);
+    modelBuilder.Entity<Order>().HasOne<Organization>().WithMany().HasForeignKey(x => x.TenantId);
+
     var member = modelBuilder.Entity<Member>();
     member.IsTenantOwned(nameof(Member.OrganizationId));
     member.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId);
@@ -579,13 +586,13 @@ public sealed class OrganizationIdConverter()
     : ValueConverter<OrganizationId, string>(id => id.Value, value => new OrganizationId(value));
 ```
 
-`Organization.Id` and `Member.OrganizationId` are both of type `OrganizationId`. `Organization` defines the tenant, so leave it unowned.
+`Organization.Id`, `Order.TenantId`, and `Member.OrganizationId` are all of type `OrganizationId`. `Organization` defines the tenant, so leave it unowned.
 
 - `ICurrentTenant.Id` stays a string. Headless converts it to the key for the query filter and for stamping, and converts the key back for the write guard.
 - The converter must return every tenant ID unchanged: ID to key to the same string, compared ordinally. When it throws, changes the ID (for example by lowercasing it), or drops it, queries and stamping under that tenant throw `InvalidOperationException`. They never fall back to an unfiltered query or to host rows.
 - `HasConversion<string>()` works for types EF Core converts itself, such as `Guid`. EF Core writes a `Guid` in lowercase with hyphens, so `ICurrentTenant.Id` must use that format.
-- A struct key's default value means "no tenant assigned", like `null` on a string, so the struct's `Equals` must treat two default values as equal. For host rows, make the property nullable (`OrganizationId?`).
-- `IMultiTenant.TenantId` stays a string. To use the interface with a typed property, implement the member explicitly: `string? IMultiTenant.TenantId => TenantId?.Value;`. Write LINQ against the typed property: a query that compares the interface member with a string throws when it runs.
+- A struct key's default value means "no tenant assigned", like `null` on a string, so the struct's `Equals` must treat two default values as equal. For host rows, make the property nullable (`OrganizationId?`) and implement `IMultiTenant<OrganizationId?>`.
+- `IMultiTenant` inherits `IMultiTenant<string?>`. Implement `IMultiTenant<OrganizationId>` (required) or `IMultiTenant<OrganizationId?>` (host-optional) directly instead of writing an explicit `string? IMultiTenant<string?>.TenantId` wrapper. Write LINQ against the typed property.
 - A property type with no converter, or one that stores anything but a string, fails the model build with `InvalidOperationException` naming the property.
 - Tenant-owned Identity accepts only `string` tenant properties.
 
@@ -906,7 +913,7 @@ None. Configure messaging through `AddHeadlessMessaging`.
 ### Design and runtime behavior
 
 - Registers `IHeadlessOutboxDispatcher` as scoped with `TryAdd`. The dispatcher is stateless and publishes through the `Outbox` of the unit the save pipeline passes to it. It throws before publishing when that unit has no resource. See [Outbox-within-save-transaction bridge](#outbox-within-save-transaction-bridge).
-- Keeps each `EventContext<object>`: `EventId` becomes the Messaging `MessageId`, and correlation, immediate causation, and tenant stay the values captured at emission (from `EventEmissionScope`, else the entity's `IMultiTenant.TenantId` on `AggregateRoot` or `new EventBuffer(this)`, else the ambient tenant in `AsyncLocalCurrentTenantAccessor.Instance`). A non-null captured `TenantId` is passed as `OutboxOptions.TenantId`, so the outbox row carries `Headers.TenantId` (and is validated against `MessageOptions.TenantIdMaxLength`) even when `PropagateTenant()` is off; restoring `ICurrentTenant` in consumers still requires `PropagateTenant()` or manual `ICurrentTenant.Change(...)`. Each durable publish sets `SuppressAmbientBusinessContext = true`, so consume or tenant state at save time cannot replace a captured null root cause or explicit system tenant. `TenantContextRequired = true` still rejects an occurrence captured with `TenantId = null`.
+- Keeps each `EventContext<object>`: `EventId` becomes the Messaging `MessageId`, and correlation, immediate causation, and tenant stay the values captured at emission (from `EventEmissionScope`, else the entity's `IMultiTenant<string?>.TenantId` on `AggregateRoot` or `new EventBuffer(this)`, else the ambient tenant in `AsyncLocalCurrentTenantAccessor.Instance`). A non-null captured `TenantId` is passed as `OutboxOptions.TenantId`, so the outbox row carries `Headers.TenantId` (and is validated against `MessageOptions.TenantIdMaxLength`) even when `PropagateTenant()` is off; restoring `ICurrentTenant` in consumers still requires `PropagateTenant()` or manual `ICurrentTenant.Change(...)`. Each durable publish sets `SuppressAmbientBusinessContext = true`, so consume or tenant state at save time cannot replace a captured null root cause or explicit system tenant. `TenantContextRequired = true` still rejects an occurrence captured with `TenantId = null`.
 - Publishes each event under the name of its type's committed topic, at the version of its contract. Handlers that derive new facts get new event IDs with the domain parent as causation; forwarding an existing event keeps its ID.
 - Sends a save's integration events in one batch: on PostgreSQL and SQL Server the rows go to the database as one batch of insert statements (split under SQL Server's parameter limit), in event order, while the save's transaction holds its locks. A store failure surfaces from `SaveChanges` as the driver exception, before commit. SQLite, and any provider without `DbBatch`, sends one statement per row.
 - Your publish middleware turns batching off for the publishes it wraps. Such a publish is stored on its own, after the rows held before it. Middleware registered for one message type (`AddPublishMiddlewareFor<TMiddleware, TMessage>`) wraps only that type, so the save's other events stay batched. Bus-lane publish middleware, registered through the messaging builder or straight into DI, wraps every message type, so it turns batching off for the whole save. Messaging tenant propagation (`tenancy.Messaging(m => m.PropagateTenant())`) keeps batching on: its middleware only stamps the tenant, and each batched row carries the tenant header.
