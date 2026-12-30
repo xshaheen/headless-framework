@@ -10,7 +10,7 @@
     "tabular_zip_entry_limit_exceeded": "ملف .xlsx فيه ملفات داخلية أكتر من الحد المسموح وهو {@maxEntries}.",
     "tabular_zip_central_directory_limit_exceeded": "فهرس ملف .xlsx أكبر من الحد المسموح وهو {@maxCentralDirectoryBytes} بايت.",
     "tabular_zip_uncompressed_limit_exceeded": "الحجم بعد فك الضغط لملف .xlsx أكبر من الحد المسموح وهو {@maxUncompressedBytes} بايت.",
-    "tabular_zip_ratio_exceeded": "نسبة الضغط في ملف .xlsx أكبر من الحد المسموح وهو {@maxCompressionRatio}.",
+    "tabular_zip_ratio_exceeded": "نسبة الضغط في ملف .xlsx أكبر من الحد المسموح وهو {@maxCompressionRatio:0.##}.",
     "tabular_invalid_archive": "الملف مش ملف .xlsx سليم.",
     "tabular_sheet_not_found": "ورقة العمل '{@sheet}' مش موجودة في الملف.",
     "tabular_malformed_record": "الصف {@rowNumber} فيه خطأ في التنسيق ومقدرتش أقراه.",

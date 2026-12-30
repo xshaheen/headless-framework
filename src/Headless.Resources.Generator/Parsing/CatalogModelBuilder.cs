@@ -36,6 +36,24 @@ internal static class CatalogModelBuilder
 
     private static readonly HashSet<string> _SectionKeys = [with(StringComparer.Ordinal), "errors", "messages", "text"];
 
+    private static readonly Dictionary<string, string?> _AllowedParamTypes = new(StringComparer.Ordinal)
+    {
+        ["string"] = "string",
+        ["bool"] = "bool",
+        ["int"] = "int",
+        ["long"] = "long",
+        ["decimal"] = "decimal",
+        ["double"] = "double",
+        ["Guid"] = "global::System.Guid",
+        ["DateOnly"] = "global::System.DateOnly",
+        ["DateTimeOffset"] = "global::System.DateTimeOffset",
+        ["TimeSpan"] = "global::System.TimeSpan",
+        ["any"] = null,
+    };
+
+    private const string _AllowedParamTypeList =
+        "string, bool, int, long, decimal, double, Guid, DateOnly, DateTimeOffset, TimeSpan, any";
+
     // Reserved as the last level above an errors entry. An entry may still carry one of these names.
     private static readonly Dictionary<string, CatalogErrorKind> _ErrorKinds = new(StringComparer.Ordinal)
     {
@@ -1701,24 +1719,22 @@ internal static class CatalogModelBuilder
 
         var neutralTemplateParams = neutralParsed.Template.Parameters;
         EquatableArray<CatalogParameterModel> entryParams;
-        if (metadataProp is not null)
+        if (kind == CatalogSectionKind.Errors)
         {
-            var wireOnlyParams = _ParseEntryMetadataParams(
+            var resolvedParams = _ResolveErrorParameters(
+                neutralProp,
                 metadataProp,
                 keyPath,
                 neutralLocaleLabel,
                 neutralTemplateParams,
                 diagnostics
             );
-            if (wireOnlyParams is null)
+            if (resolvedParams is null)
             {
                 return null;
             }
 
-            var combined = new List<CatalogParameterModel>(neutralTemplateParams.Count + wireOnlyParams.Count);
-            combined.AddRange(neutralTemplateParams);
-            combined.AddRange(wireOnlyParams);
-            entryParams = combined.ToEquatableArray();
+            entryParams = resolvedParams.ToEquatableArray();
         }
         else
         {
@@ -1968,7 +1984,9 @@ internal static class CatalogModelBuilder
             "T" + TemplateParser.ToPascalCase(pluralParamName),
             IsParam: pluralIsParam,
             IsPluralCount: true,
-            RawName: rawPluralParam
+            RawName: rawPluralParam,
+            DeclaredType: "long",
+            CSharpType: "long"
         );
         paramList.Add(countParam);
         paramMap.Add(pluralParamName, countParam);
@@ -2035,21 +2053,22 @@ internal static class CatalogModelBuilder
             }
         }
 
-        if (metadataProp is not null)
+        if (kind == CatalogSectionKind.Errors)
         {
-            var wireOnlyParams = _ParseEntryMetadataParams(
+            var resolvedParams = _ResolveErrorParameters(
+                neutralProp,
                 metadataProp,
                 keyPath,
                 neutralLocaleLabel,
                 paramList,
                 diagnostics
             );
-            if (wireOnlyParams is null)
+            if (resolvedParams is null)
             {
                 return null;
             }
 
-            paramList.AddRange(wireOnlyParams);
+            paramList = resolvedParams;
         }
 
         if (wireCode is not null)
@@ -2885,14 +2904,41 @@ internal static class CatalogModelBuilder
         return prop.Value.StringValue;
     }
 
-    private static List<CatalogParameterModel>? _ParseEntryMetadataParams(
-        JsonProperty metadataProp,
+    private static List<CatalogParameterModel>? _ResolveErrorParameters(
+        JsonProperty entryProp,
+        JsonProperty? metadataProp,
         string keyPath,
         string localeLabel,
         IReadOnlyList<CatalogParameterModel> templateParameters,
         List<DiagnosticInfo> diagnostics
     )
     {
+        var requiredCaptured = templateParameters.Where(p => p.IsParam && !p.IsPluralCount).ToList();
+
+        if (metadataProp is null)
+        {
+            if (requiredCaptured.Count == 0)
+            {
+                return [.. templateParameters];
+            }
+
+            var capturedNames = string.Join(", ", requiredCaptured.Select(p => $"{{@{p.Name}}}"));
+            var jsonEntries = string.Join(", ", requiredCaptured.Select(p => $"\"@{p.Name}\": \"<type>\""));
+            diagnostics.Add(
+                new DiagnosticInfo(
+                    DiagnosticDescriptors.InvalidParamsEntry,
+                    entryProp.Value.Location,
+                    new[]
+                    {
+                        keyPath,
+                        localeLabel,
+                        $"Error captures {capturedNames} without declaring parameter types. Add sibling metadata: \"@{entryProp.Name}\": {{ \"params\": {{ {jsonEntries} }} }}.",
+                    }.ToEquatableArray()
+                )
+            );
+            return null;
+        }
+
         if (metadataProp.Value.Kind != JsonNodeKind.Object)
         {
             diagnostics.Add(
@@ -2936,6 +2982,10 @@ internal static class CatalogModelBuilder
         {
             if (!hasStructureError)
             {
+                var hint =
+                    requiredCaptured.Count > 0
+                        ? $"{{ {string.Join(", ", requiredCaptured.Select(p => $"\"@{p.Name}\": \"<type>\""))} }}"
+                        : "{ \"@existingOrderId\": \"Guid\" }";
                 diagnostics.Add(
                     new DiagnosticInfo(
                         DiagnosticDescriptors.InvalidParamsEntry,
@@ -2944,7 +2994,7 @@ internal static class CatalogModelBuilder
                         {
                             keyPath,
                             localeLabel,
-                            $"Entry metadata '{metadataProp.Name}' must define a non-empty 'params' array.",
+                            $"Entry metadata '{metadataProp.Name}' must define a non-empty 'params' object (for example \"params\": {hint}).",
                         }.ToEquatableArray()
                     )
                 );
@@ -2953,19 +3003,29 @@ internal static class CatalogModelBuilder
             return null;
         }
 
-        var wireOnlyParams = _ParseWireOnlyParams(paramsProp, keyPath, localeLabel, templateParameters, diagnostics);
-        return hasStructureError ? null : wireOnlyParams;
+        var resolved = _ParseTypedParamsObject(
+            metadataProp.Name,
+            paramsProp,
+            keyPath,
+            localeLabel,
+            templateParameters,
+            requiredCaptured,
+            diagnostics
+        );
+        return hasStructureError ? null : resolved;
     }
 
-    private static List<CatalogParameterModel>? _ParseWireOnlyParams(
+    private static List<CatalogParameterModel>? _ParseTypedParamsObject(
+        string metadataKeyName,
         JsonProperty paramsProp,
         string keyPath,
         string localeLabel,
         IReadOnlyList<CatalogParameterModel> templateParameters,
+        List<CatalogParameterModel> requiredCaptured,
         List<DiagnosticInfo> diagnostics
     )
     {
-        if (paramsProp.Value.Kind != JsonNodeKind.Array || paramsProp.Value.Elements is not { Count: > 0 } elements)
+        if (paramsProp.Value.Kind == JsonNodeKind.Array)
         {
             diagnostics.Add(
                 new DiagnosticInfo(
@@ -2975,53 +3035,69 @@ internal static class CatalogModelBuilder
                     {
                         keyPath,
                         localeLabel,
-                        "'params' must be a non-empty array of parameter name strings.",
+                        "'params' must be a JSON object mapping '@name' to a scalar type (for example { \"@existingOrderId\": \"Guid\" }); the array form is no longer supported.",
                     }.ToEquatableArray()
                 )
             );
             return null;
         }
 
-        var templateByName = new Dictionary<string, CatalogParameterModel>(StringComparer.OrdinalIgnoreCase);
+        if (
+            paramsProp.Value.Kind != JsonNodeKind.Object
+            || paramsProp.Value.Properties is not { Count: > 0 } paramProps
+        )
+        {
+            diagnostics.Add(
+                new DiagnosticInfo(
+                    DiagnosticDescriptors.InvalidParamsEntry,
+                    paramsProp.Value.Location,
+                    new[]
+                    {
+                        keyPath,
+                        localeLabel,
+                        "'params' must be a non-empty JSON object mapping '@name' to a scalar type (for example { \"@existingOrderId\": \"Guid\" }).",
+                    }.ToEquatableArray()
+                )
+            );
+            return null;
+        }
+
+        var templateByIgnoreCase = new Dictionary<string, CatalogParameterModel>(StringComparer.OrdinalIgnoreCase);
         foreach (var tp in templateParameters)
         {
-            if (!templateByName.ContainsKey(tp.Name))
+            if (!templateByIgnoreCase.ContainsKey(tp.Name))
             {
-                templateByName.Add(tp.Name, tp);
+                templateByIgnoreCase.Add(tp.Name, tp);
             }
         }
 
-        var result = new List<CatalogParameterModel>(elements.Count);
-        var seenByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var templateParamTypes = new Dictionary<string, (string DeclaredType, string? CSharpType)>(
+            StringComparer.Ordinal
+        );
+        var wireOnlyParams = new List<CatalogParameterModel>();
+        var seenByIgnoreCase = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var mentionedByIgnoreCase = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var hasError = false;
 
-        foreach (var element in elements)
+        foreach (var paramProp in paramProps)
         {
-            if (element.Kind != JsonNodeKind.String)
+            var rawKey = paramProp.Name;
+            if (!rawKey.StartsWith("@", StringComparison.Ordinal))
             {
-                diagnostics.Add(
-                    new DiagnosticInfo(
-                        DiagnosticDescriptors.InvalidParamsEntry,
-                        element.Location,
-                        new[] { keyPath, localeLabel, "'params' elements must be strings." }.ToEquatableArray()
-                    )
-                );
-                hasError = true;
-                continue;
-            }
+                if (TemplateParser.IsValidPlaceholderIdentifier(rawKey))
+                {
+                    mentionedByIgnoreCase.Add(TemplateParser.ToCamelCase(rawKey));
+                }
 
-            var raw = element.StringValue ?? string.Empty;
-            if (raw.StartsWith("@", StringComparison.Ordinal))
-            {
                 diagnostics.Add(
                     new DiagnosticInfo(
                         DiagnosticDescriptors.InvalidParamsEntry,
-                        element.Location,
+                        paramProp.NameLocation,
                         new[]
                         {
                             keyPath,
                             localeLabel,
-                            $"Remove '@' from '{raw}'; 'params' entries are already wire parameters.",
+                            $"Prefix '{rawKey}' with '@' ('@{rawKey}'); every key in 'params' is a wire parameter.",
                         }.ToEquatableArray()
                     )
                 );
@@ -3029,17 +3105,18 @@ internal static class CatalogModelBuilder
                 continue;
             }
 
-            if (!TemplateParser.IsValidPlaceholderIdentifier(raw))
+            var rawName = rawKey.Substring(1);
+            if (rawName.Length == 0)
             {
                 diagnostics.Add(
                     new DiagnosticInfo(
                         DiagnosticDescriptors.InvalidParamsEntry,
-                        element.Location,
+                        paramProp.NameLocation,
                         new[]
                         {
                             keyPath,
                             localeLabel,
-                            $"Parameter name '{raw}' is not a valid identifier.",
+                            "Parameter key '@' in 'params' is missing a name (for example '@existingOrderId').",
                         }.ToEquatableArray()
                     )
                 );
@@ -3047,17 +3124,95 @@ internal static class CatalogModelBuilder
                 continue;
             }
 
-            var camelName = TemplateParser.ToCamelCase(raw);
-            if (seenByName.TryGetValue(camelName, out var existingRaw))
+            if (!TemplateParser.IsValidPlaceholderIdentifier(rawName))
             {
-                var reason = string.Equals(existingRaw, raw, StringComparison.Ordinal)
-                    ? $"Duplicate parameter '{raw}' in 'params'."
-                    : $"Parameters '{existingRaw}' and '{raw}' in 'params' collide on wire parameter name '{camelName}'.";
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidParamsEntry,
+                        paramProp.NameLocation,
+                        new[]
+                        {
+                            keyPath,
+                            localeLabel,
+                            $"Parameter name '{rawName}' in '{rawKey}' is not a valid identifier.",
+                        }.ToEquatableArray()
+                    )
+                );
+                hasError = true;
+                continue;
+            }
+
+            var camelName = TemplateParser.ToCamelCase(rawName);
+            mentionedByIgnoreCase.Add(camelName);
+
+            if (paramProp.Value.Kind != JsonNodeKind.String || string.IsNullOrWhiteSpace(paramProp.Value.StringValue))
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidParamsEntry,
+                        paramProp.Value.Location,
+                        new[]
+                        {
+                            keyPath,
+                            localeLabel,
+                            $"Parameter '{rawKey}' must specify a scalar type string ({_AllowedParamTypeList}).",
+                        }.ToEquatableArray()
+                    )
+                );
+                hasError = true;
+                continue;
+            }
+
+            var rawType = paramProp.Value.StringValue!.Trim();
+            var isNullable = rawType.EndsWith("?", StringComparison.Ordinal);
+            var baseType = isNullable ? rawType.Substring(0, rawType.Length - 1) : rawType;
+
+            if (!_AllowedParamTypes.TryGetValue(baseType, out var csharpType))
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidParamsEntry,
+                        paramProp.Value.Location,
+                        new[]
+                        {
+                            keyPath,
+                            localeLabel,
+                            $"Unsupported parameter type '{rawType}' for '{rawKey}'; allowed types are {_AllowedParamTypeList} (wire-only non-any types may end with '?').",
+                        }.ToEquatableArray()
+                    )
+                );
+                hasError = true;
+                continue;
+            }
+
+            if (isNullable && string.Equals(baseType, "any", StringComparison.Ordinal))
+            {
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.InvalidParamsEntry,
+                        paramProp.Value.Location,
+                        new[]
+                        {
+                            keyPath,
+                            localeLabel,
+                            $"Type 'any?' on '{rawKey}' is not valid; use 'any' without '?' or a concrete nullable scalar type.",
+                        }.ToEquatableArray()
+                    )
+                );
+                hasError = true;
+                continue;
+            }
+
+            if (seenByIgnoreCase.TryGetValue(camelName, out var existingRawKey))
+            {
+                var reason = string.Equals(existingRawKey, rawKey, StringComparison.Ordinal)
+                    ? $"Duplicate parameter '{rawKey}' in 'params'."
+                    : $"Parameters '{existingRawKey}' and '{rawKey}' in 'params' collide on wire parameter name '{camelName}'.";
 
                 diagnostics.Add(
                     new DiagnosticInfo(
                         DiagnosticDescriptors.InvalidParamsEntry,
-                        element.Location,
+                        paramProp.NameLocation,
                         new[] { keyPath, localeLabel, reason }.ToEquatableArray()
                     )
                 );
@@ -3065,50 +3220,208 @@ internal static class CatalogModelBuilder
                 continue;
             }
 
-            if (templateByName.TryGetValue(camelName, out var existingTemplate))
+            seenByIgnoreCase.Add(camelName, rawKey);
+
+            if (templateByIgnoreCase.TryGetValue(camelName, out var existingTemplate))
             {
                 var existingName = string.IsNullOrEmpty(existingTemplate.RawName)
                     ? existingTemplate.Name
                     : existingTemplate.RawName;
 
-                var reason = (existingTemplate.IsPluralCount, existingTemplate.IsParam) switch
+                if (existingTemplate.IsPluralCount)
                 {
-                    (true, true) =>
-                        $"Parameter '{raw}' is already captured by '$plural' ('@{existingName}') and must not also be declared in 'params'.",
-                    (true, false) =>
-                        $"Parameter '{raw}' collides with '$plural' parameter '{existingName}'; use '\"$plural\": \"@{existingName}\"' instead of declaring it in 'params'.",
-                    (false, true) =>
-                        $"Parameter '{raw}' is already captured by '{{@{existingName}}}' and must not also be declared in 'params'.",
-                    (false, false) =>
-                        $"Parameter '{raw}' collides with template placeholder '{{{existingName}}}'; use '{{@{existingName}}}' in the message instead of declaring it in 'params'.",
-                };
+                    var reason = existingTemplate.IsParam
+                        ? $"Plural count parameter '{rawKey}' is already typed as 'long' by '$plural'; remove '{rawKey}' from 'params'."
+                        : $"Parameter '{rawKey}' collides with '$plural' parameter '{existingName}'; use '\"$plural\": \"@{existingName}\"' instead (plural counts are always 'long').";
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.InvalidParamsEntry,
+                            paramProp.NameLocation,
+                            new[] { keyPath, localeLabel, reason }.ToEquatableArray()
+                        )
+                    );
+                    hasError = true;
+                    continue;
+                }
 
-                diagnostics.Add(
-                    new DiagnosticInfo(
-                        DiagnosticDescriptors.InvalidParamsEntry,
-                        element.Location,
-                        new[] { keyPath, localeLabel, reason }.ToEquatableArray()
-                    )
-                );
-                hasError = true;
+                if (!existingTemplate.IsParam)
+                {
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.InvalidParamsEntry,
+                            paramProp.NameLocation,
+                            new[]
+                            {
+                                keyPath,
+                                localeLabel,
+                                $"Parameter '{rawKey}' collides with non-captured template placeholder '{{{existingName}}}'; use '{{@{existingName}}}' in the message to send it to clients, or remove '{rawKey}' from 'params'.",
+                            }.ToEquatableArray()
+                        )
+                    );
+                    hasError = true;
+                    continue;
+                }
+
+                if (!string.Equals(camelName, existingTemplate.Name, StringComparison.Ordinal))
+                {
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.InvalidParamsEntry,
+                            paramProp.NameLocation,
+                            new[]
+                            {
+                                keyPath,
+                                localeLabel,
+                                $"Parameter '{rawKey}' collides case-insensitively with template placeholder '{{@{existingName}}}'; use '@{existingTemplate.Name}' to match its exact casing.",
+                            }.ToEquatableArray()
+                        )
+                    );
+                    hasError = true;
+                    continue;
+                }
+
+                if (isNullable)
+                {
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.InvalidParamsEntry,
+                            paramProp.Value.Location,
+                            new[]
+                            {
+                                keyPath,
+                                localeLabel,
+                                $"Template placeholder '{{@{existingName}}}' cannot be nullable ('{rawType}'); remove '?' or make it a wire-only parameter.",
+                            }.ToEquatableArray()
+                        )
+                    );
+                    hasError = true;
+                    continue;
+                }
+
+                templateParamTypes.Add(existingTemplate.Name, (baseType, csharpType));
                 continue;
             }
 
-            seenByName.Add(camelName, raw);
-            result.Add(
+            wireOnlyParams.Add(
                 new CatalogParameterModel(
                     camelName,
                     TemplateParser.EscapeParameterName(camelName),
                     "T" + TemplateParser.ToPascalCase(camelName),
                     IsParam: true,
                     IsPluralCount: false,
-                    RawName: raw,
-                    IsWireOnly: true
+                    RawName: rawName,
+                    IsWireOnly: true,
+                    DeclaredType: baseType,
+                    CSharpType: csharpType,
+                    IsNullable: isNullable
                 )
             );
         }
 
-        return hasError ? null : result;
+        // Verify every captured template placeholder has a declared type in params.
+        var wireOnlyNames = wireOnlyParams.Select(p => p.Name).ToList();
+        foreach (var captured in requiredCaptured)
+        {
+            if (templateParamTypes.ContainsKey(captured.Name))
+            {
+                continue;
+            }
+
+            // Skip reporting a missing type if this parameter was already mentioned (for example with an invalid type or missing '@').
+            if (mentionedByIgnoreCase.Contains(captured.Name))
+            {
+                continue;
+            }
+
+            var suggestion = _FindClosestName(captured.Name, wireOnlyNames);
+            var action = suggestion is not null
+                ? $"Rename '@{suggestion}' to '@{captured.Name}' or add \"@{captured.Name}\": \"<type>\" to '{metadataKeyName}.params'."
+                : $"Add \"@{captured.Name}\": \"<type>\" to '{metadataKeyName}.params'.";
+            diagnostics.Add(
+                new DiagnosticInfo(
+                    DiagnosticDescriptors.InvalidParamsEntry,
+                    paramsProp.Value.Location,
+                    new[]
+                    {
+                        keyPath,
+                        localeLabel,
+                        $"Captured placeholder '{{@{captured.Name}}}' is missing from '{metadataKeyName}.params'. {action}",
+                    }.ToEquatableArray()
+                )
+            );
+            hasError = true;
+        }
+
+        if (hasError)
+        {
+            return null;
+        }
+
+        var result = new List<CatalogParameterModel>(templateParameters.Count + wireOnlyParams.Count);
+        foreach (var tp in templateParameters)
+        {
+            if (templateParamTypes.TryGetValue(tp.Name, out var typed))
+            {
+                result.Add(tp with { DeclaredType = typed.DeclaredType, CSharpType = typed.CSharpType });
+            }
+            else
+            {
+                result.Add(tp);
+            }
+        }
+
+        result.AddRange(wireOnlyParams);
+        return result;
+    }
+
+    private static string? _FindClosestName(string target, List<string> candidates)
+    {
+        string? best = null;
+        var bestDistance = 3; // Only suggest edits at Levenshtein distance <= 2.
+
+        foreach (var candidate in candidates)
+        {
+            var distance = _LevenshteinDistanceIgnoreCase(target, candidate);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = candidate;
+            }
+        }
+
+        return best;
+    }
+
+    private static int _LevenshteinDistanceIgnoreCase(string a, string b)
+    {
+        if (Math.Abs(a.Length - b.Length) > 2)
+        {
+            return 3;
+        }
+
+        var prev = new int[b.Length + 1];
+        var curr = new int[b.Length + 1];
+
+        for (var j = 0; j <= b.Length; j++)
+        {
+            prev[j] = j;
+        }
+
+        for (var i = 1; i <= a.Length; i++)
+        {
+            curr[0] = i;
+            var ca = char.ToLowerInvariant(a[i - 1]);
+            for (var j = 1; j <= b.Length; j++)
+            {
+                var cb = char.ToLowerInvariant(b[j - 1]);
+                var cost = ca == cb ? 0 : 1;
+                curr[j] = Math.Min(Math.Min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+            }
+
+            (prev, curr) = (curr, prev);
+        }
+
+        return prev[b.Length];
     }
 
     private static bool _IsEntry(JsonNode node)

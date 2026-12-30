@@ -4038,25 +4038,9 @@ The kind is not part of the wire code or the generated member, so adding it chan
 
 ## HRESX019
 
-**Error.** An `@<key>` metadata block is invalid: `@<key>` is supported only beside its matching sibling entry inside an error kind in the neutral catalog's `errors` section, must be a JSON object with a non-empty `params` array of valid identifier strings without `@`, and cannot duplicate or collide case-insensitively with another `params` entry, a template placeholder, or a `$plural` parameter. Translation files omit `@<key>` blocks.
+**Error.** An error entry is missing required parameter types in `@<key>.params`, or an `@<key>` metadata block is invalid. In the neutral catalog's `errors` section, every `{@name}` placeholder (except `"$plural": "@count"`, which is always `long`) and every wire-only parameter must declare its type in a sibling `"@<key>": { "params": { "@name": "<type>" } }` object inside the same error kind. Every key in `params` must start with `@`, map to a supported scalar type (`string`, `bool`, `int`, `long`, `decimal`, `double`, `Guid`, `DateOnly`, `DateTimeOffset`, `TimeSpan`, or `any`; wire-only non-`any` types may end with `?`), and cannot duplicate or collide case-insensitively with another `params` entry, a non-captured placeholder, or a `$plural` parameter. Translation files omit `@<key>` blocks.
 
 **Wrong**
-
-```json
-// Orders.en.res.json
-{
-  "errors": {
-    "conflict": {
-      "duplicate_reference": "An order with this reference already exists.",
-      "@duplicate_reference": {
-        "params": ["@existingOrderId"]
-      }
-    }
-  }
-}
-```
-
-**Right**
 
 ```json
 // Orders.en.res.json
@@ -4072,7 +4056,25 @@ The kind is not part of the wire code or the generated member, so adding it chan
 }
 ```
 
-**Suppress:** never. An entry whose own metadata is invalid gets no method. An orphan, misplaced, or translation metadata block is ignored, and its entry is still generated.
+**Right**
+
+```json
+// Orders.en.res.json
+{
+  "errors": {
+    "conflict": {
+      "duplicate_reference": "An order with this reference already exists.",
+      "@duplicate_reference": {
+        "params": {
+          "@existingOrderId": "Guid"
+        }
+      }
+    }
+  }
+}
+```
+
+**Suppress:** never. An entry whose own metadata is missing or invalid gets no method. An orphan, misplaced, or translation metadata block is ignored, and its entry is still generated.
 
 ## HRESX020
 

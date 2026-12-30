@@ -38,9 +38,12 @@ public sealed class IncrementalCachingTests : TestBase
             "conflict": {
               "already_cancelled": "Order is already cancelled.",
               "limit": "Limit {@max} exceeded.",
+              "@limit": {
+                "params": { "@max": "int" }
+              },
               "duplicate_reference": "Duplicate reference.",
               "@duplicate_reference": {
-                "params": ["existingOrderId"]
+                "params": { "@existingOrderId": "Guid" }
               }
             }
           },

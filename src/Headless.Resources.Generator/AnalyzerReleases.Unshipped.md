@@ -20,7 +20,7 @@ HRESX015 | Headless.Resources.Generator | Error | [GenerateErrorLocalizer] requi
 HRESX016 | Headless.Resources.Generator | Error | Error entry in the neutral catalog is not directly under a known kind
 HRESX017 | Headless.Resources.Generator | Error | Error kind contains a group or another kind
 HRESX018 | Headless.Resources.Generator | Error | Translation file repeats the kind level of the neutral catalog
-HRESX019 | Headless.Resources.Generator | Error | Invalid @<key> metadata or wire-only params declaration in resource catalog
+HRESX019 | Headless.Resources.Generator | Error | Invalid or missing @<key> error parameter type declaration in resource catalog
 HRESX020 | Headless.Resources.Generator | Warning | Missing CLDR cardinal plural category for locale in resource catalog
 HRESX100 | Headless.Resources.Generator | Warning | Raw string literal passed as an error code instead of a catalog constant
 HRESX101 | Headless.Resources.Generator | Warning | Text of a request's validation rule written in WithMessage instead of a catalog

@@ -69,7 +69,8 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
               "errors": {
                 "conflict": {
                   "mismatch_name": "Need {expected}.",
-                  "mismatch_capture": "Max {@limit} reached."
+                  "mismatch_capture": "Max {@limit} reached.",
+                  "@mismatch_capture": { "params": { "@limit": "int" } }
                 }
               }
             }
@@ -108,7 +109,8 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
                     "$plural": "count",
                     "one": "One {@name}",
                     "other": "{count} x {@name}"
-                  }
+                  },
+                  "@limit": { "params": { "@name": "string" } }
                 }
               }
             }
