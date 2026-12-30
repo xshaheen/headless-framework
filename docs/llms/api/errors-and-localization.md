@@ -184,7 +184,7 @@ A form over its `FormOptions` limits, `BufferBodyLengthLimit` included when `Buf
 
 Each row also matches a type derived from the exception it names. To give a business failure its own type that your code catches by name, derive it from the exception of its kind: `class OrderAlreadyShippedException(Guid id) : ConflictException(OrderErrors.AlreadyShipped(), $"Order {id} has shipped.")`. The client gets the error's response, and the message stays in the logs. Do not register an `IExceptionHandler` or a `MapException<TException>` mapping for it: the framework handler answers it first, and `MapException` throws for an exception that carries an `Error`.
 
-A client whose `Accept` header allows no JSON gets the same status, `Retry-After`, `Cache-Control`, and HTTP/1.1 `Connection: close` (for 413) for every row above, without the problem body. Your `ExceptionHandlerPath` page, when you set one, renders the body with that status. Such a failure is not logged as an unhandled exception.
+A client whose `Accept` header allows no JSON gets the same status, `Retry-After`, and `Cache-Control` for every row above, without the problem body. Your `ExceptionHandlerPath` page, when you set one, renders the body with that status. Such a failure is not logged as an unhandled exception.
 
 An exception you mapped answers with its mapped status. The handler passes every other exception on, and the host default or a later handler renders it.
 

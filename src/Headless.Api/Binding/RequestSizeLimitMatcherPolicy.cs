@@ -118,14 +118,43 @@ internal sealed class RequestSizeLimitMatcherPolicy : MatcherPolicy, IEndpointSe
                     effective = feature is not null ? feature.MaxRequestBodySize : limit;
                 }
 
-                return context.Request.ContentLength > effective
-                    ? Task.FromException(RequestSizeLimitStream.TooLarge(effective.Value))
-                    : next(context);
+                if (context.Request.ContentLength > effective)
+                {
+                    _AnnounceConnectionClose(context);
+
+                    return Task.FromException(RequestSizeLimitStream.TooLarge(effective.Value));
+                }
+
+                return next(context);
             },
             route.RoutePattern,
             route.Order,
             route.Metadata,
             route.DisplayName
+        );
+    }
+
+    // Kestrel closes an HTTP/1.x connection whose unread body is over the limit, but it announces the close only when
+    // its own body reader refuses the request. Unannounced, a client may send its next request on the closing socket.
+    private static void _AnnounceConnectionClose(HttpContext context)
+    {
+        var protocol = context.Request.Protocol;
+
+        // HTTP/2 and HTTP/3 forbid connection-specific headers.
+        if (context.Response.HasStarted || !(HttpProtocol.IsHttp11(protocol) || HttpProtocol.IsHttp10(protocol)))
+        {
+            return;
+        }
+
+        // Set when the response starts, so the header survives whatever catches the exception and clears the response.
+        context.Response.OnStarting(
+            static state =>
+            {
+                ((HttpContext)state).Response.Headers.Connection = "close";
+
+                return Task.CompletedTask;
+            },
+            context
         );
     }
 }

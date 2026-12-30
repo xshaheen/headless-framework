@@ -125,7 +125,7 @@ The build warns with [HE008](diagnostics.md#he008) for the pairs whose wrong ord
 - A server without a writable feature, such as `TestServer` in integration tests, gets the same limit on the request body stream. Plain ASP.NET Core ignores the metadata there.
 - A declared `Content-Length` over the limit is refused after authorization and before the handler, even when the endpoint never reads the body. A request without `Content-Length` is refused when a read passes the limit.
 
-Both refusals are a 413 `payload-too-large` problem under `UseHeadless()`. On HTTP/1.1 (and HTTP/1.0 with `Connection: keep-alive`), 413 responses handled through `UseExceptionHandler()` set `Connection: close` so Kestrel announces the close on unread bodies, matching Kestrel's own body-limit refusal; HTTP/2 and HTTP/3 omit `Connection`. The limit on a server without the feature does not add one to `IHttpMaxRequestBodySizeFeature`, so code that reads or raises the limit there still finds no feature.
+Both refusals are a 413 `payload-too-large` problem under `UseHeadless()`. On HTTP/1.x both send `Connection: close` under Kestrel, because Kestrel closes a connection whose body is over the limit. The header is there whichever component turns the exception into a response, your own middleware included. HTTP/2 and HTTP/3 omit it. The limit on a server without the feature does not add one to `IHttpMaxRequestBodySizeFeature`, so code that reads or raises the limit there still finds no feature.
 
 ### Idempotency as HTTP middleware
 
