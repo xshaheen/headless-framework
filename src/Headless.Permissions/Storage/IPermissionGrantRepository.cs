@@ -263,6 +263,28 @@ public interface IPermissionGrantRepository
         throw _NotEnlistable();
     }
 
+    /// <summary>
+    /// Returns grant records for the specified permission <paramref name="names"/> scoped to several
+    /// subjects of one provider, read inside <paramref name="unitOfWork" />'s transaction.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
+    /// <param name="names">The permission names to look up. Must not be <see langword="null"/>.</param>
+    /// <param name="providerName">The grant provider type name.</param>
+    /// <param name="providerKeys">The provider-specific subject keys. Must not be <see langword="null"/>.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <exception cref="InvalidOperationException">The unit cannot host the read.</exception>
+    /// <exception cref="NotSupportedException">This storage cannot run inside a unit of work.</exception>
+    Task<List<PermissionGrantRecord>> GetListEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
     /// <summary>Inserts grant records inside <paramref name="unitOfWork" />'s transaction.</summary>
     /// <param name="unitOfWork">The unit whose transaction holds the insert.</param>
     /// <param name="permissionGrants">The records to insert.</param>

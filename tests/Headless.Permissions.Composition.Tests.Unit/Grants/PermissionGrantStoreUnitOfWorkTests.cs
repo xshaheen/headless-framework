@@ -526,6 +526,20 @@ public sealed class PermissionGrantStoreUnitOfWorkTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_enlisted_batch_names_and_provider_keys_read_through_a_repository_that_cannot_join_a_unit()
+    {
+        // given a repository that implements only the autonomous members
+        IPermissionGrantRepository repository = Substitute.ForPartsOf<AutonomousOnlyRepository>();
+
+        // when
+        var act = () =>
+            repository.GetListEnlistedAsync(_unit, ["Users.Create"], _ProviderName, [_ProviderKey], AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<NotSupportedException>().WithMessage("*cannot run inside a unit of work*");
+    }
+
+    [Fact]
     public async Task should_skip_repository_and_callbacks_when_enlisted_delete_receives_empty_provider_keys()
     {
         // given — even when the repository returns an empty list, it must never be called

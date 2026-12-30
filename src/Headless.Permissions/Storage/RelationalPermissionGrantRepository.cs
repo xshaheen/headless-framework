@@ -258,27 +258,31 @@ internal sealed class RelationalPermissionGrantRepository(
             return Task.FromResult(new List<PermissionGrantRecord>());
         }
 
-        var nameList = SqlColumnType.LookupText(_lengths.PermissionGrantsNameMaxLength, names);
-        var keyList = SqlColumnType.LookupText(_lengths.PermissionGrantsProviderKeyMaxLength, providerKeys);
+        var (sql, bind) = _ByNamesAndProviderKeys(names, providerName, providerKeys, tenantId);
 
-        var providerKeyColumn = tables.Column("ProviderKey");
-        var sql =
-            $"{_select} WHERE {_dialect.InList(_name, "Names", nameList)}"
-            + $" AND {tables.Column("ProviderName")} = @ProviderName"
-            + $" AND {_dialect.InList(providerKeyColumn, "ProviderKeys", keyList)}"
-            + $" AND {_byTenant};";
+        return _ReadAsync(sql, bind, cancellationToken);
+    }
 
-        return _ReadAsync(
-            sql,
-            command =>
-            {
-                _dialect.AddListParameter(command, "Names", nameList, names);
-                _dialect.AddListParameter(command, "ProviderKeys", keyList, providerKeys);
-                _AddFilter(command, "ProviderName", _lengths.PermissionGrantsProviderNameMaxLength, providerName);
-                _AddTenant(command, tenantId);
-            },
-            cancellationToken
-        );
+    public Task<List<PermissionGrantRecord>> GetListEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        PermissionGrantScopeValidation.ValidateNames(names);
+        var tenantId = _ValidateProviderKeysScope(providerName, providerKeys);
+        var (connection, transaction) = _Enlist(unitOfWork);
+
+        if (names.Count == 0 || providerKeys.Count == 0)
+        {
+            return Task.FromResult(new List<PermissionGrantRecord>());
+        }
+
+        var (sql, bind) = _ByNamesAndProviderKeys(names, providerName, providerKeys, tenantId);
+
+        return _ReadAsync(connection, transaction, sql, bind, cancellationToken);
     }
 
     public Task InsertAsync(PermissionGrantRecord permissionGrant, CancellationToken cancellationToken = default)
@@ -860,6 +864,32 @@ internal sealed class RelationalPermissionGrantRepository(
         {
             _dialect.AddListParameter(command, "Names", nameList, names);
             _AddScope(command, providerName, providerKey, tenantId);
+        });
+    }
+
+    private (string Sql, Action<DbCommand> Bind) _ByNamesAndProviderKeys(
+        IReadOnlyCollection<string> names,
+        string providerName,
+        IReadOnlyCollection<string> providerKeys,
+        string? tenantId
+    )
+    {
+        var nameList = SqlColumnType.LookupText(_lengths.PermissionGrantsNameMaxLength, names);
+        var keyList = SqlColumnType.LookupText(_lengths.PermissionGrantsProviderKeyMaxLength, providerKeys);
+
+        var providerKeyColumn = tables.Column("ProviderKey");
+        var sql =
+            $"{_select} WHERE {_dialect.InList(_name, "Names", nameList)}"
+            + $" AND {tables.Column("ProviderName")} = @ProviderName"
+            + $" AND {_dialect.InList(providerKeyColumn, "ProviderKeys", keyList)}"
+            + $" AND {_byTenant};";
+
+        return (sql, command =>
+        {
+            _dialect.AddListParameter(command, "Names", nameList, names);
+            _dialect.AddListParameter(command, "ProviderKeys", keyList, providerKeys);
+            _AddFilter(command, "ProviderName", _lengths.PermissionGrantsProviderNameMaxLength, providerName);
+            _AddTenant(command, tenantId);
         });
     }
 
