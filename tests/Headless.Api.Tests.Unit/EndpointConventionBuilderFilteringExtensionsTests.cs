@@ -4,6 +4,7 @@ using Headless.Api;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 
 namespace Tests;
 
@@ -128,6 +129,59 @@ public sealed class EndpointConventionBuilderFilteringExtensionsTests : TestBase
 
         excluded.Metadata.OfType<AppliedTag>().Should().BeEmpty();
         included.Metadata.OfType<AppliedTag>().Should().ContainSingle().Which.Name.Should().Be("second-finally");
+    }
+
+    [Fact]
+    public async Task should_filter_a_route_group_by_the_attributes_of_its_handlers()
+    {
+        await using var app = WebApplication.CreateBuilder().Build();
+        var group = app.MapGroup("/orders");
+        group.WhereMetadata<MarkerAttribute>().WithMetadata(new AppliedTag("marked"));
+        group.WithoutMetadata<MarkerAttribute>().WithMetadata(new AppliedTag("unmarked"));
+        group.WhereMetadata<TaggedAttribute>(static x => x.Scope is "billing").WithMetadata(new AppliedTag("billing"));
+        group.MapGroup("/inner").MapGet("/marked", [Marker] () => "ok").WithDisplayName("marked");
+        group.MapGet("/plain", () => "ok").WithDisplayName("plain");
+        group.MapGet("/billing", [Tagged("billing")] () => "ok").WithDisplayName("billing");
+        group.MapGet("/catalog", [Tagged("catalog")] () => "ok").WithDisplayName("catalog");
+
+        var tags = ((IEndpointRouteBuilder)app)
+            .DataSources.SelectMany(static x => x.Endpoints)
+            .ToDictionary(
+                static x => x.DisplayName!,
+                static x => x.Metadata.OfType<AppliedTag>().Select(static t => t.Name).ToArray(),
+                StringComparer.Ordinal
+            );
+
+        tags["marked"].Should().Equal("marked");
+        tags["plain"].Should().Equal("unmarked");
+        tags["billing"].Should().Equal("unmarked", "billing");
+        tags["catalog"].Should().Equal("unmarked");
+    }
+
+    [Fact]
+    public async Task should_run_an_endpoint_filter_only_on_the_handlers_that_carry_the_attribute()
+    {
+        await using var app = WebApplication.CreateBuilder().Build();
+        var group = app.MapGroup("/orders");
+        group
+            .WhereMetadata<MarkerAttribute>()
+            .AddEndpointFilter(
+                static (_, _) => ValueTask.FromResult<object?>(TypedResults.StatusCode(StatusCodes.Status418ImATeapot))
+            );
+        group.MapGet("/marked", [Marker] () => "ok").WithDisplayName("marked");
+        group.MapGet("/plain", () => "ok").WithDisplayName("plain");
+
+        var statuses = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        foreach (var endpoint in ((IEndpointRouteBuilder)app).DataSources.SelectMany(static x => x.Endpoints))
+        {
+            var context = new DefaultHttpContext { RequestServices = app.Services };
+            await endpoint.RequestDelegate!(context);
+            statuses[endpoint.DisplayName!] = context.Response.StatusCode;
+        }
+
+        statuses["marked"].Should().Be(StatusCodes.Status418ImATeapot);
+        statuses["plain"].Should().Be(StatusCodes.Status200OK);
     }
 
     [Fact]
