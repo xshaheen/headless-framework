@@ -74,7 +74,26 @@ public sealed class RequestDeadlineTests : TestBase
         host.StateWrites().Should().ContainSingle().Which.Should().Be((StatusName.Failed, (RetryDelay?)null));
         host.Exhausted.Should().ContainSingle().Which.Reason.Should().Be(MessageTerminalReason.DeliveryDeadlineExpired);
         host.Replies.Sent.Should().BeEmpty();
-        message.ReleasesKey.Should().BeTrue();
+        message.ReleasesKey.Should().BeFalse("the crashed attempt can have left its work half done");
+    }
+
+    [Fact]
+    public async Task should_keep_the_key_of_a_request_that_expires_after_an_attempt_ran()
+    {
+        // given — an earlier attempt already ran, an immediate retry is left, and the deadline passes before it starts
+        await using var host = ResponderExecutorHost.Create();
+        var message = host.Request(TimeSpan.FromSeconds(5));
+        message.InlineAttempts = 1;
+        host.Clock.Advance(TimeSpan.FromSeconds(6));
+
+        // when
+        var result = await host.ExecuteAsync(message, AbortToken, _Responder(new FailurePolicyBuilder().Immediate(1)));
+
+        // then — ended as expired without running again, but its key waits for an operator
+        result.Succeeded.Should().BeFalse();
+        host.Invoker.ReceivedCalls().Should().BeEmpty();
+        host.Exhausted.Should().ContainSingle().Which.Reason.Should().Be(MessageTerminalReason.DeliveryDeadlineExpired);
+        message.ReleasesKey.Should().BeFalse();
     }
 
     [Fact]

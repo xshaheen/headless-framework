@@ -46,7 +46,7 @@ public class MediumMessage
     /// <summary>
     /// Whether the write that ends this received row releases its <see cref="SequenceKey"/> even though the row
     /// <see cref="ParksKey"/>. Set for a request whose caller gave up before it ran: nobody waits for its answer, so there
-    /// is nothing for an operator to replay. It belongs to the attempt in progress and is never persisted.
+    /// is nothing for an operator to replay. A request whose earlier attempt may have run its handler does not set it. It belongs to the attempt in progress and is never persisted.
     /// </summary>
     public bool ReleasesKey { get; set; }
 
