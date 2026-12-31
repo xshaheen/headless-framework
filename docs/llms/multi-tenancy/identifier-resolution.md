@@ -105,7 +105,7 @@ Keep a source synchronous and free of side effects. Do not trim, lowercase, or s
 - Grammar: dot-separated labels. `{tenant}` captures exactly one label, `?` matches exactly one label, `*` matches zero or more labels, and any other label is a literal. A bare `{tenant}` matches the whole host ([Whole-host identifiers](#whole-host-custom-domain-identifiers)).
 - Matching ignores case and the port, and strips one trailing dot. An IP literal or a host longer than 253 characters yields `None`.
 - Startup rejects an empty template list or a template that does not parse.
-- Each template match has a 200 ms timeout. A timeout, practically unreachable, yields `Invalid` and logs the `HEADLESS_TENANT_HOST_TEMPLATE_TIMEOUT` warning once per process, naming the template only, never the host.
+- Matching is linear in the host length and has no match timeout, so a busy machine cannot reject a valid host.
 - The source reads `Request.Host` after forwarding, never `X-Forwarded-Host`.
 
 **Route.** `AddRouteSource()`, `AddRouteSource("org")`, `AddRouteSource(options => ...)`, or `AddRouteSource(configuration.GetSection("Tenant:Route"))` (a section with a `RouteValueName` key).
@@ -150,7 +150,7 @@ sources.AddHostSource("{tenant}.example.com");
 
 ## Whole-host (custom domain) identifiers
 
-A bare `{tenant}` template captures the whole host, dots included (`shop.acme-corp.com`). The default identifier shape rejects that: `MaxIdentifierLength` is 63 and `IdentifierPattern` is the DNS-label slug. For whole-host templates, raise `MaxIdentifierLength` to 253 and set a host-name pattern that has a match timeout. Startup rejects `Regex.InfiniteMatchTimeout`.
+A bare `{tenant}` template captures the whole host, dots included (`shop.acme-corp.com`). The default identifier shape rejects that: `MaxIdentifierLength` is 63 and `IdentifierPattern` is the DNS-label slug. For whole-host templates, raise `MaxIdentifierLength` to 253 and set a host-name pattern. Make it `RegexOptions.NonBacktracking` with no match timeout, so a busy machine cannot reject a valid host name. A pattern that needs backtracking must carry a match timeout instead: startup rejects `Regex.InfiniteMatchTimeout` on it.
 
 ```csharp
 tenancy.Catalog(catalog =>
@@ -159,8 +159,8 @@ tenancy.Catalog(catalog =>
         options.MaxIdentifierLength = 253;
         options.IdentifierPattern = new Regex(
             @"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$", // consumer-owned shape
-            RegexOptions.None,
-            TimeSpan.FromMilliseconds(100)
+            RegexOptions.NonBacktracking,
+            Regex.InfiniteMatchTimeout
         );
     })
 );
@@ -174,7 +174,7 @@ These settings apply to the whole catalog. A host that mixes a subdomain source 
 - Behind a proxy, run `UseForwardedHeaders()` with `KnownProxies` or `KnownNetworks` before the resolution middleware, and scope `AllowedHosts` to the tenant suffix. The host source reads `Request.Host` after forwarding and ignores `X-Forwarded-Host`, so an unconfigured proxy cannot smuggle a host and a forged header has no effect.
 - Run `UseCors()` before the resolution middleware, so preflight requests end there instead of being resolved or rejected.
 - The unknown, disabled, and mismatch rejections are byte-identical by default, but not equal in timing. A recently resolved disabled tenant answers from the cache, while an unknown identifier outside its negative-cache window costs a store read, so latency can reveal that a disabled tenant exists. Headless does not equalize timing. Rate limiting caps how many samples a caller collects.
-- No tenancy log event carries a raw host, route value, header value, or identifier. The ordering and timeout events name the source type, and the timeout event also names the template. Each fires once per host (per pipeline or source instance, so a second test host in the same process logs its own), so they cannot flood logs.
+- No tenancy log event carries a raw host, route value, header value, or identifier. The ordering and host template timeout events name the source type, the host template timeout event also names the template, and the identifier pattern timeout event names the pattern. Each fires once per host (per pipeline, source, or catalog instance, so a second test host in the same process logs its own), so they cannot flood logs.
 - CDN caveats: host and route tenancy need the full URL, host included, in the CDN cache key. A cache key that omits the host serves one tenant's response to another. Many CDNs refuse to cache a response that varies on an unknown header, so a header source's `Vary: X-Tenant` can turn off edge caching.
 - In-app output caching (`AddOutputCache()` with `UseOutputCache()`) ignores the response `Vary` header. Catalog resolution therefore adds the resolved tenant id (empty for host context) to every output-cache key as the vary-by value `Headless.Tenant`. It only varies the key and never turns caching on for an endpoint. Call `UseOutputCache()` after `UseHeadlessTenantCatalogResolution()`. A request that reaches output caching first logs the Error-level `HEADLESS_TENANT_OUTPUT_CACHE_MISORDERED` event once per host, and its cached responses do not vary by tenant.
 
@@ -213,7 +213,7 @@ A mismatch gets the same response as an unknown or disabled identifier: 404 `g:t
 | Unknown identifier | 404, `g:tenant_resolution_failed` | 404, `g:tenant_unknown` |
 | Disabled tenant | 404, `g:tenant_resolution_failed` (byte-identical to Unknown) | 403, `g:tenant_disabled` |
 | Identifier and claim mismatch | 404, `g:tenant_resolution_failed` (byte-identical to Unknown and Disabled) | 403, `g:tenant_identifier_mismatch` |
-| Invalid identifier shape | 400, `g:tenant_identifier_invalid` | same |
+| Invalid identifier shape, or a custom `IdentifierPattern` that timed out | 400, `g:tenant_identifier_invalid` | same |
 | Ambiguous source input (`TenantIdentifierSourceResult.Invalid`, such as two `X-Tenant` values) | 400, `g:tenant_identifier_invalid`, before any store call | same |
 | Ignored identifier (`IgnoredIdentifiers`) | Not a rejection: host context, no store call | same |
 | No source found an identifier (apex host, unmatched host, absent header) | Not a rejection: host context, no store call | same |

@@ -232,11 +232,12 @@ internal static partial class ArgumentSchemaValidator
     }
 
     // `TryGetDateTimeOffset` reads text without an offset as server-local time instead of refusing it, so this asks
-    // whether the text, already proved ISO 8601, ends in an offset after its time.
+    // whether the text, already proved ISO 8601, ends in an offset after its time. That proof also caps its length,
+    // which the pattern needs: it rescans the rest of the text from every T.
     [GeneratedRegex(
         @"T.*(?:[Zz]|[+-]\d{2}:\d{2})$",
         RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     private static partial Regex _OffsetPattern { get; }
 

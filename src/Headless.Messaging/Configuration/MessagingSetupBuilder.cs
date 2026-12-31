@@ -205,7 +205,7 @@ public sealed partial class MessagingSetupBuilder : IMessagingBuilder
     [GeneratedRegex(
         @"^[A-Za-z0-9_-]+\z",
         RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture,
-        RegexPatterns.MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     private static partial Regex _OutboxNamePattern { get; }
 

@@ -59,7 +59,7 @@ public sealed class ConfigurationTenantSeed
 internal sealed class ConfigurationTenantStoreOptionsValidator : AbstractValidator<ConfigurationTenantStoreOptions>
 {
     // Mirrors TenantCatalogOptions' compiled defaults (MaxIdentifierLength = 63, IdentifierPattern =
-    // RegexPatterns.Slug). A seed whose identifier cannot match the framework's default shape could
+    // DefaultIdentifierPattern). A seed whose identifier cannot match the framework's default shape could
     // never be reached by identifier-based resolution (the default resolution pipeline rejects the raw
     // input before any store lookup), so rejecting it at startup surfaces the dead configuration immediately instead of
     // silently shipping an unreachable tenant. Apps that configure a custom TenantCatalogOptions
@@ -110,7 +110,7 @@ internal sealed class ConfigurationTenantStoreOptionsValidator : AbstractValidat
 
         return normalized.Length > 0
             && normalized.Length <= _DefaultMaxIdentifierLength
-            && RegexPatterns.Slug.IsMatch(normalized);
+            && TenantCatalogOptions.DefaultIdentifierPattern.IsMatch(normalized);
     }
 
     private static bool _HaveUniqueNormalizedIdentifiers(IList<ConfigurationTenantSeed> tenants)

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.RegularExpressions;
 using FluentValidation;
 
 namespace Headless.Blobs;
@@ -42,7 +43,7 @@ public enum TenantBlobScopingStrategy
     ContainerPerTenant = 1,
 }
 
-internal sealed class TenantBlobScopingOptionsValidator : AbstractValidator<TenantBlobScopingOptions>
+internal sealed partial class TenantBlobScopingOptionsValidator : AbstractValidator<TenantBlobScopingOptions>
 {
     public TenantBlobScopingOptionsValidator()
     {
@@ -51,9 +52,12 @@ internal sealed class TenantBlobScopingOptionsValidator : AbstractValidator<Tena
         RuleFor(x => x.ContainerPrefix)
             .NotNull()
             .MaximumLength(TenantBlobScope.MaxContainerNameLength - 1)
-            .Matches(@"^[a-z0-9-]*\z")
+            .Matches(_ContainerPrefixPattern)
             .WithMessage("ContainerPrefix may contain only lowercase letters, digits, and hyphens.");
 
         RuleForEach(x => x.UnscopedStores).NotEmpty();
     }
+
+    [GeneratedRegex(@"^[a-z0-9-]*\z", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: Timeout.Infinite)]
+    private static partial Regex _ContainerPrefixPattern { get; }
 }

@@ -14,6 +14,7 @@ internal sealed class TenantCatalogService(
     ICache<TenantInfoCacheItem> infoCache,
     IOptions<TenantCatalogOptions> options,
     TenantCatalogIgnoredIdentifierSet ignoredIdentifiers,
+    TenantCatalogIdentifierPattern identifierPattern,
     ILogger<TenantCatalogService> logger
 ) : ITenantCatalogService
 {
@@ -39,7 +40,7 @@ internal sealed class TenantCatalogService(
         if (
             normalized.Length == 0
             || normalized.Length > _options.MaxIdentifierLength
-            || !_options.IdentifierPattern.IsMatch(normalized)
+            || !identifierPattern.IsMatch(normalized)
         )
         {
             return TenantResolutionOutcome.Invalid;

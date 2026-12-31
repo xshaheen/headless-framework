@@ -6,6 +6,7 @@ using System.Security.Claims;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Headless;
 using Headless.Api;
 using Headless.Api.ServiceDefaults;
@@ -744,6 +745,32 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
         return new ClaimsPrincipal(identity);
     }
 
+    [Fact]
+    public async Task should_reject_as_invalid_when_a_custom_identifier_pattern_times_out()
+    {
+        // Overlapping alternatives over a run that cannot match: over 10^12 backtracking paths, so the timeout fires
+        // however fast or idle the machine is. The exception handler is wired because it maps any TimeoutException, which
+        // a RegexMatchTimeoutException is, to 503.
+        await using var app = await _CreateAppAsync(
+            identifierPattern: new Regex("^(a|aa)+$", RegexOptions.ExplicitCapture, TimeSpan.FromMilliseconds(1)),
+            useExceptionHandler: true
+        );
+        using var client = HttpTenancyTestHarness.CreateClient(app);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/tenant");
+        request.Headers.Add(IdentifierHeader, new string('a', 60) + "!");
+
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: AbortToken);
+        problem
+            .GetProperty("error")
+            .GetProperty("code")
+            .GetString()
+            .Should()
+            .Be(TenancyErrors.Codes.TenantIdentifierInvalid);
+    }
+
     // --- app factory ---
 
     private async Task<WebApplication> _CreateAppAsync(
@@ -756,7 +783,9 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
         bool useSecondaryScheme = false,
         bool useIsolatedSecondaryScheme = false,
         bool redirectOnForbid = false,
-        bool registerSecondIdentifierSource = false
+        bool registerSecondIdentifierSource = false,
+        Regex? identifierPattern = null,
+        bool useExceptionHandler = false
     )
     {
         var builder = WebApplication.CreateBuilder(
@@ -817,6 +846,11 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
             o.IgnoredIdentifiers = ["www"];
         });
 
+        if (identifierPattern is not null)
+        {
+            builder.Services.Configure<TenantCatalogOptions>(o => o.IdentifierPattern = identifierPattern);
+        }
+
         if (useThrowingStore)
         {
             builder.Services.Replace(ServiceDescriptor.Singleton<ITenantStore>(new ThrowingTenantStore()));
@@ -861,6 +895,11 @@ public sealed class TenantCatalogResolutionMiddlewareTests : TestBase
 
         // Must wrap UseAuthentication()/UseAuthorization() (registered before them) so it observes the
         // bare 401/403 they produce on the way back out — mirrors TenantRequirementTests' working order.
+        if (useExceptionHandler)
+        {
+            app.UseExceptionHandler();
+        }
+
         app.UseStatusCodesRewriter();
 
         if (applyBeforeUseRouting)

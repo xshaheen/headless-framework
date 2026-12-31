@@ -28,6 +28,10 @@ public sealed class TenantCatalogCacheInvalidatorTests : TestBase
             infoCache,
             Options.Create(_options),
             new TenantCatalogIgnoredIdentifierSet(Options.Create(_options)),
+            new TenantCatalogIdentifierPattern(
+                Options.Create(_options),
+                NullLogger<TenantCatalogIdentifierPattern>.Instance
+            ),
             NullLogger<TenantCatalogService>.Instance
         );
 

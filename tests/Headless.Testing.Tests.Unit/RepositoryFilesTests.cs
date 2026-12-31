@@ -19,9 +19,9 @@ public sealed class RepositoryFilesTests : TestBase
     [Fact]
     public void should_refuse_a_scan_the_project_does_not_declare()
     {
-        var act = () => RepositoryFiles.Scan("src/**/*.cs");
+        var act = () => RepositoryFiles.Scan("docs/**/*.md");
 
-        act.Should().Throw<InvalidOperationException>().WithMessage("*does not declare 'src/*in <RepositoryScans>*");
+        act.Should().Throw<InvalidOperationException>().WithMessage("*does not declare 'docs/*in <RepositoryScans>*");
     }
 
     [Theory]

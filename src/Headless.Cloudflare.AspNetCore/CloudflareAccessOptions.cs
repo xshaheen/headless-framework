@@ -174,7 +174,7 @@ internal sealed partial class CloudflareAccessOptionsValidator : AbstractValidat
     [GeneratedRegex(
         @"\A(?=.{1,253}\z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\z",
         RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     private static partial Regex _HostNameRegex { get; }
 }

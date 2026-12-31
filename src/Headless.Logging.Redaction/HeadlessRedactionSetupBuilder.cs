@@ -18,9 +18,6 @@ namespace Headless.Logging;
 /// </remarks>
 public sealed class HeadlessRedactionSetupBuilder
 {
-    // Microsoft's MatchTimeout default is infinite, and a text pattern runs on every log entry.
-    private static readonly TimeSpan _DefaultMatchTimeout = RegexPatterns.MatchTimeout;
-
     internal HeadlessRedactionSetupBuilder(IServiceCollection services)
     {
         Services = Argument.IsNotNull(services);
@@ -146,7 +143,13 @@ public sealed class HeadlessRedactionSetupBuilder
     {
         Argument.IsNotNullOrEmpty(pattern);
 
-        var regex = new Regex(pattern, RegexOptions.CultureInvariant | RegexOptions.Compiled, _DefaultMatchTimeout);
+        // regex-timeout: the application supplies the pattern, which may backtrack without bound, and it runs on every log
+        // entry. A text that times out is masked whole, so a busy machine costs a readable entry and never leaks a value.
+        var regex = new Regex(
+            pattern,
+            RegexOptions.CultureInvariant | RegexOptions.Compiled,
+            RegexPatterns.MatchTimeout
+        );
 
         return MaskText(regex, replacement, scope);
     }

@@ -70,7 +70,7 @@ internal static partial class FormLimitExceeded
     [GeneratedRegex(
         "^(?:(?:Form|Multipart|Line)(?: [a-z]+)* limit [0-9]+ exceeded\\.|The stream exceeded the data limit [0-9]+)",
         RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture,
-        RegexPatterns.MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     private static partial Regex _LimitMessage { get; }
 }

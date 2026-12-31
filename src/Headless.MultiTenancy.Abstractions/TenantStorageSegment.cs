@@ -36,7 +36,7 @@ public static partial class TenantStorageSegment
     [GeneratedRegex(
         @"^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?\z",
         RegexOptions.CultureInvariant,
-        RegexPatterns.MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     private static partial Regex SegmentRegex { get; }
 }

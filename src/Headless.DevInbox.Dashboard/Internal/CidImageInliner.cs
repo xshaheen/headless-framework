@@ -175,7 +175,7 @@ internal static partial class CidImageInliner
     [GeneratedRegex(
         """(?<prefix>\bsrc\s*=\s*["']?|url\(\s*["']?)cid:(?<token>[^"'\s)>]+)""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: 1000
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     private static partial Regex _CidReference { get; }
 }

@@ -33,7 +33,7 @@ public static partial class StorageIdentifier
         [GeneratedRegex(
             pattern: @"^[A-Za-z_][A-Za-z0-9_@$#]*\z",
             options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-            matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
+            matchTimeoutMilliseconds: Timeout.Infinite
         )]
         public static partial Regex IdentifierPattern { get; }
 
@@ -51,7 +51,7 @@ public static partial class StorageIdentifier
         [GeneratedRegex(
             pattern: @"^[A-Za-z_][A-Za-z0-9_]*\z",
             options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-            matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
+            matchTimeoutMilliseconds: Timeout.Infinite
         )]
         public static partial Regex IdentifierPattern { get; }
 

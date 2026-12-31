@@ -59,6 +59,7 @@ public static class SetupHeadlessTenancyCatalog
         // Singleton: the ignored-identifiers FrozenSet is derived once from options and reused across
         // every scoped TenantCatalogService instance, avoiding a per-request list scan.
         services.AddSingleton<TenantCatalogIgnoredIdentifierSet>();
+        services.AddSingleton<TenantCatalogIdentifierPattern>();
 
         foreach (var extension in setup.Extensions)
         {

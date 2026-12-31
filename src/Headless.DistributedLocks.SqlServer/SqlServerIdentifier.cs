@@ -65,10 +65,6 @@ internal static partial class SqlServerIdentifier
         return $"[{identifier.Replace("]", "]]", StringComparison.Ordinal)}]";
     }
 
-    [GeneratedRegex(
-        "[^A-Za-z0-9_]+",
-        RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
-    )]
+    [GeneratedRegex("[^A-Za-z0-9_]+", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: Timeout.Infinite)]
     private static partial Regex UnsafeIdentifierCharacters { get; }
 }

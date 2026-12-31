@@ -115,12 +115,17 @@ public sealed class PublishedPortProbesTests : TestBase
         reply.Should().Be(PublishedPortReply.AnotherListener);
     }
 
-    [Fact]
-    public async Task should_name_the_container_when_a_non_closing_http_server_answers_with_chunked_encoding()
+    [Theory]
+    [InlineData("Transfer-Encoding: chunked")]
+    [InlineData("transfer-encoding:gzip, chunked")]
+    [InlineData("Transfer-Encoding: \t gzip,\tCHUNKED")]
+    public async Task should_name_the_container_when_a_non_closing_http_server_answers_with_chunked_encoding(
+        string header
+    )
     {
         // given - an HTTP/1.1 server sends a chunked response and keeps the connection alive
         const string body = "{\"session_id\":\"abc-123\"}";
-        var chunked = $"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{body.Length:x}\r\n{body}\r\n0\r\n\r\n";
+        var chunked = $"HTTP/1.1 200 OK\r\n{header}\r\n\r\n{body.Length:x}\r\n{body}\r\n0\r\n\r\n";
 
         var reply = await _ProbeNonClosingAsync(
             PublishedPortProbes.LocalStackSessionId,

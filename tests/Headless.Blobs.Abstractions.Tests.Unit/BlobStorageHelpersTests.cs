@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net.Http.Headers;
+using System.Text.RegularExpressions;
 using Headless.Blobs;
 using Headless.Primitives;
 using Headless.Testing.Tests;
@@ -127,6 +128,62 @@ public sealed class BlobStorageHelpersTests : TestBase
         var matcher = BlobStorageHelpers.CreateGlobMatcher(pattern);
 
         matcher(key).Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_match_as_the_equivalent_regex_when_any_pattern_and_key()
+    {
+        // given - every short pattern and key over the wildcards, the characters a regex gives a meaning, and a line feed
+        var patterns = _Strings("*?a\\\n", maxLength: 4).Concat(["[a]*", "a.*b", "*\u0661?", "**a**b**"]).ToList();
+        var keys = _Strings("ab\\\n", maxLength: 5)
+            .Concat(["[a]b", "a.b", "axb", "A", "\u0661a", new string('a', 1_024), new string('a', 1_024) + "b"])
+            .ToList();
+        var mismatches = new List<string>();
+
+        // when
+        foreach (var pattern in patterns)
+        {
+            var matcher = BlobStorageHelpers.CreateGlobMatcher(pattern);
+            var regex = new Regex(
+                $@"^{Regex.Escape(pattern).Replace("\\*", ".*", StringComparison.Ordinal).Replace("\\?", ".", StringComparison.Ordinal)}\z",
+                RegexOptions.NonBacktracking,
+                Regex.InfiniteMatchTimeout
+            );
+
+            mismatches.AddRange(
+                keys.Where(key => matcher(key) != regex.IsMatch(key))
+                    .Select(key => $"pattern {Regex.Escape(pattern)}, key {Regex.Escape(key)}")
+            );
+        }
+
+        // then
+        mismatches.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_answer_when_pattern_has_many_wildcards_and_key_almost_matches()
+    {
+        // given - a backtracking matcher tries every way to share the key between the wildcards
+        var matcher = BlobStorageHelpers.CreateGlobMatcher(string.Concat(Enumerable.Repeat("*a", 20)) + "b");
+
+        // when & then
+        matcher(new string('a', 1_024)).Should().BeFalse();
+        matcher(new string('a', 1_024) + "b").Should().BeTrue();
+    }
+
+    private static IEnumerable<string> _Strings(string alphabet, int maxLength)
+    {
+        List<string> current = [""];
+
+        for (var length = 0; length <= maxLength; length++)
+        {
+            foreach (var text in current)
+            {
+                yield return text;
+            }
+
+            current = [.. current.SelectMany(prefix => alphabet.Select(letter => prefix + letter))];
+        }
     }
 
     #endregion

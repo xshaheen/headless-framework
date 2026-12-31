@@ -14,14 +14,17 @@ namespace FluentValidation;
 /// encoded for the context it is rendered in; do not rely on them as the only barrier against markup
 /// injection.
 /// </remarks>
-public static partial class HeadlessSafeTextValidators
+public static class HeadlessSafeTextValidators
 {
-    [GeneratedRegex(
+    // NonBacktracking: a backtracking search rescans the rest of the text from every "<script" that no ">" follows.
+    private static readonly Regex _OpeningScriptTag = new(
         pattern: @"<script\b[^>]*>",
-        options: RegexOptions.Compiled | RegexOptions.ExplicitCapture | RegexOptions.IgnoreCase,
-        matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
-    )]
-    private static partial Regex _OpeningScriptTag { get; }
+        options: RegexOptions.NonBacktracking
+            | RegexOptions.ExplicitCapture
+            | RegexOptions.IgnoreCase
+            | RegexOptions.CultureInvariant,
+        matchTimeout: Regex.InfiniteMatchTimeout
+    );
 
 #nullable disable // keep the builder nullability-agnostic: binds to nullable and non-nullable properties, preserving the caller's nullability
     extension<T>(IRuleBuilder<T, string> rule)
