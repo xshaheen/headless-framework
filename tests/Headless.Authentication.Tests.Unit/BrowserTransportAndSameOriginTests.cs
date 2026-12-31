@@ -225,7 +225,11 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         await using var app = builder.Build();
         app.MapPost("/cookie/write", (IRefreshTokenCookie cookie, TimeProvider time) =>
         {
-            cookie.Write("refresh-token-value-123", persistent ? time.GetUtcNow().AddDays(7) : null);
+            var lifetimeClass = persistent ? SessionLifetimeClass.Persistent : SessionLifetimeClass.Standard;
+            cookie.Write(
+                "refresh-token-value-123",
+                _MakeCookieSession(time, null, TimeSpan.FromDays(7), lifetimeClass)
+            );
             return Results.Ok();
         });
         app.MapGet("/cookie/read", (IRefreshTokenCookie cookie) => Results.Ok(new { value = cookie.Read() }));
@@ -286,26 +290,6 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    public async Task should_refuse_a_refresh_token_cookie_expiry_that_is_not_in_the_future(int secondsFromNow)
-    {
-        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
-        var services = new ServiceCollection();
-        services.AddSingleton<TimeProvider>(clock);
-        services.AddHeadlessAuthentication(auth => auth.AddRefreshTokenCookie());
-        await using var provider = services.BuildServiceProvider();
-        var cookie = provider.GetRequiredService<IRefreshTokenCookie>();
-
-        var act = () => cookie.Write("token", clock.GetUtcNow().AddSeconds(secondsFromNow));
-
-        act.Should()
-            .Throw<ArgumentOutOfRangeException>()
-            .WithParameterName("expiresAt")
-            .WithMessage("*call Write(token, session, persistent)*");
-    }
-
-    [Theory]
     [InlineData(3)]
     [InlineData(-3)]
     [InlineData(null)]
@@ -344,8 +328,14 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         context.Response.Headers.SetCookie.Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task should_write_session_cookie_without_expiry_when_not_persistent()
+    [Theory]
+    [InlineData(SessionLifetimeClass.Standard, null)]
+    [InlineData(SessionLifetimeClass.ShortLived, null)]
+    [InlineData(SessionLifetimeClass.Persistent, false)]
+    public async Task should_write_session_cookie_without_expiry_when_not_persistent(
+        SessionLifetimeClass lifetimeClass,
+        bool? persistent
+    )
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
         await using var provider = _BuildCookieProvider(clock);
@@ -353,7 +343,7 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         var context = provider.GetRequiredService<IHttpContextAccessor>().HttpContext!;
 
         // No offset and an expiry behind the host clock: a live session from a custom store whose clock runs behind.
-        cookie.Write("token", _MakeCookieSession(clock, null, TimeSpan.FromMinutes(-5)), persistent: false);
+        cookie.Write("token", _MakeCookieSession(clock, null, TimeSpan.FromMinutes(-5), lifetimeClass), persistent);
 
         var written = SetCookieHeaderValue.Parse(context.Response.Headers.SetCookie.ToString());
         written.Expires.Should().BeNull();
@@ -369,7 +359,12 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         return services.BuildServiceProvider();
     }
 
-    private static SessionRecord _MakeCookieSession(FakeTimeProvider clock, int? hostLeadsByDays, TimeSpan idleLifetime)
+    private static SessionRecord _MakeCookieSession(
+        TimeProvider clock,
+        int? hostLeadsByDays,
+        TimeSpan idleLifetime,
+        SessionLifetimeClass lifetimeClass = SessionLifetimeClass.Standard
+    )
     {
         TimeSpan? offset = hostLeadsByDays is { } days ? TimeSpan.FromDays(days) : null;
         var storeNow = clock.GetUtcNow() - (offset ?? TimeSpan.Zero);
@@ -378,7 +373,7 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         {
             SessionId = Guid.NewGuid(),
             SubjectId = "u1",
-            LifetimeClass = SessionLifetimeClass.Standard,
+            LifetimeClass = lifetimeClass,
             Generation = 1,
             CreatedAt = storeNow,
             IdleExpiresAt = storeNow + idleLifetime,
@@ -508,7 +503,7 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         app.MapPost("/write/{realm}", (string realm, HttpContext context, TimeProvider time) =>
         {
             var cookie = context.RequestServices.GetRequiredKeyedService<IRefreshTokenCookie>(realm);
-            cookie.Write("token", time.GetUtcNow().AddDays(1));
+            cookie.Write("token", _MakeCookieSession(time, null, TimeSpan.FromDays(1)));
         });
         await app.StartAsync(AbortToken);
         using var client = app.GetTestClient();
