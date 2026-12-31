@@ -58,6 +58,7 @@ internal sealed class XlsxXmlPart : IDisposable
     public bool Read()
     {
         _stream.StartNode();
+        _names.StartNode();
         var isRead = Xml.Read();
         if (Xml.Depth > _MaxDepth)
         {
@@ -117,13 +118,20 @@ internal sealed class XlsxXmlPart : IDisposable
         _names.Release();
     }
 
-    /// <summary>Counts the element and attribute names that <see cref="XmlReader" /> keeps until it closes.</summary>
+    /// <summary>
+    /// Counts what <see cref="XmlReader" /> keeps until it closes besides the text: every name it met, and one object
+    /// for each attribute of the element that has the most.
+    /// </summary>
     private sealed class BudgetNameTable(XlsxMemoryBudget budget) : NameTable
     {
-        // The table entry, and the node object that the XML reader keeps for an attribute name.
-        private const int _EntryOverhead = 200;
+        private const int _EntryOverhead = 40;
+        private const int _NodeSize = 200;
 
         private long _chargedBytes;
+        private int _nodeNames;
+        private int _maxNodeNames;
+
+        public void StartNode() => _nodeNames = 0;
 
         public override string Add(string key)
         {
@@ -132,19 +140,26 @@ internal sealed class XlsxXmlPart : IDisposable
                 return name;
             }
 
-            _Charge(key.Length);
+            _Charge(XlsxMemoryBudget.SizeOf(key.Length) + _EntryOverhead);
 
             return base.Add(key);
         }
 
         public override string Add(char[] key, int start, int len)
         {
+            // The reader asks for a name once per attribute, also when it is one it has met.
+            if (++_nodeNames > _maxNodeNames)
+            {
+                _maxNodeNames = _nodeNames;
+                _Charge(_NodeSize);
+            }
+
             if (Get(key, start, len) is { } name)
             {
                 return name;
             }
 
-            _Charge(len);
+            _Charge(XlsxMemoryBudget.SizeOf(len) + _EntryOverhead);
 
             return base.Add(key, start, len);
         }
@@ -155,9 +170,8 @@ internal sealed class XlsxXmlPart : IDisposable
             _chargedBytes = 0;
         }
 
-        private void _Charge(int length)
+        private void _Charge(long bytes)
         {
-            var bytes = XlsxMemoryBudget.SizeOf(length) + _EntryOverhead;
             budget.Charge(bytes);
             _chargedBytes += bytes;
         }

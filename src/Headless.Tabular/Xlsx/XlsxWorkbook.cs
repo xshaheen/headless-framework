@@ -92,6 +92,8 @@ internal sealed class XlsxWorkbook : IDisposable
 
         foreach (var (id, type, target) in _ReadRelationships(relationshipsEntry))
         {
+            // Counted first: a long folder name repeats in the path of every sheet.
+            Budget.Charge(XlsxMemoryBudget.SizeOf(folder.Length + target.Length));
             var part = _IsRooted(target) ? target[1..] : folder + target;
             switch (type)
             {
@@ -186,7 +188,8 @@ internal sealed class XlsxWorkbook : IDisposable
             {
                 while (part.ReadInside(1))
                 {
-                    if (part.IsStart("numFmt", depth: 2))
+                    // At any depth, because Excel wraps the formats that name a newer currency in mc:AlternateContent.
+                    if (part.IsStart("numFmt"))
                     {
                         Budget.Charge(3 * sizeof(int));
                         var id = int.Parse(

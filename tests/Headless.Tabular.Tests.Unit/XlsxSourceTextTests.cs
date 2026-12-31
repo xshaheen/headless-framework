@@ -159,6 +159,44 @@ public sealed class XlsxSourceTextTests : TestBase
     }
 
     [Fact]
+    public async Task should_count_the_attributes_of_one_element_against_the_memory_cap()
+    {
+        var attributes = string.Concat(Enumerable.Repeat(" a=\"\"", 1_000_000));
+        var workbook = _Workbook($"<row><c{attributes}/></row>");
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var act = async () => await _OpenAsync(workbook, _Capped(16 * 1024 * 1024));
+
+        (await act.Should().ThrowAsync<TabularException>())
+            .Which.Code.Should()
+            .Be(TabularErrors.Codes.TabularRetainedMemoryLimitExceeded);
+        (GC.GetAllocatedBytesForCurrentThread() - before).Should().BeLessThan(64 * 1024 * 1024);
+    }
+
+    [Fact]
+    public async Task should_count_the_folder_of_the_workbook_for_every_sheet()
+    {
+        // 100 relationships of a few bytes each, in a folder with a name of 20,000 characters.
+        var workbook = _Workbook("<row/>", folder: new string('f', 20_000), relationshipCount: 100);
+
+        var act = async () => await _OpenAsync(workbook, _Capped(1024 * 1024));
+
+        (await act.Should().ThrowAsync<TabularException>())
+            .Which.Code.Should()
+            .Be(TabularErrors.Codes.TabularRetainedMemoryLimitExceeded);
+    }
+
+    [Fact]
+    public async Task should_find_a_date_format_that_is_wrapped_in_alternate_content()
+    {
+        var workbook = _Workbook("""<row r="1"><c s="4"><v>45000</v></c></row>""");
+
+        await using var reader = await _OpenAsync(workbook, new TabularReadOptions { HasHeaderRow = false });
+
+        (await _ReadAllAsync(reader)).Should().ContainSingle().Which.Values.Should().Equal("2023-03-15");
+    }
+
+    [Fact]
     public async Task should_refuse_xml_that_nests_too_deep()
     {
         var nested = string.Concat(Enumerable.Repeat("<n>", 100)) + string.Concat(Enumerable.Repeat("</n>", 100));
@@ -431,6 +469,8 @@ public sealed class XlsxSourceTextTests : TestBase
         string afterSheetData = "",
         string workbookStart = "",
         string workbookEnd = "",
+        string folder = "xl",
+        int relationshipCount = 0,
         CompressionLevel compression = CompressionLevel.Fastest
     )
     {
@@ -438,22 +478,32 @@ public sealed class XlsxSourceTextTests : TestBase
         const string relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         const string package = "http://schemas.openxmlformats.org/package/2006/relationships";
 
+        var extraSheets = string.Concat(
+            Enumerable
+                .Range(0, relationshipCount)
+                .Select(i => $"""<Relationship Id="x{i}" Type="{relationships}/worksheet" Target="s{i}.xml"/>""")
+        );
+
         (string Name, string Content)[] parts =
         [
             ("[Content_Types].xml", "<Types/>"),
             (
-                "xl/workbook.xml",
+                "_rels/.rels",
+                $"""<Relationships xmlns="{package}"><Relationship Id="rId1" Type="{relationships}/officeDocument" Target="{folder}/workbook.xml"/></Relationships>"""
+            ),
+            (
+                $"{folder}/workbook.xml",
                 $"""<workbook xmlns="{main}" xmlns:r="{relationships}">{workbookStart}<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>{workbookEnd}</workbook>"""
             ),
             (
-                "xl/_rels/workbook.xml.rels",
-                $"""<Relationships xmlns="{package}"><Relationship Id="rId1" Type="{relationships}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"""
+                $"{folder}/_rels/workbook.xml.rels",
+                $"""<Relationships xmlns="{package}"><Relationship Id="rId1" Type="{relationships}/worksheet" Target="worksheets/sheet1.xml"/>{extraSheets}</Relationships>"""
             ),
             (
                 "xl/styles.xml",
-                $"""<styleSheet xmlns="{main}"><numFmts><numFmt numFmtId="164" formatCode="00000"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="14"/><xf numFmtId="2"/></cellXfs></styleSheet>"""
+                $"""<styleSheet xmlns="{main}"><numFmts><numFmt numFmtId="164" formatCode="00000"/><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="x16r2"><numFmt numFmtId="165" formatCode="dd/mm/yyyy"/></mc:Choice></mc:AlternateContent></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="14"/><xf numFmtId="2"/><xf numFmtId="165"/></cellXfs></styleSheet>"""
             ),
-            ("xl/sharedStrings.xml", $"""<sst xmlns="{main}">{sharedStrings}</sst>"""),
+            ($"{folder}/sharedStrings.xml", $"""<sst xmlns="{main}">{sharedStrings}</sst>"""),
             (
                 "xl/worksheets/sheet1.xml",
                 $"""<worksheet xmlns="{main}"><sheetData>{rows}</sheetData>{afterSheetData}</worksheet>"""
