@@ -471,6 +471,11 @@ function ConsumerPanel({
                       {`${format.number(batch.maxSize)} messages / ${formatSeconds(batch.maxWaitSeconds, format.number)}`}
                     </GridField>
                   ) : null}
+                  {batch?.intake === undefined ? null : (
+                    <GridField label="Intake">
+                      {`${format.number(batch.intake)} ${batch.intake === 1 ? 'message' : 'messages'} at once`}
+                    </GridField>
+                  )}
                   {consumer.sequential && consumer.delivery === 'competing' ? (
                     <SequentialFields consumer={consumer} />
                   ) : null}

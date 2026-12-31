@@ -1,8 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+using System.Data.Common;
+using System.Diagnostics;
 using Headless.Fencing;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Sql;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Guarantees;
@@ -27,6 +31,24 @@ public abstract class InboxStorageConformanceTests : TestBase
         TimeSpan storedFor,
         TimeSpan dueFor
     );
+
+    /// <summary>
+    /// Makes the store itself refuse any received row that carries <paramref name="messageId"/>, or returns
+    /// <see langword="false"/> for a store that has no constraints.
+    /// </summary>
+    protected virtual Task<bool> RefuseReceivedRowsOfAsync(IServiceProvider provider, string messageId) =>
+        Task.FromResult(false);
+
+    /// <summary>
+    /// Runs <paramref name="call"/> and counts the command batches it sent, or returns <see langword="null"/> for a
+    /// store that sends none.
+    /// </summary>
+    protected virtual async Task<int?> CountCommandBatchesAsync(Func<Task> call)
+    {
+        await call();
+
+        return null;
+    }
 
     [Theory]
     [InlineData(MessageLane.Bus)]
@@ -780,6 +802,242 @@ public abstract class InboxStorageConformanceTests : TestBase
         winner.Message.InboxGeneration.Should().NotBeNull();
         winner.Message.InboxKey.Should().NotBeNull();
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(255)]
+    public async Task should_admit_a_group_in_one_command_batch_whatever_its_size(int count)
+    {
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var messages = Enumerable.Range(0, count).Select(static _ => _CreateMessage(MessageLane.Bus)).ToArray();
+        IReadOnlyList<InboxAdmissionResult> results = [];
+
+        var batches = await CountCommandBatchesAsync(async () => results = await _AdmitManyAsync(storage, messages));
+
+        // A storage without a wire, such as the in-memory one, counts nothing.
+        (batches ?? 1).Should().Be(1);
+        results.Should().OnlyContain(result => result.Disposition == InboxAdmissionDisposition.Winner);
+        results.Select(_MessageId).Should().Equal(messages.Select(static message => message.Origin.Id));
+        results.Should().OnlyHaveUniqueItems(result => result.Message.StorageId);
+    }
+
+    [Theory]
+    [InlineData(MessageLane.Bus)]
+    [InlineData(MessageLane.Queue)]
+    public async Task should_report_a_copy_inside_a_group_as_a_duplicate_of_the_first(MessageLane lane)
+    {
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var (first, second) = (_CreateMessage(lane), _CreateMessage(lane));
+
+        var results = await _AdmitManyAsync(storage, [first, second, first]);
+
+        results
+            .Select(static result => result.Disposition)
+            .Should()
+            .Equal(
+                InboxAdmissionDisposition.Winner,
+                InboxAdmissionDisposition.Winner,
+                InboxAdmissionDisposition.InFlightDuplicate
+            );
+        results[2].Message.StorageId.Should().Be(results[0].Message.StorageId);
+        results[2]
+            .Message.Should()
+            .BeEquivalentTo(results[0].Message, options => options.Excluding(message => message.Origin));
+        (await _AdmitAsync(storage, first)).Message.StorageId.Should().Be(results[0].Message.StorageId);
+    }
+
+    [Fact]
+    public async Task should_report_each_stored_row_of_a_group_by_its_own_state()
+    {
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var (succeeded, succeededRow) = await _AdmitAndLeaseAsync(storage, MessageLane.Bus);
+        (await storage.ChangeReceiveStateAsync(succeededRow, StatusName.Succeeded, cancellationToken: AbortToken))
+            .Should()
+            .BeTrue();
+        var (failed, failedRow) = await _AdmitAndLeaseAsync(storage, MessageLane.Bus);
+        (await storage.ChangeReceiveStateAsync(failedRow, StatusName.Failed, cancellationToken: AbortToken))
+            .Should()
+            .BeTrue();
+        var (running, runningRow) = await _AdmitAndLeaseAsync(storage, MessageLane.Bus);
+
+        var results = await _AdmitManyAsync(storage, [succeeded, _CreateMessage(MessageLane.Bus), failed, running]);
+
+        results
+            .Select(static result => result.Disposition)
+            .Should()
+            .Equal(
+                InboxAdmissionDisposition.SucceededDuplicate,
+                InboxAdmissionDisposition.Winner,
+                InboxAdmissionDisposition.TerminalFailedDuplicate,
+                InboxAdmissionDisposition.InFlightDuplicate
+            );
+        results[0].Message.StorageId.Should().Be(succeededRow.StorageId);
+        results[2].Message.StorageId.Should().Be(failedRow.StorageId);
+        results[3].Message.InboxAttemptFence.Should().Be(runningRow.InboxAttemptFence);
+    }
+
+    [Fact]
+    public async Task should_admit_one_winner_per_key_when_groups_share_keys_in_opposite_order()
+    {
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var messages = Enumerable.Range(0, 40).Select(static _ => _CreateMessage(MessageLane.Bus)).ToArray();
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probe = _CreateMessage(MessageLane.Bus);
+        var hasWire =
+            await CountCommandBatchesAsync(async () => _ = await _AdmitManyAsync(storage, [probe])) is not null;
+
+        // A deadlock is replayed and still ends with one winner, so only the attempts of each call show the lock order.
+        var attempts = new ConcurrentQueue<object?>();
+        using var trace = new Activity("opposite-order-groups").SetIdFormat(ActivityIdFormat.W3C).Start();
+        var traceId = trace.TraceId;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = static source =>
+                string.Equals(source.Name, SqlDiagnostics.SourceName, StringComparison.Ordinal),
+            Sample = static (ref _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.TraceId == traceId)
+                {
+                    attempts.Enqueue(activity.GetTagItem("headless.sql.attempts"));
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        var groups = Enumerable
+            .Range(0, 4)
+            .Select(async index =>
+            {
+                await start.Task;
+
+                return await _AdmitManyAsync(
+                    storage,
+                    index % 2 == 0 ? messages : [.. messages.AsEnumerable().Reverse()]
+                );
+            })
+            .ToArray();
+        start.SetResult();
+        var results = (await Task.WhenAll(groups)).SelectMany(static group => group).ToArray();
+
+        results.Should().HaveCount(160);
+        if (hasWire)
+        {
+            attempts.Should().HaveCount(groups.Length, "a storage with a wire traces each call");
+        }
+
+        attempts.Should().OnlyContain(static count => Equals(count, 1), "no call met a deadlock");
+        foreach (var copies in results.GroupBy(_MessageId))
+        {
+            copies.Count(static result => result.Disposition is InboxAdmissionDisposition.Winner).Should().Be(1);
+            copies.Select(static result => result.Message.StorageId).Distinct().Should().ContainSingle();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_store_nothing_of_a_group_that_holds_a_refused_message(bool sequenced)
+    {
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var (valid, refused) = (_CreateMessage(MessageLane.Bus), _CreateMessage(MessageLane.Bus));
+        if (sequenced)
+        {
+            refused.SequenceKey = "key";
+        }
+        else
+        {
+            refused.Origin.Headers[Headers.MessageId] = " ";
+        }
+
+        var act = async () => await _AdmitManyAsync(storage, [valid, refused]);
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        (await _AdmitAsync(storage, valid)).Disposition.Should().Be(InboxAdmissionDisposition.Winner);
+    }
+
+    [Fact]
+    public async Task should_store_nothing_of_a_group_when_the_store_refuses_one_of_its_rows()
+    {
+        // given: eight messages, so some are stored before the refused one whatever order the storage takes them in
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var refused = _CreateMessage(MessageLane.Bus);
+        var valid = Enumerable.Range(0, 8).Select(static _ => _CreateMessage(MessageLane.Bus)).ToArray();
+        var refuses = await RefuseReceivedRowsOfAsync(provider, refused.Origin.Id);
+
+        // when
+        var act = async () => await _AdmitManyAsync(storage, [.. valid, refused]);
+
+        // then: every other message can still be admitted as new. A storage without constraints refuses no row.
+        if (refuses)
+        {
+            await act.Should().ThrowAsync<DbException>();
+            (await _AdmitManyAsync(storage, valid))
+                .Should()
+                .OnlyContain(static result => result.Disposition == InboxAdmissionDisposition.Winner);
+        }
+        else
+        {
+            (await act()).Should().HaveCount(9);
+        }
+    }
+
+    [Fact]
+    public async Task should_not_reach_the_store_for_an_empty_group()
+    {
+        // No schema is applied: any command would fail on the missing table.
+        await using var provider = _CreateProvider();
+        var storage = provider.GetRequiredService<IDataStorage>();
+
+        (await _AdmitManyAsync(storage, [])).Should().BeEmpty();
+
+        // The other arguments are not checked either, so every storage answers an empty group alike.
+        var unvalidated = await storage.AdmitReceivedMessagesAsync(
+            "orders.created",
+            "orders.consumer",
+            "v1",
+            [],
+            TimeSpan.FromSeconds(-1),
+            new CancellationToken(canceled: true)
+        );
+        unvalidated.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_admit_two_ids_of_one_group_that_differ_only_by_a_trailing_space()
+    {
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var (exact, padded) = (_CreateMessage(MessageLane.Bus), _CreateMessage(MessageLane.Bus));
+        padded.Origin.Headers[Headers.MessageId] = exact.Origin.Id + " ";
+
+        var results = await _AdmitManyAsync(storage, [exact, padded]);
+
+        results.Should().OnlyContain(static result => result.Disposition == InboxAdmissionDisposition.Winner);
+        results.Should().OnlyHaveUniqueItems(static result => result.Message.StorageId);
+    }
+
+    private static string _MessageId(InboxAdmissionResult result) => result.Message.InboxKey!.MessageId;
+
+    private static ValueTask<IReadOnlyList<InboxAdmissionResult>> _AdmitManyAsync(
+        IDataStorage storage,
+        IReadOnlyList<MediumMessage> messages
+    ) =>
+        storage.AdmitReceivedMessagesAsync(
+            "orders.created",
+            "orders.consumer",
+            "v1",
+            messages,
+            inboxRetention: null,
+            AbortToken
+        );
 
     private ServiceProvider _CreateProvider(Action<MessagingOptions>? configure = null)
     {

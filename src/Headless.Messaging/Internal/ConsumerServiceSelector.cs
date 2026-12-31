@@ -90,6 +90,7 @@ internal sealed class ConsumerServiceSelector(IServiceProvider serviceProvider) 
                 BatchDispatch = consumer.BatchDispatch,
                 BatchMaxSize = consumer.BatchMaxSize,
                 BatchMaxWait = consumer.BatchMaxWait,
+                Intake = consumer.Intake,
                 OnSubscriptionEstablished = consumer.OnSubscriptionEstablished,
                 ResponseType = consumer.ResponseType,
                 Middleware = consumer.Middleware,

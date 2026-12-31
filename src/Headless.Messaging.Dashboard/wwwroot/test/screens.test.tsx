@@ -721,7 +721,7 @@ describe('messaging consumers batch settings', () => {
         consumers: [
           {
             ...consumer,
-            batch: { maxSize: 500, maxWaitSeconds: 1 },
+            batch: { maxSize: 500, maxWaitSeconds: 1, intake: 50 },
             batchMiddleware: ['Billing.BatchAuditMiddleware'],
           },
         ],
@@ -733,6 +733,7 @@ describe('messaging consumers batch settings', () => {
 
     const panel = screen.getByRole('region', { name: /^Consumer / })
     expect(field(panel, 'Batch')).toBe('500 messages / 1 s')
+    expect(field(panel, 'Intake')).toBe('50 messages at once')
     expect(field(panel, 'Concurrency')).toBe('4 batches in flight')
     expect(
       within(within(panel).getByRole('region', { name: 'Batch middleware' })).getByText('Billing.BatchAuditMiddleware'),
@@ -750,6 +751,7 @@ describe('messaging consumers batch settings', () => {
 
     const panel = screen.getByRole('region', { name: /^Consumer / })
     expect(field(panel, 'Batch')).toBe('50 messages / 0.25 s')
+    expect(within(panel).queryByText('Intake', { selector: 'dt' })).toBeNull()
     expect(field(panel, 'Concurrency')).toBe('1 batch in flight')
   })
 

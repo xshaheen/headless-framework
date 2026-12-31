@@ -116,6 +116,7 @@ internal sealed partial class RelationalDataStorage
     private readonly string[] _leaseAndDueReturning;
     private readonly string _admitInboxSql;
     private readonly string _readInboxGenerationSql;
+    private readonly string _readOtherInboxGenerationSql;
     private readonly BatchReceiveSql _batchReceiveSql;
 
     internal string ClaimDelayedSqlForTest { get; }
@@ -249,7 +250,8 @@ internal sealed partial class RelationalDataStorage
             $"{_t.IntentType}=@IntentType AND {_t.Generation}=@Generation AND {_t.GenerationIncarnationId}=@GenerationIncarnationId AND {_t.AttemptId}=@AttemptId";
         _leaseAndDueReturning = [.. _t.LeaseColumnNames, _dialect.Name("NextRetryAt")];
         _admitInboxSql = _RenderAdmitInbox();
-        _readInboxGenerationSql = _RenderReadInboxGeneration();
+        _readInboxGenerationSql = _RenderReadInboxGeneration(exceptAdmitted: false);
+        _readOtherInboxGenerationSql = _RenderReadInboxGeneration(exceptAdmitted: true);
         ClaimDelayedSqlForTest = _RenderClaimDelayed();
         ClaimStaleQueuedSqlForTest = _RenderClaimStaleQueued();
         _batchReceiveSql = _RenderBatchReceive();

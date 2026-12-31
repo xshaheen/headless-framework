@@ -75,6 +75,47 @@ public interface IDataStorage
     );
 
     /// <summary>
+    /// Admits a group of deliveries of one consumer in one store call, each as
+    /// <see cref="AdmitReceivedMessageAsync"/> would at generation zero, and reports each delivery's own outcome.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The call commits every new row together and returns only after that commit, because the caller settles every
+    /// delivery of the group when it returns. A call that throws has stored nothing, unless its commit failed after it
+    /// reached the store; a repeated call then reports those rows as duplicates.
+    /// </para>
+    /// <para>
+    /// Results come back in the order of <paramref name="messages"/>. When the group carries one key more than once,
+    /// the first copy is admitted and every later copy reports the duplicate disposition of the first copy's row:
+    /// <see cref="InboxAdmissionDisposition.InFlightDuplicate"/> when the group stored it. Two groups that share keys may be admitted at once in any order, so an implementation
+    /// that locks per key must take its locks in one order.
+    /// </para>
+    /// <para>
+    /// The number of round trips must not grow with the group: an implementation that loops over the single admission
+    /// gives a batch consumer no gain. The framework sends at most 255 messages in one call. An empty group returns an
+    /// empty list without reaching the store or checking the other arguments.
+    /// </para>
+    /// </remarks>
+    /// <param name="name">The message name every delivery of the group was received under.</param>
+    /// <param name="consumerIdentity">The consumer that admits the group.</param>
+    /// <param name="contractVersion">The contract version every delivery of the group carries.</param>
+    /// <param name="messages">The deliveries. None may carry a <see cref="MediumMessage.SequenceKey"/>.</param>
+    /// <param name="inboxRetention">How long the rows are kept once they end; the default when it is <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Cancels the call before its commit.</param>
+    /// <returns>One result per message, in the order given.</returns>
+    /// <exception cref="ArgumentException">
+    /// A message is invalid or carries a sequence key. Nothing was stored.
+    /// </exception>
+    ValueTask<IReadOnlyList<InboxAdmissionResult>> AdmitReceivedMessagesAsync(
+        string name,
+        string consumerIdentity,
+        string contractVersion,
+        IReadOnlyList<MediumMessage> messages,
+        TimeSpan? inboxRetention,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
     /// Reports whether an inbox generation of this message was already admitted for the consumer, whatever its contract
     /// version, so a redelivery that fails before admission can be recognized as a duplicate of work that already ran
     /// rather than stored as poison.

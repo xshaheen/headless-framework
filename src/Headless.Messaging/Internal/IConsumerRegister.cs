@@ -1452,6 +1452,12 @@ internal sealed partial class ConsumerRegister(
                 MessageNames = messageNames,
                 CircuitKeys = circuitKeys,
             };
+            handle.Admissions = new InboxAdmissionGatherer(
+                _storage,
+                _backoffClock,
+                _logger,
+                handle.RecordDeliveryFailure
+            );
 
             _subscriptionHandles[handleName] = handle;
         }
@@ -2370,6 +2376,10 @@ internal sealed partial class ConsumerRegister(
         public required CancellationTokenSource Cts { get; init; }
         public required string SubscriptionName { get; init; }
 
+        /// <summary>Gathers the inbox writes of the batch consumers this handle delivers to.</summary>
+        // Set right after construction, because it counts its failures on this handle.
+        public InboxAdmissionGatherer Admissions { get; set; } = null!;
+
         /// <summary>The group shape the clients were started for; a topology change rebuilds the handle when it differs.</summary>
         public required string Shape { get; init; }
 
@@ -2705,6 +2715,19 @@ internal static partial class ConsumerRegisterLog
         int retry,
         int retries,
         TimeSpan delay
+    );
+
+    [LoggerMessage(
+        EventId = 4170,
+        EventName = "InboxGroupAdmissionSplit",
+        Level = LogLevel.Warning,
+        Message = "The inbox write of {Count} messages for consumer '{ConsumerIdentity}' failed for a reason that is not an outage; each message is now stored on its own."
+    )]
+    internal static partial void InboxGroupAdmissionSplit(
+        this ILogger logger,
+        Exception exception,
+        int count,
+        string? consumerIdentity
     );
 
     [LoggerMessage(

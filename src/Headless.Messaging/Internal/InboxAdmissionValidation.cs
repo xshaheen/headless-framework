@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Messaging.Internal;
 
 internal static class InboxAdmissionValidation
@@ -43,6 +45,19 @@ internal static class InboxAdmissionValidation
         }
 
         return TenantContextScope.ResolveTenantId(message.Origin.Headers, logger: null);
+    }
+
+    /// <summary>
+    /// Refuses a keyed delivery in a group: its sequence number must follow its key's lock, one key at a time, and a
+    /// sequential consumer never batches.
+    /// </summary>
+    public static void RefuseSequenceKey(MediumMessage message)
+    {
+        Argument.IsNull(
+            message.SequenceKey,
+            "A group admission cannot hold a message with a sequence key.",
+            nameof(message)
+        );
     }
 
     private static void _ValidateInboxIdentity(string value, int maximumLength, string parameterName)

@@ -3,6 +3,7 @@
 using Dapper;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Sql;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -16,6 +17,43 @@ public sealed class SqlServerInboxStorageConformanceTests(SqlServerTestFixture f
         setup.Options.MinimumInboxGuarantee = InboxGuarantee.Durable;
         setup.ConfigureStorage(storage => storage.Schema = $"inbox_conformance_{Guid.NewGuid():N}");
         setup.UseSqlServer(fixture.ConnectionString);
+    }
+
+    protected override async Task<int?> CountCommandBatchesAsync(Func<Task> call)
+    {
+        // SqlClient also counts the trips that begin and commit a transaction, so the measure is what a transaction with
+        // one trivial command costs.
+        long oneCommandTransaction;
+        using (var baseline = new SqlServerCommandCounter())
+        {
+            await SqlAutonomousTransaction.RunAsync(
+                "test.baseline",
+                () => new SqlConnection(fixture.ConnectionString),
+                static (connection, transaction, cancellationToken) =>
+                    connection.ExecuteScalarAsync<int>(
+                        new CommandDefinition("SELECT 1", null, transaction, cancellationToken: cancellationToken)
+                    ),
+                TimeProvider.System,
+                AbortToken
+            );
+            baseline.Commands.Should().Be(1);
+            oneCommandTransaction = baseline.RoundTrips;
+        }
+
+        using var counter = new SqlServerCommandCounter();
+        await call();
+        counter.RoundTrips.Should().Be(oneCommandTransaction, "the group is one command in one transaction");
+
+        return counter.Commands;
+    }
+
+    protected override async Task<bool> RefuseReceivedRowsOfAsync(IServiceProvider provider, string messageId)
+    {
+        var table = provider.GetRequiredService<IStorageTableNames>().GetReceivedTableName();
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.ExecuteAsync($"ALTER TABLE {table} ADD CHECK ([MessageId] <> '{messageId}');");
+
+        return true;
     }
 
     protected override async Task<DateTimeOffset> GetStoreUtcNowAsync(IServiceProvider provider)

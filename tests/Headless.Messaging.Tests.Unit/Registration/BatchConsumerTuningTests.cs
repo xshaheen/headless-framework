@@ -49,6 +49,73 @@ public sealed class BatchConsumerTuningTests : TestBase
     }
 
     [Fact]
+    public void should_reject_an_intake_of_zero()
+    {
+        var act = () => _Tune(consumer => consumer.Intake(0));
+
+        act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("maxMessages");
+    }
+
+    [Theory]
+    [InlineData(null, null, 3)]
+    [InlineData(50, null, 50)]
+    [InlineData(1, null, 1)]
+    [InlineData(50, "20", 20)]
+    public void should_open_the_subscription_as_wide_as_the_intake_and_leave_the_batches_in_flight_alone(
+        int? tuned,
+        string? configured,
+        byte expected
+    )
+    {
+        // given: three batches in flight
+        using var provider = _BuildProvider(
+            setup =>
+                setup
+                    .AddModule<QueueBatchModule>()
+                    .Tune(_Projection, consumer =>
+                    {
+                        consumer.Concurrency(3);
+                        if (tuned is { } intake)
+                        {
+                            consumer.Intake((byte)intake);
+                        }
+                    }),
+            settings: configured is null
+                ? []
+                : [($"Headless:Messaging:Consumers:{_Projection}:Batch:Intake", configured)]
+        );
+
+        // when
+        var topology = provider.GetRequiredService<MethodMatcherCache>();
+        var (subscription, candidates) = topology
+            .GetCandidatesBySubscription()
+            .Single(entry =>
+                entry.Value.Any(static x => string.Equals(x.ConsumerIdentity, _Projection, StringComparison.Ordinal))
+            );
+
+        // then
+        topology.GetSubscriptionConcurrentLimit(subscription).Should().Be(expected);
+        candidates.Should().OnlyContain(static x => x.Concurrency == 3);
+    }
+
+    [Fact]
+    public void should_fail_startup_when_tune_gives_an_intake_to_a_single_message_consumer()
+    {
+        // given
+        using var provider = _BuildProvider(setup =>
+            setup.AddModule<BillingModule>().Tune(TestConsumers.InvoiceProjection, consumer => consumer.Intake(50))
+        );
+
+        // when
+        var act = () => provider.GetRequiredService<ConsumerRegistry>();
+
+        // then
+        act.Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage($"*gives consumer '{TestConsumers.InvoiceProjection}' batch settings*");
+    }
+
+    [Fact]
     public void should_give_an_untuned_batch_consumer_the_default_limits()
     {
         // given
@@ -122,6 +189,8 @@ public sealed class BatchConsumerTuningTests : TestBase
     [InlineData("Batch:MaxSize", "1001", "*Batch:MaxSize' must be an integer from 1 to 1000*")]
     [InlineData("Batch:MaxWait", "00:00:00", "*Batch:MaxWait' must be a positive duration*")]
     [InlineData("Batch:MaxWait", "soon", "*Batch:MaxWait' must be a positive duration*")]
+    [InlineData("Batch:Intake", "0", "*Batch:Intake' must be an integer from 1 to 255*")]
+    [InlineData("Batch:Intake", "256", "*Batch:Intake' must be an integer from 1 to 255*")]
     [InlineData("Batch:Size", "10", "*Batch:Size' is not a batch setting*")]
     public void should_fail_startup_on_an_invalid_configured_batch_setting(string key, string value, string expected)
     {
@@ -533,7 +602,10 @@ public sealed class BatchConsumerTuningTests : TestBase
                     .AddModule<QueueBatchModule>()
                     .AddModule<BillingModule>()
                     .Tune(_Projection, consumer =>
-                        consumer.Batch(250, TimeSpan.FromMilliseconds(1500)).UseBatchMiddleware<BatchAuditMiddleware>()
+                        consumer
+                            .Batch(250, TimeSpan.FromMilliseconds(1500))
+                            .Intake(50)
+                            .UseBatchMiddleware<BatchAuditMiddleware>()
                     ),
             failingStore: false
         );
@@ -546,6 +618,7 @@ public sealed class BatchConsumerTuningTests : TestBase
         var batch = projection.GetProperty("batch");
         batch.GetProperty("maxSize").GetInt32().Should().Be(250);
         batch.GetProperty("maxWaitSeconds").GetDouble().Should().Be(1.5);
+        batch.GetProperty("intake").GetInt32().Should().Be(50);
         projection
             .GetProperty("batchMiddleware")
             .EnumerateArray()

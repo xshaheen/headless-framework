@@ -131,6 +131,18 @@ public sealed class ConsumerExecutorDescriptor
     internal TimeSpan BatchMaxWait { get; init; } = ConsumerTuningBuilder.DefaultBatchMaxWait;
 
     /// <summary>
+    /// The most messages the consumer takes in at once. A batch consumer's <see cref="Concurrency"/> counts batches, so it
+    /// can take in more messages than that when tuned to; every other consumer takes in as many as it handles.
+    /// </summary>
+    internal byte Intake
+    {
+        get => _intake ?? Concurrency;
+        init => _intake = value;
+    }
+
+    private readonly byte? _intake;
+
+    /// <summary>
     /// The generated <see cref="IOnSubscriptionEstablished"/> call of an every-instance consumer class that implements
     /// the hook; <see langword="null"/> for any other consumer and for a runtime subscription.
     /// </summary>

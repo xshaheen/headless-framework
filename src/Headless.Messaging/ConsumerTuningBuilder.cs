@@ -43,6 +43,7 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
     private string? _transport;
     private int? _batchMaxSize;
     private TimeSpan? _batchMaxWait;
+    private byte? _batchIntake;
 
     internal ConsumerTuningBuilder(string identity)
     {
@@ -73,6 +74,26 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
     {
         _batchMaxSize = Argument.IsInclusiveBetween(maxSize, 1, MaxBatchSize);
         _batchMaxWait = Argument.IsPositive(maxWait);
+        return this;
+    }
+
+    /// <summary>
+    /// Sets how many messages a batch consumer takes from the transport at once on this host. The messages that arrive
+    /// while one inbox write runs are stored together by the next, so a wider intake fills batches with fewer storage
+    /// calls. A batch consumer that is not tuned takes in as many as its <see cref="Concurrency"/>.
+    /// </summary>
+    /// <remarks>
+    /// Above 1, messages are taken in side by side, so a batch may not hold them in the order the transport delivered
+    /// them. The limit applies to each client the host opens for the subscription, as many as
+    /// <see cref="MessagingOptions.ConsumerThreadCount"/>, and a transport may fetch more ahead of it: RabbitMQ holds four
+    /// times as many unacknowledged messages by default. Tuning a consumer that does not implement <see cref="IConsumeBatch{TMessage}"/> fails startup.
+    /// </remarks>
+    /// <param name="maxMessages">The most messages taken in at once; must be greater than zero.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxMessages"/> is zero.</exception>
+    public ConsumerTuningBuilder Intake(byte maxMessages)
+    {
+        _batchIntake = Argument.IsPositive(maxMessages);
         return this;
     }
 
@@ -302,6 +323,7 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
         {
             BatchMaxSize = _batchMaxSize,
             BatchMaxWait = _batchMaxWait,
+            BatchIntake = _batchIntake,
             BatchMiddleware = [.. _batchMiddleware],
             Rehearse = _rehearse,
         };
@@ -338,6 +360,9 @@ internal sealed record ConsumerTuning(
     /// <summary>How long the first message of a batch waits for more, when this tuning sets it.</summary>
     public TimeSpan? BatchMaxWait { get; init; }
 
+    /// <summary>The most messages a batch consumer takes in at once, when this tuning sets it.</summary>
+    public byte? BatchIntake { get; init; }
+
     /// <summary>Batch middleware this tuning attaches to the consumer, in the order it runs.</summary>
     public Type[] BatchMiddleware { get; init; } = [];
 
@@ -345,7 +370,8 @@ internal sealed record ConsumerTuning(
     public bool? Rehearse { get; init; }
 
     /// <summary>Whether this tuning sets anything only a batch consumer can use.</summary>
-    public bool TunesBatch => BatchMaxSize is not null || BatchMaxWait is not null || BatchMiddleware.Length != 0;
+    public bool TunesBatch =>
+        BatchMaxSize is not null || BatchMaxWait is not null || BatchIntake is not null || BatchMiddleware.Length != 0;
 }
 
 /// <summary>One <c>Tune</c> call recorded in the service collection.</summary>

@@ -45,6 +45,10 @@ public sealed class InboxAdmissionTests : TestBase
         await host.WithinBoundAsync(probe.WhenCompletedAsync(_OrderId, 1), AbortToken);
         host.Broker.Events.Should().ContainSingle(e => e.Kind == BrokerEventKind.Committed);
         (await host.ReceivedRowsAsync(AbortToken)).Should().ContainSingle();
+
+        // and: a consumer of single messages never takes the group path
+        host.Storage.CallsFinished(StorageOperation.AdmitReceivedMessage).Should().Be(1);
+        host.Storage.CallsFinished(StorageOperation.AdmitReceivedMessages).Should().Be(0);
     }
 
     [Fact]

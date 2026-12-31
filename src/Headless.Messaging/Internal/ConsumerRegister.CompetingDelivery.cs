@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.ExceptionServices;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.RequestReply;
 using Headless.Messaging.Retry;
@@ -35,6 +36,9 @@ internal sealed partial class ConsumerRegister
         var admissionEpoch = 0L;
         var probeOutcomeTransferred = false;
         var transportSettled = false;
+        // One inbox write that fails for a whole group is one failure, so one of its deliveries reports it.
+        var reportsFailure = true;
+        long? failuresInARow = null;
         MessagingTraceHandle traceHandle = default;
 
         // Exactly one consume outcome (success or error) may be recorded per message: the trace handle is an
@@ -607,28 +611,65 @@ internal sealed partial class ConsumerRegister
 
                 var contractVersion = message.Headers[Headers.ContractVersion]!;
                 var admittedContent = _serializer.Serialize(message, messageBody);
-                var admission = await _AdmitWithRetryAsync(
-                        () =>
-                            _storage.AdmitReceivedMessageAsync(
+                InboxAdmissionResult admission;
+                if (executor.IsBatch)
+                {
+                    var gathered = await clientHandle
+                        .Admissions.AdmitAsync(
+                            new InboxAdmissionGroupKey(
                                 executor.MessageName,
                                 consumerIdentity,
                                 contractVersion,
-                                new MediumMessage
-                                {
-                                    StorageId = Guid.Empty,
-                                    Origin = message,
-                                    Content = admittedContent,
-                                    Lane = lane,
-                                    SequenceKey = MessageSequenceKey.For(executor, message),
-                                    FirstAttemptLease = _RequestFirstAttemptLease(executor),
-                                },
-                                inboxRetention: executor.InboxRetention,
-                                cancellationToken: CancellationToken.None
+                                executor.InboxRetention,
+                                admissionEpoch
                             ),
-                        message.Id,
-                        hostShutdownToken
-                    )
-                    .ConfigureAwait(false);
+                            new MediumMessage
+                            {
+                                StorageId = Guid.Empty,
+                                Origin = message,
+                                Content = admittedContent,
+                                Lane = lane,
+                            },
+                            hostShutdownToken
+                        )
+                        .ConfigureAwait(false);
+                    if (gathered.Failure is { } failure)
+                    {
+                        reportsFailure = gathered.Reports;
+                        failuresInARow = gathered.FailuresInARow;
+                        ExceptionDispatchInfo.Throw(failure);
+                    }
+
+                    admission = gathered.Result!;
+                }
+                else
+                {
+                    admission = await InboxAdmissionRetry
+                        .RunAsync(
+                            () =>
+                                _storage.AdmitReceivedMessageAsync(
+                                    executor.MessageName,
+                                    consumerIdentity,
+                                    contractVersion,
+                                    new MediumMessage
+                                    {
+                                        StorageId = Guid.Empty,
+                                        Origin = message,
+                                        Content = admittedContent,
+                                        Lane = lane,
+                                        SequenceKey = MessageSequenceKey.For(executor, message),
+                                        FirstAttemptLease = _RequestFirstAttemptLease(executor),
+                                    },
+                                    inboxRetention: executor.InboxRetention,
+                                    cancellationToken: CancellationToken.None
+                                ),
+                            message.Id,
+                            _backoffClock,
+                            _logger,
+                            hostShutdownToken
+                        )
+                        .ConfigureAwait(false);
+                }
 
                 // Only a winner runs here; a duplicate's row belongs to whichever host admitted it first. Reported before
                 // the delivery counts as taken in, so no reader sees the stored row as nobody's.
@@ -714,7 +755,12 @@ internal sealed partial class ConsumerRegister
                     // client instead of cycling every delivery through the broker. Nothing about the handler's
                     // dependency is known yet, so a non-transient failure only releases a half-open probe rather than
                     // closing the circuit; either way the report owns the probe.
-                    if (!probeOutcomeTransferred && _circuitBreakerStateManager is not null && circuitKey is not null)
+                    if (
+                        reportsFailure
+                        && !probeOutcomeTransferred
+                        && _circuitBreakerStateManager is not null
+                        && circuitKey is not null
+                    )
                     {
                         await _circuitBreakerStateManager
                             .ReportPreHandlerFailureAsync(circuitKey, e, admissionEpoch, CancellationToken.None)
@@ -726,7 +772,7 @@ internal sealed partial class ConsumerRegister
                     // The broker would hand the delivery straight back and spend its delivery limit within a short
                     // outage, so the redelivery waits longer for each delivery in a row the client could not take in.
                     var redeliveryDelay = RedeliveryBackoff.RedeliveryDelay(
-                        clientHandle.RecordDeliveryFailure(),
+                        failuresInARow ?? clientHandle.RecordDeliveryFailure(),
                         Random.Shared
                     );
 
@@ -770,44 +816,6 @@ internal sealed partial class ConsumerRegister
             )
             ? FirstAttemptLease.Request(_options.RetryPolicy, _timeProvider)
             : null;
-    }
-
-    /// <summary>
-    /// Runs the inbox admission write, retrying a failure a few times in process before the delivery goes back to the
-    /// broker, so a store blip of a second or two costs no redelivery. The retries stay well inside every broker's lock
-    /// or visibility window; a stopping host ends them.
-    /// </summary>
-    /// <remarks>
-    /// A retry is safe even when a failed attempt committed before its connection dropped: admission is keyed by message
-    /// and consumer, so the retry finds the row and returns a duplicate disposition, as a broker redelivery would.
-    /// </remarks>
-    private async ValueTask<InboxAdmissionResult> _AdmitWithRetryAsync(
-        Func<ValueTask<InboxAdmissionResult>> admit,
-        string? messageId,
-        CancellationToken hostShutdownToken
-    )
-    {
-        for (var retry = 1; ; retry++)
-        {
-            try
-            {
-                return await admit().ConfigureAwait(false);
-            }
-            catch (Exception e)
-                when (retry <= RedeliveryBackoff.AdmissionRetries && !hostShutdownToken.IsCancellationRequested)
-            {
-                var delay = RedeliveryBackoff.AdmissionRetryDelay(retry, Random.Shared);
-                _logger.LogInboxAdmissionRetrying(
-                    e,
-                    LogSanitizer.Sanitize(messageId),
-                    retry,
-                    RedeliveryBackoff.AdmissionRetries,
-                    delay
-                );
-
-                await Task.Delay(delay, _backoffClock, hostShutdownToken).ConfigureAwait(false);
-            }
-        }
     }
 
     /// <summary>
