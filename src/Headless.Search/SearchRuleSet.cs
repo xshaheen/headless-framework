@@ -98,15 +98,91 @@ public sealed class SearchRuleSet
             return null;
         }
 
-        // Each input character produces at most its longest expansion, and an inserted space always stands in for a
-        // separator character that produced nothing, so this bounds the key.
-        var capacity = value.Length * _maxOutputPerInput;
+        var capacity = _GetMaxKeyLength(value);
         Span<char> buffer = capacity <= 1024 ? stackalloc char[capacity] : new char[capacity];
+        var length = _Fold(value, buffer, sourceIndexes: []);
+
+        return new string(buffer[..length]);
+    }
+
+    /// <summary>
+    /// Finds every place where <paramref name="term" /> matches <paramref name="text" /> under this rule set, as ranges
+    /// of the original text. Use it to highlight matches.
+    /// </summary>
+    /// <param name="text">The original text to search in, not its search key.</param>
+    /// <param name="term">The search term as the user typed it.</param>
+    /// <returns>
+    /// The matches from left to right, never overlapping. The list is empty exactly when the search key of
+    /// <paramref name="text" /> does not contain the search key of <paramref name="term" />, when either is
+    /// <see langword="null" />, or when the term holds no searchable character.
+    /// </returns>
+    /// <remarks>
+    /// A range starts at the character that produced the first matched key character and ends after the one that
+    /// produced the last, so it includes the deleted characters and separators between them. It also takes in the
+    /// deleted characters right after the last one, so a slice keeps every mark in <see cref="Deletions" /> with its
+    /// letter; a mark outside the table is a separator, so one after the last letter stays outside the range. A match
+    /// that starts or ends inside an expansion covers the whole source character. The search continues after the end of
+    /// each range, so an occurrence that shares a source character with the previous match is not reported.
+    /// </remarks>
+    public IReadOnlyList<SearchMatchRange> FindMatches(string? text, string? term)
+    {
+        var termKey = Normalize(term);
+
+        if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(termKey))
+        {
+            return [];
+        }
+
+        var capacity = _GetMaxKeyLength(text);
+        Span<char> keyBuffer = capacity <= 1024 ? stackalloc char[capacity] : new char[capacity];
+        Span<int> sourceIndexes = capacity <= 1024 ? stackalloc int[capacity] : new int[capacity];
+        var keyLength = _Fold(text, keyBuffer, sourceIndexes);
+        ReadOnlySpan<char> key = keyBuffer[..keyLength];
+
+        List<SearchMatchRange>? matches = null;
+        var keyIndex = 0;
+
+        while (key[keyIndex..].IndexOf(termKey, StringComparison.Ordinal) is var offset and >= 0)
+        {
+            var matchIndex = keyIndex + offset;
+            keyIndex = matchIndex + termKey.Length;
+
+            // A term key starts and ends with an alphabet character, so both ends have a source character.
+            var start = sourceIndexes[matchIndex];
+            var end = sourceIndexes[keyIndex - 1] + 1;
+
+            while (end < text.Length && _actions[text[end]] == _DeleteAction)
+            {
+                end++;
+            }
+
+            (matches ??= []).Add(new SearchMatchRange(start, end - start));
+
+            // The rest of an expansion the match ended inside belongs to a source character this range already covers.
+            while (keyIndex < keyLength && sourceIndexes[keyIndex] < end)
+            {
+                keyIndex++;
+            }
+        }
+
+        return matches ?? (IReadOnlyList<SearchMatchRange>)[];
+    }
+
+    // Each input character produces at most its longest expansion, and an inserted space always stands in for a
+    // separator character that produced nothing, so this bounds the key.
+    private int _GetMaxKeyLength(string value) => value.Length * _maxOutputPerInput;
+
+    // Writes the search key of value and returns its length. When sourceIndexes is not empty, it receives, for each key
+    // character, the index of the source character that produced it; an inserted space takes the index of the character
+    // after it.
+    private int _Fold(string value, Span<char> key, Span<int> sourceIndexes)
+    {
         var length = 0;
         var pendingSpace = false;
 
-        foreach (var c in value)
+        for (var i = 0; i < value.Length; i++)
         {
+            var c = value[i];
             var action = _actions[c];
 
             switch (action)
@@ -119,24 +195,31 @@ public sealed class SearchRuleSet
                     continue;
             }
 
+            var outputStart = length;
+
             if (pendingSpace)
             {
-                buffer[length++] = ' ';
+                key[length++] = ' ';
                 pendingSpace = false;
             }
 
             if (action == _ExpandAction)
             {
                 var expansion = Expansions[c];
-                expansion.AsSpan().CopyTo(buffer[length..]);
+                expansion.AsSpan().CopyTo(key[length..]);
                 length += expansion.Length;
             }
             else
             {
-                buffer[length++] = action;
+                key[length++] = action;
+            }
+
+            if (!sourceIndexes.IsEmpty)
+            {
+                sourceIndexes[outputStart..length].Fill(i);
             }
         }
 
-        return new string(buffer[..length]);
+        return length;
     }
 }

@@ -61,6 +61,7 @@ var normalized = await db.Articles
 ## Agent Rules
 
 - Match in the database, never in C#. Query with `WhereArabicSearchMatches(p => p.Key, term)`, which normalizes the term with the database function that built the stored keys. Use `ArabicSearchNormalizer` only for highlighting and in-memory filtering, because a term built in C# can silently disagree with the stored keys.
+- Highlight with `ArabicSearchNormalizer.FindMatches(text, term, version)` (or `SearchRuleSet.FindMatches` for a custom rule set), never with `IndexOf` on a normalized key. Deleted marks, expansions, and collapsed separators shift key offsets, so a key offset does not point at the match in the original text.
 - Use `WhereArabicSearchMatches`, not a hand-written `EF.Functions.Like(key, "%" + ArabicSearchFunctions.Key(term) + "%")`. The hand-written form matches every row for a term whose key is empty (`"!!!"`, only tashkeel, `null`), because EF Core turns it into `LIKE '%%'`. The helper adds the guard.
 - Never use `string.Contains` on a key. Npgsql translates it to `strpos`, which the trigram index cannot serve.
 - Add no LIKE escaping. A normalized term holds only alphabet characters and single spaces, never `%`, `_`, or `\`.
@@ -132,6 +133,17 @@ The normalizer needs no registration:
 var key = ArabicSearchNormalizer.Normalize("أَحْمَد  عبد-الله", ArabicSearchVersion.V1); // "احمد عبد الله"
 ```
 
+To highlight matches, find their ranges in the original text:
+
+```csharp
+var text = "دليل الأَحْذِيَة الرياضية";
+
+foreach (var match in ArabicSearchNormalizer.FindMatches(text, "احذيه", ArabicSearchVersion.V1))
+{
+    var matched = text.Substring(match.Start, match.Length); // "أَحْذِيَة"
+}
+```
+
 `AddHeadlessSearch(setup => …)` requires exactly one `Use…` provider call. It throws `InvalidOperationException` when there is none or more than one, or when it is called twice.
 
 **Verify:** in a unit test, assert that `ArabicSearchNormalizer.Normalize("فاطمه", ArabicSearchVersion.V1)` equals `ArabicSearchNormalizer.Normalize("فاطمة", ArabicSearchVersion.V1)`.
@@ -140,6 +152,8 @@ var key = ArabicSearchNormalizer.Normalize("أَحْمَد  عبد-الله", Ar
 
 - `SearchRuleSetBuilder` rejects `U+0000`, UTF-16 surrogates (`U+D800`–`U+DFFF`), control characters, spaces, and SQL `LIKE` metacharacters (`%`, `_`, `\`) in the output alphabet so compiled C# and PostgreSQL normalizers always agree and unescaped `LIKE` queries stay safe.
 - `ArabicSearchNormalizer.Normalize(value, version)` returns `null` for `null`, `""` for text with no alphabet character, and otherwise words separated by single spaces. Normalizing a key again returns it unchanged. It allocates one string per call.
+- `FindMatches(text, term)` on `SearchRuleSet`, and `ArabicSearchNormalizer.FindMatches(text, term, version)`, return `SearchMatchRange(Start, Length)` values in UTF-16 code units of the original text, left to right. They find a match exactly when the text's key contains the term's key, as `WhereArabicSearchMatches` does in `Substring` mode; a match that only `WordSimilarity` finds has no range. A `null` text, a `null` term, or a term with an empty key (`"!!!"`, only tashkeel) returns an empty list.
+- A range covers the deleted characters and separators inside the match and the deleted characters right after its last letter, so a slice keeps the letter's tashkeel. A mark the rule set does not delete is a separator, so one after the last letter stays outside the range. A match that starts or ends inside an expansion covers the whole source character (`ﻻ`, `æ`). Ranges never overlap: an occurrence that shares a source character with the previous match is not reported.
 - `ArabicSearchRuleSet.For(version)` returns a version's rows (`OutputAlphabet`, `Mappings`, `Expansions`, `Deletions`), so another provider can render its own function from the same table. An undefined version throws `ArgumentOutOfRangeException`.
 
 ---
