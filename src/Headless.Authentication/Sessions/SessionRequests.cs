@@ -142,6 +142,20 @@ internal static class SessionRequests
         return stored.Session.AllowRefresh ? null : SessionRefreshFailureReason.RefreshNotAllowed;
     }
 
+    /// <summary>
+    /// Verifies a parsed refresh token for revocation without rotating or enforcing generation equality (the HMAC over
+    /// the per-session salt and server pepper already rejects forgeries, so stale or post-failover generations can
+    /// still sign out cleanly without triggering reuse detection).
+    /// </summary>
+    public static bool VerifyRefreshTokenForRevocation(
+        SecretKeyRing keyRing,
+        SessionStoreRecord stored,
+        in RefreshTokenProtector.ParsedRefreshToken parsed
+    )
+    {
+        return RefreshTokenProtector.Verify(keyRing, stored.SessionSalt.Span, in parsed);
+    }
+
     public static async ValueTask NotifyLifecycleHooksAsync(
         IEnumerable<ISessionLifecycleHook> hooks,
         ILogger logger,
@@ -311,7 +325,7 @@ internal static class SessionRequests
     public static void ValidateRevoke(Guid sessionId, string? revocationDetail, string? revokedBySubjectId)
     {
         Argument.IsNotEmpty(sessionId);
-        _ValidateRevocationMetadata(revocationDetail, revokedBySubjectId);
+        ValidateRevocationMetadata(revocationDetail, revokedBySubjectId);
     }
 
     public static void ValidateRevokeAll(
@@ -325,7 +339,7 @@ internal static class SessionRequests
         PortableField.Required(subjectId, SessionFieldLimits.SubjectIdMaxLength, nameof(subjectId));
         PortableField.Optional(tenantId, SessionFieldLimits.TenantIdMaxLength, nameof(tenantId));
         PortableField.Optional(accountId, SessionFieldLimits.AccountIdMaxLength, nameof(accountId));
-        _ValidateRevocationMetadata(revocationDetail, revokedBySubjectId);
+        ValidateRevocationMetadata(revocationDetail, revokedBySubjectId);
     }
 
     public static string? NormalizeRealm(string? realm, string paramName)
@@ -340,7 +354,7 @@ internal static class SessionRequests
         return realm;
     }
 
-    private static void _ValidateRevocationMetadata(string? revocationDetail, string? revokedBySubjectId)
+    public static void ValidateRevocationMetadata(string? revocationDetail, string? revokedBySubjectId)
     {
         if (revocationDetail is not null)
         {

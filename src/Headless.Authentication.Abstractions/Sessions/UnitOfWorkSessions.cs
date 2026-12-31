@@ -181,7 +181,48 @@ public sealed class UnitOfWorkSessions
         );
     }
 
-    /// <summary>Revokes every unrevoked session of a subject inside the bound unit's transaction.</summary>
+    /// <summary>
+    /// Parses and verifies <paramref name="refreshToken" /> without rotating or triggering reuse detection, and revokes
+    /// the session and its active descendant impersonation sessions inside the bound unit's transaction when active on
+    /// the store clock.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="ISessionLifecycleHook.OnRevokedAsync" /> runs after the commit for the revoked target session (not
+    /// separately for cascaded descendants), in a new service scope. Matches <see cref="RevokeAsync" /> in revoking
+    /// regardless of realm while leaving already-expired sessions untouched.
+    /// </remarks>
+    /// <param name="refreshToken">The refresh token identifying the session to revoke.</param>
+    /// <param name="reason">Why the session ends.</param>
+    /// <param name="revocationDetail">Optional audit detail.</param>
+    /// <param name="revokedBySubjectId">The subject who revoked it, for audit.</param>
+    /// <param name="cancellationToken">Token used to cancel the database command.</param>
+    /// <returns>
+    /// The revoked active session, or <see langword="null" /> when the token is malformed, forged, unknown, already
+    /// revoked, or expired.
+    /// </returns>
+    /// <exception cref="ArgumentException">Revocation metadata is invalid.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit is no longer active, or the configured store cannot write inside it.
+    /// </exception>
+    public Task<SessionRecord?> RevokeByRefreshTokenAsync(
+        string refreshToken,
+        SessionRevocationReason reason = SessionRevocationReason.UserSignOut,
+        string? revocationDetail = null,
+        string? revokedBySubjectId = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _sessions.RevokeByRefreshTokenAsync(
+            _unitOfWork,
+            refreshToken,
+            reason,
+            revocationDetail,
+            revokedBySubjectId,
+            cancellationToken
+        );
+    }
+
+    /// <summary>Revokes every active session of a subject inside the bound unit's transaction, leaving already-expired sessions untouched.</summary>
     /// <remarks>
     /// A session that another transaction creates after this call is not revoked. When a credential change is the reason,
     /// also reject the old security stamp in an <see cref="ISessionRefreshValidator" />.

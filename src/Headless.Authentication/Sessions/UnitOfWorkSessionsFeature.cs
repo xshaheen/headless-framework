@@ -277,6 +277,64 @@ internal sealed class UnitOfWorkSessionsFeature(
         return revoked;
     }
 
+    public async Task<SessionRecord?> RevokeByRefreshTokenAsync(
+        IUnitOfWork unitOfWork,
+        string refreshToken,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        SessionRequests.ValidateRevocationMetadata(revocationDetail, revokedBySubjectId);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var enlisted = _Enlist(unitOfWork);
+
+        if (!RefreshTokenProtector.TryParse(refreshToken, out var parsed))
+        {
+            return null;
+        }
+
+        var existing = await enlisted
+            .GetEnlistedAsync(unitOfWork, parsed.SessionId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (existing is null)
+        {
+            return null;
+        }
+
+        var keyRing = SessionRequests.CreateKeyRing(optionsMonitor.CurrentValue);
+
+        if (!SessionRequests.VerifyRefreshTokenForRevocation(keyRing, existing, in parsed))
+        {
+            return null;
+        }
+
+        var revoked = await enlisted
+            .RevokeActiveEnlistedAsync(
+                unitOfWork,
+                parsed.SessionId,
+                reason,
+                revocationDetail,
+                revokedBySubjectId,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (revoked is not null)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+            _NotifyAfterCommit(unitOfWork, nameof(ISessionLifecycleHook.OnRevokedAsync), revoked.SessionId, hook =>
+                hook.OnRevokedAsync(revoked.SessionId, reason, revocationDetail, CancellationToken.None)
+            );
+        }
+
+        return revoked;
+    }
+
     public async Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectAsync(
         IUnitOfWork unitOfWork,
         string subjectId,

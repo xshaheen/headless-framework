@@ -41,6 +41,8 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
     private readonly string _rotateCasSql;
     private readonly string _isActiveSql;
     private readonly string _revokeChainSql;
+    private readonly string _lockRevokeActiveSql;
+    private readonly string _revokeActiveChainSql;
     private readonly string _updateFactorProofsSql;
     private readonly string _updateScopeSql;
     private readonly string[] _purgeArmSqls;
@@ -175,7 +177,14 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         // A unit reads the session with these before its guard locks the application's rows. A lock kept from here would
         // reverse that order, and two units that each keep a shared one deadlock when they rotate.
         var unheldTable = dialect.ReadWithoutHoldingLock(_table);
-        _getSql = $"SELECT {_selectAllColumns} FROM {unheldTable} WHERE {c.SessionId} = @SessionId;";
+        _getSql = dialect.Render(
+            new SqlClockedStatement(
+                $"SELECT {_selectAllColumns}, {SqlDialectTokens.Now} FROM {unheldTable} WHERE {c.SessionId} = @SessionId;"
+            )
+            {
+                ReadsOneRow = true,
+            }
+        );
 
         _lockedReadSql = dialect.Render(new SqlLockedRead(_table, [new(c.SessionId, "SessionId")], allCols));
 
@@ -185,7 +194,8 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                 $"SELECT "
                     + $"CASE WHEN {c.AbsoluteExpiresAt} <= {SqlDialectTokens.Now} THEN 1 ELSE 0 END, "
                     + $"CASE WHEN {c.IdleExpiresAt} <= {SqlDialectTokens.Now} THEN 1 ELSE 0 END, "
-                    + $"CASE WHEN {c.RotatedAt} IS NOT NULL AND {graceLimitExpr} >= {SqlDialectTokens.Now} THEN 1 ELSE 0 END "
+                    + $"CASE WHEN {c.RotatedAt} IS NOT NULL AND {graceLimitExpr} >= {SqlDialectTokens.Now} THEN 1 ELSE 0 END, "
+                    + $"{SqlDialectTokens.Now} "
                     + $"FROM {unheldTable} WHERE {c.SessionId} = @SessionId;"
             )
         );
@@ -213,22 +223,45 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
 
         // Bounded multi-hop recursive CTE for cascading revocation to all descendant impersonations.
         _revokeChainSql = _BuildRevokeChainSql();
+        var singleRootWhere = $"s.{c.SessionId} = @SessionId";
+        _lockRevokeActiveSql = _BuildLockRevokeCandidatesSql(singleRootWhere);
+        _revokeActiveChainSql = _BuildRevokeActiveCascadeSql(singleRootWhere);
 
-        _updateFactorProofsSql = dialect.Render(
-            new SqlClockedStatement(
-                $"UPDATE {_table} SET {c.FactorProofsJson} = @FactorProofsJson "
-                    + $"WHERE {c.SessionId} = @SessionId AND {c.RevokedAt} IS NULL "
-                    + $"AND {c.IdleExpiresAt} > {SqlDialectTokens.Now} AND {c.AbsoluteExpiresAt} > {SqlDialectTokens.Now};"
+        _updateFactorProofsSql = _isPostgreSql
+            ? dialect.Render(
+                new SqlClockedStatement(
+                    $"UPDATE {_table} SET {c.FactorProofsJson} = @FactorProofsJson "
+                        + $"WHERE {c.SessionId} = @SessionId AND {c.RevokedAt} IS NULL "
+                        + $"AND {c.IdleExpiresAt} > {SqlDialectTokens.Now} AND {c.AbsoluteExpiresAt} > {SqlDialectTokens.Now} "
+                        + $"RETURNING {SqlDialectTokens.Now};"
+                )
             )
-        );
+            : dialect.Render(
+                new SqlClockedStatement(
+                    $"UPDATE {_table} SET {c.FactorProofsJson} = @FactorProofsJson "
+                        + $"OUTPUT {SqlDialectTokens.Now} "
+                        + $"WHERE {c.SessionId} = @SessionId AND {c.RevokedAt} IS NULL "
+                        + $"AND {c.IdleExpiresAt} > {SqlDialectTokens.Now} AND {c.AbsoluteExpiresAt} > {SqlDialectTokens.Now};"
+                )
+            );
 
-        _updateScopeSql = dialect.Render(
-            new SqlClockedStatement(
-                $"UPDATE {_table} SET {c.TenantId} = @TenantId, {c.AccountId} = @AccountId, {c.AccountType} = @AccountType, {c.MetadataJson} = @MetadataJson "
-                    + $"WHERE {c.SessionId} = @SessionId AND {c.RevokedAt} IS NULL "
-                    + $"AND {c.IdleExpiresAt} > {SqlDialectTokens.Now} AND {c.AbsoluteExpiresAt} > {SqlDialectTokens.Now};"
+        _updateScopeSql = _isPostgreSql
+            ? dialect.Render(
+                new SqlClockedStatement(
+                    $"UPDATE {_table} SET {c.TenantId} = @TenantId, {c.AccountId} = @AccountId, {c.AccountType} = @AccountType, {c.MetadataJson} = @MetadataJson "
+                        + $"WHERE {c.SessionId} = @SessionId AND {c.RevokedAt} IS NULL "
+                        + $"AND {c.IdleExpiresAt} > {SqlDialectTokens.Now} AND {c.AbsoluteExpiresAt} > {SqlDialectTokens.Now} "
+                        + $"RETURNING {SqlDialectTokens.Now};"
+                )
             )
-        );
+            : dialect.Render(
+                new SqlClockedStatement(
+                    $"UPDATE {_table} SET {c.TenantId} = @TenantId, {c.AccountId} = @AccountId, {c.AccountType} = @AccountType, {c.MetadataJson} = @MetadataJson "
+                        + $"OUTPUT {SqlDialectTokens.Now} "
+                        + $"WHERE {c.SessionId} = @SessionId AND {c.RevokedAt} IS NULL "
+                        + $"AND {c.IdleExpiresAt} > {SqlDialectTokens.Now} AND {c.AbsoluteExpiresAt} > {SqlDialectTokens.Now};"
+                )
+            );
 
         // Three single-predicate arms so every arm seeks its own timestamp index (idle, absolute, or revoked) without
         // scanning the table, and revoked sessions inside RevokedRetention are never deleted early by expiry arms.
@@ -410,6 +443,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
             RotatedAt = null,
             IdleExpiresAt = idleExpiresAt,
             AbsoluteExpiresAt = absoluteExpiresAt,
+            StoreClockOffset = _timeProvider.GetUtcNow() - createdAt,
             RevokedAt = null,
             RevocationReason = null,
             RevocationDetail = null,
@@ -576,6 +610,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         bool absoluteExpired;
         bool idleExpired;
         bool withinGrace;
+        DateTimeOffset storeNow;
 
         await using (var statusCommand = _Command(connection, transaction, _clockStatusSql))
         {
@@ -595,6 +630,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
             absoluteExpired = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture) == 1;
             idleExpired = Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture) == 1;
             withinGrace = Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture) == 1;
+            storeNow = await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken).ConfigureAwait(false);
         }
 
         if (absoluteExpired)
@@ -699,6 +735,8 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
 
             if (casOutcome.IsAccepted)
             {
+                var appNow = _timeProvider.GetUtcNow();
+
                 return casOutcome.Match(
                     (updated, _) =>
                         new SessionStoreRotateResult
@@ -713,6 +751,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                                     Generation = updated.Generation,
                                     RotatedAt = updated.RotatedAt,
                                     IdleExpiresAt = updated.IdleExpiresAt,
+                                    StoreClockOffset = appNow - updated.RotatedAt,
                                     DeviceMetadata = updated.Device,
                                     Metadata = updated.Metadata,
                                 },
@@ -769,7 +808,10 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
             {
                 Succeeded = true,
                 ReusedWithinGrace = true,
-                Record = locked,
+                Record = locked with
+                {
+                    Session = session with { StoreClockOffset = _timeProvider.GetUtcNow() - storeNow },
+                },
             };
         }
 
@@ -976,17 +1018,25 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         );
         _dialect.AddParameter(updateCommand, "MetadataJson", SqlColumnType.Json, metadataJson);
 
-        var affected = await updateCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await using var updateReader = await updateCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
-        return affected == 1
-            ? locked.Session with
-            {
-                TenantId = nextTenantId,
-                AccountId = nextAccountId,
-                AccountType = nextAccountType,
-                Metadata = nextMetadata,
-            }
-            : null;
+        if (!await updateReader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        var storeNow = await updateReader
+            .GetFieldValueAsync<DateTimeOffset>(0, cancellationToken)
+            .ConfigureAwait(false);
+
+        return locked.Session with
+        {
+            TenantId = nextTenantId,
+            AccountId = nextAccountId,
+            AccountType = nextAccountType,
+            Metadata = nextMetadata,
+            StoreClockOffset = _timeProvider.GetUtcNow() - storeNow,
+        };
     }
 
     public Task<bool> RevokeAsync(
@@ -1039,6 +1089,103 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
 
         var affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         return affected > 0;
+    }
+
+    public async Task<SessionRecord?> RevokeActiveAsync(
+        Guid sessionId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        CancellationToken cancellationToken
+    )
+    {
+        var (revoked, _) = await _RunAsync(
+                "auth.session.revoke_active",
+                (connection, transaction, ct) =>
+                    _RevokeActiveAsync(
+                        connection,
+                        transaction,
+                        sessionId,
+                        reason,
+                        revocationDetail,
+                        revokedBySubjectId,
+                        ct
+                    ),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return revoked;
+    }
+
+    private async Task<(SessionRecord? Revoked, bool AnyWritten)> _RevokeActiveAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        Guid sessionId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        CancellationToken cancellationToken
+    )
+    {
+        var hasCandidates = false;
+
+        await using (var lockCommand = _Command(connection, transaction, _lockRevokeActiveSql))
+        {
+            _dialect.AddParameter(lockCommand, "SessionId", SqlColumnType.Guid, sessionId);
+            await using var lockReader = await lockCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+            while (await lockReader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                hasCandidates = true;
+            }
+        }
+
+        if (!hasCandidates)
+        {
+            return (null, false);
+        }
+
+        await using var command = _Command(connection, transaction, _revokeActiveChainSql);
+        _dialect.AddParameter(command, "SessionId", SqlColumnType.Guid, sessionId);
+        _dialect.AddParameter(command, "Reason", SqlColumnType.Int16, (short)reason);
+        _dialect.AddParameter(
+            command,
+            "CascadeReason",
+            SqlColumnType.Int16,
+            (short)SessionRevocationReason.ParentSessionRevoked
+        );
+        _dialect.AddParameter(
+            command,
+            "RevocationDetail",
+            SqlColumnType.Text(SessionFieldLimits.RevocationDetailMaxLength),
+            revocationDetail
+        );
+        _dialect.AddParameter(
+            command,
+            "RevokedBySubjectId",
+            SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
+            revokedBySubjectId
+        );
+
+        SessionRecord? target = null;
+        var anyWritten = false;
+
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                anyWritten = true;
+                var record = await _ReadStoreRecordAsync(reader, cancellationToken).ConfigureAwait(false);
+
+                if (record.Session.SessionId == sessionId)
+                {
+                    target = record.Session;
+                }
+            }
+        }
+
+        return (target, anyWritten);
     }
 
     public async Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectAsync(
@@ -1106,15 +1253,33 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         }
 
         var rootWhere = string.Join(" AND ", filters);
-        var sql = _BuildRevokeAllCascadeSql(rootWhere, returnRows: true);
+
+        // 1. Lock unrevoked non-absolute-expired candidates first so concurrent rotations crossing an idle boundary
+        // commit or roll back before the active check runs, without mutating already-expired rows.
+        var lockSql = _BuildLockRevokeCandidatesSql(rootWhere);
+        var hasCandidates = false;
+
+        await using (var lockCommand = _Command(connection, transaction, lockSql))
+        {
+            _BindRevokeAllFilterParameters(lockCommand, subjectId, tenantId, accountId, exceptSessionId);
+            await using var lockReader = await lockCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+            while (await lockReader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                hasCandidates = true;
+            }
+        }
+
+        if (!hasCandidates)
+        {
+            return ([], false);
+        }
+
+        // 2. Revoke only rows whose own timestamps and ancestor chain are active on the fresh store clock.
+        var sql = _BuildRevokeActiveCascadeSql(rootWhere);
 
         await using var command = _Command(connection, transaction, sql);
-        _dialect.AddParameter(
-            command,
-            "SubjectId",
-            SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
-            subjectId
-        );
+        _BindRevokeAllFilterParameters(command, subjectId, tenantId, accountId, exceptSessionId);
         _dialect.AddParameter(command, "Reason", SqlColumnType.Int16, (short)reason);
         _dialect.AddParameter(
             command,
@@ -1135,31 +1300,6 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
             revokedBySubjectId
         );
 
-        if (tenantId is not null)
-        {
-            _dialect.AddParameter(
-                command,
-                "TenantId",
-                SqlColumnType.KeyText(SessionFieldLimits.TenantIdMaxLength),
-                tenantId
-            );
-        }
-
-        if (accountId is not null)
-        {
-            _dialect.AddParameter(
-                command,
-                "AccountId",
-                SqlColumnType.KeyText(SessionFieldLimits.AccountIdMaxLength),
-                accountId
-            );
-        }
-
-        if (exceptSessionId is not null)
-        {
-            _dialect.AddParameter(command, "ExceptSessionId", SqlColumnType.Guid, exceptSessionId.Value);
-        }
-
         var updated = new List<SessionRecord>();
 
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
@@ -1171,91 +1311,23 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
             }
         }
 
-        if (updated.Count == 0)
-        {
-            return ([], false);
-        }
-
-        // Revoke every unrevoked row first so concurrent rotations crossing an idle boundary wait on the row lock and
-        // are revoked, then return only sessions that were actually active on the store clock at revocation time.
-        var updatedById = updated.ToDictionary(static s => s.SessionId);
-        Dictionary<Guid, bool>? externalAncestorActive = null;
-        var liveRevoked = new List<SessionRecord>(updated.Count);
-
-        foreach (var session in updated)
-        {
-            var isLive = await _WasSessionActiveAtRevocationAsync(
-                    connection,
-                    transaction,
-                    session,
-                    updatedById,
-                    externalAncestorActive ??= [],
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-
-            if (isLive)
-            {
-                liveRevoked.Add(session);
-            }
-        }
-
-        return (liveRevoked, true);
+        return (updated, updated.Count > 0);
     }
 
-    private async Task<bool> _WasSessionActiveAtRevocationAsync(
-        DbConnection connection,
-        DbTransaction transaction,
-        SessionRecord session,
-        Dictionary<Guid, SessionRecord> updatedById,
-        Dictionary<Guid, bool> externalAncestorActive,
-        CancellationToken cancellationToken
+    private void _BindRevokeAllFilterParameters(
+        DbCommand command,
+        string subjectId,
+        string? tenantId,
+        string? accountId,
+        Guid? exceptSessionId
     )
     {
-        var current = session;
-        var depth = 0;
+        _BindSubjectFilterParameters(command, subjectId, tenantId, accountId);
 
-        while (depth <= SessionFieldLimits.MaxActorChainDepth)
+        if (exceptSessionId is not null)
         {
-            if (
-                current.RevokedAt is not { } revokedAt
-                || current.IdleExpiresAt <= revokedAt
-                || current.AbsoluteExpiresAt <= revokedAt
-            )
-            {
-                return false;
-            }
-
-            if (current.Impersonation is not { } impersonation)
-            {
-                return true;
-            }
-
-            var parentId = impersonation.ImpersonatorSessionId;
-
-            if (updatedById.TryGetValue(parentId, out var updatedParent))
-            {
-                current = updatedParent;
-                depth++;
-                continue;
-            }
-
-            if (depth >= SessionFieldLimits.MaxActorChainDepth)
-            {
-                return false;
-            }
-
-            if (!externalAncestorActive.TryGetValue(parentId, out var ancestorActive))
-            {
-                ancestorActive = await _IsAncestorChainActiveAsync(connection, transaction, parentId, cancellationToken)
-                    .ConfigureAwait(false);
-                externalAncestorActive[parentId] = ancestorActive;
-            }
-
-            return ancestorActive;
+            _dialect.AddParameter(command, "ExceptSessionId", SqlColumnType.Guid, exceptSessionId.Value);
         }
-
-        return false;
     }
 
     public Task<IReadOnlyList<SessionRecord>> ListActiveForSubjectAsync(
@@ -1308,8 +1380,11 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         {
             var where = _BuildSubjectFilter(hasTenant, hasAccount, includeEnded: true);
             countSql = $"SELECT COUNT(*) FROM {_table} WHERE {where};";
-            pageSql =
-                $"SELECT {_selectAllColumns} FROM {_table} WHERE {where} ORDER BY {c.CreatedAt} DESC {_dialect.Limit("Limit", "Offset")};";
+            pageSql = _dialect.Render(
+                new SqlClockedStatement(
+                    $"SELECT {_selectAllColumns}, {SqlDialectTokens.Now} FROM {_table} WHERE {where} ORDER BY {c.CreatedAt} DESC {_dialect.Limit("Limit", "Offset")};"
+                )
+            );
         }
         else
         {
@@ -1461,9 +1536,22 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         await using var updateCommand = _Command(connection, transaction, _updateFactorProofsSql);
         _dialect.AddParameter(updateCommand, "SessionId", SqlColumnType.Guid, sessionId);
         _dialect.AddParameter(updateCommand, "FactorProofsJson", SqlColumnType.Json, json);
-        var affected = await updateCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await using var updateReader = await updateCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
-        return affected == 1 ? locked.Session with { FactorProofs = updatedProofs } : null;
+        if (!await updateReader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        var storeNow = await updateReader
+            .GetFieldValueAsync<DateTimeOffset>(0, cancellationToken)
+            .ConfigureAwait(false);
+
+        return locked.Session with
+        {
+            FactorProofs = updatedProofs,
+            StoreClockOffset = _timeProvider.GetUtcNow() - storeNow,
+        };
     }
 
     private string _BuildAncestorChainQuery(bool returnRow)
@@ -1474,8 +1562,10 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         // On a small SQL Server table the optimizer prefers a heap scan, which waits on every row an open unit of work has
         // written. Seeking keeps this statement waiting only on the sessions it is about.
         var seek = _isPostgreSql ? "" : "WITH (FORCESEEK) ";
+        var clockSelect = _isPostgreSql ? ", clock.now" : ", @now";
+        var clockFrom = _isPostgreSql ? "CROSS JOIN clock " : "";
         var body = returnRow
-            ? $"SELECT {_selectAllPrefixed} FROM {_table} s {seek}"
+            ? $"SELECT {_selectAllPrefixed}{clockSelect} FROM {_table} s {seek}{clockFrom}"
                 + $"WHERE s.{c.SessionId} = @SessionId "
                 + "AND EXISTS (SELECT 1 FROM chain) "
                 + "AND NOT EXISTS (SELECT 1 FROM chain WHERE is_active = 0) "
@@ -1590,20 +1680,13 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
     private string _BuildRevokeChainSql()
     {
         var c = _c;
-        return _BuildRevokeAllCascadeSql($"s.{c.SessionId} = @SessionId", returnRows: false);
-    }
-
-    private string _BuildRevokeAllCascadeSql(string rootWhere, bool returnRows)
-    {
-        var c = _c;
+        var rootWhere = $"s.{c.SessionId} = @SessionId";
         var maxDepth = SessionFieldLimits.MaxActorChainDepth.ToString(CultureInfo.InvariantCulture);
 
         if (_isPostgreSql)
         {
-            var returningClause = returnRows ? $"\nRETURNING {_selectAllRevokedColumns}" : string.Empty;
-
             return $"""
-                WITH RECURSIVE clock AS (SELECT clock_timestamp() AS now),
+                WITH RECURSIVE clock AS MATERIALIZED (SELECT clock_timestamp() AS now),
                 descendants (session_id, is_root, depth) AS (
                     SELECT s.{c.SessionId}, 1, 0
                     FROM {_table} s
@@ -1625,11 +1708,9 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                     {c.RevocationDetail} = CASE WHEN tg.is_root = 1 THEN @RevocationDetail ELSE t.{c.RevocationDetail} END,
                     {c.RevokedBySubjectId} = COALESCE(@RevokedBySubjectId, t.{c.RevokedBySubjectId})
                 FROM targets tg, clock
-                WHERE t.{c.SessionId} = tg.session_id AND t.{c.RevokedAt} IS NULL{returningClause};
+                WHERE t.{c.SessionId} = tg.session_id AND t.{c.RevokedAt} IS NULL;
                 """;
         }
-
-        var outputClause = returnRows ? $"OUTPUT {_selectAllRevokedColumns}\n" : string.Empty;
 
         // Seeks for the reason the ancestor query does; the IS NOT NULL matches the impersonator index's filter.
         return $"""
@@ -1654,9 +1735,233 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                 {c.RevocationReason} = CASE WHEN tg.is_root = 1 THEN @Reason ELSE @CascadeReason END,
                 {c.RevocationDetail} = CASE WHEN tg.is_root = 1 THEN @RevocationDetail ELSE t.{c.RevocationDetail} END,
                 {c.RevokedBySubjectId} = COALESCE(@RevokedBySubjectId, t.{c.RevokedBySubjectId})
-            {outputClause}FROM targets tg
+            FROM targets tg
             INNER LOOP JOIN {_table} AS t WITH (FORCESEEK) ON t.{c.SessionId} = tg.session_id
             WHERE t.{c.RevokedAt} IS NULL;
+            """;
+    }
+
+    private string _BuildLockRevokeCandidatesSql(string rootWhere)
+    {
+        var c = _c;
+        var maxDepth = SessionFieldLimits.MaxActorChainDepth.ToString(CultureInfo.InvariantCulture);
+
+        if (_isPostgreSql)
+        {
+            return $"""
+                WITH RECURSIVE clock AS MATERIALIZED (SELECT clock_timestamp() AS now),
+                roots (session_id, impersonator_session_id) AS (
+                    SELECT s.{c.SessionId}, s.{c.ImpersonatorSessionId}
+                    FROM {_table} s
+                    CROSS JOIN clock
+                    WHERE {rootWhere}
+                      AND s.{c.RevokedAt} IS NULL
+                      AND s.{c.AbsoluteExpiresAt} > clock.now
+                ),
+                ancestors (session_id, impersonator_session_id, depth) AS (
+                    SELECT r.session_id, r.impersonator_session_id, 0
+                    FROM roots r
+                    WHERE r.impersonator_session_id IS NOT NULL
+                    UNION ALL
+                    SELECT p.{c.SessionId}, p.{c.ImpersonatorSessionId}, a.depth + 1
+                    FROM ancestors a
+                    INNER JOIN {_table} p ON p.{c.SessionId} = a.impersonator_session_id
+                    WHERE a.impersonator_session_id IS NOT NULL AND a.depth < {maxDepth} AND p.{c.RevokedAt} IS NULL
+                ),
+                descendants (session_id, depth) AS (
+                    SELECT r.session_id, 0
+                    FROM roots r
+                    UNION ALL
+                    SELECT child.{c.SessionId}, d.depth + 1
+                    FROM descendants d
+                    INNER JOIN {_table} child ON child.{c.ImpersonatorSessionId} = d.session_id
+                    WHERE d.depth < {maxDepth} AND child.{c.RevokedAt} IS NULL
+                ),
+                candidates AS (
+                    SELECT session_id FROM descendants
+                    UNION
+                    SELECT session_id FROM ancestors
+                )
+                SELECT t.{c.SessionId}
+                FROM {_table} t
+                INNER JOIN candidates tg ON tg.session_id = t.{c.SessionId}
+                CROSS JOIN clock
+                WHERE t.{c.RevokedAt} IS NULL AND t.{c.AbsoluteExpiresAt} > clock.now
+                ORDER BY t.{c.SessionId}
+                FOR NO KEY UPDATE OF t;
+                """;
+        }
+
+        // Keep non-key predicates non-SARGable on SQL Server so FORCESEEK uses the subject/PK/impersonator indexes
+        // instead of range-scanning retention indexes across unrelated subjects' locked rows.
+        return $"""
+            DECLARE @lock_now datetimeoffset(7) = SYSUTCDATETIME();
+            WITH roots (session_id, impersonator_session_id) AS (
+                SELECT s.{c.SessionId}, s.{c.ImpersonatorSessionId}
+                FROM {_table} s WITH (FORCESEEK)
+                WHERE {rootWhere}
+                  AND CASE WHEN s.{c.RevokedAt} IS NULL AND s.{c.AbsoluteExpiresAt} > @lock_now THEN 1 ELSE 0 END = 1
+            ),
+            ancestors (session_id, impersonator_session_id, depth) AS (
+                SELECT r.session_id, r.impersonator_session_id, 0
+                FROM roots r
+                WHERE r.impersonator_session_id IS NOT NULL
+                UNION ALL
+                SELECT p.{c.SessionId}, p.{c.ImpersonatorSessionId}, a.depth + 1
+                FROM ancestors a
+                INNER JOIN {_table} p WITH (FORCESEEK) ON p.{c.SessionId} = a.impersonator_session_id
+                WHERE a.impersonator_session_id IS NOT NULL
+                  AND a.depth < {maxDepth}
+                  AND CASE WHEN p.{c.RevokedAt} IS NULL THEN 1 ELSE 0 END = 1
+            ),
+            descendants (session_id, depth) AS (
+                SELECT r.session_id, 0
+                FROM roots r
+                UNION ALL
+                SELECT child.{c.SessionId}, d.depth + 1
+                FROM descendants d
+                INNER JOIN {_table} child WITH (FORCESEEK) ON child.{c.ImpersonatorSessionId} = d.session_id
+                WHERE child.{c.ImpersonatorSessionId} IS NOT NULL
+                  AND CASE WHEN child.{c.RevokedAt} IS NULL THEN 1 ELSE 0 END = 1
+                  AND d.depth < {maxDepth}
+            ),
+            candidates AS (
+                SELECT session_id FROM descendants
+                UNION
+                SELECT session_id FROM ancestors
+            )
+            SELECT t.{c.SessionId}
+            FROM candidates tg
+            INNER LOOP JOIN {_table} AS t WITH (FORCESEEK, UPDLOCK, ROWLOCK) ON t.{c.SessionId} = tg.session_id
+            WHERE CASE WHEN t.{c.RevokedAt} IS NULL AND t.{c.AbsoluteExpiresAt} > @lock_now THEN 1 ELSE 0 END = 1
+            ORDER BY t.{c.SessionId};
+            """;
+    }
+
+    private string _BuildRevokeActiveCascadeSql(string rootWhere)
+    {
+        var c = _c;
+        var maxDepth = SessionFieldLimits.MaxActorChainDepth.ToString(CultureInfo.InvariantCulture);
+
+        if (_isPostgreSql)
+        {
+            return $"""
+                WITH RECURSIVE clock AS MATERIALIZED (SELECT clock_timestamp() AS now),
+                active_roots (session_id) AS (
+                    SELECT s.{c.SessionId}
+                    FROM {_table} s
+                    CROSS JOIN clock
+                    WHERE {rootWhere}
+                      AND s.{c.RevokedAt} IS NULL
+                      AND s.{c.IdleExpiresAt} > clock.now
+                      AND s.{c.AbsoluteExpiresAt} > clock.now
+                ),
+                ancestors (root_id, impersonator_session_id, is_active, depth) AS (
+                    SELECT r.session_id, s.{c.ImpersonatorSessionId}, 1, 0
+                    FROM active_roots r
+                    INNER JOIN {_table} s ON s.{c.SessionId} = r.session_id
+                    UNION ALL
+                    SELECT a.root_id, p.{c.ImpersonatorSessionId},
+                           CASE WHEN p.{c.RevokedAt} IS NULL AND p.{c.IdleExpiresAt} > clock.now AND p.{c.AbsoluteExpiresAt} > clock.now THEN 1 ELSE 0 END,
+                           a.depth + 1
+                    FROM ancestors a
+                    INNER JOIN {_table} p ON a.impersonator_session_id = p.{c.SessionId}
+                    CROSS JOIN clock
+                    WHERE a.impersonator_session_id IS NOT NULL AND a.depth < {maxDepth} AND a.is_active = 1
+                ),
+                live_roots (session_id) AS (
+                    SELECT root_id
+                    FROM ancestors
+                    GROUP BY root_id
+                    HAVING MIN(is_active) = 1
+                       AND MAX(CASE WHEN impersonator_session_id IS NULL THEN 1 ELSE 0 END) = 1
+                ),
+                descendants (session_id, is_root, depth) AS (
+                    SELECT r.session_id, 1, 0
+                    FROM live_roots r
+                    UNION ALL
+                    SELECT child.{c.SessionId}, 0, d.depth + 1
+                    FROM descendants d
+                    INNER JOIN {_table} child ON child.{c.ImpersonatorSessionId} = d.session_id
+                    CROSS JOIN clock
+                    WHERE d.depth < {maxDepth}
+                      AND child.{c.RevokedAt} IS NULL
+                      AND child.{c.IdleExpiresAt} > clock.now
+                      AND child.{c.AbsoluteExpiresAt} > clock.now
+                ),
+                targets AS (
+                    SELECT session_id, MAX(is_root) AS is_root
+                    FROM descendants
+                    GROUP BY session_id
+                )
+                UPDATE {_table} AS t
+                SET {c.RevokedAt} = clock.now,
+                    {c.RevocationReason} = CASE WHEN tg.is_root = 1 THEN @Reason ELSE @CascadeReason END,
+                    {c.RevocationDetail} = CASE WHEN tg.is_root = 1 THEN @RevocationDetail ELSE t.{c.RevocationDetail} END,
+                    {c.RevokedBySubjectId} = COALESCE(@RevokedBySubjectId, t.{c.RevokedBySubjectId})
+                FROM targets tg, clock
+                WHERE t.{c.SessionId} = tg.session_id
+                  AND t.{c.RevokedAt} IS NULL
+                  AND t.{c.IdleExpiresAt} > clock.now
+                  AND t.{c.AbsoluteExpiresAt} > clock.now
+                RETURNING {_selectAllRevokedColumns}, clock.now;
+                """;
+        }
+
+        // Keep non-key predicates non-SARGable on SQL Server so FORCESEEK uses the subject/PK/impersonator indexes
+        // instead of range-scanning retention indexes across unrelated subjects' locked rows.
+        return $"""
+            DECLARE @now datetimeoffset(7) = SYSUTCDATETIME();
+            WITH active_roots (session_id) AS (
+                SELECT s.{c.SessionId}
+                FROM {_table} s WITH (FORCESEEK)
+                WHERE {rootWhere}
+                  AND CASE WHEN s.{c.RevokedAt} IS NULL AND s.{c.IdleExpiresAt} > @now AND s.{c.AbsoluteExpiresAt} > @now THEN 1 ELSE 0 END = 1
+            ),
+            ancestors (root_id, impersonator_session_id, is_active, depth) AS (
+                SELECT r.session_id, s.{c.ImpersonatorSessionId}, 1, 0
+                FROM active_roots r
+                INNER LOOP JOIN {_table} s WITH (FORCESEEK) ON s.{c.SessionId} = r.session_id
+                UNION ALL
+                SELECT a.root_id, p.{c.ImpersonatorSessionId},
+                       CASE WHEN p.{c.RevokedAt} IS NULL AND p.{c.IdleExpiresAt} > @now AND p.{c.AbsoluteExpiresAt} > @now THEN 1 ELSE 0 END,
+                       a.depth + 1
+                FROM ancestors a
+                INNER JOIN {_table} p WITH (FORCESEEK) ON a.impersonator_session_id = p.{c.SessionId}
+                WHERE a.impersonator_session_id IS NOT NULL AND a.depth < {maxDepth} AND a.is_active = 1
+            ),
+            live_roots (session_id) AS (
+                SELECT root_id
+                FROM ancestors
+                GROUP BY root_id
+                HAVING MIN(is_active) = 1
+                   AND MAX(CASE WHEN impersonator_session_id IS NULL THEN 1 ELSE 0 END) = 1
+            ),
+            descendants (session_id, is_root, depth) AS (
+                SELECT r.session_id, 1, 0
+                FROM live_roots r
+                UNION ALL
+                SELECT child.{c.SessionId}, 0, d.depth + 1
+                FROM descendants d
+                INNER JOIN {_table} child WITH (FORCESEEK) ON child.{c.ImpersonatorSessionId} = d.session_id
+                WHERE child.{c.ImpersonatorSessionId} IS NOT NULL
+                  AND CASE WHEN child.{c.RevokedAt} IS NULL AND child.{c.IdleExpiresAt} > @now AND child.{c.AbsoluteExpiresAt} > @now THEN 1 ELSE 0 END = 1
+                  AND d.depth < {maxDepth}
+            ),
+            targets AS (
+                SELECT session_id, MAX(is_root) AS is_root
+                FROM descendants
+                GROUP BY session_id
+            )
+            UPDATE t
+            SET {c.RevokedAt} = @now,
+                {c.RevocationReason} = CASE WHEN tg.is_root = 1 THEN @Reason ELSE @CascadeReason END,
+                {c.RevocationDetail} = CASE WHEN tg.is_root = 1 THEN @RevocationDetail ELSE t.{c.RevocationDetail} END,
+                {c.RevokedBySubjectId} = COALESCE(@RevokedBySubjectId, t.{c.RevokedBySubjectId})
+            OUTPUT {_selectAllRevokedColumns}, @now
+            FROM targets tg
+            INNER LOOP JOIN {_table} AS t WITH (FORCESEEK) ON t.{c.SessionId} = tg.session_id
+            WHERE CASE WHEN t.{c.RevokedAt} IS NULL AND t.{c.IdleExpiresAt} > @now AND t.{c.AbsoluteExpiresAt} > @now THEN 1 ELSE 0 END = 1;
             """;
     }
 
@@ -1727,9 +2032,11 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         var anchorWhere = string.Join(" AND ", filters);
         var limitClause = paginated ? $" {_dialect.Limit("Limit", "Offset")}" : string.Empty;
         var seek = _isPostgreSql ? string.Empty : " WITH (FORCESEEK)";
+        var clockSelect = _isPostgreSql ? ", clock.now" : ", @now";
+        var clockFrom = _isPostgreSql ? " CROSS JOIN clock" : string.Empty;
         var body = countOnly
             ? "SELECT COUNT(*) FROM active_roots;"
-            : $"SELECT {_selectAllPrefixed} FROM {_table} s{seek} INNER JOIN active_roots ar ON s.{c.SessionId} = ar.root_id ORDER BY s.{c.CreatedAt} DESC{limitClause};";
+            : $"SELECT {_selectAllPrefixed}{clockSelect} FROM {_table} s{seek} INNER JOIN active_roots ar ON s.{c.SessionId} = ar.root_id{clockFrom} ORDER BY s.{c.CreatedAt} DESC{limitClause};";
 
         if (_isPostgreSql)
         {
@@ -1814,7 +2121,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         }
     }
 
-    private static async Task<SessionStoreRecord> _ReadStoreRecordAsync(
+    private async Task<SessionStoreRecord> _ReadStoreRecordAsync(
         DbDataReader reader,
         CancellationToken cancellationToken
     )
@@ -1895,6 +2202,14 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         var metadataJson = await reader.IsDBNullAsync(i, cancellationToken).ConfigureAwait(false)
             ? null
             : reader.GetString(i);
+        i++;
+        TimeSpan? storeClockOffset = null;
+
+        if (reader.FieldCount > i)
+        {
+            var storeNow = await reader.GetFieldValueAsync<DateTimeOffset>(i, cancellationToken).ConfigureAwait(false);
+            storeClockOffset = _timeProvider.GetUtcNow() - storeNow;
+        }
 
         SessionImpersonation? impersonation = null;
 
@@ -1927,6 +2242,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
             RotatedAt = rotatedAt,
             IdleExpiresAt = idleExpiresAt,
             AbsoluteExpiresAt = absoluteExpiresAt,
+            StoreClockOffset = storeClockOffset,
             RevokedAt = revokedAt,
             RevocationReason = revocationReason,
             RevocationDetail = revocationDetail,
@@ -2104,6 +2420,36 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                 cancellationToken
             )
             .ConfigureAwait(false);
+    }
+
+    public async Task<SessionRecord?> RevokeActiveEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        CancellationToken cancellationToken
+    )
+    {
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        var (revoked, anyWritten) = await _RevokeActiveAsync(
+                connection,
+                transaction,
+                sessionId,
+                reason,
+                revocationDetail,
+                revokedBySubjectId,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (anyWritten)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        }
+
+        return revoked;
     }
 
     public async Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectEnlistedAsync(

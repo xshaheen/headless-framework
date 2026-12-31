@@ -987,6 +987,12 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         childRevoked.RevokedAt.Should().NotBeNull();
 
         byId.Keys.Should().NotContain([expired.Session.SessionId, alreadyRevoked.Session.SessionId]);
+        var expiredRow = await sessions.GetAsync(expired.Session.SessionId, AbortToken);
+        expiredRow.Should().NotBeNull();
+        expiredRow!.RevokedAt.Should().BeNull();
+        expiredRow.RevocationReason.Should().BeNull();
+        expiredRow.RevocationDetail.Should().BeNull();
+        expiredRow.RevokedBySubjectId.Should().BeNull();
         (await sessions.IsActiveAsync(kept.Session.SessionId, AbortToken)).Should().BeTrue();
         (await sessions.IsActiveAsync(otherAccount.Session.SessionId, AbortToken)).Should().BeTrue();
         (await sessions.IsActiveAsync(primary.Session.SessionId, AbortToken)).Should().BeFalse();
@@ -1095,6 +1101,245 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
 
         (await sessions.IsActiveAsync(admin.Session.SessionId, AbortToken)).Should().BeFalse();
         (await sessions.IsActiveAsync(child.Session!.Session.SessionId, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_revoke_by_refresh_token_only_when_the_unit_commits()
+    {
+        var log = new HookLog();
+        await using var host = await CreateHostAsync(
+            configureSessions: s =>
+            {
+                s.StandardIdleLifetime = TimeSpan.FromMinutes(10);
+                s.StandardAbsoluteLifetime = TimeSpan.FromMinutes(30);
+            },
+            configureExtra: auth => auth.AddLifecycleHook<LoggingLifecycleHook>(),
+            configureServices: services => services.AddSingleton(log)
+        );
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var now = host.TimeProvider.GetUtcNow();
+
+        var expired = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("uow-rt-user", "t1", now),
+                CustomIdleLifetime = TimeSpan.FromMinutes(5),
+                CustomAbsoluteLifetime = TimeSpan.FromMinutes(60),
+            },
+            AbortToken
+        );
+        await host.AdvanceAsync(TimeSpan.FromMinutes(15), AbortToken);
+
+        var issued = await sessions.IssueAsync(_MakeSession(host, "uow-rt-user"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+        var tampered = issued.RefreshToken[..^1] + (issued.RefreshToken[^1] == 'A' ? 'B' : 'A');
+        log.RevokedEvents.Clear();
+
+        // Rollback leaves session active and fires no hook.
+        await _RunAsync(host, async unit =>
+        {
+            var rolledBack = await unit.Sessions.RevokeByRefreshTokenAsync(
+                issued.RefreshToken,
+                SessionRevocationReason.UserSignOut,
+                revocationDetail: "rolled_back_logout",
+                revokedBySubjectId: "uow-rt-user",
+                cancellationToken: AbortToken
+            );
+            rolledBack.Should().NotBeNull();
+            rolledBack!.SessionId.Should().Be(sessionId);
+            rolledBack.IsRevoked.Should().BeTrue();
+            rolledBack.RevocationReason.Should().Be(SessionRevocationReason.UserSignOut);
+            rolledBack.RevocationDetail.Should().Be("rolled_back_logout");
+            log.RevokedEvents.Should().BeEmpty();
+            await unit.RollbackAsync();
+        });
+
+        log.RevokedEvents.Should().BeEmpty();
+        (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeTrue();
+        (await sessions.GetAsync(sessionId, AbortToken))!.RevokedAt.Should().BeNull();
+
+        // Commit persists revocation, ignores invalid/expired/repeat tokens, and fires hook only after commit.
+        SessionRecord? committed = null;
+        await _RunAsync(host, async unit =>
+        {
+            (await unit.Sessions.RevokeByRefreshTokenAsync("not-a-token", cancellationToken: AbortToken))
+                .Should()
+                .BeNull();
+            (await unit.Sessions.RevokeByRefreshTokenAsync(tampered, cancellationToken: AbortToken)).Should().BeNull();
+            (await unit.Sessions.RevokeByRefreshTokenAsync(expired.RefreshToken, cancellationToken: AbortToken))
+                .Should()
+                .BeNull();
+
+            committed = await unit.Sessions.RevokeByRefreshTokenAsync(
+                issued.RefreshToken,
+                SessionRevocationReason.UserSignOut,
+                revocationDetail: "committed_logout",
+                revokedBySubjectId: "uow-rt-user",
+                cancellationToken: AbortToken
+            );
+
+            // Repeat inside the same unit sees the session already revoked.
+            (await unit.Sessions.RevokeByRefreshTokenAsync(issued.RefreshToken, cancellationToken: AbortToken))
+                .Should()
+                .BeNull();
+
+            // Hook must not fire before commit.
+            log.RevokedEvents.Should().BeEmpty();
+        });
+
+        committed.Should().NotBeNull();
+        committed!.SessionId.Should().Be(sessionId);
+        committed.RevocationReason.Should().Be(SessionRevocationReason.UserSignOut);
+        committed.RevocationDetail.Should().Be("committed_logout");
+        committed.RevokedBySubjectId.Should().Be("uow-rt-user");
+        (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeFalse();
+        (await sessions.GetAsync(expired.Session.SessionId, AbortToken))!.RevokedAt.Should().BeNull();
+        log.RevokedEvents.Should().Equal((sessionId, SessionRevocationReason.UserSignOut, (string?)"committed_logout"));
+
+        // Same-unit issue + revoke by refresh token commits cleanly and fires hook once.
+        log.RevokedEvents.Clear();
+        Guid sameUnitId = Guid.Empty;
+        await _RunAsync(host, async unit =>
+        {
+            var fresh = await unit.Sessions.IssueAsync(_MakeSession(host, "uow-rt-same"), AbortToken);
+            sameUnitId = fresh.Session.SessionId;
+            var revokedSame = await unit.Sessions.RevokeByRefreshTokenAsync(
+                fresh.RefreshToken,
+                SessionRevocationReason.UserSignOut,
+                cancellationToken: AbortToken
+            );
+            revokedSame.Should().NotBeNull();
+            revokedSame!.SessionId.Should().Be(sameUnitId);
+        });
+
+        (await sessions.IsActiveAsync(sameUnitId, AbortToken)).Should().BeFalse();
+        log.RevokedEvents.Should().Equal((sameUnitId, SessionRevocationReason.UserSignOut, (string?)null));
+    }
+
+    [Fact]
+    public async Task should_revoke_child_and_logout_racing_uncommitted_rotation_and_leave_expired_untouched_after_refused_refresh()
+    {
+        await using var host = await CreateHostAsync(configureSessions: s =>
+        {
+            s.StandardIdleLifetime = TimeSpan.FromMinutes(10);
+            s.StandardAbsoluteLifetime = TimeSpan.FromHours(1);
+        });
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var impersonation = services.ServiceProvider.GetRequiredService<IImpersonationManager>();
+
+        // 1. Refused IdleExpired refresh inside a unit followed by bulk revoke leaves the expired session untouched.
+        var expired = await sessions.IssueAsync(
+            _MakeSession(host, "refused-refresh-user") with
+            {
+                CustomIdleLifetime = TimeSpan.FromMinutes(5),
+                CustomAbsoluteLifetime = TimeSpan.FromHours(1),
+            },
+            AbortToken
+        );
+        await host.AdvanceAsync(TimeSpan.FromMinutes(10), AbortToken);
+
+        await _RunAsync(host, async unit =>
+        {
+            var refused = await unit.Sessions.RefreshAsync(
+                new SessionRefreshRequest { RefreshToken = expired.RefreshToken },
+                cancellationToken: AbortToken
+            );
+            refused.FailureReason.Should().Be(SessionRefreshFailureReason.IdleExpired);
+
+            (
+                await unit.Sessions.RevokeAllForSubjectAsync(
+                    "refused-refresh-user",
+                    reason: SessionRevocationReason.SecurityStampChanged,
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .BeEmpty();
+        });
+
+        var expiredAfter = await sessions.GetAsync(expired.Session.SessionId, AbortToken);
+        expiredAfter.Should().NotBeNull();
+        expiredAfter!.RevokedAt.Should().BeNull();
+        expiredAfter.RevocationReason.Should().BeNull();
+
+        // 2. Bulk revoke on an impersonated target revokes the child while the parent admin's refresh is uncommitted. The
+        // relational stores wait for the parent's row lock; the in-memory store does not wait and revokes at once.
+        var admin = await sessions.IssueAsync(_MakeSession(host, "parent-lock-admin"), AbortToken);
+        var child = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = admin.Session.SessionId,
+                    TargetSubject = _MakeSubject("child-lock-target", "t1", host.TimeProvider.GetUtcNow()),
+                    Reason = "Support",
+                    Duration = TimeSpan.FromMinutes(30),
+                },
+                AbortToken
+            )
+        ).Session!;
+
+        await using (var adminUnit = await _BeginAsync(host))
+        {
+            (
+                await adminUnit.Unit.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = admin.RefreshToken },
+                    cancellationToken: AbortToken
+                )
+            )
+                .Succeeded.Should()
+                .BeTrue();
+
+            var childRevoke = sessions.RevokeAllForSubjectAsync(
+                "child-lock-target",
+                reason: SessionRevocationReason.AdminRevoked,
+                cancellationToken: AbortToken
+            );
+            if (!_IsInMemory)
+            {
+                childRevoke.IsCompleted.Should().BeFalse();
+            }
+
+            await adminUnit.CommitAsync(AbortToken);
+            var revokedChildren = await childRevoke;
+            revokedChildren.Should().ContainSingle().Which.SessionId.Should().Be(child.Session.SessionId);
+        }
+
+        (await sessions.IsActiveAsync(child.Session.SessionId, AbortToken)).Should().BeFalse();
+
+        // 3. Outside RevokeByRefreshTokenAsync revokes a session whose refresh is uncommitted. The relational stores wait
+        // and revoke the rotated row; the in-memory store revokes the committed row at once, so the rotation never lands.
+        var logoutTarget = await sessions.IssueAsync(_MakeSession(host, "logout-lock-user"), AbortToken);
+        await using (var refreshUnit = await _BeginAsync(host))
+        {
+            (
+                await refreshUnit.Unit.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = logoutTarget.RefreshToken },
+                    cancellationToken: AbortToken
+                )
+            )
+                .Succeeded.Should()
+                .BeTrue();
+
+            var outsideLogout = sessions.RevokeByRefreshTokenAsync(
+                logoutTarget.RefreshToken,
+                SessionRevocationReason.UserSignOut,
+                cancellationToken: AbortToken
+            );
+            if (!_IsInMemory)
+            {
+                outsideLogout.IsCompleted.Should().BeFalse();
+            }
+
+            await refreshUnit.CommitAsync(AbortToken);
+            var loggedOut = await outsideLogout;
+            loggedOut.Should().NotBeNull();
+            loggedOut!.SessionId.Should().Be(logoutTarget.Session.SessionId);
+            loggedOut.Generation.Should().Be(_IsInMemory ? 1 : 2);
+        }
+
+        (await sessions.IsActiveAsync(logoutTarget.Session.SessionId, AbortToken)).Should().BeFalse();
     }
 
     [Fact]
@@ -1857,6 +2102,9 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
 
     private Task<TestUnit> _BeginAsync(TestHostScope host) =>
         Fixture.BeginUnitAsync(host.Services.GetRequiredService<IUnitOfWorkFactory>(), AbortToken);
+
+    private bool _IsInMemory =>
+        string.Equals(Fixture.GetType().Name, "InMemoryAuthenticationFixture", StringComparison.Ordinal);
 
     private Task _RunAsync(TestHostScope host, Func<IUnitOfWork, Task> operation) =>
         Fixture.RunUnitAsync(host.Services.GetRequiredService<IUnitOfWorkFactory>(), operation, AbortToken);

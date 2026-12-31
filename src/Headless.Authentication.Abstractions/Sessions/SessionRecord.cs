@@ -47,6 +47,14 @@ public sealed record SessionRecord
     /// <summary>Store-clock absolute expiration deadline fixed at creation and never extended.</summary>
     public required DateTimeOffset AbsoluteExpiresAt { get; init; }
 
+    /// <summary>
+    /// Optional offset (<c>appNow - storeNow</c>) observed when this record was read or written by a store with an
+    /// independent clock (such as PostgreSQL or SQL Server). Allows <see cref="IAccessTokenIssuer"/> to project
+    /// <see cref="AbsoluteExpiresAt"/> onto the host <see cref="TimeProvider"/> without masking caller edits via
+    /// <c>with { AbsoluteExpiresAt = ... }</c>.
+    /// </summary>
+    internal TimeSpan? StoreClockOffset { get; init; }
+
     /// <summary>Store-clock instant when the session was revoked, or <see langword="null"/> when not revoked.</summary>
     public DateTimeOffset? RevokedAt { get; init; }
 

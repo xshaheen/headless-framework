@@ -394,6 +394,59 @@ public sealed class JwtAndJwksTests : TestBase
             );
         await expiredCall.Should().ThrowAsync<InvalidOperationException>();
 
+        // Store clock offset allows issuing when TimeProvider leads raw store AbsoluteExpiresAt, clamps to remaining
+        // store lifetime, honors caller edits via `with { AbsoluteExpiresAt = ... }`, and refuses expired sessions.
+        var leadingNow = clock.GetUtcNow();
+        var leadingSession = new SessionRecord
+        {
+            SessionId = Guid.NewGuid(),
+            SubjectId = "u1",
+            LifetimeClass = SessionLifetimeClass.Standard,
+            Generation = 1,
+            CreatedAt = leadingNow.AddDays(-3),
+            IdleExpiresAt = leadingNow.AddDays(-2),
+            AbsoluteExpiresAt = leadingNow.AddDays(-3).AddMinutes(5),
+            StoreClockOffset = TimeSpan.FromDays(3),
+            FactorProofs = [],
+        };
+        var alignedActive = await issuer.IssueAsync(
+            new AccessTokenIssueRequest { Session = leadingSession },
+            AbortToken
+        );
+        alignedActive.IssuedAt.Should().Be(leadingNow);
+        alignedActive.ExpiresAt.Should().Be(leadingNow.AddMinutes(5));
+
+        var shortenedCall = () =>
+            issuer.IssueAsync(
+                new AccessTokenIssueRequest
+                {
+                    Session = leadingSession with { AbsoluteExpiresAt = leadingSession.CreatedAt.AddSeconds(-1) },
+                },
+                AbortToken
+            );
+        await shortenedCall.Should().ThrowAsync<InvalidOperationException>();
+
+        var alignedExpiredCall = () =>
+            issuer.IssueAsync(
+                new AccessTokenIssueRequest
+                {
+                    Session = new SessionRecord
+                    {
+                        SessionId = Guid.NewGuid(),
+                        SubjectId = "u1",
+                        LifetimeClass = SessionLifetimeClass.Standard,
+                        Generation = 1,
+                        CreatedAt = leadingNow.AddDays(5),
+                        IdleExpiresAt = leadingNow.AddDays(6),
+                        AbsoluteExpiresAt = leadingNow.AddDays(6),
+                        StoreClockOffset = TimeSpan.FromDays(-6) - TimeSpan.FromSeconds(1),
+                        FactorProofs = [],
+                    },
+                },
+                AbortToken
+            );
+        await alignedExpiredCall.Should().ThrowAsync<InvalidOperationException>();
+
         // Validator rejects incompatible algorithm/key kind, short HS512 key, and mismatched EC curve.
         var validator = new JwtTokenOptionsValidator();
 

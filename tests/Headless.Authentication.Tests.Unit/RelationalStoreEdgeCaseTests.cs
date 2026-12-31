@@ -64,11 +64,11 @@ public sealed class RelationalStoreEdgeCaseTests : TestBase
                 return clockChecks == 1
                     ?
                     [
-                        [0, 0, 0],
+                        [0, 0, 0, now],
                     ]
                     :
                     [
-                        [1, 1, 0],
+                        [1, 1, 0, deadline],
                     ];
             }
 

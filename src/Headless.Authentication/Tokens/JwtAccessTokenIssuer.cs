@@ -55,14 +55,20 @@ internal sealed class JwtAccessTokenIssuer(
         var lifetime = _ResolveLifetime(options, session, request.AccessTokenLifetime);
 
         // Clamp access token expiry so it never outlives the session's absolute deadline, and refuse already-expired
-        // sessions rather than extending them. Compare against remaining time before adding to avoid overflow.
-        if (session.AbsoluteExpiresAt <= now)
+        // sessions rather than extending them. When the session came from a store with its own clock (e.g. PostgreSQL
+        // or SQL Server), project AbsoluteExpiresAt onto the host TimeProvider via StoreClockOffset so host/DB skew or
+        // an advanced FakeTimeProvider succeeds while caller edits to AbsoluteExpiresAt are still honored.
+        var absoluteExpiresAt = session.StoreClockOffset is { } offset
+            ? _AddClamped(session.AbsoluteExpiresAt, offset)
+            : session.AbsoluteExpiresAt;
+
+        if (absoluteExpiresAt <= now)
         {
             throw new InvalidOperationException("Cannot issue an access token for an already-expired session.");
         }
 
-        var remaining = session.AbsoluteExpiresAt - now;
-        var expiresAt = lifetime >= remaining ? session.AbsoluteExpiresAt : now + lifetime;
+        var remaining = absoluteExpiresAt - now;
+        var expiresAt = lifetime >= remaining ? absoluteExpiresAt : now + lifetime;
 
         var tokenId = _guidGenerator.Create().ToString("N");
         var customClaims = new List<Claim>();
@@ -269,5 +275,20 @@ internal sealed class JwtAccessTokenIssuer(
         }
 
         return dict;
+    }
+
+    private static DateTimeOffset _AddClamped(DateTimeOffset instant, TimeSpan offset)
+    {
+        if (offset > DateTimeOffset.MaxValue - instant)
+        {
+            return DateTimeOffset.MaxValue;
+        }
+
+        if (offset < DateTimeOffset.MinValue - instant)
+        {
+            return DateTimeOffset.MinValue;
+        }
+
+        return instant + offset;
     }
 }
