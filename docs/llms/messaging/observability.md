@@ -96,6 +96,8 @@ Messaging registers its instruments with the host's `IMeterFactory`. To isolate 
 | `headless.messaging.backlog.pending` | ObservableGauge (`{message}`) | `headless.messaging.persistence.type` (`publish`, `consume`), `db.namespace` (absent for in-memory storage). Off unless `BacklogSamplingInterval` is set |
 | `headless.messaging.backlog.oldest_age` | ObservableGauge (s) | As `backlog.pending`. How long the oldest pending row has waited, `0` when none waits |
 | `headless.messaging.sequential.waiting` | ObservableGauge (`{message}`) | `messaging.consumer.group.name`. Messages a [sequential consumer](ordering.md#sequential-consumers) has taken in on this host that have not started |
+| `headless.messaging.sequential.parked_keys` | ObservableGauge (`{key}`) | `messaging.consumer.group.name`. Keys that a failed message holds until an operator acts; see [Parked keys](#parked-keys). Off unless `BacklogSamplingInterval` is set |
+| `headless.messaging.sequential.parked_messages` | ObservableGauge (`{message}`) | As `parked_keys`. Messages waiting behind those keys |
 | `headless.messaging.settlement.failures` | Counter (`{failure}`) | `messaging.system` (`nats`, `rabbitmq`), `messaging.operation.name` = `ack`, `error.type` (`channel_closed` or the exception type). Acks that did not reach the broker; the broker redelivers and the inbox deduplicates |
 | `headless.messaging.inbox.duplicates`, `.attempts`, `.recoveries`, `.terminal`, `.replays`, `.retention`, `.capabilities` | Counter | Consumer identity, lane, finite outcome, tier, and provider. Tenant only with `IncludeTenantIdInMetricTags` |
 | `headless.messaging.operator.operations` | Counter | `headless.messaging.operator.target_kind`, `headless.messaging.operator.operation`, `headless.messaging.lane`, `headless.messaging.inbox.outcome`, `headless.messaging.inbox.provider` |
@@ -170,3 +172,14 @@ A row is pending when it is not terminal and not scheduled for later:
 - Every replica samples the same storage-wide numbers. Aggregate the gauges across instances with `max`, never `sum`.
 - Every row in the tables counts, rows of another service that uses the same database and schema included. [Give each service its own schema](../messaging.md#host-options).
 - To alert on a broker outage, watch `backlog.oldest_age` for `persistence.type = publish`. `headless.messaging.outbox.terminal` counts published messages the framework gave up on, and `headless.messaging.consume.terminal` the consumed ones.
+
+### Parked keys
+
+A [sequential consumer that parks](ordering.md#park-a-key-after-a-failure) holds a key until an operator replays or discards the failed message, so alert when `headless.messaging.sequential.parked_keys` is above zero. `headless.messaging.sequential.parked_messages` says how much work waits behind those keys.
+
+- Both gauges come from the backlog sampler, so they report only when `BacklogSamplingInterval` is set.
+- A consumer reports its first value once it has a parked key, and `0` after its last key is released, until the host restarts.
+- Every replica reports the same store. Aggregate with `max`, never `sum`.
+- Parked messages also count as pending in `headless.messaging.backlog.pending` and age `headless.messaging.backlog.oldest_age` for `persistence.type = consume`. Read the two together before you treat an old backlog as a slow consumer.
+
+**Verify:** park a key and wait one interval. `parked_keys` reports `1` for the consumer, and `0` one interval after you discard the message.
