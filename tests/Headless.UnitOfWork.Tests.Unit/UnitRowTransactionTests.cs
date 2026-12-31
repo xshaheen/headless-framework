@@ -137,6 +137,52 @@ public sealed class UnitRowTransactionTests : TestBase
         table.Read("k").Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_apply_staged_rows_and_release_row_locks_before_on_completed_callbacks_run(
+        bool registerCallbackBeforeJoin
+    )
+    {
+        var factory = new UnitOfWorkFactory();
+        using var table = new InMemoryRowTable<string, string>(static key => key);
+        string? rowSeenByCallback = null;
+
+        await using var unit = await factory.BeginAsync(AbortToken);
+
+        // Waits on the lock rather than probing it: before the fix, a callback registered ahead of the join ran
+        // while the unit still held the lock, so CompleteAsync never returned.
+        async ValueTask onCompleted()
+        {
+            using var asyncLock = await table.LockAsync("k", AbortToken);
+            rowSeenByCallback = table.Read("k");
+        }
+
+        if (registerCallbackBeforeJoin)
+        {
+            unit.OnCompleted(onCompleted);
+        }
+
+        var tx = table.Join(unit);
+        await tx.LockAsync("k", AbortToken);
+        tx.Stage("k", "committed");
+
+        if (!registerCallbackBeforeJoin)
+        {
+            unit.OnCompleted(onCompleted);
+        }
+
+        await unit.CompleteAsync(AbortToken).Bounded();
+
+        rowSeenByCallback
+            .Should()
+            .Be(
+                "committed",
+                "a unit's commit applies its rows and releases its locks before OnCompleted callbacks run"
+            );
+        table.Read("k").Should().Be("committed");
+    }
+
     [Fact]
     public async Task should_throw_operation_canceled_when_locking_an_already_held_key_with_a_cancelled_token()
     {

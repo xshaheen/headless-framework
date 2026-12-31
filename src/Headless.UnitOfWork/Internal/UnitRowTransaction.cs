@@ -13,7 +13,7 @@ namespace Headless.UnitOfWork.Internal;
 /// A key the unit already holds is not locked again, so one unit can fence and then settle, or lock and then admit, the
 /// same key. Reads inside the unit see its own uncommitted writes first.
 /// </remarks>
-internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable, IUnitOfWorkFailureCleanup
+internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable, IUnitOfWorkCommitApply, IUnitOfWorkFailureCleanup
     where TKey : notnull
     where TRow : class
 {
@@ -28,10 +28,9 @@ internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable, IUnitOfWorkF
     {
         Table = table;
 
-        // Registered when the unit first touches this table, the same shape as the in-memory outbox buffer: the
-        // writes join the table only once the unit completes, and a failed unit releases its locks before OnFailed
-        // callbacks run (matching relational rollback).
-        unitOfWork.OnCompleted(_CommitAsync);
+        // The writes join the table only once the unit commits, before any OnCompleted callback runs (matching a
+        // relational commit), and a failed unit releases its locks before OnFailed callbacks run (matching relational
+        // rollback).
         unitOfWork.OnFailed(_ =>
         {
             Dispose();
@@ -254,7 +253,7 @@ internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable, IUnitOfWorkF
 
     void IUnitOfWorkFailureCleanup.ReleaseBeforeFailureDrain() => Dispose();
 
-    private ValueTask _CommitAsync()
+    void IUnitOfWorkCommitApply.ApplyBeforeCompletionDrain()
     {
         lock (_gate)
         {
@@ -265,13 +264,11 @@ internal sealed class UnitRowTransaction<TKey, TRow> : IDisposable, IUnitOfWorkF
 
             _staged.Clear();
 
-            // Released here rather than when the unit disposes its state after the whole completion drain: another
+            // Released here rather than when the unit disposes its state after the whole completion drain: a
             // completion callback waiting on one of these keys would otherwise wait on this drain forever.
             _ended = true;
             _ReleaseAll();
         }
-
-        return ValueTask.CompletedTask;
     }
 
     private void _ReleaseAll()
