@@ -350,6 +350,46 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         written.MaxAge.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_write_cookie_with_the_given_expiry_when_the_app_owns_the_session(bool persistent)
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        await using var provider = _BuildCookieProvider(clock);
+        var cookie = provider.GetRequiredService<IRefreshTokenCookie>();
+        var context = provider.GetRequiredService<IHttpContextAccessor>().HttpContext!;
+        var expiresAt = clock.GetUtcNow().AddDays(7);
+
+        cookie.Write("token", persistent ? expiresAt : null);
+
+        var written = SetCookieHeaderValue.Parse(context.Response.Headers.SetCookie.ToString());
+        written.Name.ToString().Should().Be("__Host-headless_session");
+        written.Value.ToString().Should().Be("token");
+        written.Expires.Should().Be(persistent ? expiresAt : null);
+        written.MaxAge.Should().BeNull();
+        written.Path.ToString().Should().Be("/");
+        written.Secure.Should().BeTrue();
+        written.HttpOnly.Should().BeTrue();
+        written.SameSite.Should().Be(Microsoft.Net.Http.Headers.SameSiteMode.Strict);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task should_refuse_a_cookie_expiry_that_is_not_in_the_future(int secondsFromNow)
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        await using var provider = _BuildCookieProvider(clock);
+        var cookie = provider.GetRequiredService<IRefreshTokenCookie>();
+        var context = provider.GetRequiredService<IHttpContextAccessor>().HttpContext!;
+
+        var act = () => cookie.Write("token", clock.GetUtcNow().AddSeconds(secondsFromNow));
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*Write(token, session)*");
+        context.Response.Headers.SetCookie.Should().BeEmpty();
+    }
+
     private static ServiceProvider _BuildCookieProvider(FakeTimeProvider clock)
     {
         var services = new ServiceCollection();
