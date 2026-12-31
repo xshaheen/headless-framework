@@ -48,7 +48,7 @@ public sealed class TenantCatalogOptions
     /// <remarks>
     /// Raise it to <see cref="MaxIdentifierLengthLimit"/> only for whole-host (custom-domain) identifiers. The bound
     /// runs before <see cref="IdentifierPattern"/> on unauthenticated input, so it also caps how much text a custom
-    /// pattern can be asked to backtrack over.
+    /// backtracking pattern can be asked to backtrack over.
     /// </remarks>
     public int MaxIdentifierLength { get; set; } = 63;
 
@@ -59,13 +59,32 @@ public sealed class TenantCatalogOptions
     public const int MaxIdentifierLengthLimit = 253;
 
     /// <summary>
-    /// The shape a normalized identifier must match before any cache or store lookup. Default:
-    /// <see cref="RegexPatterns.Slug"/> — lowercase letters, digits, and single hyphens between
-    /// segments (DNS-label form), matched after normalization.
-    /// A custom pattern must carry a match timeout: this regex runs on unauthenticated pre-auth input,
-    /// so <see cref="Regex.InfiniteMatchTimeout"/> is rejected at startup (see the validator).
+    /// The shape a normalized identifier must match before any cache or store lookup. Default: lowercase
+    /// letters, digits, and single hyphens between segments (DNS-label form), the same identifiers
+    /// <see cref="RegexPatterns.Slug"/> accepts, matched after normalization.
     /// </summary>
-    public Regex IdentifierPattern { get; set; } = RegexPatterns.Slug;
+    /// <remarks>
+    /// <para>
+    /// This regex runs on unauthenticated pre-auth input, so a custom pattern must either carry a match timeout or
+    /// use <see cref="RegexOptions.NonBacktracking"/>; startup rejects <see cref="Regex.InfiniteMatchTimeout"/> on
+    /// any other pattern. A match that times out rejects the identifier as invalid.
+    /// </para>
+    /// <para>
+    /// The default is non-backtracking and has no match timeout: a timeout measures wall-clock time, so a thread
+    /// that is descheduled mid-match would reject a valid identifier.
+    /// </para>
+    /// </remarks>
+    public Regex IdentifierPattern { get; set; } = DefaultIdentifierPattern;
+
+    // Built from RegexPatterns.Slug's text so the two cannot accept different identifiers. The timeout is explicit
+    // because the constructor without one takes the AppDomain-wide REGEX_DEFAULT_MATCH_TIMEOUT. Not
+    // [GeneratedRegex]: the source generator emits no matcher for NonBacktracking, only a cached constructor call.
+    internal static Regex DefaultIdentifierPattern { get; } =
+        new(
+            RegexPatterns.Slug.ToString(),
+            RegexOptions.NonBacktracking | RegexOptions.ExplicitCapture,
+            Regex.InfiniteMatchTimeout
+        );
 
     /// <summary>
     /// When <see langword="true"/>, resolution failures surface granular <c>g:</c> error codes and
@@ -99,22 +118,24 @@ internal sealed class TenantCatalogOptionsValidator : AbstractValidator<TenantCa
         RuleFor(x => x.UnknownIdentifierCacheExpiration).GreaterThanOrEqualTo(TimeSpan.Zero);
         RuleFor(x => x.MaxIdentifierLength).InclusiveBetween(1, TenantCatalogOptions.MaxIdentifierLengthLimit);
         RuleFor(x => x.IdentifierPattern).NotNull();
-        RuleFor(x => x.IdentifierPattern).Must(_HaveMatchTimeout).WithMessage(_InfiniteMatchTimeoutMessage);
+        RuleFor(x => x.IdentifierPattern).Must(_HaveBoundedMatch).WithMessage(_UnboundedMatchMessage);
         RuleFor(x => x.IgnoredIdentifiers).NotNull();
         RuleForEach(x => x.IgnoredIdentifiers).NotEmpty();
     }
 
-    private const string _InfiniteMatchTimeoutMessage =
-        "IdentifierPattern must specify a match timeout: it is evaluated on unauthenticated pre-auth input, "
-        + "so a backtracking pattern with Regex.InfiniteMatchTimeout is a denial-of-service surface. "
-        + "Use [GeneratedRegex] with matchTimeoutMilliseconds, or pass a matchTimeout to the Regex constructor.";
+    private const string _UnboundedMatchMessage =
+        "IdentifierPattern must specify a match timeout or use RegexOptions.NonBacktracking: it is evaluated on "
+        + "unauthenticated pre-auth input, so a backtracking pattern with Regex.InfiniteMatchTimeout is a "
+        + "denial-of-service surface. Either pass a match timeout (matchTimeoutMilliseconds on [GeneratedRegex], or "
+        + "matchTimeout on the Regex constructor), or add RegexOptions.NonBacktracking.";
 
-    // The framework default (RegexPatterns.Slug) is a [GeneratedRegex] carrying matchTimeoutMilliseconds,
-    // but a consumer-supplied `new Regex(pattern)` defaults to Regex.InfiniteMatchTimeout — a catastrophic
-    // backtracking pattern would then pin a thread on caller input instead of throwing
-    // RegexMatchTimeoutException. Null is left to the NotNull rule so both failures report distinctly.
-    private static bool _HaveMatchTimeout(Regex? pattern)
+    // A consumer-supplied `new Regex(pattern)` defaults to Regex.InfiniteMatchTimeout, so a catastrophic
+    // backtracking pattern would pin a thread on caller input. A non-backtracking match is linear in the input,
+    // which MaxIdentifierLength bounds. Null is left to the NotNull rule so both failures report distinctly.
+    private static bool _HaveBoundedMatch(Regex? pattern)
     {
-        return pattern is null || pattern.MatchTimeout != Regex.InfiniteMatchTimeout;
+        return pattern is null
+            || pattern.MatchTimeout != Regex.InfiniteMatchTimeout
+            || pattern.Options.HasFlag(RegexOptions.NonBacktracking);
     }
 }

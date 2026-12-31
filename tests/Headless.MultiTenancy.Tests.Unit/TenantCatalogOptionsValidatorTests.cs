@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.RegularExpressions;
 using FluentValidation.TestHelper;
+using Headless;
 using Headless.MultiTenancy;
 
 namespace Tests;
@@ -14,6 +16,83 @@ public sealed class TenantCatalogOptionsValidatorTests
     {
         // given
         var options = new TenantCatalogOptions();
+
+        // when
+        var result = _sut.TestValidate(options);
+
+        // then
+        result.ShouldNotHaveAnyValidationErrors();
+    }
+
+    [Fact]
+    public void should_default_to_a_non_backtracking_identifier_pattern_without_a_match_timeout()
+    {
+        // when
+        var pattern = new TenantCatalogOptions().IdentifierPattern;
+
+        // then — a wall-clock timeout would reject a valid identifier on a busy machine
+        pattern.Options.Should().HaveFlag(RegexOptions.NonBacktracking);
+        pattern.MatchTimeout.Should().Be(Regex.InfiniteMatchTimeout);
+    }
+
+    [Theory]
+    [InlineData("acme", true)]
+    [InlineData("acme-corp-2", true)]
+    [InlineData("123", true)]
+    [InlineData("a", true)]
+    [InlineData("", false)]
+    [InlineData("-", false)]
+    [InlineData("-acme", false)]
+    [InlineData("acme-", false)]
+    [InlineData("acme--corp", false)]
+    [InlineData("acme\n", false)]
+    [InlineData("\nacme", false)]
+    [InlineData("Acme", false)]
+    [InlineData("acme.com", false)]
+    [InlineData("acme_corp", false)]
+    [InlineData("acme corp", false)]
+    [InlineData("\u00e9cole", false)]
+    [InlineData("\u0661", false)]
+    public void should_accept_the_same_identifiers_as_the_shared_slug_pattern(string identifier, bool expected)
+    {
+        // when
+        var actual = new TenantCatalogOptions().IdentifierPattern.IsMatch(identifier);
+
+        // then
+        actual.Should().Be(expected);
+        RegexPatterns.Slug.IsMatch(identifier).Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_reject_a_backtracking_identifier_pattern_without_a_match_timeout()
+    {
+        // given
+        var options = new TenantCatalogOptions
+        {
+            IdentifierPattern = new Regex("^[a-z]+\\z", RegexOptions.None, Regex.InfiniteMatchTimeout),
+        };
+
+        // when
+        var result = _sut.TestValidate(options);
+
+        // then — the message names both ways out
+        result
+            .ShouldHaveValidationErrorFor(x => x.IdentifierPattern)
+            .Should()
+            .ContainSingle(failure =>
+                failure.ErrorMessage.Contains("match timeout", StringComparison.Ordinal)
+                && failure.ErrorMessage.Contains("NonBacktracking", StringComparison.Ordinal)
+            );
+    }
+
+    [Fact]
+    public void should_accept_a_non_backtracking_identifier_pattern_without_a_match_timeout()
+    {
+        // given
+        var options = new TenantCatalogOptions
+        {
+            IdentifierPattern = new Regex("^[a-z]+\\z", RegexOptions.NonBacktracking, Regex.InfiniteMatchTimeout),
+        };
 
         // when
         var result = _sut.TestValidate(options);
