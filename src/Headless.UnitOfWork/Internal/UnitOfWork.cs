@@ -21,6 +21,10 @@ internal sealed partial class UnitOfWork(IUnitOfWorkResource? resource, ILogger?
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<Type, object> _scopeState = [];
+
+    // Join order, which Dictionary enumeration does not promise. A store that joins its staged rows before the locks
+    // guarding them relies on the commit applying the rows before it releases the locks.
+    private readonly List<object> _scopeStateOrder = [];
     private readonly ILogger _logger = logger ?? NullLogger.Instance;
     private List<CompletedRegistration> _completedCallbacks = [];
     private List<FailedRegistration> _failedCallbacks = [];
@@ -138,7 +142,7 @@ internal sealed partial class UnitOfWork(IUnitOfWorkResource? resource, ILogger?
         Argument.IsNotNull(factory);
 
         // Exclusive lock by design — NOT a ConcurrentDictionary. The factory typically has a side effect (it
-        // registers an OnCompleted callback on construction), so the get-or-create must be atomic: a lock-free
+        // registers a callback or takes resources on construction), so the get-or-create must be atomic: a lock-free
         // double-create would register the callback twice and drain duplicate work.
         lock (_gate)
         {
@@ -153,6 +157,7 @@ internal sealed partial class UnitOfWork(IUnitOfWorkResource? resource, ILogger?
 
             var state = factory(view, arg);
             _scopeState.Add(type, state);
+            _scopeStateOrder.Add(state);
 
             return state;
         }
@@ -182,14 +187,32 @@ internal sealed partial class UnitOfWork(IUnitOfWorkResource? resource, ILogger?
     }
 
     /// <summary>
-    /// Runs the completion drain: the captured callbacks in registration order (fault-aggregating), then the
-    /// disposal of the captured scope-local state. Never writes <c>_state</c>: a callback fault surfaces after
+    /// Runs the completion drain: the commit of scope-local state that implements
+    /// <see cref="IUnitOfWorkCommitApply" />, then the captured callbacks in registration order (fault-aggregating),
+    /// then the disposal of the captured scope-local state. Never writes <c>_state</c>: a callback fault surfaces after
     /// the drain but leaves the unit <see cref="UnitOfWorkState.Completed" /> — the data is durable, and the
     /// exception must not be mistakable for a rollback.
     /// </summary>
     internal static async ValueTask DrainCompletedAsync(UnitOfWorkTerminalClaim claim)
     {
         var exceptions = new List<Exception>();
+
+        // In join order, so state joined first (staged rows) applies before state joined after it (the locks guarding
+        // those rows) releases.
+        foreach (var state in claim.ScopeState)
+        {
+            if (state is IUnitOfWorkCommitApply apply)
+            {
+                try
+                {
+                    apply.ApplyBeforeCompletionDrain();
+                }
+                catch (Exception ex)
+                {
+                    exceptions.Add(ex);
+                }
+            }
+        }
 
         foreach (var registration in claim.CompletedCallbacks)
         {
@@ -276,8 +299,9 @@ internal sealed partial class UnitOfWork(IUnitOfWorkResource? resource, ILogger?
             _completedCallbacks = [];
             _failedCallbacks = [];
             // Most units never call GetOrAdd; skip the copy on the framework's most frequent path.
-            scopeState = _scopeState.Count == 0 ? [] : [.. _scopeState.Values];
+            scopeState = _scopeStateOrder.Count == 0 ? [] : [.. _scopeStateOrder];
             _scopeState.Clear();
+            _scopeStateOrder.Clear();
         }
 
         claim = new UnitOfWorkTerminalClaim(this, completedCallbacks, failedCallbacks, scopeState);

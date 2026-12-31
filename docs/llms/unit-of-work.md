@@ -346,7 +346,7 @@ The owned `RunAsync(db, …)` call clears the context's change tracker when the 
 
 #### Commit outcome guarantees
 
-Once `CompleteAsync` claims the unit, `State` is `Completing` while the commit and resource cleanup settle. Enlistment and registration require `Active`. On a successful commit, the state becomes `Completed` before `OnCompleted` runs. On a commit fault, it becomes `Failed` and exposes `Failure` before `OnFailed` runs.
+Once `CompleteAsync` claims the unit, `State` is `Completing` while the commit and resource cleanup settle. Enlistment and registration require `Active`. On a successful commit, the state becomes `Completed` before `OnCompleted` runs. The framework's in-memory stores (sessions, TOTP, idempotency, fencing, and tabular imports) apply their writes and release their row locks as part of that commit, so every `OnCompleted` callback sees and can lock those rows, whatever order it registered in. On a commit fault, it becomes `Failed` and exposes `Failure` before `OnFailed` runs.
 
 A commit lands, fails for certain, or leaves its outcome unknown. The caller of `CompleteAsync`, or of any `RunAsync`, learns which from the exception type:
 

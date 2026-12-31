@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 
 namespace Headless.Authentication.InMemory;
 
@@ -57,7 +58,7 @@ internal sealed class CommittedRows<TRow>(Dictionary<Guid, TRow> rows, Action ma
 /// One unit's uncommitted writes over the committed rows, kept as unit-local state. The unit sees its own writes, no one
 /// else does, and they reach the committed rows only when the unit completes.
 /// </summary>
-internal sealed class StagedRows<TRow> : IRowView<TRow>
+internal sealed class StagedRows<TRow> : IRowView<TRow>, IUnitOfWorkCommitApply
     where TRow : class
 {
     private readonly CommittedRows<TRow> _committed;
@@ -65,19 +66,18 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>
     private readonly Dictionary<Guid, TRow> _own = [];
     private readonly List<(Guid Id, Func<TRow?, TRow?> Change)> _changes = [];
 
-    private StagedRows(IUnitOfWork unitOfWork, CommittedRows<TRow> committed, Lock gate)
+    private StagedRows(CommittedRows<TRow> committed, Lock gate)
     {
         _committed = committed;
         _gate = gate;
-        unitOfWork.OnCompleted(_CommitAsync);
     }
 
     public IEnumerable<TRow> Rows => _committed.Except(_own).Concat(_own.Values);
 
     public static StagedRows<TRow> Join(IUnitOfWork unitOfWork, CommittedRows<TRow> committed, Lock gate)
     {
-        return unitOfWork.GetOrAdd((committed, gate), static (unit, state) =>
-            new StagedRows<TRow>(unit, state.committed, state.gate)
+        return unitOfWork.GetOrAdd((committed, gate), static (_, state) =>
+            new StagedRows<TRow>(state.committed, state.gate)
         );
     }
 
@@ -136,7 +136,9 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>
         }
     }
 
-    private ValueTask _CommitAsync()
+    // Applied when the unit commits, before any OnCompleted callback runs, so a callback sees the committed rows
+    // whatever order it was registered in.
+    void IUnitOfWorkCommitApply.ApplyBeforeCompletionDrain()
     {
         lock (_gate)
         {
@@ -145,8 +147,6 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>
                 _committed.Write(id, change);
             }
         }
-
-        return ValueTask.CompletedTask;
     }
 }
 

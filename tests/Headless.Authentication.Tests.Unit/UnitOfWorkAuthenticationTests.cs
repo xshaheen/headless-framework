@@ -943,6 +943,41 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
     }
 
     [Fact]
+    public async Task should_let_an_early_completion_callback_refresh_the_session_its_unit_rotated()
+    {
+        await using var provider = _CreateProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var issued = await sessions.IssueAsync(_MakeSession("cb-refresh-user"), AbortToken);
+        string? rotatedToken = null;
+        SessionRefreshResult? callbackRefresh = null;
+
+        await using var unit = await factory.BeginAsync(AbortToken);
+
+        // Registered before the unit's refresh joins the store, so it runs ahead of anything the store registers.
+        unit.OnCompleted(async () =>
+            callbackRefresh = await sessions.RefreshAsync(
+                new SessionRefreshRequest { RefreshToken = rotatedToken! },
+                cancellationToken: AbortToken
+            )
+        );
+        var refreshed = await unit.Sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+            cancellationToken: AbortToken
+        );
+        refreshed.Succeeded.Should().BeTrue();
+        rotatedToken = refreshed.RefreshToken;
+
+        await unit.CompleteAsync(AbortToken).Bounded();
+
+        callbackRefresh.Should().NotBeNull();
+        callbackRefresh!.Succeeded.Should().BeTrue("the unit's commit applied the rotation before its callbacks ran");
+        callbackRefresh.Session!.SessionId.Should().Be(issued.Session.SessionId);
+        (await sessions.IsActiveAsync(issued.Session.SessionId, AbortToken)).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task should_not_wait_when_revocations_race_uncommitted_rotations_in_other_units()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));

@@ -28,7 +28,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
     private readonly TimeProvider _timeProvider;
     private readonly InMemoryAuthenticationOptions _options;
 
-    private sealed class UncommittedRotations : IUnitOfWorkFailureCleanup, IDisposable
+    private sealed class UncommittedRotations : IUnitOfWorkCommitApply, IUnitOfWorkFailureCleanup, IDisposable
     {
         private readonly InMemorySessionStore _store;
 
@@ -36,11 +36,6 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         {
             _store = store;
             UnitOfWork = unitOfWork;
-            unitOfWork.OnCompleted(() =>
-            {
-                Release();
-                return ValueTask.CompletedTask;
-            });
             unitOfWork.OnFailed(_ =>
             {
                 Release();
@@ -56,6 +51,8 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         public bool Ended { get; set; }
 
         public void Release() => _store._ReleaseUncommittedRotations(this);
+
+        void IUnitOfWorkCommitApply.ApplyBeforeCompletionDrain() => Release();
 
         void IUnitOfWorkFailureCleanup.ReleaseBeforeFailureDrain() => Release();
 
@@ -486,8 +483,9 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         Argument.IsNotNull(request);
         PortableField.Optional(request.ActiveKeyId, SessionFieldLimits.KeyIdMaxLength, nameof(request.ActiveKeyId));
 
-        // Joined in commit order: the staged rows reach the committed rows before the unit forgets its uncommitted
-        // rotations, and both before it releases the session's rotation lock.
+        // Joined in commit order, which the unit applies before any OnCompleted callback runs: the staged rows reach the
+        // committed rows before the unit forgets its uncommitted rotations, and both before it releases the session's
+        // rotation lock.
         var staged = StagedRows<SessionStoreRecord>.Join(unitOfWork, _committed, _gate);
         var uncommitted = unitOfWork.GetOrAdd(this, static (unit, store) => new UncommittedRotations(store, unit));
         await _rotations.Join(unitOfWork).LockAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
@@ -1077,7 +1075,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
 
     /// <summary>
     /// The sessions another live unit has rotated but not yet committed. A failed unit's rotation never lands, so it
-    /// does not count; a completed unit's does, even while an earlier completion callback runs before its rows apply.
+    /// does not count; a completing unit's does, until its commit applies the rows.
     /// </summary>
     private HashSet<Guid>? _LiveUncommittedRotationsLocked(IUnitOfWork? exceptUnit)
     {
