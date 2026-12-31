@@ -525,7 +525,7 @@ public static partial class PostgreSqlSearch
     [GeneratedRegex(
         @"(?:^|\s)(?:-c\s*|--)?pg_trgm\.word_similarity_threshold\s*=",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: 1000
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     private static partial Regex WordSimilarityThresholdOptionRegex { get; }
 

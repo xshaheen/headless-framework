@@ -58,10 +58,9 @@ internal sealed class RelationalAuditLogStorageOptionsValidator : AbstractValida
                 RuleFor(x => x.JsonColumnType!.Value).Must(jsonColumnTypes.Contains).WithMessage(jsonColumnTypeMessage);
             }
         );
-        // The column type is spliced into DDL, so only a plain type name with an optional precision is accepted.
         RuleFor(x => x.CreatedAtColumnType!)
             .MaximumLength(64)
-            .Matches(@"^[A-Za-z][A-Za-z0-9 ]*(\([0-9]+\))?\z")
+            .Matches(AuditLogColumnType.Pattern)
             .When(x => !string.IsNullOrEmpty(x.CreatedAtColumnType));
         RuleFor(x => x.PurgeAuthority).IsInEnum();
         RuleFor(x => x.Partitioning).IsInEnum();

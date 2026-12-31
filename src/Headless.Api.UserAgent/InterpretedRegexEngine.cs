@@ -60,11 +60,12 @@ internal sealed class InterpretedRegexEngine : IRegexEngine
     private Regex _GetRegex(string pattern)
     {
         // CultureInvariant: a cached pattern must not keep the casing rules of the request that parsed it first.
-#pragma warning disable MA0009 // A timeout makes this worse: it fails a request the library answers. MaxUserAgentLength caps the input.
+        // No timeout: it would fail a request the library answers. MaxUserAgentLength caps the input. The value is explicit
+        // because an omitted one takes the process default, REGEX_DEFAULT_MATCH_TIMEOUT.
         return _regexes.GetOrAdd(pattern, static x => new Regex(
             x,
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+            Regex.InfiniteMatchTimeout
         ));
-#pragma warning restore MA0009
     }
 }

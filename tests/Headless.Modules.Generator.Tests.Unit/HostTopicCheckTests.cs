@@ -36,6 +36,7 @@ public sealed class HostTopicCheckTests : TestBase
         public sealed record Placed(int Id);
         public sealed record Quote(int Id);
         public sealed record Wrapper<T>(T Value);
+        public static class @event { public sealed record Raised(int Id); }
         """
     );
 
@@ -193,6 +194,7 @@ public sealed class HostTopicCheckTests : TestBase
     [Theory]
     [InlineData("Placed[]", "CommittedTopic<Placed[]> Placed")]
     [InlineData("Wrapper<Placed>", "CommittedTopic<Wrapper<Placed>> Wrapper")]
+    [InlineData("Wrapper<@event.Raised>", "CommittedTopic<Wrapper<Raised>> Wrapper")]
     public void should_name_the_same_line_as_the_start_for_a_message_with_other_types_in_it(
         string message,
         string expected

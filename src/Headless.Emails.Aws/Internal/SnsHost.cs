@@ -47,7 +47,7 @@ internal static partial class SnsHost
     [GeneratedRegex(
         @"\A/[A-Za-z0-9_-]+\.pem\z",
         RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     private static partial Regex _CertificatePathRegex { get; }
 }

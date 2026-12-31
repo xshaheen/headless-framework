@@ -50,7 +50,7 @@ internal sealed partial class SesWebhookOptionsValidator : AbstractValidator<Ses
     [GeneratedRegex(
         @"\Aarn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}\z",
         RegexOptions.CultureInvariant,
-        matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     private static partial Regex _TopicArnRegex { get; }
 }

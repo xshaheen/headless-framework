@@ -452,10 +452,6 @@ public sealed partial class HeadlessDashboardSetupBuilder
         }
     }
 
-    [GeneratedRegex(
-        @"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\z",
-        RegexOptions.None,
-        matchTimeoutMilliseconds: RegexPatterns.MatchTimeoutMilliseconds
-    )]
+    [GeneratedRegex(@"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\z", RegexOptions.None, matchTimeoutMilliseconds: Timeout.Infinite)]
     private static partial Regex _ModuleIdRegex { get; }
 }

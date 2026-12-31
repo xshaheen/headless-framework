@@ -892,29 +892,45 @@ public static partial class PublishedPortProbes
         return result.ExitCode == 0 && hostName.Length > 0 ? hostName : null;
     }
 
-    [GeneratedRegex(@"^HTTP/\d(\.\d)? (?<value>\d{3})", RegexOptions.ExplicitCapture, 1000)]
+    [GeneratedRegex(
+        @"^HTTP/\d(\.\d)? (?<value>\d{3})",
+        RegexOptions.ExplicitCapture,
+        matchTimeoutMilliseconds: Timeout.Infinite
+    )]
     private static partial Regex _HttpStatus { get; }
 
     [GeneratedRegex(
         @"^Content-Length:[ \t]*(?<value>\d+)[ \t]*\r?$",
         RegexOptions.ExplicitCapture | RegexOptions.IgnoreCase | RegexOptions.Multiline,
-        1000
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     private static partial Regex _HttpContentLength { get; }
 
     [GeneratedRegex(
-        @"^Transfer-Encoding:[ \t]*.*\bchunked\b",
+        @"^Transfer-Encoding:.*\bchunked\b",
         RegexOptions.ExplicitCapture | RegexOptions.IgnoreCase | RegexOptions.Multiline,
-        1000
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     private static partial Regex _HttpChunked { get; }
 
-    [GeneratedRegex(@"run_id:(?<value>[0-9a-f]+)", RegexOptions.ExplicitCapture, 1000)]
+    [GeneratedRegex(
+        @"run_id:(?<value>[0-9a-f]+)",
+        RegexOptions.ExplicitCapture,
+        matchTimeoutMilliseconds: Timeout.Infinite
+    )]
     private static partial Regex _RedisRunIdLine { get; }
 
-    [GeneratedRegex("\"session_id\"\\s*:\\s*\"(?<value>[^\"]+)\"", RegexOptions.ExplicitCapture, 1000)]
+    [GeneratedRegex(
+        "\"session_id\"\\s*:\\s*\"(?<value>[^\"]+)\"",
+        RegexOptions.ExplicitCapture,
+        matchTimeoutMilliseconds: Timeout.Infinite
+    )]
     private static partial Regex _LocalStackSession { get; }
 
-    [GeneratedRegex(@"^cluster\.id=(?<value>\S+)", RegexOptions.ExplicitCapture | RegexOptions.Multiline, 1000)]
+    [GeneratedRegex(
+        @"^cluster\.id=(?<value>\S+)",
+        RegexOptions.ExplicitCapture | RegexOptions.Multiline,
+        matchTimeoutMilliseconds: Timeout.Infinite
+    )]
     private static partial Regex _KafkaStoredClusterId { get; }
 }

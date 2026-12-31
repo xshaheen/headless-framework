@@ -695,6 +695,6 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
 
     private readonly record struct CadenceKey(string Expression, string TimeZoneId, CronZoneTransition Transition);
 
-    [GeneratedRegex(@"\s+", RegexOptions.None, matchTimeoutMilliseconds: 1000)]
+    [GeneratedRegex(@"\s+", RegexOptions.None, matchTimeoutMilliseconds: Timeout.Infinite)]
     private static partial Regex ReplaceRegex { get; }
 }

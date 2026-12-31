@@ -98,7 +98,7 @@ public static partial class HeadlessSqlConnectionExtensions
     [GeneratedRegex(
         @"(?:^|;)\s*(?:password|pwd)\s*=",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-        Headless.RegexPatterns.MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     private static partial Regex _PasswordKeyword { get; }
 }

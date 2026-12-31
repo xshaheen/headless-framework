@@ -66,12 +66,14 @@ internal sealed class MissingTopicCheck : HostCheck
     // The start names the same line, with the type as a file with the right usings writes it.
     private static string _LineOf(HostType message)
     {
+        // The first name of a run starts at @ or at its first letter, so that a long name with no dot is scanned once
+        // rather than once from each of its letters.
         var type = Regex.Replace(
             message.Name,
-            @"(?:@?\w+\.)+",
+            @"(?:(?:@|(?<!\w))\w+\.)+",
             "",
             RegexOptions.CultureInvariant,
-            TimeSpan.FromSeconds(1)
+            Regex.InfiniteMatchTimeout
         );
 
         return $"public static readonly CommittedTopic<{type}> {type.Split('<', '[')[0]} = new(\"the.name\");";

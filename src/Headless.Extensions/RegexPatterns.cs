@@ -5,18 +5,29 @@ using System.Text.RegularExpressions;
 namespace Headless;
 
 /// <summary>
-/// Shared, source-generated (<see cref="System.Text.RegularExpressions.GeneratedRegexAttribute"/>),
-/// compiled regular expressions for common validation and parsing tasks (email, IP, URL, slug,
-/// numbers, RTL/Arabic text, etc.). Every pattern is compiled with
-/// <see cref="System.Text.RegularExpressions.RegexOptions.ExplicitCapture"/> and a
-/// <see cref="MatchTimeoutMilliseconds"/> match timeout to guard against catastrophic backtracking
-/// (ReDoS). Matching against these instances can therefore throw
-/// <see cref="System.Text.RegularExpressions.RegexMatchTimeoutException"/> if an input exceeds the
-/// timeout.
+/// Shared regular expressions for common validation and parsing tasks (email, IP, URL, slug, numbers, RTL/Arabic text,
+/// etc.). Every pattern uses <see cref="System.Text.RegularExpressions.RegexOptions.ExplicitCapture"/> and matches in
+/// time that grows linearly with the input, so none of them has a match timeout and none throws
+/// <see cref="System.Text.RegularExpressions.RegexMatchTimeoutException"/>.
 /// </summary>
+/// <remarks>
+/// A match timeout measures wall-clock time, so on a busy machine it fails short, valid input. A pattern that the
+/// backtracking engine matches in linear time is source-generated. The others use
+/// <see cref="System.Text.RegularExpressions.RegexOptions.NonBacktracking"/>, which the source generator does not
+/// support, and are built on first use.
+/// </remarks>
 public static partial class RegexPatterns
 {
-    /// <summary>Match-timeout, in milliseconds, applied to every pattern in this class to bound worst-case matching time.</summary>
+    /// <summary>
+    /// A match timeout, in milliseconds, for a pattern of your own whose matching time you cannot bound. No pattern in
+    /// this class uses it.
+    /// </summary>
+    /// <remarks>
+    /// The timeout measures wall-clock time, so a busy machine can fail short, valid input with
+    /// <see cref="System.Text.RegularExpressions.RegexMatchTimeoutException"/>. Prefer a linear pattern or
+    /// <see cref="System.Text.RegularExpressions.RegexOptions.NonBacktracking"/>, with
+    /// <see cref="System.Text.RegularExpressions.Regex.InfiniteMatchTimeout"/>.
+    /// </remarks>
     public const int MatchTimeoutMilliseconds = 200;
 
     /// <summary><see cref="MatchTimeoutMilliseconds"/> expressed as a <see cref="TimeSpan"/>, for APIs that take a timeout duration.</summary>
@@ -30,7 +41,7 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: @"^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex EmailAddress { get; }
 
@@ -75,7 +86,7 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: @"[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF\u08A0-\u08FF]",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex ArabicCharacters { get; }
 
@@ -83,7 +94,7 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: @"[\u0600-\u06ff]|[\u0750-\u077f]|[\ufb50-\ufbc1]|[\ufbd3-\ufd3f]|[\ufd50-\ufd8f]|[\ufd92-\ufdc7]|[\ufe70-\ufefc]|[\uFDF0-\uFDFD]",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex RtlCharacters { get; }
 
@@ -91,7 +102,7 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: "^[0-9]{14}\\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex EgyptianNationalId { get; }
 
@@ -99,7 +110,7 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: @"\s+",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex Spaces { get; }
 
@@ -107,23 +118,23 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: "[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD]",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex HiddenChars { get; }
 
     /// <summary>Matches leading and trailing quotes.</summary>
-    [GeneratedRegex(
-        pattern: "^\\s*['\"]+|['\"]+\\s*$",
-        options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
-    )]
-    public static partial Regex Quotes { get; }
+    public static Regex Quotes =>
+        field ??= new(
+            pattern: "^\\s*['\"]+|['\"]+\\s*$",
+            options: RegexOptions.NonBacktracking | RegexOptions.ExplicitCapture,
+            matchTimeout: Regex.InfiniteMatchTimeout
+        );
 
     /// <summary>Matches IPv4 IP address.</summary>
     [GeneratedRegex(
         pattern: @"^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex Ip4 { get; }
 
@@ -131,7 +142,7 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: @"^(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex Ip6 { get; }
 
@@ -139,23 +150,23 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: @"((^((([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]))\z)|(^((([0-9A-Fa-f]{1,4}:){7}([0-9A-Fa-f]{1,4}|:))|(([0-9A-Fa-f]{1,4}:){6}(:[0-9A-Fa-f]{1,4}|((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3})|:))|(([0-9A-Fa-f]{1,4}:){5}(((:[0-9A-Fa-f]{1,4}){1,2})|:((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3})|:))|(([0-9A-Fa-f]{1,4}:){4}(((:[0-9A-Fa-f]{1,4}){1,3})|((:[0-9A-Fa-f]{1,4})?:((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}))|:))|(([0-9A-Fa-f]{1,4}:){3}(((:[0-9A-Fa-f]{1,4}){1,4})|((:[0-9A-Fa-f]{1,4}){0,2}:((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}))|:))|(([0-9A-Fa-f]{1,4}:){2}(((:[0-9A-Fa-f]{1,4}){1,5})|((:[0-9A-Fa-f]{1,4}){0,3}:((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}))|:))|(([0-9A-Fa-f]{1,4}:){1}(((:[0-9A-Fa-f]{1,4}){1,6})|((:[0-9A-Fa-f]{1,4}){0,4}:((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}))|:))|(:(((:[0-9A-Fa-f]{1,4}){1,7})|((:[0-9A-Fa-f]{1,4}){0,5}:((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}))|:)))(%.+)?\z))",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex Ip { get; }
 
     /// <summary>Matches a URL with an optional protocol prefix (<c>http://</c>, <c>https://</c>, <c>ftp://</c>, <c>file://</c>).</summary>
-    [GeneratedRegex(
-        pattern: @"^((https?|ftp|file):\/\/)?([0-9a-z\.-]+)\.([a-z\.]{2,6})[\/\w \.-]*\/?\z",
-        options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
-    )]
-    public static partial Regex Url { get; }
+    public static Regex Url =>
+        field ??= new(
+            pattern: @"^((https?|ftp|file):\/\/)?([0-9a-z\.-]+)\.([a-z\.]{2,6})[\/\w \.-]*\/?\z",
+            options: RegexOptions.NonBacktracking | RegexOptions.ExplicitCapture,
+            matchTimeout: Regex.InfiniteMatchTimeout
+        );
 
     /// <summary>Matches a URL that begins with <c>http://</c> or <c>https://</c>.</summary>
     [GeneratedRegex(
         pattern: @"^https?:\/\/(www\.)?[-a-zA-Z0-9@:%._\+~#=]{2,256}\.[a-z]{2,6}\b([-a-zA-Z0-9@:%_\+.~#()?&//=]*)\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex HttpUrl { get; }
 
@@ -163,7 +174,7 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: @"^http(?:s?):\/\/(?:www\.)?youtu(?:be\.com\/watch\?v=|\.be\/)([\w\-_]*)(&(amp;)?[\w?=]*)?\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex YoutubeVideoUrl { get; }
 
@@ -171,7 +182,7 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: @"^[a-zA-Z0-9][a-zA-Z0-9\- ]{0,10}[a-zA-Z0-9]\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex ZipCode { get; }
 
@@ -179,7 +190,7 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: "^[a-zA-Z0-9]([-_.](?![-_.])|[a-zA-Z0-9]){1,28}[a-zA-Z0-9]\\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex Username { get; }
 
@@ -188,41 +199,52 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*\\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex Slug { get; }
 
     /// <summary>Matches a complete XML or HTML tag, capturing the tag name in group 1.</summary>
+    /// <remarks>
+    /// The closing tag's name is read first and then required at the start. Trying each length of the opening name
+    /// against the closing one, as <c>^&lt;(?&lt;1&gt;[a-z1-6]+)[^&lt;]*&gt;.*&lt;\/\1&gt;\z</c> does, takes time that grows with
+    /// the cube of the input's length.
+    /// </remarks>
     [GeneratedRegex(
-        pattern: @"^<(?<1>[a-z1-6]+)[^<]*(?:>(.*)<\/\1>| *\/>)\z",
+        pattern: @"^<(?:(?=(?>[^<]*>)(?>.*<)\/(?<1>[a-z1-6]+)>\z)(?<1>\1)[\s\S]*|(?<1>(?>[a-z1-6]+))[^<]*\/>)\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex XmlTag { get; }
 
     /// <summary>Matches HTML comments (<c>&lt;!-- ... --&gt;</c>), e.g. to strip them from markup.</summary>
-    [GeneratedRegex(
-        pattern: "<!--.*?-->",
-        options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
-    )]
-    public static partial Regex HtmlComments { get; }
+    public static Regex HtmlComments =>
+        field ??= new(
+            pattern: "<!--.*?-->",
+            options: RegexOptions.NonBacktracking | RegexOptions.ExplicitCapture,
+            matchTimeout: Regex.InfiniteMatchTimeout
+        );
 
     /// <summary>Matches HTML <c>&lt;script&gt;</c> elements (including their content; singleline, case-insensitive), e.g. to strip them from markup.</summary>
-    [GeneratedRegex(
-        pattern: @"(?s)<script\b.*?(?:/>|</script\s*>)",
-        options: RegexOptions.Compiled | RegexOptions.ExplicitCapture | RegexOptions.IgnoreCase,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
-    )]
-    public static partial Regex HtmlScripts { get; }
+    public static Regex HtmlScripts =>
+        field ??= new(
+            pattern: @"(?s)<script\b.*?(?:/>|</script\s*>)",
+            options: RegexOptions.NonBacktracking
+                | RegexOptions.ExplicitCapture
+                | RegexOptions.IgnoreCase
+                | RegexOptions.CultureInvariant,
+            matchTimeout: Regex.InfiniteMatchTimeout
+        );
 
     /// <summary>Matches HTML <c>&lt;style&gt;</c> elements (including their content; singleline, case-insensitive), e.g. to strip them from markup.</summary>
-    [GeneratedRegex(
-        pattern: @"(?s)<style\b.*?(?:/>|</style\s*>)",
-        options: RegexOptions.Compiled | RegexOptions.ExplicitCapture | RegexOptions.IgnoreCase,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
-    )]
-    public static partial Regex HtmlStyles { get; }
+    public static Regex HtmlStyles =>
+        field ??= new(
+            pattern: @"(?s)<style\b.*?(?:/>|</style\s*>)",
+            options: RegexOptions.NonBacktracking
+                | RegexOptions.ExplicitCapture
+                | RegexOptions.IgnoreCase
+                | RegexOptions.CultureInvariant,
+            matchTimeout: Regex.InfiniteMatchTimeout
+        );
 
     /// <summary>Matches a file URL or path that includes a file extension; accepts absolute URLs (<c>http://</c>, <c>https://</c>), UNC paths, and relative paths.</summary>
     /// <example>/api.example.com/file.jpg</example>
@@ -230,18 +252,18 @@ public static partial class RegexPatterns
     /// <example>/directory/file.ext</example>
     /// <example>http://download.org/file.mov</example>
     /// <example>https://google.com/builder.example.com/2042/Bundle_develop_US.Localization_NP12416_2042.zip</example>
-    [GeneratedRegex(
-        pattern: @"^((\/|\\|\/\/|https?:\\\\|https?:\/\/)[a-z0-9 _@\-^!#$%&+={}.\/\\\[\]]+)+\.[a-z]+\z",
-        options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
-    )]
-    public static partial Regex FilePathUrl { get; }
+    public static Regex FilePathUrl =>
+        field ??= new(
+            pattern: @"^((\/|\\|\/\/|https?:\\\\|https?:\/\/)[a-z0-9 _@\-^!#$%&+={}.\/\\\[\]]+)+\.[a-z]+\z",
+            options: RegexOptions.NonBacktracking | RegexOptions.ExplicitCapture,
+            matchTimeout: Regex.InfiniteMatchTimeout
+        );
 
     /// <summary>Matches an integer number, with an optional leading minus sign.</summary>
     [GeneratedRegex(
         pattern: "^-?[0-9]+\\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex IntegerNumber { get; }
 
@@ -249,7 +271,7 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: @"^-?[0-9]+([.,][0-9]+)?\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex DecimalNumber { get; }
 
@@ -257,7 +279,7 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: "^#?([a-f0-9]{6}|[a-f0-9]{3})\\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex HexNumber { get; }
 
@@ -265,7 +287,7 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: @"^((((0?[1-9]|[12][0-9]|3[01])[\.\-\/](0?[13578]|1[02])[\.\-\/]((1[6-9]|[2-9][0-9])?[0-9]{2}))|((0?[1-9]|[12][0-9]|30)[\.\-\/](0?[13456789]|1[012])[\.\-\/]((1[6-9]|[2-9][0-9])?[0-9]{2}))|((0?[1-9]|1[0-9]|2[0-8])[\.\-\/]0?2[\.\-\/]((1[6-9]|[2-9][0-9])?[0-9]{2}))|(29[\.\-\/]0?2[\.\-\/]((1[6-9]|[2-9][0-9])?(0[48]|[2468][048]|[13579][26])|((16|[2468][048]|[3579][26])00)|00)))|(((0[1-9]|[12][0-9]|3[01])(0[13578]|1[02])((1[6-9]|[2-9][0-9])?[0-9]{2}))|((0[1-9]|[12][0-9]|30)(0[13456789]|1[012])((1[6-9]|[2-9][0-9])?[0-9]{2}))|((0[1-9]|1[0-9]|2[0-8])02((1[6-9]|[2-9][0-9])?[0-9]{2}))|(2902((1[6-9]|[2-9][0-9])?(0[48]|[2468][048]|[13579][26])|((16|[2468][048]|[3579][26])00)|00)))) ?((20|21|22|23|[01][0-9]|[0-9])(([:.][0-5][0-9]){1,2}))?\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex Date { get; } //46494941649
 
@@ -273,7 +295,7 @@ public static partial class RegexPatterns
     [GeneratedRegex(
         pattern: @"^(?:[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:-[0-9]{1,3})?|[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\/[0-9]{1,2})\z",
         options: RegexOptions.Compiled | RegexOptions.ExplicitCapture,
-        matchTimeoutMilliseconds: MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     public static partial Regex IpAddressRange { get; }
 }

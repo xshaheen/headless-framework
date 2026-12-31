@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using RegexPatterns = Headless.RegexPatterns;
@@ -9,20 +8,6 @@ namespace Tests.Constants;
 
 public sealed class RegexPatternsTests
 {
-    // The product patterns time out after 100 ms of wall-clock time, which a CPU-starved test thread can pass on a
-    // five-character input. The tests check what each pattern matches through an equivalent regex with no timeout;
-    // should_bound_every_pattern_with_the_match_timeout keeps the product timeout itself under test.
-    private static readonly ConcurrentDictionary<Regex, Regex> _UnboundedPatterns = new();
-
-    private static Regex _Unbounded(Regex pattern)
-    {
-        return _UnboundedPatterns.GetOrAdd(pattern, static p => new Regex(
-            p.ToString(),
-            p.Options & ~RegexOptions.Compiled,
-            Regex.InfiniteMatchTimeout
-        ));
-    }
-
     public static TheoryData<string> AllPatternNames =>
         [
             .. typeof(RegexPatterns)
@@ -33,13 +18,30 @@ public sealed class RegexPatternsTests
 
     [Theory]
     [MemberData(nameof(AllPatternNames))]
-    public void should_bound_every_pattern_with_the_match_timeout(string patternName)
+    public void should_have_no_wall_clock_timeout_when_pattern_is_shared(string patternName)
     {
         // when
         var regex = (Regex)typeof(RegexPatterns).GetProperty(patternName)!.GetValue(null)!;
 
         // then
-        regex.MatchTimeout.Should().Be(RegexPatterns.MatchTimeout);
+        regex.MatchTimeout.Should().Be(Regex.InfiniteMatchTimeout);
+        typeof(RegexPatterns).GetProperty(patternName)!.GetValue(null).Should().BeSameAs(regex);
+    }
+
+    [Fact]
+    public void should_have_no_wall_clock_timeout_when_pattern_is_a_storage_identifier()
+    {
+        // when
+        var patterns = typeof(Headless.StorageIdentifier)
+            .GetNestedTypes(BindingFlags.Public)
+            .SelectMany(static type => type.GetProperties(BindingFlags.Public | BindingFlags.Static))
+            .Where(static property => property.PropertyType == typeof(Regex))
+            .Select(static property => (Regex)property.GetValue(null)!)
+            .ToList();
+
+        // then
+        patterns.Should().HaveCountGreaterThanOrEqualTo(2);
+        patterns.Should().AllSatisfy(static x => x.MatchTimeout.Should().Be(Regex.InfiniteMatchTimeout));
     }
 
     [Theory]
@@ -50,7 +52,7 @@ public sealed class RegexPatternsTests
     public void should_match_expected_results_when_email_address(string input, bool isMatch)
     {
         // given
-        var result = _Unbounded(RegexPatterns.EmailAddress).IsMatch(input);
+        var result = RegexPatterns.EmailAddress.IsMatch(input);
 
         // when
         result.Should().Be(isMatch);
@@ -63,7 +65,7 @@ public sealed class RegexPatternsTests
     public void arabic_characters_should_match_expected_results(string input, bool isMatch)
     {
         // given
-        var result = _Unbounded(RegexPatterns.ArabicCharacters).IsMatch(input);
+        var result = RegexPatterns.ArabicCharacters.IsMatch(input);
 
         // when
         result.Should().Be(isMatch);
@@ -75,7 +77,7 @@ public sealed class RegexPatternsTests
     public void should_match_expected_results_when_rtl_characters(string input, bool isMatch)
     {
         // given
-        var result = _Unbounded(RegexPatterns.RtlCharacters).IsMatch(input);
+        var result = RegexPatterns.RtlCharacters.IsMatch(input);
 
         // when
         result.Should().Be(isMatch);
@@ -88,7 +90,7 @@ public sealed class RegexPatternsTests
     public void should_match_expected_results_when_egyptian_national_id(string input, bool isMatch)
     {
         // given
-        var result = _Unbounded(RegexPatterns.EgyptianNationalId).IsMatch(input);
+        var result = RegexPatterns.EgyptianNationalId.IsMatch(input);
 
         // when
         result.Should().Be(isMatch);
@@ -101,7 +103,7 @@ public sealed class RegexPatternsTests
     public void should_match_expected_results_when_spaces(string input, bool isMatch)
     {
         // given
-        var result = _Unbounded(RegexPatterns.Spaces).IsMatch(input);
+        var result = RegexPatterns.Spaces.IsMatch(input);
 
         // when
         result.Should().Be(isMatch);
@@ -113,7 +115,7 @@ public sealed class RegexPatternsTests
     public void should_match_expected_results_when_hidden_chars(string input, bool isMatch)
     {
         // given
-        var result = _Unbounded(RegexPatterns.HiddenChars).IsMatch(input);
+        var result = RegexPatterns.HiddenChars.IsMatch(input);
 
         // when
         result.Should().Be(isMatch);
@@ -126,7 +128,7 @@ public sealed class RegexPatternsTests
     public void should_match_expected_results_when_quotes(string input, bool isMatch)
     {
         // given
-        var result = _Unbounded(RegexPatterns.Quotes).IsMatch(input);
+        var result = RegexPatterns.Quotes.IsMatch(input);
 
         // when
         result.Should().Be(isMatch);
@@ -139,7 +141,7 @@ public sealed class RegexPatternsTests
     public void should_match_expected_results_when_ip4(string input, bool isMatch)
     {
         // given
-        var result = _Unbounded(RegexPatterns.Ip4).IsMatch(input);
+        var result = RegexPatterns.Ip4.IsMatch(input);
 
         // when
         result.Should().Be(isMatch);
@@ -152,7 +154,7 @@ public sealed class RegexPatternsTests
     public void should_match_expected_results_when_ip6(string input, bool isMatch)
     {
         // given
-        var result = _Unbounded(RegexPatterns.Ip6).IsMatch(input);
+        var result = RegexPatterns.Ip6.IsMatch(input);
 
         // when
         result.Should().Be(isMatch);
@@ -165,7 +167,7 @@ public sealed class RegexPatternsTests
     public void should_match_expected_results_when_ip_address_range(string input, bool isMatch)
     {
         // when
-        var result = _Unbounded(RegexPatterns.IpAddressRange).IsMatch(input);
+        var result = RegexPatterns.IpAddressRange.IsMatch(input);
 
         // then
         result.Should().Be(isMatch);
@@ -186,7 +188,7 @@ public sealed class RegexPatternsTests
     public void integer_number_should_match_expected_results(string input, bool isMatch)
     {
         // when
-        var result = _Unbounded(RegexPatterns.IntegerNumber).IsMatch(input);
+        var result = RegexPatterns.IntegerNumber.IsMatch(input);
 
         // then
         result.Should().Be(isMatch);
@@ -207,7 +209,7 @@ public sealed class RegexPatternsTests
     public void decimal_number_should_match_expected_results(string input, bool isMatch)
     {
         // when
-        var result = _Unbounded(RegexPatterns.DecimalNumber).IsMatch(input);
+        var result = RegexPatterns.DecimalNumber.IsMatch(input);
 
         // then
         result.Should().Be(isMatch);
@@ -221,7 +223,7 @@ public sealed class RegexPatternsTests
     public void should_match_expected_results_when_url(string input, bool isMatch)
     {
         // when
-        var result = _Unbounded(RegexPatterns.Url).IsMatch(input);
+        var result = RegexPatterns.Url.IsMatch(input);
 
         // then
         result.Should().Be(isMatch);
@@ -234,7 +236,7 @@ public sealed class RegexPatternsTests
     public void should_match_expected_results_when_xml_tag(string input, bool isMatch)
     {
         // when
-        var result = _Unbounded(RegexPatterns.XmlTag).IsMatch(input);
+        var result = RegexPatterns.XmlTag.IsMatch(input);
 
         // then
         result.Should().Be(isMatch);
@@ -267,8 +269,8 @@ public sealed class RegexPatternsTests
     [Fact]
     public void should_reject_unanchored_prefix_when_file_path_url()
     {
-        _Unbounded(RegexPatterns.FilePathUrl).IsMatch("junk /builder/file.png").Should().BeFalse();
-        _Unbounded(RegexPatterns.FilePathUrl).IsMatch("/builder/file.png").Should().BeTrue();
+        RegexPatterns.FilePathUrl.IsMatch("junk /builder/file.png").Should().BeFalse();
+        RegexPatterns.FilePathUrl.IsMatch("/builder/file.png").Should().BeTrue();
     }
 
     [Theory]
@@ -279,7 +281,7 @@ public sealed class RegexPatternsTests
     public void should_reject_non_ascii_digits_in_ascii_patterns(string patternName, string nonAsciiDigitInput)
     {
         // given
-        var regex = _Unbounded((Regex)typeof(RegexPatterns).GetProperty(patternName)!.GetValue(null)!);
+        var regex = (Regex)typeof(RegexPatterns).GetProperty(patternName)!.GetValue(null)!;
 
         // when / then
         regex.IsMatch(nonAsciiDigitInput).Should().BeFalse();
@@ -294,7 +296,7 @@ public sealed class RegexPatternsTests
     [InlineData("<scripture>hello</scripture>", false)]
     public void should_match_html_scripts_case_insensitively_and_with_closing_tag_whitespace(string input, bool isMatch)
     {
-        _Unbounded(RegexPatterns.HtmlScripts).IsMatch(input).Should().Be(isMatch);
+        RegexPatterns.HtmlScripts.IsMatch(input).Should().Be(isMatch);
     }
 
     [Theory]
@@ -305,7 +307,7 @@ public sealed class RegexPatternsTests
     [InlineData("<stylesheet>x</stylesheet>", false)]
     public void should_match_html_styles_case_insensitively_and_with_closing_tag_whitespace(string input, bool isMatch)
     {
-        _Unbounded(RegexPatterns.HtmlStyles).IsMatch(input).Should().Be(isMatch);
+        RegexPatterns.HtmlStyles.IsMatch(input).Should().Be(isMatch);
     }
 
     [Theory]
@@ -313,7 +315,7 @@ public sealed class RegexPatternsTests
     public void should_reject_trailing_line_feed_when_full_match_pattern(string patternName, string validInput)
     {
         // given - in .NET, '$' also matches before a final line feed, so a value that ends in one would pass
-        var regex = _Unbounded((Regex)typeof(RegexPatterns).GetProperty(patternName)!.GetValue(null)!);
+        var regex = (Regex)typeof(RegexPatterns).GetProperty(patternName)!.GetValue(null)!;
 
         // when
         var acceptsValid = regex.IsMatch(validInput);

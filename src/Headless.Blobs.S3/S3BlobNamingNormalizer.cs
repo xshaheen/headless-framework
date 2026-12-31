@@ -71,31 +71,35 @@ public sealed partial class S3BlobNamingNormalizer : IBlobNamingNormalizer
 
     #region Helpers
 
-    [GeneratedRegex("[^a-z0-9-.]", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
+    [GeneratedRegex("[^a-z0-9-.]", RegexOptions.None, matchTimeoutMilliseconds: Timeout.Infinite)]
     private static partial Regex NotAllowedContainerCharactersRegex { get; }
 
-    [GeneratedRegex(@"\.$", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
+    [GeneratedRegex(@"\.$", RegexOptions.None, matchTimeoutMilliseconds: Timeout.Infinite)]
     private static partial Regex PeriodAtTheEndRegex { get; }
 
-    [GeneratedRegex(@"^\.", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
+    [GeneratedRegex(@"^\.", RegexOptions.None, matchTimeoutMilliseconds: Timeout.Infinite)]
     private static partial Regex PeriodAtTheBeginningRegex { get; }
 
-    [GeneratedRegex(@"\.{2,}", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
+    [GeneratedRegex(@"\.{2,}", RegexOptions.None, matchTimeoutMilliseconds: Timeout.Infinite)]
     private static partial Regex MultiplePeriodsRegex { get; }
 
-    [GeneratedRegex(@"-\.", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
+    [GeneratedRegex(@"-\.", RegexOptions.None, matchTimeoutMilliseconds: Timeout.Infinite)]
     private static partial Regex HyphenPeriodRegex { get; }
 
-    [GeneratedRegex(@"\.-", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
+    [GeneratedRegex(@"\.-", RegexOptions.None, matchTimeoutMilliseconds: Timeout.Infinite)]
     private static partial Regex PeriodHyphenRegex { get; }
 
-    [GeneratedRegex("^-+", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
+    [GeneratedRegex("^-+", RegexOptions.None, matchTimeoutMilliseconds: Timeout.Infinite)]
     private static partial Regex HyphenAtTheBeginningRegex { get; }
 
-    [GeneratedRegex("-+$", RegexOptions.None, RegexPatterns.MatchTimeoutMilliseconds)]
+    [GeneratedRegex("-+$", RegexOptions.None, matchTimeoutMilliseconds: Timeout.Infinite)]
     private static partial Regex HyphenAtTheEndRegex { get; }
 
-    [GeneratedRegex(@"^(?:\d{1,3}\.){3}\d{1,3}$", RegexOptions.ExplicitCapture, RegexPatterns.MatchTimeoutMilliseconds)]
+    [GeneratedRegex(
+        @"^(?:\d{1,3}\.){3}\d{1,3}$",
+        RegexOptions.ExplicitCapture,
+        matchTimeoutMilliseconds: Timeout.Infinite
+    )]
     private static partial Regex IpAddressRegex { get; }
 
     #endregion

@@ -1,9 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 using Headless.Checks;
 using Headless.Primitives;
 
@@ -184,41 +182,66 @@ public static class BlobStorageHelpers
     }
 
     /// <summary>
-    /// Compiles a glob <paramref name="pattern"/> (<c>*</c> = any run of characters, <c>?</c> = any single character)
+    /// Turns a glob <paramref name="pattern"/> (<c>*</c> = any run of characters, <c>?</c> = any single character)
     /// into a predicate that tests whole blob keys. This is the single shared client-side matcher layered over
-    /// <see cref="IBlobStorage.ListAsync"/>: providers own no private glob regex of their own.
+    /// <see cref="IBlobStorage.ListAsync"/>: providers own no private glob matcher of their own.
     /// </summary>
     /// <param name="pattern">The glob pattern.</param>
     /// <returns>A predicate returning <see langword="true"/> when a key matches <paramref name="pattern"/>.</returns>
+    /// <remarks>
+    /// Matching is ordinal, and neither wildcard matches a line feed. A test takes at most time proportional to the
+    /// key's length times the pattern's, however many <c>*</c> the pattern has.
+    /// </remarks>
     public static Func<string, bool> CreateGlobMatcher(string pattern)
     {
-        var regex = _GlobMatchers.TryGetValue(pattern, out var cached) ? cached : _CompileAndCacheGlob(pattern);
+        Argument.IsNotNull(pattern);
 
-        return key => regex.IsMatch(key);
+        return key => _MatchesGlob(Argument.IsNotNull(key), pattern);
     }
 
-    /// <summary>
-    /// Compiled glob patterns, keyed by their source pattern. Glob patterns are configuration-shaped — an application
-    /// uses a handful of them — so caching removes a per-call <see cref="Regex"/> construction (parse + node-tree
-    /// build) from every listing scan.
-    /// </summary>
-    private static readonly ConcurrentDictionary<string, Regex> _GlobMatchers = new(StringComparer.Ordinal);
-
-    /// <summary>Cap on <see cref="_GlobMatchers"/>, so an application that mints patterns per request cannot grow it without bound.</summary>
-    private const int _MaxCachedGlobMatchers = 512;
-
-    private static Regex _CompileAndCacheGlob(string pattern)
+    private static bool _MatchesGlob(string key, string pattern)
     {
-        var regexText = Regex
-            .Escape(pattern)
-            .Replace("\\*", ".*", StringComparison.Ordinal)
-            .Replace("\\?", ".", StringComparison.Ordinal);
+        var keyIndex = 0;
+        var patternIndex = 0;
 
-        var regex = new Regex($@"^{regexText}\z", RegexOptions.ExplicitCapture, RegexPatterns.MatchTimeout);
+        // Where to resume after a mismatch: the text after the last *, and the first key character it has not taken.
+        // Only the last * ever needs to take more, because each earlier one already stopped at the first place where
+        // the text after it fits.
+        var resumePattern = -1;
+        var resumeKey = 0;
 
-        // Past the cap the matcher is still returned, just not retained — bypassing beats evicting here because the
-        // cache exists for a small, stable pattern set and an unbounded-pattern caller gains nothing from either.
-        return _GlobMatchers.Count < _MaxCachedGlobMatchers ? _GlobMatchers.GetOrAdd(pattern, regex) : regex;
+        while (keyIndex < key.Length)
+        {
+            if (patternIndex < pattern.Length && pattern[patternIndex] == '*')
+            {
+                resumePattern = ++patternIndex;
+                resumeKey = keyIndex;
+            }
+            else if (
+                patternIndex < pattern.Length
+                && (pattern[patternIndex] == '?' ? key[keyIndex] != '\n' : pattern[patternIndex] == key[keyIndex])
+            )
+            {
+                keyIndex++;
+                patternIndex++;
+            }
+            else if (resumePattern >= 0 && key[resumeKey] != '\n')
+            {
+                keyIndex = ++resumeKey;
+                patternIndex = resumePattern;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        while (patternIndex < pattern.Length && pattern[patternIndex] == '*')
+        {
+            patternIndex++;
+        }
+
+        return patternIndex == pattern.Length;
     }
 
     /// <summary>

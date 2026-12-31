@@ -14,7 +14,7 @@ public static partial class TransportNaming
     [GeneratedRegex(
         "[\\>\\.\\ \\*]",
         RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture,
-        RegexPatterns.MatchTimeoutMilliseconds
+        matchTimeoutMilliseconds: Timeout.Infinite
     )]
     private static partial Regex _NormalizeRegex { get; }
 

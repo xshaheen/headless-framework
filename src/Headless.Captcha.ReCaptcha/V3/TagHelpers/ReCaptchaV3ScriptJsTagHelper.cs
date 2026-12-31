@@ -15,7 +15,7 @@ public sealed partial class ReCaptchaV3ScriptJsTagHelper(IOptionsSnapshot<ReCapt
 {
     private readonly ReCaptchaOptions _options = optionsAccessor.Get(CaptchaConstants.ReCaptchaV3Provider);
 
-    [GeneratedRegex(@"^[a-zA-Z_][a-zA-Z0-9_]*\z", RegexOptions.Compiled, RegexPatterns.MatchTimeoutMilliseconds)]
+    [GeneratedRegex(@"^[a-zA-Z_][a-zA-Z0-9_]*\z", RegexOptions.Compiled, matchTimeoutMilliseconds: Timeout.Infinite)]
     private static partial Regex ValidJsIdentifierRegex { get; }
 
     /// <summary>
