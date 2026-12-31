@@ -105,6 +105,22 @@ public interface IChallengeService
     /// <exception cref="ArgumentOutOfRangeException">The offset is negative, or the limit is outside 1 to <see cref="ChallengeFieldLimits.ListLimitMax"/>.</exception>
     Task<ChallengePage> ListForSubjectsAsync(ChallengeListQuery query, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Deletes the challenges issued to the request's subjects regardless of state (active, consumed, revoked, or
+    /// expired), optionally scoped to one purpose and/or tenant.
+    /// </summary>
+    /// <remarks>
+    /// Commits on its own connection. To delete challenges atomically with other writes, call
+    /// <see cref="UnitOfWorkChallenges.DeleteForSubjectsAsync"/> on <c>unit.Challenges</c>. Unexpired
+    /// <see cref="ChallengePurpose.TotpReplay"/> markers are preserved so deleting challenges cannot re-open a TOTP
+    /// replay window; expired markers are deleted.
+    /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// The subject list is empty, longer than <see cref="ChallengeFieldLimits.DeleteSubjectIdsMaxCount"/>, or repeats
+    /// an id, or a subject id, purpose, or tenant id is invalid.
+    /// </exception>
+    Task<int> DeleteForSubjectsAsync(ChallengeDeleteRequest request, CancellationToken cancellationToken = default);
+
     /// <summary>Purges expired, consumed, and revoked challenges past retention in a bounded batch.</summary>
     Task<int> PurgeExpiredAsync(int batchSize = 500, CancellationToken cancellationToken = default);
 }

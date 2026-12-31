@@ -185,6 +185,17 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore, IDispo
         }
     }
 
+    public Task<int> DeleteForSubjectsAsync(ChallengeDeleteRequest request, CancellationToken cancellationToken)
+    {
+        Argument.IsNotNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_gate)
+        {
+            return Task.FromResult(_DeleteForSubjectsLocked(_committed, request));
+        }
+    }
+
     public async Task<bool> CountFailedAttemptAsync(Guid challengeId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -407,6 +418,25 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore, IDispo
             rows => _RevokeBySubjectLocked(rows, purpose, subjectId, tenantId),
             cancellationToken
         );
+    }
+
+    public Task<int> DeleteForSubjectsEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeDeleteRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+        var staged = StagedRows<StoredChallenge>.Join(unitOfWork, _committed, _gate);
+
+        lock (_gate)
+        {
+            // Rebase before counting so rows deleted or purged outside the unit are not counted again.
+            staged.RebaseAll();
+
+            return Task.FromResult(_DeleteForSubjectsLocked(staged, request));
+        }
     }
 
     private Task<T> _RunEnlisted<T>(
@@ -737,6 +767,38 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore, IDispo
         }
 
         return active.Count;
+    }
+
+    private int _DeleteForSubjectsLocked(IRowView<StoredChallenge> rows, ChallengeDeleteRequest request)
+    {
+        var now = _timeProvider.GetUtcNow();
+        var subjectIds = request.SubjectIds.ToHashSet(StringComparer.Ordinal);
+        var matching = rows
+            .Rows.Where(entry =>
+            {
+                var r = entry.Record;
+
+                return r.SubjectId is not null
+                    && subjectIds.Contains(r.SubjectId)
+                    && (request.Purpose is null || string.Equals(r.Purpose, request.Purpose, StringComparison.Ordinal))
+                    && (
+                        request.TenantId is null
+                        || string.Equals(r.TenantId, request.TenantId, StringComparison.Ordinal)
+                    )
+                    && !(
+                        string.Equals(r.Purpose, ChallengePurpose.TotpReplay, StringComparison.Ordinal)
+                        && r.ExpiresAt > now
+                    );
+            })
+            .Select(static entry => entry.Record.ChallengeId)
+            .ToList();
+
+        foreach (var id in matching)
+        {
+            rows.Remove(id);
+        }
+
+        return matching.Count;
     }
 
     private static bool _IsUnsettled(ChallengeRecord record) => record.ConsumedAt is null && record.RevokedAt is null;

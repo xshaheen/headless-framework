@@ -6,7 +6,7 @@ Core sign-in engine for Headless: hashed purpose-bound challenges, encrypted TOT
 
 Owns the hard authentication invariants while letting your application own HTTP endpoints and sign-in flows. Enable only challenges and verifiers on OpenIddict hosts, or enable the full session and JWT stack on self-issuing hosts.
 
-Issuing, verifying, and revoking challenges, issuing, refreshing, stepping up, re-scoping, and revoking sessions, and confirming, using, and disabling TOTP authenticators can commit with your own rows through `unit.Challenges`, `unit.Sessions`, and `unit.Totp`. Everything else, challenge peeking and listing and impersonation included, always commits on its own. A wrong challenge code verified in a unit stays counted when the unit rolls back.
+Issuing, verifying, revoking, and deleting challenges, issuing, refreshing, stepping up, re-scoping, and revoking sessions, and confirming, using, and disabling TOTP authenticators can commit with your own rows through `unit.Challenges`, `unit.Sessions`, and `unit.Totp`. Everything else, challenge peeking and listing and impersonation included, always commits on its own. A wrong challenge code verified in a unit stays counted when the unit rolls back.
 
 ## Install
 

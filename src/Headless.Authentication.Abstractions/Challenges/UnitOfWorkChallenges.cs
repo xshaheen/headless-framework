@@ -227,4 +227,26 @@ public sealed class UnitOfWorkChallenges
     {
         return _challenges.RevokeBySubjectAsync(_unitOfWork, purpose, subjectId, tenantId, cancellationToken);
     }
+
+    /// <summary>
+    /// Deletes the challenges issued to the request's subjects regardless of state inside the bound unit's transaction,
+    /// preserving unexpired <see cref="ChallengePurpose.TotpReplay"/> markers.
+    /// </summary>
+    /// <param name="request">The subjects and optional purpose and tenant filters.</param>
+    /// <param name="cancellationToken">Token used to cancel the database command.</param>
+    /// <returns>How many challenges were deleted.</returns>
+    /// <exception cref="ArgumentException">
+    /// The subject list is empty, longer than <see cref="ChallengeFieldLimits.DeleteSubjectIdsMaxCount" />, or repeats
+    /// an id, or a subject id, purpose, or tenant id is invalid.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit is no longer active, or the configured store cannot write inside it.
+    /// </exception>
+    public Task<int> DeleteForSubjectsAsync(
+        ChallengeDeleteRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _challenges.DeleteForSubjectsAsync(_unitOfWork, request, cancellationToken);
+    }
 }

@@ -158,6 +158,16 @@ internal sealed class ChallengeService(
         return _store.ListForSubjectsAsync(query, cancellationToken);
     }
 
+    public Task<int> DeleteForSubjectsAsync(
+        ChallengeDeleteRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ChallengeRequests.ValidateDeleteRequest(request);
+
+        return _store.DeleteForSubjectsAsync(request, cancellationToken);
+    }
+
     public Task<int> PurgeExpiredAsync(int batchSize = 500, CancellationToken cancellationToken = default)
     {
         Argument.IsPositive(batchSize);

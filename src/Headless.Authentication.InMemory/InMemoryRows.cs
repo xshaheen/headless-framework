@@ -23,6 +23,9 @@ internal interface IRowView<TRow>
     /// on the row as it is then, so a change must keep what others wrote and must not fail.
     /// </summary>
     void Write(Guid id, Func<TRow?, TRow?> change);
+
+    /// <summary>Removes a row by identifier; no-op when the row does not exist.</summary>
+    void Remove(Guid id);
 }
 
 /// <summary>The committed rows; a write takes effect at once.</summary>
@@ -31,7 +34,7 @@ internal sealed class CommittedRows<TRow>(Dictionary<Guid, TRow> rows, Action ma
 {
     public IEnumerable<TRow> Rows => rows.Values;
 
-    public IEnumerable<TRow> Except(IReadOnlyDictionary<Guid, TRow> hidden) =>
+    public IEnumerable<TRow> Except(IReadOnlyDictionary<Guid, TRow?> hidden) =>
         rows.Where(row => !hidden.ContainsKey(row.Key)).Select(static row => row.Value);
 
     public TRow? Find(Guid id) => rows.GetValueOrDefault(id);
@@ -52,6 +55,8 @@ internal sealed class CommittedRows<TRow>(Dictionary<Guid, TRow> rows, Action ma
 
         rows[id] = next;
     }
+
+    public void Remove(Guid id) => rows.Remove(id);
 }
 
 /// <summary>
@@ -63,8 +68,10 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>, IUnitOfWorkCommitApply
 {
     private readonly CommittedRows<TRow> _committed;
     private readonly Lock _gate;
-    private readonly Dictionary<Guid, TRow> _own = [];
-    private readonly List<(Guid Id, Func<TRow?, TRow?> Change)> _changes = [];
+
+    // A null value is a deletion tombstone: the row is hidden from this unit until commit removes it.
+    private readonly Dictionary<Guid, TRow?> _own = [];
+    private readonly List<StagedChange> _changes = [];
 
     private StagedRows(CommittedRows<TRow> committed, Lock gate)
     {
@@ -72,7 +79,7 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>, IUnitOfWorkCommitApply
         _gate = gate;
     }
 
-    public IEnumerable<TRow> Rows => _committed.Except(_own).Concat(_own.Values);
+    public IEnumerable<TRow> Rows => _committed.Except(_own).Concat(_own.Values.OfType<TRow>());
 
     public static StagedRows<TRow> Join(IUnitOfWork unitOfWork, CommittedRows<TRow> committed, Lock gate)
     {
@@ -81,7 +88,7 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>, IUnitOfWorkCommitApply
         );
     }
 
-    public TRow? Find(Guid id) => _own.GetValueOrDefault(id) ?? _committed.Find(id);
+    public TRow? Find(Guid id) => _own.TryGetValue(id, out var own) ? own : _committed.Find(id);
 
     public void Write(Guid id, Func<TRow?, TRow?> change)
     {
@@ -91,7 +98,13 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>, IUnitOfWorkCommitApply
         }
 
         _own[id] = next;
-        _changes.Add((id, change));
+        _changes.Add(new(id, change, IsRemove: false));
+    }
+
+    public void Remove(Guid id)
+    {
+        _own[id] = null;
+        _changes.Add(new(id, Change: null, IsRemove: true));
     }
 
     /// <summary>
@@ -105,9 +118,18 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>, IUnitOfWorkCommitApply
             return;
         }
 
-        foreach (var (changedId, change) in _changes)
+        foreach (var op in _changes)
         {
-            if (changedId == id && change(Find(id)) is { } next)
+            if (op.Id != id)
+            {
+                continue;
+            }
+
+            if (op.IsRemove)
+            {
+                _own[id] = null;
+            }
+            else if (op.Change!(Find(id)) is { } next)
             {
                 _own[id] = next;
             }
@@ -127,11 +149,15 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>, IUnitOfWorkCommitApply
 
         _own.Clear();
 
-        foreach (var (changedId, change) in _changes)
+        foreach (var op in _changes)
         {
-            if (change(Find(changedId)) is { } next)
+            if (op.IsRemove)
             {
-                _own[changedId] = next;
+                _own[op.Id] = null;
+            }
+            else if (op.Change!(Find(op.Id)) is { } next)
+            {
+                _own[op.Id] = next;
             }
         }
     }
@@ -142,12 +168,21 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>, IUnitOfWorkCommitApply
     {
         lock (_gate)
         {
-            foreach (var (id, change) in _changes)
+            foreach (var op in _changes)
             {
-                _committed.Write(id, change);
+                if (op.IsRemove)
+                {
+                    _committed.Remove(op.Id);
+                }
+                else
+                {
+                    _committed.Write(op.Id, op.Change!);
+                }
             }
         }
     }
+
+    private readonly record struct StagedChange(Guid Id, Func<TRow?, TRow?>? Change, bool IsRemove);
 }
 
 /// <summary>The check the in-memory stores run before they write inside a unit of work.</summary>

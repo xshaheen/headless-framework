@@ -16,6 +16,9 @@ public static class ChallengeFieldLimits
     /// <summary>The most subjects one <see cref="ChallengeListQuery"/> can name.</summary>
     public const int ListSubjectIdsMaxCount = 500;
 
+    /// <summary>The most subjects one <see cref="ChallengeDeleteRequest"/> can name.</summary>
+    public const int DeleteSubjectIdsMaxCount = 500;
+
     /// <summary>The largest page one <see cref="ChallengeListQuery"/> can ask for.</summary>
     public const int ListLimitMax = 500;
 }

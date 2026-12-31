@@ -42,6 +42,11 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
                     },
                     AbortToken
                 );
+            var deleteChallenges = () =>
+                unit.Challenges.DeleteForSubjectsAsync(
+                    new ChallengeDeleteRequest { SubjectIds = ["user-1"] },
+                    AbortToken
+                );
             var revokeSession = () => unit.Sessions.RevokeAsync(Guid.NewGuid(), cancellationToken: AbortToken);
             var disableTotp = () => unit.Totp.DisableAsync("user", AbortToken);
 
@@ -50,6 +55,10 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
                 .ThrowAsync<InvalidOperationException>()
                 .WithMessage("*does not implement IEnlistableChallengeStore*");
             await verifyChallenge
+                .Should()
+                .ThrowAsync<InvalidOperationException>()
+                .WithMessage("*does not implement IEnlistableChallengeStore*");
+            await deleteChallenges
                 .Should()
                 .ThrowAsync<InvalidOperationException>()
                 .WithMessage("*does not implement IEnlistableChallengeStore*");
@@ -383,6 +392,49 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
         });
 
         (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_not_recount_a_challenge_deleted_outside_an_in_memory_unit()
+    {
+        await using var provider = _CreateProvider();
+        var challenges = provider.GetRequiredService<IChallengeService>();
+        var store = provider.GetRequiredService<IChallengeStore>();
+        var issued = await challenges.IssueAsync(
+            new ChallengeIssueRequest
+            {
+                Purpose = ChallengePurpose.SignInOtp,
+                Target = "rebased@example.com",
+                SubjectId = "s1",
+            },
+            AbortToken
+        );
+
+        await _RunAsync(provider, async unit =>
+        {
+            (
+                await unit.Challenges.RevokeBySubjectAsync(
+                    ChallengePurpose.SignInOtp,
+                    "s1",
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .Be(1);
+            (await challenges.DeleteForSubjectsAsync(new ChallengeDeleteRequest { SubjectIds = ["s1"] }, AbortToken))
+                .Should()
+                .Be(1);
+            (
+                await unit.Challenges.DeleteForSubjectsAsync(
+                    new ChallengeDeleteRequest { SubjectIds = ["s1"] },
+                    AbortToken
+                )
+            )
+                .Should()
+                .Be(0);
+        });
+
+        (await store.GetAsync(issued.ChallengeId, AbortToken)).Should().BeNull();
     }
 
     [Fact]
