@@ -120,7 +120,7 @@ public sealed class XlsxTabularTests : TestBase
             xmlText.Should().Contain("rightToLeft=\"1\"");
         }
 
-        // 3. Round-trip read back via Sylvan-backed XlsxTabularReader.
+        // 3. Round-trip read back via XlsxTabularReader.
         backing.Position = 0;
         await using var rowReader = await reader.OpenAsync(
             backing,
@@ -855,7 +855,7 @@ public sealed class XlsxTabularTests : TestBase
         await using var xlsx = new MemoryStream();
         await writer.WriteAsync(xlsx, TabularFormat.Xlsx, columns, rows, cancellationToken: AbortToken);
 
-        // Tight uncompressed budget refuses before Sylvan parses.
+        // Tight uncompressed budget refuses before the reader parses.
         xlsx.Position = 0;
         var actTightSize = () =>
             reader
@@ -875,7 +875,7 @@ public sealed class XlsxTabularTests : TestBase
         var exSize = await actTightSize.Should().ThrowAsync<TabularException>();
         exSize.Which.Code.Should().Be(TabularErrors.Codes.TabularZipUncompressedLimitExceeded);
 
-        // Tight compression ratio refuses before Sylvan parses.
+        // Tight compression ratio refuses before the reader parses.
         xlsx.Position = 0;
         var actTightRatio = () =>
             reader
@@ -900,7 +900,7 @@ public sealed class XlsxTabularTests : TestBase
         exRatio.Which.Code.Should().Be(TabularErrors.Codes.TabularZipRatioExceeded);
         exRatio.Which.Error.Params.Should().ContainKey("maxCompressionRatio").WhoseValue.Should().Be(5.0);
 
-        // Tight entry count refuses before Sylvan parses.
+        // Tight entry count refuses before the reader parses.
         xlsx.Position = 0;
         var actTightEntries = () =>
             reader

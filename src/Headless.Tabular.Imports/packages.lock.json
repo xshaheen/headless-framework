@@ -289,8 +289,7 @@
           "FluentValidation": "[12.2.0, )",
           "Headless.Checks": "[1.0.0, )",
           "Headless.Hosting": "[1.0.0, )",
-          "Headless.Tabular.Abstractions": "[1.0.0, )",
-          "Sylvan.Data.Excel": "[0.5.8, )"
+          "Headless.Tabular.Abstractions": "[1.0.0, )"
         }
       },
       "headless.tabular.abstractions": {
@@ -388,12 +387,6 @@
         "requested": "[8.9.1, )",
         "resolved": "8.9.1",
         "contentHash": "L0vfggkkI2nDAW9lCFYSqX9g/+3TkVXhAq+sh6owBq656X9XW0kE2NG+dPYGNQGeK66HS1rKHRPWMm1bMv91kw=="
-      },
-      "Sylvan.Data.Excel": {
-        "type": "CentralTransitive",
-        "requested": "[0.5.8, )",
-        "resolved": "0.5.8",
-        "contentHash": "LHv82PtI577UG4gVgvWp9m40nowSBYrjZ6BAnWbfx++sRSugBFUODkxJWMwtZ7g4XI5lZE6I6oJu0DRP1yoZaA=="
       }
     }
   }

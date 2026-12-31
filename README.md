@@ -700,7 +700,7 @@ Guarded CSV and `.xlsx` streaming readers and writers, multi-part blob exports, 
 | Package | Description |
 |---------|-------------|
 | [Headless.Tabular.Abstractions](src/Headless.Tabular.Abstractions/README.md) | Zero-DB format and workbook contracts (`ITabularReader`, `ITabularWriter`, `ITabularWorkbookReader`, `IXlsxWorkbookWriter`, `ITabularExportService`, `TabularErrors`) |
-| [Headless.Tabular](src/Headless.Tabular/README.md) | Zero-DB guarded CsvHelper and Sylvan `.xlsx` readers, multi-sheet workbook reader, inflated-byte zip guard, and streaming `.xlsx` table & template writers |
+| [Headless.Tabular](src/Headless.Tabular/README.md) | Zero-DB guarded CSV and `.xlsx` readers, multi-sheet workbook reader, inflated-byte zip guard, and streaming `.xlsx` table & template writers |
 | [Headless.Tabular.Imports.Abstractions](src/Headless.Tabular.Imports.Abstractions/README.md) | Preview-then-confirm pipeline contracts (`ITabularImportPipeline`, `ITabularImportInspector`, `ITabularBlobExportService`, `unit.Tabular`, `TabularImportsErrors`) |
 | [Headless.Tabular.Imports](src/Headless.Tabular.Imports/README.md) | Stateful preview-then-confirm import pipeline, multi-part blob export, expiry sweep, and Jobs/Outbox confirm adapters |
 | [Headless.Tabular.Imports.Sql](src/Headless.Tabular.Imports.Sql/README.md) | Shared relational fenced ledger store used by PostgreSQL and SQL Server tabular import providers |

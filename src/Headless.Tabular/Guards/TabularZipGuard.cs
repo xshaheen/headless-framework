@@ -7,7 +7,7 @@ using Headless.IO;
 namespace Headless.Tabular.Guards;
 
 /// <summary>
-/// Pre-scans an <c>.xlsx</c> stream before Sylvan opens it: enforces maximum archive byte size, rejects legacy OLE2
+/// Pre-scans an <c>.xlsx</c> stream before a reader opens it: enforces maximum archive byte size, rejects legacy OLE2
 /// <c>.xls</c> files, validates zip structure (refusing entries whose declared compressed size is negative or exceeds
 /// the archive length, individually or in total), enforces central-directory size, entry count, declared uncompressed
 /// size, and compression ratio limits, and streams every entry through an actual inflated-byte budget so forged zip
@@ -43,9 +43,14 @@ internal static class TabularZipGuard
         {
             // ZipArchive requires a seekable stream; copy through SizeLimitedReadStream so oversized uploads fail fast.
             var memory = new MemoryStream();
+            var maxRetainedBytes = limits.MaxRetainedBytes ?? long.MaxValue;
             try
             {
-                await using var limited = new SizeLimitedReadStream(source, limits.MaxBytes, leaveOpen: true);
+                await using var limited = new SizeLimitedReadStream(
+                    source,
+                    Math.Min(limits.MaxBytes, maxRetainedBytes),
+                    leaveOpen: true
+                );
                 await limited.CopyToAsync(memory, cancellationToken).ConfigureAwait(false);
                 memory.Position = 0;
                 seekable = memory;
@@ -54,7 +59,12 @@ internal static class TabularZipGuard
             catch (StreamSizeLimitExceededException ex)
             {
                 await memory.DisposeAsync().ConfigureAwait(false);
-                throw new TabularException(TabularErrors.TabularByteLimitExceeded(limits.MaxBytes), ex);
+                throw new TabularException(
+                    maxRetainedBytes < limits.MaxBytes
+                        ? TabularErrors.TabularRetainedMemoryLimitExceeded(maxRetainedBytes)
+                        : TabularErrors.TabularByteLimitExceeded(limits.MaxBytes),
+                    ex
+                );
             }
             catch
             {

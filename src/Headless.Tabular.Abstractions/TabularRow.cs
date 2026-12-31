@@ -26,6 +26,7 @@ public sealed class TabularRow
         Headers = headers;
         Values = values;
         _headerIndex = headerIndex;
+        FieldCount = values.Count;
     }
 
     /// <summary>
@@ -40,10 +41,32 @@ public sealed class TabularRow
 
     /// <summary>
     /// Gets the raw cell values in ordinal order. An <c>.xlsx</c> date cell holds ISO 8601 text, and a formula error
-    /// cell holds <see langword="null" />, and its row has at least one entry in
-    /// <see cref="ITabularRowReader.Errors" />. A large enough number of errors stops one entry per cell; see that member.
+    /// cell holds <see langword="null" /> unless <see cref="TabularReadOptions.IncludeErrorText" /> is on, and its row
+    /// has at least one entry in <see cref="ITabularRowReader.Errors" />. A large enough number of errors stops one entry per cell; see that member.
     /// </summary>
     public IReadOnlyList<string?> Values { get; }
+
+    /// <summary>
+    /// Gets how many fields the source row really has, before <see cref="Values" /> is padded to the header width. In
+    /// CSV it is the number of fields in the record, and 0 for a blank line. In <c>.xlsx</c> it is the position of the
+    /// last cell the worksheet stores for the row, so a stored cell without a value counts, and so does a gap before
+    /// it. An <c>.xlsx</c> row can store more trailing cells without a value than <see cref="Values" /> holds.
+    /// </summary>
+    public int FieldCount { get; init; }
+
+    /// <summary>
+    /// Gets whether the source holds this row. It is <see langword="false" /> only for an <c>.xlsx</c> row number that
+    /// the worksheet skips, which is returned as an empty row when <see cref="TabularReadOptions.SkipEmptyRows" /> is
+    /// <see langword="false" />. A stored row with no cells is <see langword="true" /> with a
+    /// <see cref="FieldCount" /> of 0.
+    /// </summary>
+    public bool IsStored { get; init; } = true;
+
+    /// <summary>
+    /// Gets the source text of this CSV record, or <see langword="null" /> unless
+    /// <see cref="TabularReadOptions.IncludeRawRecords" /> is on.
+    /// </summary>
+    public TabularRawRecord? RawRecord { get; init; }
 
     /// <summary>Gets the raw string value at the zero-based column <paramref name="index" />, or <see langword="null" /> if out of range.</summary>
     public string? GetString(int index) => index >= 0 && index < Values.Count ? Values[index] : null;

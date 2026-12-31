@@ -64,7 +64,7 @@ internal static class TabularEncodingGuard
                 {
                     var validating = new StrictUtf8ReadStream(replay);
                     replay = null; // Ownership transferred to validating.
-                    return new PreparedCsvInput(validating, textReader: null, encoding);
+                    return new PreparedCsvInput(validating, textReader: null, encoding, bomLength > 0);
                 }
 
                 var reader = new StreamReader(
@@ -75,7 +75,7 @@ internal static class TabularEncodingGuard
                     leaveOpen: false
                 );
                 replay = null; // Ownership transferred to reader.
-                return new PreparedCsvInput(stream: null, reader, encoding);
+                return new PreparedCsvInput(stream: null, reader, encoding, bomLength > 0);
             }
             finally
             {
@@ -189,13 +189,16 @@ internal static class TabularEncodingGuard
     }
 }
 
-internal sealed class PreparedCsvInput(Stream? stream, TextReader? textReader, Encoding encoding) : IAsyncDisposable
+internal sealed class PreparedCsvInput(Stream? stream, TextReader? textReader, Encoding encoding, bool hasByteOrderMark)
+    : IAsyncDisposable
 {
     public Stream? Stream { get; } = stream;
 
     public TextReader? TextReader { get; } = textReader;
 
     public Encoding Encoding { get; } = encoding;
+
+    public bool HasByteOrderMark { get; } = hasByteOrderMark;
 
     public async ValueTask DisposeAsync()
     {

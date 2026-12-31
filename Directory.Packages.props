@@ -144,7 +144,6 @@
     <PackageVersion Include="Scriban.Signed" Version="7.7.0" />
     <PackageVersion Include="SSH.NET" Version="2026.0.1" />
     <PackageVersion Include="StackExchange.Redis" Version="3.6.0" />
-    <PackageVersion Include="Sylvan.Data.Excel" Version="0.5.8" />
     <PackageVersion Include="System.Buffers" Version="4.6.1" />
     <!-- Transitive-only pin: keeps the IdentityModel family on one version; see Microsoft.IdentityModel.Protocols above. -->
     <PackageVersion Include="System.IdentityModel.Tokens.Jwt" Version="8.26.0" />

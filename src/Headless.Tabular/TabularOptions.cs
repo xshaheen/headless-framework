@@ -21,6 +21,7 @@ internal sealed class TabularLimitsOptionsValidator : AbstractValidator<TabularL
         RuleFor(x => x.MaxRows).GreaterThan(0);
         RuleFor(x => x.MaxColumns).GreaterThan(0).LessThanOrEqualTo(16_384);
         RuleFor(x => x.MaxRecordLength).GreaterThan(0);
+        RuleFor(x => x.MaxRetainedBytes).GreaterThan(0);
         RuleFor(x => x.Zip).NotNull();
         When(
             x => x.Zip is not null,
