@@ -273,7 +273,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
         // A code declared on an endpoint joins even when its class is not named *ErrorCodes.
         table.Select(entry => (string?)entry!["code"]).Should().Contain(DraftFaults.Stale);
 
-        // Generated catalog entries carry their declared params JSON Schema; hand-written and endpoint-only codes omit it.
+        // Generated and framework catalog entries carry their params JSON Schema; reflected and endpoint-only codes omit it.
         var invalidParamRow = table.Single(entry =>
             string.Equals((string?)entry!["code"], GeneralErrors.Codes.InvalidParameterValue, StringComparison.Ordinal)
         )!;
@@ -312,10 +312,8 @@ public sealed class ClientSemanticsDocumentTests : TestBase
         table
             .Single(entry =>
                 string.Equals((string?)entry!["code"], CommonErrorCodes.Conflict, StringComparison.Ordinal)
-            )!
-            .AsObject()
-            .Should()
-            .NotContainKey("params");
+            )!["params"]
+            .ShouldBeJson("""{ "type": "object", "properties": {}, "additionalProperties": true }""");
         table
             .Single(entry => string.Equals((string?)entry!["code"], DraftFaults.Stale, StringComparison.Ordinal))!
             .AsObject()

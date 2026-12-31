@@ -65,77 +65,20 @@ internal sealed class CommonErrorCodesCatalog : IResourceCatalog
 
     public IReadOnlyList<ResourceCatalogEntry> Entries { get; } =
     [
-        new(
-            CommonErrorCodes.InvalidRequest,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(CommonErrorCodes.InvalidRequest),
-            _Group
-        ),
-        new(
-            CommonErrorCodes.Unauthenticated,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(CommonErrorCodes.Unauthenticated),
-            _Group
-        ),
-        new(
-            CommonErrorCodes.Forbidden,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(CommonErrorCodes.Forbidden),
-            _Group
-        ),
-        new(
-            CommonErrorCodes.NotFound,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(CommonErrorCodes.NotFound),
-            _Group
-        ),
-        new(
-            CommonErrorCodes.Conflict,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(CommonErrorCodes.Conflict),
-            _Group
-        ),
-        new(
-            CommonErrorCodes.PreconditionFailed,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(CommonErrorCodes.PreconditionFailed),
-            _Group
-        ),
-        new(
-            CommonErrorCodes.ValidationFailed,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(CommonErrorCodes.ValidationFailed),
-            _Group
-        ),
-        new(
-            CommonErrorCodes.RateLimited,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(CommonErrorCodes.RateLimited),
-            _Group
-        ),
-        new(
-            CommonErrorCodes.Unavailable,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(CommonErrorCodes.Unavailable),
-            _Group
-        ),
+        _Entry(CommonErrorCodes.InvalidRequest, nameof(CommonErrorCodes.InvalidRequest)),
+        _Entry(CommonErrorCodes.Unauthenticated, nameof(CommonErrorCodes.Unauthenticated)),
+        _Entry(CommonErrorCodes.Forbidden, nameof(CommonErrorCodes.Forbidden)),
+        _Entry(CommonErrorCodes.NotFound, nameof(CommonErrorCodes.NotFound)),
+        _Entry(CommonErrorCodes.Conflict, nameof(CommonErrorCodes.Conflict)),
+        _Entry(CommonErrorCodes.PreconditionFailed, nameof(CommonErrorCodes.PreconditionFailed)),
+        _Entry(CommonErrorCodes.ValidationFailed, nameof(CommonErrorCodes.ValidationFailed)),
+        _Entry(CommonErrorCodes.RateLimited, nameof(CommonErrorCodes.RateLimited)),
+        _Entry(CommonErrorCodes.Unavailable, nameof(CommonErrorCodes.Unavailable)),
     ];
+
+    // The framework sends these codes without params, so the catalog declares none instead of leaving them unknown.
+    private static ResourceCatalogEntry _Entry(string code, string name)
+    {
+        return new(code, ResourceCatalogKind.Error, _Package, _TypeName, name, _Group, Params: []);
+    }
 }

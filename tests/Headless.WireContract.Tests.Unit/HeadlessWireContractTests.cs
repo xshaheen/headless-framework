@@ -226,7 +226,7 @@ public sealed partial class HeadlessWireContractTests : TestBase
         codes.Single(entry => string.Equals(entry.Code, code, StringComparison.Ordinal)).Constants.Single();
 
     [Fact]
-    public void should_carry_declared_params_for_generated_catalog_errors_and_null_for_handwritten_error_codes()
+    public void should_carry_declared_params_for_catalog_errors_and_null_for_reflected_error_codes()
     {
         var frameworkCodes = FrameworkErrorCodes.Read().ToDictionary(entry => entry.Code, StringComparer.Ordinal);
 
@@ -238,8 +238,10 @@ public sealed partial class HeadlessWireContractTests : TestBase
         // Generated catalog error with no captured params carries an empty non-null list (known empty).
         frameworkCodes[IdentityErrors.Codes.Auth.InvalidToken].Params.Should().NotBeNull().And.BeEmpty();
 
-        // Hand-written *ErrorCodes catalogs and reflected classes keep Params null (unknown).
-        frameworkCodes[CommonErrorCodes.Conflict].Params.Should().BeNull();
+        // The framework sends its common codes without params, so they are known empty too.
+        frameworkCodes[CommonErrorCodes.Conflict].Params.Should().NotBeNull().And.BeEmpty();
+
+        // A reflected *ErrorCodes class declares no params, so they stay null (unknown).
         HeadlessWireContract.ReadErrorCodes([typeof(ExtraErrorCodes)]).Single().Params.Should().BeNull();
     }
 
@@ -279,6 +281,12 @@ public sealed partial class HeadlessWireContractTests : TestBase
 
         string.Join(',', entry.Params!.Select(param => $"{param.Name}:{param.Type}")).Should().Be(expected);
         entry.Params!.Should().OnlyContain(param => !param.IsNullable);
+    }
+
+    [Fact]
+    public void should_publish_params_for_every_framework_code()
+    {
+        FrameworkErrorCodes.Read().Where(entry => entry.Params is null).Select(entry => entry.Code).Should().BeEmpty();
     }
 
     [Fact]

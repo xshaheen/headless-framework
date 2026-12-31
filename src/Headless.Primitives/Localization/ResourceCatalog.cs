@@ -71,9 +71,8 @@ public sealed record ResourceCatalogParam(string Name, ResourceCatalogParamType 
 /// <c>Codes</c> class, such as <c>OrderErrors</c> or <c>OrderErrors.Payment</c>.
 /// </param>
 /// <param name="Params">
-/// The error parameters captured into <see cref="Error.Params"/> by a generated resource catalog: empty when the
-/// generated entry declares none, or <see langword="null"/> when unknown (such as a hand-written catalog) or for a
-/// message entry.
+/// The error parameters captured into <see cref="Error.Params"/>: empty when the entry declares none, or
+/// <see langword="null"/> when unknown (a hand-written catalog that leaves them out) or for a message entry.
 /// </param>
 /// <param name="Description">
 /// Optional human-readable description declared in the neutral catalog's <c>@&lt;key&gt;.description</c> metadata,

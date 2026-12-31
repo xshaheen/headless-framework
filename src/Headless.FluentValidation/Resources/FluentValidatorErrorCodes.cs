@@ -88,183 +88,117 @@ internal sealed class FluentValidatorErrorCodesCatalog : IResourceCatalog
     private const string _TypeName = "Headless.FluentValidation.FluentValidatorErrorCodes";
     private const string _Group = nameof(FluentValidatorErrorCodes);
 
+    // FluentValidation adds these to the failure of every rule. The name is null for a rule on the whole object, and only
+    // a rule inside a collection has an index. PropertyValue is missing because a response never carries it.
+    private static readonly ResourceCatalogParam[] _RuleParams =
+    [
+        new("propertyName", ResourceCatalogParamType.String, IsNullable: true),
+        new("propertyPath", ResourceCatalogParamType.String),
+        new("collectionIndex", ResourceCatalogParamType.Int, IsNullable: true),
+    ];
+
+    // The compared value has the type of the validated property, so its type is not fixed for the code.
+    private static readonly ResourceCatalogParam[] _ComparisonParams =
+    [
+        .. _RuleParams,
+        new("comparisonValue", ResourceCatalogParamType.Any),
+        new("comparisonProperty", ResourceCatalogParamType.String),
+    ];
+
+    private static readonly ResourceCatalogParam[] _RangeParams =
+    [
+        .. _RuleParams,
+        new("from", ResourceCatalogParamType.Any),
+        new("to", ResourceCatalogParamType.Any),
+    ];
+
+    private static readonly ResourceCatalogParam[] _LengthParams =
+    [
+        .. _RuleParams,
+        new("minLength", ResourceCatalogParamType.Int),
+        new("maxLength", ResourceCatalogParamType.Int),
+        new("totalLength", ResourceCatalogParamType.Int),
+    ];
+
+    private static readonly ResourceCatalogParam[] _ScalePrecisionParams =
+    [
+        .. _RuleParams,
+        new("expectedPrecision", ResourceCatalogParamType.Int),
+        new("expectedScale", ResourceCatalogParamType.Int),
+        new("digits", ResourceCatalogParamType.Int),
+        new("actualScale", ResourceCatalogParamType.Int),
+    ];
+
+    private static readonly ResourceCatalogParam[] _PatternParams =
+    [
+        .. _RuleParams,
+        new("regularExpression", ResourceCatalogParamType.String),
+    ];
+
     public IReadOnlyList<ResourceCatalogEntry> Entries { get; } =
     [
-        new(
-            FluentValidatorErrorCodes.InvalidEmail,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(FluentValidatorErrorCodes.InvalidEmail),
-            _Group
-        ),
-        new(
+        _Entry(FluentValidatorErrorCodes.InvalidEmail, nameof(FluentValidatorErrorCodes.InvalidEmail), _RuleParams),
+        _Entry(
             FluentValidatorErrorCodes.InvalidCreditCard,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
             nameof(FluentValidatorErrorCodes.InvalidCreditCard),
-            _Group
+            _RuleParams
         ),
-        new(
+        _Entry(
             FluentValidatorErrorCodes.GreaterThanOrEqual,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
             nameof(FluentValidatorErrorCodes.GreaterThanOrEqual),
-            _Group
+            _ComparisonParams
         ),
-        new(
-            FluentValidatorErrorCodes.GreaterThan,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(FluentValidatorErrorCodes.GreaterThan),
-            _Group
-        ),
-        new(
+        _Entry(FluentValidatorErrorCodes.GreaterThan, nameof(FluentValidatorErrorCodes.GreaterThan), _ComparisonParams),
+        _Entry(
             FluentValidatorErrorCodes.LessThanOrEqual,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
             nameof(FluentValidatorErrorCodes.LessThanOrEqual),
-            _Group
+            _ComparisonParams
         ),
-        new(
-            FluentValidatorErrorCodes.LessThan,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(FluentValidatorErrorCodes.LessThan),
-            _Group
-        ),
-        new(
-            FluentValidatorErrorCodes.MinimumLength,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(FluentValidatorErrorCodes.MinimumLength),
-            _Group
-        ),
-        new(
-            FluentValidatorErrorCodes.MaximumLength,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(FluentValidatorErrorCodes.MaximumLength),
-            _Group
-        ),
-        new(
-            FluentValidatorErrorCodes.InvalidLength,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(FluentValidatorErrorCodes.InvalidLength),
-            _Group
-        ),
-        new(
-            FluentValidatorErrorCodes.ExactLength,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(FluentValidatorErrorCodes.ExactLength),
-            _Group
-        ),
-        new(
+        _Entry(FluentValidatorErrorCodes.LessThan, nameof(FluentValidatorErrorCodes.LessThan), _ComparisonParams),
+        _Entry(FluentValidatorErrorCodes.MinimumLength, nameof(FluentValidatorErrorCodes.MinimumLength), _LengthParams),
+        _Entry(FluentValidatorErrorCodes.MaximumLength, nameof(FluentValidatorErrorCodes.MaximumLength), _LengthParams),
+        _Entry(FluentValidatorErrorCodes.InvalidLength, nameof(FluentValidatorErrorCodes.InvalidLength), _LengthParams),
+        _Entry(FluentValidatorErrorCodes.ExactLength, nameof(FluentValidatorErrorCodes.ExactLength), _LengthParams),
+        _Entry(
             FluentValidatorErrorCodes.InclusiveBetween,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
             nameof(FluentValidatorErrorCodes.InclusiveBetween),
-            _Group
+            _RangeParams
         ),
-        new(
+        _Entry(
             FluentValidatorErrorCodes.ExclusiveBetween,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
             nameof(FluentValidatorErrorCodes.ExclusiveBetween),
-            _Group
+            _RangeParams
         ),
-        new(
+        _Entry(
             FluentValidatorErrorCodes.InvalidScalePrecision,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
             nameof(FluentValidatorErrorCodes.InvalidScalePrecision),
-            _Group
+            _ScalePrecisionParams
         ),
-        new(
-            FluentValidatorErrorCodes.MustBeEmpty,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(FluentValidatorErrorCodes.MustBeEmpty),
-            _Group
-        ),
-        new(
-            FluentValidatorErrorCodes.MustBeNotEmpty,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(FluentValidatorErrorCodes.MustBeNotEmpty),
-            _Group
-        ),
-        new(
-            FluentValidatorErrorCodes.MustBeNull,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(FluentValidatorErrorCodes.MustBeNull),
-            _Group
-        ),
-        new(
-            FluentValidatorErrorCodes.MustBeNotNull,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(FluentValidatorErrorCodes.MustBeNotNull),
-            _Group
-        ),
-        new(
-            FluentValidatorErrorCodes.MustEqual,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(FluentValidatorErrorCodes.MustEqual),
-            _Group
-        ),
-        new(
+        _Entry(FluentValidatorErrorCodes.MustBeEmpty, nameof(FluentValidatorErrorCodes.MustBeEmpty), _RuleParams),
+        _Entry(FluentValidatorErrorCodes.MustBeNotEmpty, nameof(FluentValidatorErrorCodes.MustBeNotEmpty), _RuleParams),
+        _Entry(FluentValidatorErrorCodes.MustBeNull, nameof(FluentValidatorErrorCodes.MustBeNull), _RuleParams),
+        _Entry(FluentValidatorErrorCodes.MustBeNotNull, nameof(FluentValidatorErrorCodes.MustBeNotNull), _RuleParams),
+        _Entry(FluentValidatorErrorCodes.MustEqual, nameof(FluentValidatorErrorCodes.MustEqual), _ComparisonParams),
+        _Entry(
             FluentValidatorErrorCodes.MustNotEqual,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
             nameof(FluentValidatorErrorCodes.MustNotEqual),
-            _Group
+            _ComparisonParams
         ),
-        new(
-            FluentValidatorErrorCodes.EnumOutOfRange,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
-            nameof(FluentValidatorErrorCodes.EnumOutOfRange),
-            _Group
-        ),
-        new(
+        _Entry(FluentValidatorErrorCodes.EnumOutOfRange, nameof(FluentValidatorErrorCodes.EnumOutOfRange), _RuleParams),
+        _Entry(
             FluentValidatorErrorCodes.InvalidPattern,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
             nameof(FluentValidatorErrorCodes.InvalidPattern),
-            _Group
+            _PatternParams
         ),
-        new(
+        _Entry(
             FluentValidatorErrorCodes.InvalidCondition,
-            ResourceCatalogKind.Error,
-            _Package,
-            _TypeName,
             nameof(FluentValidatorErrorCodes.InvalidCondition),
-            _Group
+            _RuleParams
         ),
     ];
+
+    private static ResourceCatalogEntry _Entry(string code, string name, IReadOnlyList<ResourceCatalogParam> parameters)
+    {
+        return new(code, ResourceCatalogKind.Error, _Package, _TypeName, name, _Group, parameters);
+    }
 }

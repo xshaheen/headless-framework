@@ -355,7 +355,7 @@ public static class HeadlessWireContract
 /// <param name="Code">The code, such as <c>g:precondition_failed</c>.</param>
 /// <param name="Constants">The constants that declare the code, ordered by qualified name.</param>
 /// <param name="Params">
-/// The error parameters declared by a generated resource catalog: empty when the catalog declares none, or
+/// The error parameters declared by a resource catalog: empty when the catalog declares none, or
 /// <see langword="null"/> when unknown (such as a hand-written <c>*ErrorCodes</c> class or an endpoint-only
 /// <see cref="ProducesErrorCodeAttribute"/>).
 /// </param>
