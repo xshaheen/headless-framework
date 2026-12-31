@@ -739,7 +739,7 @@ Idempotent admission دائم ومتقسّم حسب الـ tenant: اقبل ال
 | Package | الوصف |
 |---------|-------|
 | [Headless.Tabular.Abstractions](src/Headless.Tabular.Abstractions/README.md) | Contracts من غير database للـ formats والـ workbooks (`ITabularReader` و`ITabularWriter` و`ITabularWorkbookReader` و`IXlsxWorkbookWriter` و`ITabularExportService` و`TabularErrors`) |
-| [Headless.Tabular](src/Headless.Tabular/README.md) | قراءة CsvHelper وSylvan `.xlsx` من غير database مع multi-sheet workbook reader وinflated-byte zip guard وstreaming `.xlsx` table وtemplate writers |
+| [Headless.Tabular](src/Headless.Tabular/README.md) | قراءة CSV و`.xlsx` من غير database مع multi-sheet workbook reader وinflated-byte zip guard وstreaming `.xlsx` table وtemplate writers |
 | [Headless.Tabular.Imports.Abstractions](src/Headless.Tabular.Imports.Abstractions/README.md) | Contracts للـ preview-then-confirm import pipeline (`ITabularImportPipeline` و`ITabularImportInspector` و`ITabularBlobExportService` و`unit.Tabular` و`TabularImportsErrors`) |
 | [Headless.Tabular.Imports](src/Headless.Tabular.Imports/README.md) | الـ preview-then-confirm import pipeline والـ multi-part blob export والـ expiry sweep وadapters للـ Jobs وOutbox |
 | [Headless.Tabular.Imports.Sql](src/Headless.Tabular.Imports.Sql/README.md) | طبقة التخزين المشتركة للـ PostgreSQL وSQL Server مبنية على `Headless.Sql` و`FencedRows` |

@@ -50,6 +50,7 @@ public sealed class CatalogErrorKindTests : TestBase
             "g:tabular_invalid_encoding",
             "g:tabular_malformed_record",
             "g:tabular_record_length_exceeded",
+            "g:tabular_retained_memory_limit_exceeded",
             "g:tabular_row_limit_exceeded",
             "g:tabular_sheet_not_found",
             "g:tabular_unsupported_encoding",

@@ -31,6 +31,10 @@ internal sealed class TabularReader(IOptions<TabularOptions> options) : ITabular
 
         return format switch
         {
+            TabularFormat.Csv when effectiveOptions.QuoteMode == TabularQuoteMode.Tolerant =>
+                await CsvTolerantTabularReader
+                    .OpenAsync(stream, effectiveOptions, limits, cancellationToken)
+                    .ConfigureAwait(false),
             TabularFormat.Csv => await CsvTabularReader
                 .OpenAsync(stream, effectiveOptions, limits, cancellationToken)
                 .ConfigureAwait(false),

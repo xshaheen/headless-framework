@@ -464,8 +464,7 @@
           "FluentValidation": "[12.2.0, )",
           "Headless.Checks": "[1.0.0, )",
           "Headless.Hosting": "[1.0.0, )",
-          "Headless.Tabular.Abstractions": "[1.0.0, )",
-          "Sylvan.Data.Excel": "[0.5.8, )"
+          "Headless.Tabular.Abstractions": "[1.0.0, )"
         }
       },
       "headless.tabular.abstractions": {
@@ -587,12 +586,6 @@
         "requested": "[1.22.0, )",
         "resolved": "1.22.0",
         "contentHash": "jwdJu1EkhXpWXtWGrCXR+/pfp0LgmDnuozKYBrf4qzq89ZMTcCLArMRV0AaNipOv418bSJPIxZlN7fNYNSMQVw=="
-      },
-      "Sylvan.Data.Excel": {
-        "type": "CentralTransitive",
-        "requested": "[0.5.8, )",
-        "resolved": "0.5.8",
-        "contentHash": "LHv82PtI577UG4gVgvWp9m40nowSBYrjZ6BAnWbfx++sRSugBFUODkxJWMwtZ7g4XI5lZE6I6oJu0DRP1yoZaA=="
       },
       "xunit.v3.assert": {
         "type": "CentralTransitive",

@@ -11,6 +11,7 @@
     "tabular_zip_central_directory_limit_exceeded": "يتجاوز فهرس أرشيف .xlsx الحد الأقصى المسموح به وهو {@maxCentralDirectoryBytes} بايت.",
     "tabular_zip_uncompressed_limit_exceeded": "يتجاوز أرشيف .xlsx الحد الأقصى للحجم غير المضغوط وهو {@maxUncompressedBytes} بايت.",
     "tabular_zip_ratio_exceeded": "يتجاوز أرشيف .xlsx الحد الأقصى لنسبة الضغط وهو {@maxCompressionRatio:0.##}.",
+    "tabular_retained_memory_limit_exceeded": "تتطلب قراءة مصنف .xlsx ذاكرة تتجاوز الحد الأقصى المسموح به وهو {@maxRetainedBytes} بايت.",
     "tabular_invalid_archive": "الملف ليس أرشيف مصنف .xlsx صالحاً.",
     "tabular_sheet_not_found": "ورقة العمل '{@sheet}' غير موجودة في المصنف.",
     "tabular_malformed_record": "الصف {@rowNumber} غير سليم التنسيق وتعذّر تحليله.",

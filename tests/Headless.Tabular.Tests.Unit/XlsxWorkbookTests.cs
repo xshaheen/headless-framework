@@ -538,7 +538,7 @@ public sealed class XlsxWorkbookTests : TestBase
         var ex = await act.Should().ThrowAsync<TabularException>();
         // Either the forged header triggers .NET ZipArchive's corrupt-entry check (g:tabular_invalid_archive) or our
         // inflated-byte budget cap fires first (g:tabular_zip_uncompressed_limit_exceeded); either way it is refused
-        // before Sylvan opens the archive.
+        // before the reader opens the archive.
         ex.Which.Code.Should()
             .BeOneOf(
                 TabularErrors.Codes.TabularZipUncompressedLimitExceeded,

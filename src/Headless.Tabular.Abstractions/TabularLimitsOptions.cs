@@ -17,6 +17,15 @@ public sealed class TabularLimitsOptions
     /// <summary>Maximum character length of a single CSV record or <c>.xlsx</c> row/cell payload. Default: 1 MiB (1,048,576 chars).</summary>
     public int MaxRecordLength { get; set; } = 1024 * 1024;
 
+    /// <summary>
+    /// Optional maximum for the memory, in bytes, that an open <c>.xlsx</c> workbook keeps: the copy of a
+    /// non-seekable input, the shared strings, the styles and sheet names, and the row being read. A read that needs
+    /// more fails with <c>g:tabular_retained_memory_limit_exceeded</c> while the data is loading. The count is an
+    /// estimate and leaves out parser buffers of fixed size. Default: <see langword="null" />, no limit beyond the
+    /// other limits.
+    /// </summary>
+    public long? MaxRetainedBytes { get; set; }
+
     /// <summary>Zip-archive limits checked before an <c>.xlsx</c> reader opens the package.</summary>
     public TabularZipLimitsOptions Zip { get; set; } = new();
 }

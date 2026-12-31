@@ -52,6 +52,12 @@ internal sealed class CsvTabularReader : ITabularRowReader
         _preReadFirstDataRow = preReadFirstDataRow;
         _preReadFirstDataRowNumber = preReadFirstDataRowNumber;
         _hasPreReadFirstDataRow = preReadFirstDataRow is not null;
+        CsvSource = new TabularCsvSource
+        {
+            Encoding = input.Encoding,
+            HasByteOrderMark = input.HasByteOrderMark,
+            Delimiter = reader.Separator,
+        };
     }
 
     public TabularFormat Format => TabularFormat.Csv;
@@ -59,6 +65,8 @@ internal sealed class CsvTabularReader : ITabularRowReader
     public IReadOnlyList<string> Headers => _headers;
 
     public IReadOnlyList<TabularRowError> Errors => _errors;
+
+    public TabularCsvSource CsvSource { get; }
 
     public static async ValueTask<CsvTabularReader> OpenAsync(
         Stream stream,
@@ -69,23 +77,16 @@ internal sealed class CsvTabularReader : ITabularRowReader
     {
         Argument.IsInEnum(options.QuoteMode, paramName: nameof(TabularReadOptions.QuoteMode));
 
+        if (options.IncludeRawRecords)
+        {
+            throw new ArgumentException(
+                "IncludeRawRecords requires the Tolerant quote mode, because the other modes drop malformed records.",
+                nameof(options)
+            );
+        }
+
         var headerRowIndex = options.HeaderRowIndex;
-        if (options.HasHeaderRow && headerRowIndex < 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(options), "HeaderRowIndex must be at least 1.");
-        }
-
-        var startRow = options.StartRow ?? (options.HasHeaderRow ? headerRowIndex + 1 : 1);
-        if (startRow < 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(options), "StartRow must be at least 1.");
-        }
-
-        if (options.HasHeaderRow && startRow <= headerRowIndex)
-        {
-            throw new ArgumentOutOfRangeException(nameof(options), "StartRow must be greater than HeaderRowIndex.");
-        }
-
+        var startRow = TabularHeaders.ResolveStartRow(options);
         var separator = CsvDelimiter.ParseOptional(options.Delimiter, nameof(options.Delimiter));
 
         var input = await TabularEncodingGuard
@@ -315,12 +316,7 @@ internal sealed class CsvTabularReader : ITabularRowReader
                     }
 
                     firstRowNumber = rowCounter.NextDataRow();
-                    headers = new string[count];
-                    for (var i = 0; i < count; i++)
-                    {
-                        headers[i] = $"Column{(i + 1).ToString(CultureInfo.InvariantCulture)}";
-                    }
-
+                    headers = TabularHeaders.Synthesize(count);
                     firstRow = candidateRow;
                     break;
                 }
@@ -330,7 +326,7 @@ internal sealed class CsvTabularReader : ITabularRowReader
                 headers = [];
             }
 
-            var headerIndex = _BuildHeaderIndex(headers);
+            var headerIndex = TabularHeaders.BuildIndex(headers);
             return new CsvTabularReader(
                 input,
                 reader,
@@ -394,7 +390,10 @@ internal sealed class CsvTabularReader : ITabularRowReader
                     throw new TabularException(TabularErrors.TabularRowLimitExceeded(_limits.MaxRows));
                 }
 
-                yield return new TabularRow(blankRowNumber, _headers, new string?[_headers.Length], _headerIndex);
+                yield return new TabularRow(blankRowNumber, _headers, new string?[_headers.Length], _headerIndex)
+                {
+                    FieldCount = 0,
+                };
                 continue;
             }
 
@@ -444,7 +443,7 @@ internal sealed class CsvTabularReader : ITabularRowReader
                 throw new TabularException(TabularErrors.TabularRowLimitExceeded(_limits.MaxRows));
             }
 
-            yield return new TabularRow(dataRowNumber, _headers, values, _headerIndex);
+            yield return new TabularRow(dataRowNumber, _headers, values, _headerIndex) { FieldCount = fieldCount };
         }
     }
 
@@ -512,20 +511,6 @@ internal sealed class CsvTabularReader : ITabularRowReader
         }
 
         return trim ? value.Trim() : value;
-    }
-
-    private static Dictionary<string, int> _BuildHeaderIndex(string[] headers)
-    {
-        var map = new Dictionary<string, int>(headers.Length, StringComparer.OrdinalIgnoreCase);
-        for (var i = 0; i < headers.Length; i++)
-        {
-            if (!string.IsNullOrEmpty(headers[i]))
-            {
-                map.TryAdd(headers[i], i);
-            }
-        }
-
-        return map;
     }
 
     // CsvHelper reports only the first malformed reason per record, so confirm a StrayQuote record does not also carry

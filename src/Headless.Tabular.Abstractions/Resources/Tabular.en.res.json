@@ -25,6 +25,8 @@
       "@tabular_zip_uncompressed_limit_exceeded": { "params": { "@maxUncompressedBytes": "long" } },
       "tabular_zip_ratio_exceeded": "The .xlsx archive exceeds the maximum allowed compression ratio of {@maxCompressionRatio:0.##}.",
       "@tabular_zip_ratio_exceeded": { "params": { "@maxCompressionRatio": "double" } },
+      "tabular_retained_memory_limit_exceeded": "Reading the .xlsx workbook needs more than the maximum allowed {@maxRetainedBytes} bytes of memory.",
+      "@tabular_retained_memory_limit_exceeded": { "params": { "@maxRetainedBytes": "long" } },
       "tabular_invalid_archive": "The file is not a valid .xlsx workbook archive.",
       "tabular_sheet_not_found": "The worksheet '{@sheet}' was not found in the workbook.",
       "@tabular_sheet_not_found": { "params": { "@sheet": "string" } },

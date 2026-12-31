@@ -1040,7 +1040,7 @@ internal static class XlsxTabularWriter
 
     /// <summary>
     /// Decodes OOXML <c>ST_Xstring</c> escape sequences (<c>_xHHHH_</c>) back into their UTF-16 code units, matching
-    /// Excel's decoding for attributes such as worksheet names that Sylvan.Data.Excel returns raw.
+    /// Excel's decoding for attributes such as worksheet names.
     /// </summary>
     internal static string DecodeXstring(string value)
     {

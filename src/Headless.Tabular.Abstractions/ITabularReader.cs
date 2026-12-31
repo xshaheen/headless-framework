@@ -34,7 +34,7 @@ public interface ITabularRowReader : IAsyncDisposable
     /// <summary>
     /// Gets the parse errors collected so far, in row order: one for each malformed CSV record, which is skipped, and
     /// one for each <c>.xlsx</c> formula error cell, whose row is still returned with a <see langword="null" /> value
-    /// at that column. A row's errors are listed before the row is returned.
+    /// at that column, or its error text when <see cref="TabularReadOptions.IncludeErrorText" /> is on. A row's errors are listed before the row is returned.
     /// </summary>
     /// <remarks>
     /// Once the list holds 100,000 formula errors, each later row lists only its first error cell, though every error
@@ -42,6 +42,13 @@ public interface ITabularRowReader : IAsyncDisposable
     /// so treat a listed row as bad and do not take an unlisted column of it as blank.
     /// </remarks>
     IReadOnlyList<TabularRowError> Errors { get; }
+
+    /// <summary>
+    /// Gets how the CSV text was decoded and split, or <see langword="null" /> when the reader has no CSV source to
+    /// describe, such as an <c>.xlsx</c> worksheet. Read it again after the last row to see
+    /// <see cref="TabularCsvSource.TrailingText" />.
+    /// </summary>
+    TabularCsvSource? CsvSource => null;
 
     /// <summary>Streams data rows forward-only, enforcing row, column, byte, and record-length limits.</summary>
     IAsyncEnumerable<TabularRow> ReadRowsAsync(CancellationToken cancellationToken = default);

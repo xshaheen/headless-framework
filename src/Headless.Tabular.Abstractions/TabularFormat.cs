@@ -50,6 +50,19 @@ public enum TabularQuoteMode
     /// after a closing quote or an unterminated quoted field are still reported as <c>g:tabular_malformed_record</c>.
     /// </summary>
     Lenient = 1,
+
+    /// <summary>
+    /// Tolerant quoting, with the same result as Python's <c>csv</c> module under <c>strict=False</c>: text after a
+    /// closing quote is appended to the field, a quoted field left open ends at the end of the file, and a quote
+    /// inside an unquoted field is a literal character. No record is reported as <c>g:tabular_malformed_record</c>.
+    /// A field is quoted only when the quote is its first character, even when
+    /// <see cref="TabularReadOptions.TrimWhitespace" /> is on.
+    /// </summary>
+    /// <remarks>
+    /// A quote that is never closed takes the rest of the file into one field, so such a file can fail with
+    /// <c>g:tabular_record_length_exceeded</c>.
+    /// </remarks>
+    Tolerant = 2,
 }
 
 /// <summary>Classification of one data row during a validate-only preview or chunk commit.</summary>

@@ -70,6 +70,14 @@ public sealed class TabularReadOptions
     /// </summary>
     public TabularQuoteMode QuoteMode { get; init; } = TabularQuoteMode.Strict;
 
+    /// <summary>
+    /// Whether a CSV read keeps the source text of the header (<see cref="TabularCsvSource.HeaderRecord" />) and of
+    /// each row (<see cref="TabularRow.RawRecord" />). Requires <see cref="TabularQuoteMode.Tolerant" />, because the
+    /// other modes drop malformed records, and throws <see cref="ArgumentException" /> without it. Ignored for
+    /// <c>.xlsx</c>. Default: <see langword="false" />.
+    /// </summary>
+    public bool IncludeRawRecords { get; init; }
+
     /// <summary>Optional <c>.xlsx</c> worksheet name to read. When <see langword="null" />, <see cref="SheetIndex" /> is used.</summary>
     public string? SheetName { get; init; }
 
@@ -85,6 +93,35 @@ public sealed class TabularReadOptions
     /// <see langword="false" />.
     /// </summary>
     public bool IncludeCellValues { get; init; }
+
+    /// <summary>
+    /// Whether an <c>.xlsx</c> number reads as the number a person entered instead of its stored binary value. A whole
+    /// number keeps every stored digit. A fraction is rounded to Excel's 15 significant digits, so
+    /// <c>0.30000000000000004</c> reads as <c>0.3</c>. A number format made only of two or more zeros, such as
+    /// <c>00000</c>, pads whole numbers with leading zeros. Dates are not affected. Default: <see langword="false" />.
+    /// </summary>
+    public bool FormatNumbers { get; init; }
+
+    /// <summary>
+    /// Whether an <c>.xlsx</c> boolean reads as <c>TRUE</c> or <c>FALSE</c>, as Excel shows it, instead of the
+    /// same word in lower case. Default: <see langword="false" />.
+    /// </summary>
+    public bool UppercaseBooleans { get; init; }
+
+    /// <summary>
+    /// Whether an <c>.xlsx</c> formula error cell reads as its error text, such as <c>#N/A</c>, instead of
+    /// <see langword="null" />. The cell is listed in <see cref="ITabularRowReader.Errors" /> either way. A header
+    /// cell that holds an error is an empty header in both cases. Default: <see langword="false" />.
+    /// </summary>
+    public bool IncludeErrorText { get; init; }
+
+    /// <summary>
+    /// Whether <c>.xlsx</c> rows stored after the last row that has a value are returned. Applies only when
+    /// <see cref="SkipEmptyRows" /> is <see langword="false" />. A sheet formatted far below its data can store many
+    /// such rows, and each one counts toward <see cref="TabularLimitsOptions.MaxRows" />. Default:
+    /// <see langword="false" />.
+    /// </summary>
+    public bool IncludeTrailingEmptyRows { get; init; }
 
     /// <summary>
     /// Optional per-open limits override. When <see langword="null" />, the configured <c>TabularOptions.Limits</c>
