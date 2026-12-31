@@ -463,6 +463,40 @@ public abstract partial class DataStorageTestsBase
         everyConsumer.TotalItems.Should().BeGreaterThanOrEqualTo(3);
     }
 
+    [Fact]
+    public async Task should_count_parked_keys_and_the_messages_behind_them_in_the_backlog()
+    {
+        // given: one consumer with two parked keys and three waiting messages, and a key that fails without parking
+        var storage = GetStorage();
+        var monitoring = storage.GetMonitoringApi();
+        var consumer = _SequenceConsumer();
+        var releasing = _SequenceConsumer();
+        var (first, _, _) = await _ParkKeyAsync(storage, consumer);
+        var second = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyB, parksKey: true);
+        _ = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyB, parksKey: true);
+        await _EndSequencedAttemptAsync(storage, second, StatusName.Failed, retryDelay: null);
+        var ordinary = await _AdmitSequencedAsync(storage, releasing, _SequenceKeyA);
+        await _EndSequencedAttemptAsync(storage, ordinary, StatusName.Failed, retryDelay: null);
+
+        // when
+        var parked = (await monitoring.GetBacklogAsync(AbortToken)).ParkedKeys;
+
+        // then
+        parked
+            .Where(entry => new[] { consumer, releasing }.Contains(entry.ConsumerIdentity, StringComparer.Ordinal))
+            .Should()
+            .Equal(new ParkedKeyBacklog(consumer, 2, 3));
+
+        // when: an operator releases one key
+        await storage.GetInboxOperationsApi().DiscardAsync(_ResolveRequest(first), AbortToken);
+
+        // then
+        (await monitoring.GetBacklogAsync(AbortToken))
+            .ParkedKeys.Single(entry => string.Equals(entry.ConsumerIdentity, consumer, StringComparison.Ordinal))
+            .Should()
+            .Be(new ParkedKeyBacklog(consumer, 1, 1));
+    }
+
     /// <summary>Parks key A of <paramref name="consumer"/> with two rows waiting, both put off for a day.</summary>
     private static async Task<(MediumMessage Failed, MediumMessage Second, MediumMessage Third)> _ParkKeyAsync(
         IDataStorage storage,

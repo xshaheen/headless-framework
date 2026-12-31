@@ -228,6 +228,7 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
                 ReceivedPending = receivedPending,
                 OldestPublishedPendingAge = _AgeSince(oldestPublished, now),
                 OldestReceivedPendingAge = _AgeSince(oldestReceived, now),
+                ParkedKeys = storage.ReadParkedKeyBacklog(),
             }
         );
     }

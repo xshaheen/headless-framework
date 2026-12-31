@@ -494,15 +494,10 @@ internal sealed partial class InMemoryDataStorage
 
         lock (_receivedUpsertLock)
         {
-            // An unfinished replay needs an operator only once it lost its consumer; until then it is about to run.
-            var holders = ReceivedMessages
-                .Values.Where(message =>
-                    message.InboxGeneration is not null
-                    && (message.HoldsParkedKey || message is { GuardsParkedKey: true, IsInboxOrphaned: true })
-                    && (
-                        string.IsNullOrEmpty(query.ConsumerIdentity)
-                        || string.Equals(message.ConsumerIdentity, query.ConsumerIdentity, StringComparison.Ordinal)
-                    )
+            var holders = _ParkedKeyHolders()
+                .Where(message =>
+                    string.IsNullOrEmpty(query.ConsumerIdentity)
+                    || string.Equals(message.ConsumerIdentity, query.ConsumerIdentity, StringComparison.Ordinal)
                 )
                 .OrderBy(message => message.TerminalAt ?? message.Added)
                 .ThenBy(message => message.StorageId)
@@ -527,6 +522,37 @@ internal sealed partial class InMemoryDataStorage
 
             return ValueTask.FromResult(new IndexPage<ParkedKeyView>(items, page, pageSize, holders.Count));
         }
+    }
+
+    /// <summary>The parked keys of each consumer that has any, for the backlog view.</summary>
+    internal IReadOnlyList<ParkedKeyBacklog> ReadParkedKeyBacklog()
+    {
+        lock (_receivedUpsertLock)
+        {
+            return
+            [
+                .. _ParkedKeyHolders()
+                    .GroupBy(static holder => holder.InboxKey!.ConsumerIdentity, StringComparer.Ordinal)
+                    .OrderBy(static keys => keys.Key, StringComparer.Ordinal)
+                    .Select(keys => new ParkedKeyBacklog(
+                        keys.Key,
+                        keys.LongCount(),
+                        keys.Sum(holder => _UnfinishedRowsOfKey(holder).LongCount())
+                    )),
+            ];
+        }
+    }
+
+    /// <summary>
+    /// The row that parks each key; the caller holds the store lock. An unfinished replay counts only once it lost its
+    /// consumer: until then it is about to run, and nothing needs an operator.
+    /// </summary>
+    private IEnumerable<MemoryMessage> _ParkedKeyHolders()
+    {
+        return ReceivedMessages.Values.Where(message =>
+            message.InboxGeneration is not null
+            && (message.HoldsParkedKey || message is { GuardsParkedKey: true, IsInboxOrphaned: true })
+        );
     }
 
     /// <summary>The other unfinished rows of the key <paramref name="holder"/> holds; the caller holds the store lock.</summary>

@@ -154,12 +154,63 @@ internal sealed class RelationalMonitoringApi(
     /// Returns the pending rows of both tables and the age of the oldest of each, in one statement read on the
     /// database clock. See <see cref="BacklogView"/> for which rows count.
     /// </summary>
-    public ValueTask<BacklogView> GetBacklogAsync(CancellationToken cancellationToken = default)
+    public async ValueTask<BacklogView> GetBacklogAsync(CancellationToken cancellationToken = default)
     {
-        return _GetBacklogAsync(includeReceived: !_HasNoRowsFor(MessageType.Subscribe), cancellationToken);
+        if (_HasNoRowsFor(MessageType.Subscribe))
+        {
+            return await _GetBacklogAsync(includeReceived: false, parkedKeys: [], cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var parkedKeys = await _ReadParkedKeysAsync(cancellationToken).ConfigureAwait(false);
+        return await _GetBacklogAsync(includeReceived: true, parkedKeys, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<BacklogView> _GetBacklogAsync(bool includeReceived, CancellationToken cancellationToken)
+    private async ValueTask<IReadOnlyList<ParkedKeyBacklog>> _ReadParkedKeysAsync(CancellationToken cancellationToken)
+    {
+        // The holders come from small filtered indexes, so a store with no parked key pays next to nothing here.
+        var received = _dialect.ReadWithoutWaiting(_receivedTable);
+        var holders = RelationalParkedKeys.Holders(
+            _t,
+            received,
+            $"{_t.Id},{_t.Version},{_t.ConsumerIdentity},{_t.SequenceKey}",
+            filter: ""
+        );
+
+        return await _storage
+            .ReadAsync(
+                "messaging.read_parked_keys",
+                $"""
+                SELECT k.{_t.ConsumerIdentity}, COUNT(*), SUM(k.waiting)
+                FROM (
+                    SELECT h.{_t.ConsumerIdentity}, {RelationalParkedKeys.WaitingBehind(_t, received, "h")} AS waiting
+                    FROM ({holders}) h
+                ) k
+                GROUP BY k.{_t.ConsumerIdentity}
+                ORDER BY k.{_t.ConsumerIdentity};
+                """,
+                CommandTimeoutSeconds,
+                bind: null,
+                static async (reader, ct) =>
+                {
+                    var parked = new List<ParkedKeyBacklog>();
+                    while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                    {
+                        parked.Add(new ParkedKeyBacklog(reader.GetString(0), _Int64(reader, 1), _Int64(reader, 2)));
+                    }
+
+                    return parked;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    private async ValueTask<BacklogView> _GetBacklogAsync(
+        bool includeReceived,
+        IReadOnlyList<ParkedKeyBacklog> parkedKeys,
+        CancellationToken cancellationToken
+    )
     {
         // The pending predicate names each non-terminal status instead of negating the terminal ones, so both engines
         // can seek the (status, added) index rather than scan the succeeded rows that make up most of a table. SQL
@@ -181,7 +232,12 @@ internal sealed class RelationalMonitoringApi(
                 {
                     if (!await reader.ReadAsync(ct).ConfigureAwait(false))
                     {
-                        return new BacklogView { PublishedPending = 0, ReceivedPending = 0 };
+                        return new BacklogView
+                        {
+                            PublishedPending = 0,
+                            ReceivedPending = 0,
+                            ParkedKeys = parkedKeys,
+                        };
                     }
 
                     var nowOrdinal = includeReceived ? 4 : 2;
@@ -205,6 +261,7 @@ internal sealed class RelationalMonitoringApi(
                         ReceivedPending = _Int64(reader, 2),
                         OldestPublishedPendingAge = _AgeSince(oldestPublished, now),
                         OldestReceivedPendingAge = _AgeSince(oldestReceived, now),
+                        ParkedKeys = parkedKeys,
                     };
                 },
                 cancellationToken

@@ -151,6 +151,37 @@ public sealed class BacklogSamplingProcessorTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_parked_keys_per_consumer_until_a_consumer_has_none()
+    {
+        // given: two consumers with parked keys, then only one, then a read that fails
+        var meters = new ServiceCollection().AddMetrics().BuildServiceProvider();
+        await using var _ = meters;
+        var factory = meters.GetRequiredService<IMeterFactory>();
+        using var recorder = TelemetryRecorder.ForMeterFactory(factory, MessagingDiagnostics.SourceName);
+        var monitoring = Substitute.For<IMonitoringApi>();
+        monitoring
+            .GetBacklogAsync(Arg.Any<CancellationToken>())
+            .Returns(
+                _ => _ParkedBacklog(new ParkedKeyBacklog("orders", 2, 3), new ParkedKeyBacklog("payments", 1, 4)),
+                _ => _ParkedBacklog(new ParkedKeyBacklog("payments", 1, 5)),
+                _ => throw new InvalidOperationException("storage unreachable")
+            );
+        using var sampler = _CreateSampler(monitoring, MessagingMetrics.Create(factory));
+
+        // when / then: each consumer reports its parked keys and the messages behind them
+        await sampler.SampleAsync(AbortToken);
+        _ObserveParked(recorder).Should().BeEquivalentTo([("orders", 2d, 3d), ("payments", 1d, 4d)]);
+
+        // when / then: the released consumer reports zero instead of vanishing
+        await sampler.SampleAsync(AbortToken);
+        _ObserveParked(recorder).Should().BeEquivalentTo([("orders", 0d, 0d), ("payments", 1d, 5d)]);
+
+        // when / then: a failed read keeps the last sample
+        await sampler.SampleAsync(AbortToken);
+        _ObserveParked(recorder).Should().BeEquivalentTo([("orders", 0d, 0d), ("payments", 1d, 5d)]);
+    }
+
+    [Fact]
     public async Task should_propagate_cancellation_when_the_sample_is_canceled()
     {
         // given
@@ -239,12 +270,17 @@ public sealed class BacklogSamplingProcessorTests : TestBase
         return new InMemoryHost(services.BuildServiceProvider(), clock);
     }
 
-    private static BacklogSamplingProcessor _CreateSampler(IMonitoringApi monitoring)
+    private static BacklogSamplingProcessor _CreateSampler(IMonitoringApi monitoring, MessagingMetrics? metrics = null)
     {
         var storage = Substitute.For<IDataStorage>();
         storage.GetMonitoringApi().Returns(monitoring);
         var services = new ServiceCollection();
         services.AddSingleton(storage);
+
+        if (metrics is not null)
+        {
+            services.AddSingleton(metrics);
+        }
 
         return new BacklogSamplingProcessor(
             NullLogger<BacklogSamplingProcessor>.Instance,
@@ -268,6 +304,37 @@ public sealed class BacklogSamplingProcessorTests : TestBase
                 OldestPublishedPendingAge = publishedAge,
             }
         );
+    }
+
+    private static ValueTask<BacklogView> _ParkedBacklog(params ParkedKeyBacklog[] parked) =>
+        ValueTask.FromResult(
+            new BacklogView
+            {
+                PublishedPending = 0,
+                ReceivedPending = 0,
+                ParkedKeys = parked,
+            }
+        );
+
+    private static List<(string Consumer, double Keys, double Messages)> _ObserveParked(TelemetryRecorder recorder)
+    {
+        recorder.Clear();
+        recorder.Observe();
+        var messages = read(MessagingMetrics.SequentialParkedMessagesName);
+        return
+        [
+            .. read(MessagingMetrics.SequentialParkedKeysName)
+                .Select(keys => (keys.Key, keys.Value, messages[keys.Key])),
+        ];
+
+        Dictionary<string, double> read(string instrument) =>
+            recorder
+                .Of(instrument)
+                .ToDictionary(
+                    static m => (string)m.Tags[MessagingMetrics.TagConsumerGroupName]!,
+                    static m => m.Value,
+                    StringComparer.Ordinal
+                );
     }
 
     private static Message _CreateMessage()
