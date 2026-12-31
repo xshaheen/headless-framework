@@ -20,13 +20,17 @@ internal static class MessagingOperationEvaluator
             return InboxOperationOutcome.StateConflict;
         }
 
+        // Nothing will ever finish an orphaned row that stands in for a parked key, so Discard may end it.
         var allowsUnclaimedOrphan =
             row.IsOrphaned
             && !row.HasLiveClaim
-            && operationType
-                is MessagingOperationType.Hold
-                    or MessagingOperationType.ReleaseHold
-                    or MessagingOperationType.Purge;
+            && (
+                operationType
+                    is MessagingOperationType.Hold
+                        or MessagingOperationType.ReleaseHold
+                        or MessagingOperationType.Purge
+                || (operationType is MessagingOperationType.Discard && row.GuardsParkedKey)
+            );
         if (
             row.HasLiveClaim
             || (
@@ -44,7 +48,9 @@ internal static class MessagingOperationEvaluator
             MessagingOperationType.ReleaseHold when !row.IsHeld => InboxOperationOutcome.StateConflict,
             MessagingOperationType.ForceReprocess when !row.IsCurrentGeneration || row.Generation == long.MaxValue =>
                 InboxOperationOutcome.StateConflict,
+            MessagingOperationType.Purge when row.GuardsParkedKey => InboxOperationOutcome.KeyParked,
             MessagingOperationType.Purge when row.IsHeld => InboxOperationOutcome.Held,
+            MessagingOperationType.Discard when !row.GuardsParkedKey => InboxOperationOutcome.StateConflict,
             _ => InboxOperationOutcome.Applied,
         };
     }
@@ -132,7 +138,8 @@ internal readonly record struct InboxOperationState(
     bool IsCurrentGeneration,
     long Generation,
     bool IsOrphaned = false,
-    bool HasLiveClaim = false
+    bool HasLiveClaim = false,
+    bool GuardsParkedKey = false
 );
 
 internal readonly record struct ScheduledDeliveryOperationState(

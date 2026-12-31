@@ -43,6 +43,17 @@ internal sealed partial class InMemoryDataStorage
             CancellationToken cancellationToken = default
         ) => storage._QueryReceiptsAsync(query, authorization, cancellationToken);
 
+        public ValueTask<IndexPage<ParkedKeyView>> QueryParkedKeysAsync(
+            ParkedKeyQuery query,
+            OperatorAuthorizationContext authorization,
+            CancellationToken cancellationToken = default
+        ) => storage._QueryParkedKeysAsync(query, authorization, cancellationToken);
+
+        public ValueTask<InboxOperationResult> DiscardAsync(
+            InboxOperationRequest request,
+            CancellationToken cancellationToken = default
+        ) => storage._MutateInboxAsync(MessagingOperationType.Discard, request, cancellationToken);
+
         public ValueTask<InboxOperationResult> HoldAsync(
             InboxOperationRequest request,
             CancellationToken cancellationToken = default
@@ -343,7 +354,8 @@ internal sealed partial class InMemoryDataStorage
                         row.IsCurrentGeneration,
                         row.InboxKey!.Generation,
                         row.IsInboxOrphaned,
-                        _HasLiveLease(row, now)
+                        _HasLiveLease(row, now),
+                        row.GuardsParkedKey
                     );
                     outcome = MessagingOperationEvaluator.Evaluate(operationType, request.ExpectedStatus, state);
 
@@ -370,12 +382,21 @@ internal sealed partial class InMemoryDataStorage
                             case MessagingOperationType.ForceReprocess:
                                 var child = _CreateForcedChild(row, request.OperationId, now);
                                 row.IsCurrentGeneration = false;
+                                _ReleaseKey(row, now);
                                 _StampChange(row);
                                 _StampChange(child);
                                 ReceivedMessages[child.StorageId] = child;
                                 childStorageId = child.StorageId;
                                 childGeneration = child.InboxGeneration!.Number;
                                 childIncarnationId = child.InboxGeneration.IncarnationId;
+                                break;
+                            case MessagingOperationType.Discard:
+                                // The status and due time change only for an unfinished replay that lost its consumer.
+                                row.StatusName = StatusName.Failed;
+                                row.NextRetryAt = null;
+                                row.TerminalAt ??= now;
+                                _ReleaseKey(row, now);
+                                _StampChange(row);
                                 break;
                             case MessagingOperationType.Purge:
                                 ReceivedMessages.TryRemove(row.StorageId, out _);
@@ -447,6 +468,7 @@ internal sealed partial class InMemoryDataStorage
                         MessagingOperationType.ReleaseHold => InboxMetricOutcome.Released,
                         MessagingOperationType.ForceReprocess => InboxMetricOutcome.Replayed,
                         MessagingOperationType.Purge => InboxMetricOutcome.Purged,
+                        MessagingOperationType.Discard => InboxMetricOutcome.Discarded,
                         _ => throw new ArgumentOutOfRangeException(nameof(operationType), operationType, message: null),
                     },
                     InboxGuarantee.ProcessLocal,
@@ -456,6 +478,97 @@ internal sealed partial class InMemoryDataStorage
 
             return ValueTask.FromResult(result);
         }
+    }
+
+    private ValueTask<IndexPage<ParkedKeyView>> _QueryParkedKeysAsync(
+        ParkedKeyQuery query,
+        OperatorAuthorizationContext authorization,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        authorization.ValidateRead();
+        var page = Math.Max(query.CurrentPage, 0);
+        var pageSize = Math.Clamp(query.PageSize, 1, 200);
+        var offset = (int)Math.Min((long)page * pageSize, int.MaxValue);
+
+        lock (_receivedUpsertLock)
+        {
+            // An unfinished replay needs an operator only once it lost its consumer; until then it is about to run.
+            var holders = ReceivedMessages
+                .Values.Where(message =>
+                    message.InboxGeneration is not null
+                    && (message.HoldsParkedKey || message is { GuardsParkedKey: true, IsInboxOrphaned: true })
+                    && (
+                        string.IsNullOrEmpty(query.ConsumerIdentity)
+                        || string.Equals(message.ConsumerIdentity, query.ConsumerIdentity, StringComparison.Ordinal)
+                    )
+                )
+                .OrderBy(message => message.TerminalAt ?? message.Added)
+                .ThenBy(message => message.StorageId)
+                .ToList();
+            var items = holders
+                .Skip(offset)
+                .Take(pageSize)
+                .Select(holder => new ParkedKeyView
+                {
+                    StorageId = holder.StorageId,
+                    IncarnationId = holder.InboxGeneration!.IncarnationId,
+                    Status = holder.StatusName,
+                    ConsumerIdentity = holder.InboxKey!.ConsumerIdentity,
+                    Lane = holder.Lane,
+                    MessageName = holder.Name,
+                    MessageId = holder.InboxKey.MessageId,
+                    TenantId = holder.InboxKey.TenantId,
+                    FailedAt = holder.TerminalAt,
+                    ParkedMessages = _UnfinishedRowsOfKey(holder).LongCount(),
+                })
+                .ToList();
+
+            return ValueTask.FromResult(new IndexPage<ParkedKeyView>(items, page, pageSize, holders.Count));
+        }
+    }
+
+    /// <summary>The other unfinished rows of the key <paramref name="holder"/> holds; the caller holds the store lock.</summary>
+    private IEnumerable<MemoryMessage> _UnfinishedRowsOfKey(MemoryMessage holder)
+    {
+        return ReceivedMessages.Values.Where(message =>
+            message.StorageId != holder.StorageId
+            && message.SequenceKey is not null
+            && string.Equals(message.SequenceKey, holder.SequenceKey, StringComparison.Ordinal)
+            && string.Equals(message.ConsumerIdentity, holder.ConsumerIdentity, StringComparison.Ordinal)
+            && !MessageTerminalState.IsTerminal(message.StatusName, message.NextRetryAt)
+        );
+    }
+
+    /// <summary>
+    /// Clears the key a row holds, starts the row's retention, and makes the rows waiting behind it due now; the caller
+    /// holds the store lock. A row that holds no key is left as it is.
+    /// </summary>
+    private void _ReleaseKey(MemoryMessage released, DateTimeOffset now)
+    {
+        if (released.SequenceKey is null)
+        {
+            return;
+        }
+
+        // A row due within the dispatch grace may be a fresh one still queued, and falls due on its own as soon.
+        var grace = now.SafeAdd(messagingOptions.Value.RetryPolicy.InitialDispatchGrace);
+        foreach (var waiting in _UnfinishedRowsOfKey(released))
+        {
+            if (
+                waiting.SequencePlace > released.SequencePlace
+                && waiting.NextRetryAt > grace
+                && !_HasLiveLease(waiting, now)
+            )
+            {
+                waiting.NextRetryAt = now;
+                _StampChange(waiting);
+            }
+        }
+
+        released.SequenceKey = null;
+        released.EffectiveExpiresAt = now.Add(released.InboxRetention);
     }
 
     private MemoryMessage _CreateForcedChild(MemoryMessage parent, Guid operationId, DateTimeOffset now)
@@ -480,6 +593,10 @@ internal sealed partial class InMemoryDataStorage
             LifecycleId = parent.LifecycleId,
             ReplayParentIncarnationId = parent.InboxGeneration!.IncarnationId,
             ReplayOperationId = operationId,
+            // A replay of a row that parks its key takes over the key and the row's place in its order.
+            SequenceKey = parent.SequenceKey,
+            ParksKey = parent.SequenceKey is not null,
+            SequencePosition = parent.SequenceKey is null ? null : parent.SequencePlace,
         };
     }
 

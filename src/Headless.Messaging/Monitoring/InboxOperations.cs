@@ -52,6 +52,62 @@ public sealed record InboxGenerationView(
     string? HoldReason
 );
 
+/// <summary>Filters for the keys a failed message parks.</summary>
+public sealed class ParkedKeyQuery
+{
+    /// <summary>Gets or sets the consumer every parked key must belong to, compared ordinally.</summary>
+    public string? ConsumerIdentity { get; set; }
+
+    /// <summary>Gets or sets the zero-based page.</summary>
+    public int CurrentPage { get; set; }
+
+    /// <summary>Gets or sets the number of keys on a page, clamped to 1 through 200.</summary>
+    public int PageSize { get; set; } = 20;
+}
+
+/// <summary>One parked key of a sequential consumer, described by the message that holds it.</summary>
+/// <remarks>
+/// The key itself is stored as a hash and never returned; <see cref="MessageId"/> identifies the message to look it up
+/// by. This record grows by <see langword="init"/> members.
+/// </remarks>
+public sealed record ParkedKeyView
+{
+    /// <summary>Gets the storage identifier of the message that holds the key.</summary>
+    public required Guid StorageId { get; init; }
+
+    /// <summary>Gets the incarnation a replay or discard of the key must name.</summary>
+    public required Guid IncarnationId { get; init; }
+
+    /// <summary>
+    /// Gets the status a replay or discard of the key must expect. It is <see cref="StatusName.Failed"/>, unless a
+    /// replay of the failed message lost its consumer before it finished; only a discard resolves that one.
+    /// </summary>
+    public required StatusName Status { get; init; }
+
+    /// <summary>Gets the consumer whose key is parked.</summary>
+    public required string ConsumerIdentity { get; init; }
+
+    /// <summary>Gets the lane the consumer reads.</summary>
+    public required MessageLane Lane { get; init; }
+
+    /// <summary>Gets the name of the message that holds the key.</summary>
+    public required string MessageName { get; init; }
+
+    /// <summary>Gets the identifier of the message that holds the key.</summary>
+    public required string MessageId { get; init; }
+
+    /// <summary>Gets the tenant of the message that holds the key, or <see langword="null"/>.</summary>
+    public string? TenantId { get; init; }
+
+    /// <summary>
+    /// Gets when the message failed for good, or <see langword="null"/> for a replay that never finished.
+    /// </summary>
+    public DateTimeOffset? FailedAt { get; init; }
+
+    /// <summary>Gets the number of unfinished messages that wait behind the one that holds the key.</summary>
+    public required long ParkedMessages { get; init; }
+}
+
 /// <summary>Target kind for generalized messaging operations.</summary>
 public enum MessagingOperationTargetKind
 {
@@ -158,6 +214,11 @@ public enum MessagingOperationType
 
     /// <summary>A published row that failed for good was sent again with a fresh retry budget.</summary>
     Resend = 7,
+
+    /// <summary>
+    /// A failed message that parked its key gave the key up without running again, so the key's later messages run.
+    /// </summary>
+    Discard = 8,
 }
 
 public enum InboxOperationOutcome
@@ -168,6 +229,11 @@ public enum InboxOperationOutcome
     Active = 3,
     Held = 4,
     OperationConflict = 5,
+
+    /// <summary>
+    /// The message parks its key, so deleting it would release the key without a trace. Replay or discard it first.
+    /// </summary>
+    KeyParked = 6,
 }
 
 /// <summary>Durable result of an audited inbox mutation.</summary>

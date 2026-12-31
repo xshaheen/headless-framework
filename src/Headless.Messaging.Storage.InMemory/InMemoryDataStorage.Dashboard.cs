@@ -147,7 +147,7 @@ internal sealed partial class InMemoryDataStorage
         Func<MemoryMessage, bool> eligible = scope.Kind switch
         {
             MessageOperationKind.ReExecute => static message => message.IsCurrentGeneration,
-            MessageOperationKind.Delete => static message => !message.IsHeld,
+            MessageOperationKind.Delete => static message => message is { IsHeld: false, GuardsParkedKey: false },
             _ => throw new ArgumentOutOfRangeException(nameof(scope), scope.Kind, "Unknown Operation kind."),
         };
 

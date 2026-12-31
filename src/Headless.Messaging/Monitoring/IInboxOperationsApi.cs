@@ -53,7 +53,7 @@ public interface IInboxOperationsApi
     /// A generation is in scope when it is an inbox generation the scope's query matches, its change marker is at or
     /// before <see cref="MessageOperationScope.HighWaterMark"/>, and it is terminal (<see cref="StatusName.Succeeded"/>
     /// or <see cref="StatusName.Failed"/> with no retry pending). Re-execute also needs it to be the current
-    /// generation; delete needs it unheld.
+    /// generation; delete needs it unheld and not parking its key.
     /// </para>
     /// <para>
     /// Apply each target through <see cref="ForceReprocessAsync"/> or <see cref="PurgeAsync"/> with the target's
@@ -95,13 +95,46 @@ public interface IInboxOperationsApi
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>
+    /// Lists the keys that a failed message of a sequential consumer parks, the longest parked first, each with the
+    /// number of messages waiting behind it. The total counts keys.
+    /// </summary>
+    /// <remarks>A read: <paramref name="authorization"/> needs an authenticated principal, not a named operator.</remarks>
+    /// <exception cref="UnauthorizedAccessException">The principal is not authenticated.</exception>
+    ValueTask<IndexPage<ParkedKeyView>> QueryParkedKeysAsync(
+        ParkedKeyQuery query,
+        OperatorAuthorizationContext authorization,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Atomically creates one independently deduplicated child generation.</summary>
+    /// <remarks>
+    /// When the expected generation parks its key, the child takes over the key and its place in the key's order, so it
+    /// runs before the messages waiting behind it. If the child fails for good too, it parks the key again.
+    /// </remarks>
     ValueTask<InboxOperationResult> ForceReprocessAsync(
         InboxOperationRequest request,
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>
+    /// Releases the key an expected failed generation parks, without running the generation again. It stays stored as
+    /// failed, its retention starts now, and the messages that waited behind it run in order.
+    /// </summary>
+    /// <remarks>
+    /// A generation that parks no key is refused with <see cref="InboxOperationOutcome.StateConflict"/>. An unfinished
+    /// replay of one that did is accepted only when it lost its consumer and no attempt holds it, and ends as failed.
+    /// </remarks>
+    ValueTask<InboxOperationResult> DiscardAsync(
+        InboxOperationRequest request,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Deletes an expected terminal, unheld generation while preserving its audit and receipt.</summary>
+    /// <remarks>
+    /// A generation that parks its key is refused with <see cref="InboxOperationOutcome.KeyParked"/>: replay or discard
+    /// it first.
+    /// </remarks>
     ValueTask<InboxOperationResult> PurgeAsync(
         InboxOperationRequest request,
         CancellationToken cancellationToken = default

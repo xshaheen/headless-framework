@@ -910,6 +910,9 @@ internal enum InboxMetricOutcome
     // A delivery stored as a poison row on arrival: no consumer attempt ran, so neither a spent budget nor an expiry
     // describes it, and an operator tells malformed or unroutable input apart from handler failures by it.
     FailedOnArrival = 15,
+
+    // An operator released the key a failed row held, without running the row again.
+    Discarded = 16,
 }
 
 /// <summary>How inbox measurements treat the tenant dimension, resolved once from the host configuration.</summary>

@@ -172,4 +172,367 @@ public abstract partial class DataStorageTestsBase
         state.EffectiveExpiresAt.Should().BeNull("its retention starts when the key is released");
         (await storage.GetSequenceBlockAsync(later, AbortToken))!.Value.IsParked.Should().BeTrue();
     }
+
+    [Fact]
+    public async Task should_run_a_replayed_row_in_its_own_place_before_the_rows_that_waited_behind_it()
+    {
+        // given: a parked key with two rows put off for a day
+        var storage = GetStorage();
+        var (failed, second, third) = await _ParkKeyAsync(storage, _SequenceConsumer());
+
+        // when
+        var replayed = await storage.GetInboxOperationsApi().ForceReprocessAsync(_ResolveRequest(failed), AbortToken);
+
+        // then: the replay stands before both, and each row runs once the one before it finished
+        replayed.Outcome.Should().Be(InboxOperationOutcome.Applied);
+        var claimed = await _ClaimAllAsync(storage, replayed.ChildStorageId!.Value, second.StorageId, third.StorageId);
+        var child = claimed[0];
+        second = claimed[1];
+        (await storage.GetSequenceBlockAsync(child, AbortToken)).Should().BeNull();
+        (await storage.GetSequenceBlockAsync(second, AbortToken))!.Value.IsParked.Should().BeFalse("the replay runs");
+        await _EndSequencedAttemptAsync(storage, child, StatusName.Succeeded, retryDelay: null, isClaimed: true);
+
+        (await storage.GetSequenceBlockAsync(second, AbortToken)).Should().BeNull();
+        (await storage.GetSequenceBlockAsync(third, AbortToken)).Should().NotBeNull("the second row runs first");
+        await _EndSequencedAttemptAsync(storage, second, StatusName.Succeeded, retryDelay: null, isClaimed: true);
+        (await storage.GetSequenceBlockAsync(third, AbortToken)).Should().BeNull();
+
+        // then: the replayed row started its retention when it gave the key up
+        (await _ReadGenerationAsync(storage, failed.StorageId)).EffectiveExpiresAt.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_park_the_key_again_when_its_replay_fails_for_good()
+    {
+        // given
+        var storage = GetStorage();
+        var consumer = _SequenceConsumer();
+        var (failed, second, _) = await _ParkKeyAsync(storage, consumer);
+        var operations = storage.GetInboxOperationsApi();
+        var replayed = await operations.ForceReprocessAsync(_ResolveRequest(failed), AbortToken);
+        var child = await _ClaimAsync(storage, replayed.ChildStorageId!.Value);
+
+        // when
+        await _EndSequencedAttemptAsync(storage, child, StatusName.Failed, retryDelay: null, isClaimed: true);
+
+        // then: the replay, not the row it replayed, now holds the key
+        (await storage.GetSequenceBlockAsync(second, AbortToken))!.Value.IsParked.Should().BeTrue();
+        var parked = await _ReadParkedKeysAsync(storage, consumer);
+        parked.TotalItems.Should().Be(1);
+        parked.Items.Single().StorageId.Should().Be(child.StorageId);
+        parked.Items.Single().IncarnationId.Should().Be(replayed.ChildIncarnationId!.Value);
+
+        // then: it takes a second replay, which still stands before the waiting rows
+        var again = await operations.ForceReprocessAsync(
+            _ResolveRequest(failed) with
+            {
+                ExpectedIncarnationId = replayed.ChildIncarnationId.Value,
+            },
+            AbortToken
+        );
+        again.Outcome.Should().Be(InboxOperationOutcome.Applied);
+        var grandchild = await _ClaimAsync(storage, again.ChildStorageId!.Value);
+        (await storage.GetSequenceBlockAsync(grandchild, AbortToken)).Should().BeNull();
+        (await storage.GetSequenceBlockAsync(second, AbortToken)).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_run_the_waiting_rows_in_order_after_a_discard_and_keep_the_failed_row()
+    {
+        // given
+        var storage = GetStorage();
+        var consumer = _SequenceConsumer();
+        var (failed, second, third) = await _ParkKeyAsync(storage, consumer);
+        var operations = storage.GetInboxOperationsApi();
+        var request = _ResolveRequest(failed);
+
+        // when
+        var discarded = await operations.DiscardAsync(request, AbortToken);
+        var repeated = await operations.DiscardAsync(request, AbortToken);
+        var secondDiscard = await operations.DiscardAsync(request with { OperationId = Guid.NewGuid() }, AbortToken);
+
+        // then: one discard applies, its repeat returns the first receipt, and a later one finds no key to release
+        discarded.Outcome.Should().Be(InboxOperationOutcome.Applied);
+        discarded.IsReplay.Should().BeFalse();
+        repeated.Outcome.Should().Be(InboxOperationOutcome.Applied);
+        repeated.IsReplay.Should().BeTrue();
+        secondDiscard.Outcome.Should().Be(InboxOperationOutcome.StateConflict);
+
+        // then: the waiting rows are due now and run in order
+        await _ClaimAsync(storage, second.StorageId);
+        (await storage.GetSequenceBlockAsync(second, AbortToken)).Should().BeNull();
+        (await storage.GetSequenceBlockAsync(third, AbortToken)).Should().NotBeNull();
+
+        // then: the failed row stays as history, under ordinary retention
+        var history = await _ReadGenerationAsync(storage, failed.StorageId);
+        history.Status.Should().Be(StatusName.Failed);
+        history.EffectiveExpiresAt.Should().NotBeNull();
+        (await _ReadParkedKeysAsync(storage, consumer)).TotalItems.Should().Be(0);
+        (await operations.PurgeAsync(request with { OperationId = Guid.NewGuid() }, AbortToken))
+            .Outcome.Should()
+            .Be(InboxOperationOutcome.Applied);
+    }
+
+    [Fact]
+    public async Task should_wake_every_waiting_row_when_there_are_more_than_one_batch_wakes()
+    {
+        // given: five parked rows, and a store that wakes two at a time
+        var storage = GetStorage();
+        var consumer = _SequenceConsumer();
+        var (failed, second, third) = await _ParkKeyAsync(storage, consumer);
+        List<Guid> waiting = [second.StorageId, third.StorageId];
+        for (var i = 0; i < 3; i++)
+        {
+            var row = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true);
+            (await storage.ParkReceivedMessageAsync(row, _ParkedKeyRecheck, AbortToken)).Should().BeTrue();
+            waiting.Add(row.StorageId);
+        }
+
+        var relational = storage as RelationalDataStorage;
+        var batchSize = relational?.WakeBatchSizeForTest;
+        relational?.WakeBatchSizeForTest = 2;
+
+        try
+        {
+            // when
+            await storage.GetInboxOperationsApi().DiscardAsync(_ResolveRequest(failed), AbortToken);
+
+            // then
+            (await _ClaimAllAsync(storage, [.. waiting])).Should().HaveCount(5);
+        }
+        finally
+        {
+            relational?.WakeBatchSizeForTest = batchSize!.Value;
+        }
+    }
+
+    [Fact]
+    public async Task should_refuse_to_purge_the_row_that_parks_a_key_and_skip_it_in_a_purge_over_a_filter()
+    {
+        // given: a parked key, and an ordinary failed row of the same consumer
+        var storage = GetStorage();
+        var consumer = _SequenceConsumer();
+        var (failed, second, _) = await _ParkKeyAsync(storage, consumer);
+        var ordinary = await _AdmitSequencedAsync(storage, consumer, sequenceKey: null);
+        await _EndSequencedAttemptAsync(storage, ordinary, StatusName.Failed, retryDelay: null);
+        var operations = storage.GetInboxOperationsApi();
+
+        // when
+        var purged = await operations.PurgeAsync(_ResolveRequest(failed), AbortToken);
+        var deletable = await _ReadWholeScopeAsync(
+            operations,
+            _InboxScope(MessageOperationKind.Delete, consumer, _Now().AddMinutes(1)),
+            chunkSize: 100
+        );
+        var replayable = await _ReadWholeScopeAsync(
+            operations,
+            _InboxScope(MessageOperationKind.ReExecute, consumer, _Now().AddMinutes(1)),
+            chunkSize: 100
+        );
+
+        // then
+        purged.Outcome.Should().Be(InboxOperationOutcome.KeyParked);
+        (await storage.GetSequenceBlockAsync(second, AbortToken))!.Value.IsParked.Should().BeTrue();
+        deletable.Select(static target => target.StorageId).Should().Equal(ordinary.StorageId);
+        replayable
+            .Select(static target => target.StorageId)
+            .Should()
+            .BeEquivalentTo([failed.StorageId, ordinary.StorageId]);
+    }
+
+    [Fact]
+    public async Task should_let_a_discard_end_the_replay_of_a_parked_row_whose_consumer_is_gone()
+    {
+        // given: a replay that a host without the consumer put aside
+        var storage = GetStorage();
+        var consumer = _SequenceConsumer();
+        var (failed, second, _) = await _ParkKeyAsync(storage, consumer);
+        var operations = storage.GetInboxOperationsApi();
+        var replayed = await operations.ForceReprocessAsync(_ResolveRequest(failed), AbortToken);
+        var child = await _ClaimAsync(storage, replayed.ChildStorageId!.Value);
+        (await _ReadParkedKeysAsync(storage, consumer)).TotalItems.Should().Be(0, "a replay that can run needs no one");
+        (await storage.DeferReceivedInboxOrphanAsync(child, AbortToken)).Should().BeTrue();
+        var request = _ResolveRequest(failed) with
+        {
+            ExpectedIncarnationId = replayed.ChildIncarnationId!.Value,
+            ExpectedStatus = StatusName.Scheduled,
+        };
+
+        // when
+        var listed = (await _ReadParkedKeysAsync(storage, consumer)).Items.Single();
+        var purged = await operations.PurgeAsync(request with { OperationId = Guid.NewGuid() }, AbortToken);
+        var deleted = await storage.DeleteReceivedMessageAsync(child.StorageId, AbortToken);
+        var stillBlocked = await storage.GetSequenceBlockAsync(second, AbortToken);
+        var discarded = await operations.DiscardAsync(request, AbortToken);
+
+        // then
+        listed.StorageId.Should().Be(child.StorageId);
+        listed.Status.Should().Be(StatusName.Scheduled);
+        listed.FailedAt.Should().BeNull();
+        purged.Outcome.Should().Be(InboxOperationOutcome.KeyParked);
+        deleted.Should().Be(0);
+        stillBlocked.Should().NotBeNull();
+        discarded.Outcome.Should().Be(InboxOperationOutcome.Applied);
+        (await storage.GetSequenceBlockAsync(second, AbortToken)).Should().BeNull();
+        var ended = await _ReadGenerationAsync(storage, child.StorageId);
+        ended.Status.Should().Be(StatusName.Failed);
+        ended.TerminalAt.Should().NotBeNull();
+        ended.EffectiveExpiresAt.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_make_a_replayed_row_wait_for_an_earlier_unfinished_row_of_its_key()
+    {
+        // given: the second row of a key fails for good while the first still has a retry pending
+        var storage = GetStorage();
+        var consumer = _SequenceConsumer();
+        var first = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true);
+        var second = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true);
+        await _EndSequencedAttemptAsync(storage, second, StatusName.Failed, retryDelay: null);
+        await _EndSequencedAttemptAsync(
+            storage,
+            first,
+            StatusName.Failed,
+            RetryDelay.Exactly(TimeSpan.FromMinutes(30))
+        );
+
+        // when
+        var replayed = await storage.GetInboxOperationsApi().ForceReprocessAsync(_ResolveRequest(second), AbortToken);
+
+        // then: the replay waits, and the first row keeps its retry delay
+        var child = await _ClaimAsync(storage, replayed.ChildStorageId!.Value);
+        var block = await storage.GetSequenceBlockAsync(child, AbortToken);
+        block!.Value.IsParked.Should().BeFalse();
+        block.Value.Wait.Should().BeGreaterThan(TimeSpan.FromMinutes(20));
+    }
+
+    [Fact]
+    public async Task should_replay_outside_the_key_order_when_the_consumer_releases_its_keys()
+    {
+        // given: a failed row that released its key, and a later row of the key
+        var storage = GetStorage();
+        var consumer = _SequenceConsumer();
+        var failed = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
+        var later = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
+        await _EndSequencedAttemptAsync(storage, failed, StatusName.Failed, retryDelay: null);
+        var before = await _ReadGenerationAsync(storage, failed.StorageId);
+
+        // when
+        var replayed = await storage.GetInboxOperationsApi().ForceReprocessAsync(_ResolveRequest(failed), AbortToken);
+
+        // then: neither row waits for the other, and the failed row's retention is untouched
+        var child = await _ClaimAsync(storage, replayed.ChildStorageId!.Value);
+        (await storage.GetSequenceBlockAsync(child, AbortToken)).Should().BeNull();
+        (await storage.GetSequenceBlockAsync(later, AbortToken)).Should().BeNull();
+        (await _ReadGenerationAsync(storage, failed.StorageId))
+            .EffectiveExpiresAt.Should()
+            .Be(before.EffectiveExpiresAt);
+    }
+
+    [Fact]
+    public async Task should_list_parked_keys_by_page_with_the_number_of_messages_behind_each()
+    {
+        // given: two parked keys of one consumer, with two rows and one row waiting, and another consumer's key
+        var storage = GetStorage();
+        var consumer = _SequenceConsumer();
+        var (first, _, _) = await _ParkKeyAsync(storage, consumer);
+        var second = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyB, parksKey: true);
+        _ = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyB, parksKey: true);
+        await _EndSequencedAttemptAsync(storage, second, StatusName.Failed, retryDelay: null);
+        _ = await _ParkKeyAsync(storage, _SequenceConsumer());
+
+        // when
+        var firstPage = await _ReadParkedKeysAsync(storage, consumer, page: 0, pageSize: 1);
+        var secondPage = await _ReadParkedKeysAsync(storage, consumer, page: 1, pageSize: 1);
+        var everyConsumer = await _ReadParkedKeysAsync(storage, consumer: null, pageSize: 200);
+
+        // then: each key is on one page, the longest parked first; a store with a frozen clock parks both at once
+        firstPage.TotalItems.Should().Be(2);
+        var views = new[] { firstPage.Items.Single(), secondPage.Items.Single() };
+        views.Select(static entry => entry.FailedAt).Should().BeInAscendingOrder();
+        var view = views.Single(entry => entry.StorageId == first.StorageId);
+        view.IncarnationId.Should().Be(first.InboxGeneration!.IncarnationId);
+        view.Status.Should().Be(StatusName.Failed);
+        view.ConsumerIdentity.Should().Be(consumer);
+        view.Lane.Should().Be(MessageLane.Bus);
+        view.MessageName.Should().Be("orders.sequenced");
+        view.MessageId.Should().Be(first.Origin.Id);
+        view.FailedAt.Should().NotBeNull();
+        view.ParkedMessages.Should().Be(2);
+        views.Single(entry => entry.StorageId == second.StorageId).ParkedMessages.Should().Be(1);
+        everyConsumer.TotalItems.Should().BeGreaterThanOrEqualTo(3);
+    }
+
+    /// <summary>Parks key A of <paramref name="consumer"/> with two rows waiting, both put off for a day.</summary>
+    private static async Task<(MediumMessage Failed, MediumMessage Second, MediumMessage Third)> _ParkKeyAsync(
+        IDataStorage storage,
+        string consumer
+    )
+    {
+        var failed = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true);
+        var second = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true);
+        var third = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true);
+        await _EndSequencedAttemptAsync(storage, failed, StatusName.Failed, retryDelay: null);
+        (await storage.ParkReceivedMessageAsync(second, _ParkedKeyRecheck, AbortToken)).Should().BeTrue();
+        (await storage.ParkReceivedMessageAsync(third, _ParkedKeyRecheck, AbortToken)).Should().BeTrue();
+
+        return (failed, second, third);
+    }
+
+    /// <summary>Claims the due row <paramref name="storageId"/> the way the retry pickup does, which proves it is due.</summary>
+    private static async Task<MediumMessage> _ClaimAsync(IDataStorage storage, Guid storageId)
+    {
+        var claimed = await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken);
+        return claimed.Single(message => message.StorageId == storageId);
+    }
+
+    /// <summary>Claims several due rows in one pickup, returned in the order asked for.</summary>
+    private static async Task<List<MediumMessage>> _ClaimAllAsync(IDataStorage storage, params Guid[] storageIds)
+    {
+        var claimed = (
+            await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken)
+        ).ToDictionary(static message => message.StorageId);
+        return [.. storageIds.Select(id => claimed[id])];
+    }
+
+    private static InboxOperationRequest _ResolveRequest(MediumMessage message) =>
+        new(
+            Guid.NewGuid(),
+            message.InboxGeneration!.IncarnationId,
+            StatusName.Failed,
+            "resolve a parked key",
+            _Operator("operator-a")
+        );
+
+    private static async Task<InboxGenerationView> _ReadGenerationAsync(IDataStorage storage, Guid storageId)
+    {
+        var detail = await storage.GetMonitoringApi().GetReceivedMessageAsync(storageId, AbortToken);
+        var page = await storage
+            .GetInboxOperationsApi()
+            .QueryAsync(
+                new InboxGenerationQuery { MessageId = detail!.Origin.Id },
+                _Operator("operator-a"),
+                AbortToken
+            );
+        return page.Items.Single(generation => generation.StorageId == storageId);
+    }
+
+    private static async Task<Headless.Primitives.IndexPage<ParkedKeyView>> _ReadParkedKeysAsync(
+        IDataStorage storage,
+        string? consumer,
+        int page = 0,
+        int pageSize = 20
+    ) =>
+        await storage
+            .GetInboxOperationsApi()
+            .QueryParkedKeysAsync(
+                new ParkedKeyQuery
+                {
+                    ConsumerIdentity = consumer,
+                    CurrentPage = page,
+                    PageSize = pageSize,
+                },
+                _Operator("operator-a"),
+                AbortToken
+            );
 }
