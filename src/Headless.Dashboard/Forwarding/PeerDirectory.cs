@@ -204,6 +204,10 @@ internal sealed class PeerDirectory(
             return new DiscoverySnapshot(previousPeers ?? [], timeProvider.GetUtcNow(), failureState);
         }
 
+        // A provider may return normally after its caller cancelled, with whatever it had by then. Storing that would
+        // show every other caller, such as the watch that replaced a stopped one, that live peers are gone.
+        cancellationToken.ThrowIfCancellationRequested();
+
         var peers = new List<DiscoveredPeer>();
         var unusable = new List<string>();
 
