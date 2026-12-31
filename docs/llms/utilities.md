@@ -159,6 +159,10 @@ if (!result.IsValid)
 ```
 
 - Each error's params hold only scalar values: strings, characters, booleans, numbers, dates and times, GUIDs, enums, and `null`. `ToValidationErrors()` always drops `PropertyValue`, so a 422 response never echoes the value the caller submitted. It also drops a non-scalar value, such as a nested object or a collection, from a placeholder or an error's params. The message is formatted before the drop, so `{PropertyValue}` in a message still renders. To send a list in params, join it into a string first.
+- The built-in rules publish their params in OpenAPI `x-headless-error-codes`, so a generated client can type them. Every rule sends `propertyPath`, `propertyName` (null for a rule on the whole object), and, inside a collection, `collectionIndex`. In addition:
+  - Length rules send `minLength`, `maxLength`, and `totalLength`. `maxLength` is `-1` for `MinimumLength`, which has no upper limit.
+  - Comparison and equality rules send `comparisonValue` and `comparisonProperty`, and range rules send `from` and `to`. `comparisonValue`, `from`, and `to` have the type of the validated property, so their schema has no type.
+  - `PrecisionScale` sends `expectedPrecision`, `expectedScale`, `digits`, and `actualScale`, and `Matches` sends `regularExpression`.
 
 #### Add a failure from a custom rule
 
