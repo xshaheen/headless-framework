@@ -5,6 +5,7 @@ using Headless.Hosting;
 using Headless.Tabular;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using NpgsqlTypes;
 using Xunit;
@@ -15,7 +16,7 @@ namespace Tests;
 public sealed class PostgreSqlTabularFixture
     : HeadlessPostgreSqlFixture,
         ICollectionFixture<PostgreSqlTabularFixture>,
-        ITabularImportFixture
+        IEntityFrameworkTabularImportFixture
 {
     private const string _Table = $"\"{HeadlessStorageDefaults.Schema}\".tabular_import_runs";
     private const string _RowResultsTable = $"\"{HeadlessStorageDefaults.Schema}\".tabular_import_row_results";
@@ -82,6 +83,17 @@ public sealed class PostgreSqlTabularFixture
             command.Parameters.Add(new NpgsqlParameter<TimeSpan>("age", NpgsqlDbType.Interval) { TypedValue = by });
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
+    }
+
+    public void ConfigureDbContext(DbContextOptionsBuilder options, bool retryOnFailure)
+    {
+        options.UseNpgsql(ConnectionString, npgsql =>
+        {
+            if (retryOnFailure)
+            {
+                npgsql.EnableRetryOnFailure();
+            }
+        });
     }
 
     public DbConnection CreateConnection() => new NpgsqlConnection(ConnectionString);

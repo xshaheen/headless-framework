@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Context;
 using Headless.MultiTenancy;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.Options;
 
 namespace Headless.AuditLog;
@@ -15,6 +16,7 @@ namespace Headless.AuditLog;
 internal sealed class RelationalAuditLog<TContext>(
     IServiceProvider services,
     RelationalAuditLogEnlistment enlistment,
+    RelationalAuditLogTable table,
     RelationalAuditLogWriter writer,
     ICurrentUser currentUser,
     ICurrentTenant currentTenant,
@@ -24,6 +26,8 @@ internal sealed class RelationalAuditLog<TContext>(
     IAuditClientInfoProvider? clientInfo = null
 ) : IAuditLog<TContext>
 {
+    private const string _Owner = "the relational audit log storage";
+
     public Task LogAsync(AuditLogWriteRequest request, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNull(request);
@@ -35,7 +39,46 @@ internal sealed class RelationalAuditLog<TContext>(
 
         // The scope's context is the one the caller saves through, the same instance the EF storage adds its entry to.
         var (connection, transaction) = enlistment.Resolve(services.GetService(typeof(TContext)), typeof(TContext));
-        var entry = RelationalExplicitAuditLogEntry.Create(
+
+        return writer.WriteAsync([_CreateEntry(request)], connection, transaction, cancellationToken);
+    }
+
+    public Task LogAsync(
+        IUnitOfWork unitOfWork,
+        AuditLogWriteRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNull(request);
+
+        if (!options.Value.IsEnabled)
+        {
+            return Task.CompletedTask;
+        }
+
+        var (connection, transaction) = RelationalEnlistment.RequireLive(
+            unitOfWork,
+            table.Dialect.ConnectionType,
+            table.Dialect.TransactionType,
+            _Owner,
+            AuditLogUnitWrites.Operation
+        );
+        RelationalEnlistment.RequireSameDatabase(
+            unitOfWork,
+            table,
+            static table => table.Options.CreateConnection(table.Dialect),
+            connection,
+            _Owner,
+            AuditLogUnitWrites.Operation
+        );
+        AuditLogUnitWrites.PreventReplayWhenObserved(unitOfWork);
+
+        return writer.WriteAsync([_CreateEntry(request)], connection, transaction, cancellationToken);
+    }
+
+    private AuditLogEntryData _CreateEntry(AuditLogWriteRequest request) =>
+        RelationalExplicitAuditLogEntry.Create(
             request,
             currentUser,
             currentTenant,
@@ -44,9 +87,6 @@ internal sealed class RelationalAuditLog<TContext>(
             options.Value,
             clientInfo
         );
-
-        return writer.WriteAsync([entry], connection, transaction, cancellationToken);
-    }
 }
 
 /// <summary>

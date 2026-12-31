@@ -33,7 +33,7 @@ Inject `IAuditLog<TContext>`, `IAuditLogWriter<TContext>`, and `IReadAuditLog<TC
 - With EF storage, call the registration for the database the context runs on: `UsePostgreSqlEntityFramework<TContext>()`, `UseSqlServerEntityFramework<TContext>()`, or `UseEntityFramework<TContext>()` for any other database. Startup refuses a mismatch and names the right one. Also register the context, register a singleton `IDbContextFactory<TContext>` (`AddDbContextFactory`, `AddPooledDbContextFactory`, `AddHeadlessDbContext`, or `AddHeadlessDbContextPool`; all default to singleton), and call `modelBuilder.ConfigureHeadlessAuditLog(this)` in `OnModelCreating`. Startup fails when the call is missing, and refuses a scoped or transient factory with `InvalidServiceLifetimeException`. When additional `DbContext` types share the same audit table, register each with `setup.AddAuditContext<TOtherContext>()` alongside the primary `Use*EntityFramework<TPrimary>()` call and map `AuditLogEntry` with `ExcludeFromMigrations()` in the additional context.
 - With raw storage, call `setup.UsePostgreSql()` or `setup.UseSqlServer()` to bind `Headless:AuditLog:Storage:PostgreSql` / `Headless:AuditLog:Storage:SqlServer` when present and fall back to the connection from `AddPostgreSqlSql` or `AddSqlServerSql`, or pass a connection string, `IConfiguration`, or delegate. Run `resources provision` to create the table. A host start only verifies it.
 - Raw storage stores rows only. Automatic capture and the fluent policy need EF Core. Without EF Core, log explicit events.
-- Use `IAuditLog<TContext>` for an explicit event that must commit or roll back with the caller's changes. Never insert `AuditLogEntry` rows yourself. In an application with several contexts, pick the logger by `TContext`.
+- Use `IAuditLog<TContext>` for an explicit event that must commit or roll back with the caller's changes. When you hold an `IUnitOfWork` that `TContext` did not begin, such as in a hook or over a raw connection, pass it: `LogAsync(unitOfWork, request)`. See [Write in a unit of work you hold](#write-in-a-unit-of-work-you-hold). Never insert `AuditLogEntry` rows yourself. In an application with several contexts, pick the logger by `TContext`.
 - Use `IAuditLogWriter<TContext>` for an event that must persist even though no `SaveChanges` follows, such as a denied request. It commits at once. On EF storage it needs `IDbContextFactory<TContext>`.
 - Query history only through `IReadAuditLog<TContext>`. Page with the continuation token, never with offsets. See [Paging audit history](#paging-audit-history).
 - Soft-delete transitions record `entity.soft_deleted` and `entity.restored`, not `entity.updated`.
@@ -106,6 +106,24 @@ A save with `acceptAllChangesOnSuccess: false` records the generated key too. As
 
 With raw storage, atomicity depends on joining the caller's transaction. See the next section.
 
+### Write in a unit of work you hold
+
+`IAuditLog<TContext>.LogAsync(unitOfWork, request, ct)` writes the row in the transaction of the unit you pass, on EF, PostgreSQL, and SQL Server storage alike. The row is written before the call returns, with no `SaveChanges`, and it commits or rolls back with the unit.
+
+```csharp
+await unitOfWorkFactory.RunAsync(connection, async (unit, ct) =>
+{
+    // ... your own commands on the connection
+    await auditLog.LogAsync(unit, new AuditLogWriteRequest { Action = "import.completed" }, ct);
+}, ct);
+```
+
+- The unit can come from `RunAsync(db, …)`, from `RunAsync(connection, …)`, or from a framework callback such as `ITabularImportExecutionHook.OnCompletingAsync`. It must run on the database that holds the audit table.
+- The call throws `InvalidOperationException` and writes nothing when the unit is not active, has no relational transaction, or runs on another database. `MissingTransactionStrategy` does not apply.
+- On EF storage the row goes through a context of its own from `IDbContextFactory<TContext>`. The scope's `TContext` is not saved, and its pending changes stay pending. Enrichers run as usual.
+- A `TContext` with `EnableRetryOnFailure` works. A transient fault is not retried inside the call. It reaches the code that runs the unit, which replays the whole unit or fails.
+- With `IsEnabled = false` the call does nothing.
+
 ### Transaction enrollment on raw storage
 
 PostgreSQL and SQL Server storage write with their own SQL. To commit with the caller, they join the context's current connection and transaction, which `Headless.EntityFramework` exposes.
@@ -113,7 +131,8 @@ PostgreSQL and SQL Server storage write with their own SQL. To commit with the c
 | Write | Transaction it joins | When there is none |
 |---|---|---|
 | Automatic entries from a `HeadlessDbContext` save | The saving context's transaction. The save begins one when the caller has none, so a plain `SaveChangesAsync()` is atomic. | Only when `Headless.EntityFramework` is not registered or the context's connection uses another driver (another engine, or a connection wrapped by a profiler). |
-| `IAuditLog<TContext>.LogAsync` | The transaction of the scope's `TContext`. The row is written immediately inside it. | Whenever the caller has not begun a transaction or unit of work on that context, or `TContext` is not registered. |
+| `IAuditLog<TContext>.LogAsync(request)` | The transaction of the scope's `TContext`. The row is written immediately inside it. | Whenever the caller has not begun a transaction or unit of work on that context, or `TContext` is not registered. |
+| `IAuditLog<TContext>.LogAsync(unitOfWork, request)` | The transaction of the unit you pass. | Throws. `MissingTransactionStrategy` does not apply. |
 | `IAuditLogWriter<TContext>.WriteAsync` | None. It always commits on its own connection. | Not applicable. `MissingTransactionStrategy` does not apply. |
 
 `AuditLogOptions.MissingTransactionStrategy` decides what happens with no transaction to join:
@@ -363,7 +382,7 @@ A row counts when its transaction commits, never when it is written, so a rollba
 - A write that commits on its own counts at once: `IAuditLogWriter<TContext>.WriteAsync`, a `MissingTransactionStrategy.Continue` fallback, and a save with no transaction open.
 - A write inside a unit of work counts when the unit commits. This covers `IUnitOfWorkFactory.RunAsync(db, …)`, a unit from `Enlist(db, transaction)`, and the transaction a `HeadlessDbContext` save begins for itself.
 - A write inside a transaction you began without a unit of work, such as `db.Database.BeginTransactionAsync()`, is not counted, because nothing reports that commit. To count those rows, run the work in `IUnitOfWorkFactory.RunAsync(db, …)` instead.
-- With EF storage, a `LogAsync` row counts when the `SaveChanges` that writes it commits. A row the caller never saves is never counted.
+- With EF storage, a `LogAsync(request)` row counts when the `SaveChanges` that writes it commits. A row the caller never saves is never counted.
 
 No measurement carries a user id, a tenant id, an action, or an entity key. For per-tenant or per-action numbers, query the table through `IReadAuditLog<TContext>`.
 
@@ -411,7 +430,7 @@ The audit log contracts. It registers no services.
 
 ### API and behavior
 
-- `IAuditLog<TContext>`: explicit events that commit with the caller's work. `TContext` picks the logger in a multi-context application.
+- `IAuditLog<TContext>`: explicit events that commit with the caller's work. `TContext` picks the logger in a multi-context application. `LogAsync(request)` follows the scope's `TContext`. `LogAsync(unitOfWork, request)` follows the unit you pass. See [Write in a unit of work you hold](#write-in-a-unit-of-work-you-hold).
 - `IAuditLogWriter<TContext>`: explicit events committed at once. See [Standalone writes](#standalone-writes).
 - `IReadAuditLog<TContext>`: keyset-paged queries returning `ContinuationPage<AuditLogEntryData>`. See [Paging audit history](#paging-audit-history).
 - `IAuditLogRetention<TContext>`: `PurgeAsync(olderThan, limit)`, the only sanctioned delete. See [Retention and append-only storage](#retention-and-append-only-storage).
@@ -663,7 +682,7 @@ await auditLog.LogAsync(new AuditLogWriteRequest
 });
 ```
 
-On EF storage the row commits with the next `SaveChanges` on the context.
+On EF storage the row commits with the next `SaveChanges` on the context. `LogAsync(unitOfWork, request)` needs no `SaveChanges`: it writes at once in the unit's transaction.
 
 #### Query audit entries
 

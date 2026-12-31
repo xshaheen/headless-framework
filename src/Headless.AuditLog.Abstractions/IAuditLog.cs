@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.UnitOfWork;
+
 namespace Headless.AuditLog;
 
 /// <summary>
@@ -31,4 +33,26 @@ public interface IAuditLog<TContext>
     /// <see cref="AuditLogOptions.MissingTransactionStrategy"/> is <see cref="MissingTransactionStrategy.Throw"/>.
     /// </exception>
     Task LogAsync(AuditLogWriteRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Records an explicit audit event inside <paramref name="unitOfWork"/>'s transaction, so it commits or rolls back
+    /// with the unit. Every storage writes the row before the call returns, with no <c>SaveChanges</c> call, and leaves
+    /// the scope's <typeparamref name="TContext"/> alone.
+    /// </summary>
+    /// <remarks>
+    /// Use it where you hold a unit you did not begin on <typeparamref name="TContext"/>, such as one over a raw ADO.NET
+    /// transaction. The unit must run on the database that holds the audit table.
+    /// <see cref="AuditLogOptions.MissingTransactionStrategy"/> does not apply: a unit the row cannot join is refused.
+    /// </remarks>
+    /// <param name="unitOfWork">The active unit whose transaction the row joins.</param>
+    /// <param name="request">The action and optional event metadata to record.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="unitOfWork"/> or <paramref name="request"/> is <see langword="null"/>.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// <paramref name="unitOfWork"/> is not active, carries no live relational transaction, or runs on another database
+    /// than the audit log.
+    /// </exception>
+    Task LogAsync(IUnitOfWork unitOfWork, AuditLogWriteRequest request, CancellationToken cancellationToken = default);
 }

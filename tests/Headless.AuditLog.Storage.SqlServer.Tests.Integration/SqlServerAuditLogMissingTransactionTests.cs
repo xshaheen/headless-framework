@@ -4,6 +4,8 @@ using System.Transactions;
 using Headless.AuditLog;
 using Headless.EntityFramework;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -126,6 +128,70 @@ public sealed class SqlServerAuditLogMissingTransactionTests(SqlServerAuditLogFi
 
         // then
         (await _CountAuditRowsAsync("Action", action)).Should().Be(expectedRows);
+    }
+
+    [Theory]
+    [InlineData(MissingTransactionStrategy.Throw, true, 1)]
+    [InlineData(MissingTransactionStrategy.Throw, false, 0)]
+    [InlineData(MissingTransactionStrategy.Continue, false, 0)]
+    public async Task should_write_log_in_the_unit_the_caller_passes(
+        MissingTransactionStrategy strategy,
+        bool commit,
+        int expectedRows
+    )
+    {
+        // given - the unit runs on a connection the scope's context knows nothing about
+        using var host = await _StartHostAsync(strategy);
+        var action = $"unit.log_{strategy}_{commit}";
+        await using var scope = host.Services.CreateAsyncScope();
+        var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<SqlServerStrictAuditDbContext>>();
+        var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+
+        // when
+        await factory.RunAsync(
+            connection,
+            async (unit, ct) =>
+            {
+                await auditLog.LogAsync(unit, new AuditLogWriteRequest { Action = action }, ct);
+
+                if (!commit)
+                {
+                    await unit.RollbackAsync();
+                }
+            },
+            AbortToken
+        );
+
+        // then
+        (await _CountAuditRowsAsync("Action", action)).Should().Be(expectedRows);
+    }
+
+    [Fact]
+    public async Task should_refuse_log_in_a_unit_on_another_database()
+    {
+        // given
+        using var host = await _StartHostAsync(MissingTransactionStrategy.Continue);
+        await using var scope = host.Services.CreateAsyncScope();
+        var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<SqlServerStrictAuditDbContext>>();
+        var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+        await using var connection = new SqlConnection(
+            new SqlConnectionStringBuilder(fixture.ConnectionString) { InitialCatalog = "master" }.ConnectionString
+        );
+
+        // when
+        var act = async () =>
+            await factory.RunAsync(
+                connection,
+                (unit, ct) => auditLog.LogAsync(unit, new AuditLogWriteRequest { Action = "unit.other_database" }, ct),
+                AbortToken
+            );
+
+        // then
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*the relational audit log storage is configured for database*");
+        (await _CountAuditRowsAsync("Action", "unit.other_database")).Should().Be(0);
     }
 
     [Fact]

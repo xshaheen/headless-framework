@@ -157,16 +157,43 @@ public sealed class EntityFrameworkEnlistmentTests : TestBase
     }
 
     [Fact]
-    public async Task should_refuse_a_retrying_context_outside_an_execution_strategy()
+    public async Task should_join_a_unit_a_retrying_context_did_not_begin()
     {
         // given
         await using var owner = await _CreateOwnerAsync();
-        var storeFactory = _PooledFactory(options =>
-            options
-                .UseSqlite(_connectionString)
-                .ReplaceService<IExecutionStrategyFactory, RetryExecutionStrategyFactory>()
-        );
+        var storeFactory = _RetryingFactory();
+
+        // when
+        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
+        {
+            await EntityFrameworkEnlistment.RunAsync(
+                storeFactory,
+                unit,
+                "the probe store",
+                "probe write",
+                (db, ct) =>
+                {
+                    db.Probes.Add(new ProbeRow { Name = "enlisted" });
+
+                    return db.SaveChangesAsync(ct);
+                },
+                AbortToken
+            );
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // then
+        (await _CountAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_surface_a_transient_fault_to_the_units_owner_instead_of_retrying_it()
+    {
+        // given
+        await using var owner = await _CreateOwnerAsync();
+        var storeFactory = _RetryingFactory();
         await using var unit = await Factory.BeginAsync(owner, AbortToken);
+        var attempts = 0;
 
         // when
         var act = () =>
@@ -174,13 +201,26 @@ public sealed class EntityFrameworkEnlistmentTests : TestBase
                 storeFactory,
                 unit,
                 "the probe store",
-                "probe read",
-                (db, ct) => db.Probes.CountAsync(ct),
+                "probe write",
+                (db, ct) =>
+                    db
+                        .Database.CreateExecutionStrategy()
+                        .ExecuteAsync<int>(
+                            _ =>
+                            {
+                                attempts++;
+
+                                throw new TransientMarkerException();
+                            },
+                            ct
+                        ),
                 AbortToken
             );
 
-        // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*RunAsync(db, …)*");
+        // then - the strategy would run it twice on its own, and it is free to retry again after the call
+        await act.Should().ThrowAsync<TransientMarkerException>();
+        attempts.Should().Be(1);
+        ExecutionStrategy.Current.Should().BeNull();
     }
 
     [Fact]
@@ -326,6 +366,13 @@ public sealed class EntityFrameworkEnlistmentTests : TestBase
 
         return new PooledDbContextFactory<ProbeDbContext>(builder.Options, poolSize: 1);
     }
+
+    private PooledDbContextFactory<ProbeDbContext> _RetryingFactory() =>
+        _PooledFactory(options =>
+            options
+                .UseSqlite(_connectionString)
+                .ReplaceService<IExecutionStrategyFactory, RetryExecutionStrategyFactory>()
+        );
 
     private async Task<int> _CountAsync()
     {
