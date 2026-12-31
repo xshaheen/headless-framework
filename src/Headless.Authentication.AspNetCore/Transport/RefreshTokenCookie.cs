@@ -13,10 +13,29 @@ internal sealed class RefreshTokenCookie(
     string optionsName
 ) : IRefreshTokenCookie
 {
+    private const string _PastExpiryMessage =
+        "The cookie expiry must be in the future on the host clock. For the expiry of a session, which follows the "
+        + "session store's clock, call Write(token, session, persistent).";
+
     private readonly IHttpContextAccessor _accessor = Argument.IsNotNull(accessor);
     private readonly IOptionsMonitor<RefreshTokenCookieOptions> _optionsMonitor = Argument.IsNotNull(optionsMonitor);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
     private readonly string _optionsName = Argument.IsNotNull(optionsName);
+
+    public void Write(string token, SessionRecord session, bool persistent)
+    {
+        Argument.IsNotNullOrEmpty(token);
+        Argument.IsNotNull(session);
+
+        if (session.ToHostClock(session.IdleExpiresAt) <= _timeProvider.GetUtcNow())
+        {
+            throw new InvalidOperationException("Cannot write a refresh-token cookie for an already-expired session.");
+        }
+
+        // The browser reads Expires on its own wall clock, which the store clock tracks and a skewed or fake host
+        // clock does not. So only the check above uses the host clock.
+        _Append(token, persistent ? session.IdleExpiresAt : null);
+    }
 
     public void Write(string token, DateTimeOffset? expiresAt)
     {
@@ -24,14 +43,10 @@ internal sealed class RefreshTokenCookie(
 
         if (expiresAt is { } expiry)
         {
-            Argument.IsGreaterThan(expiry, _timeProvider.GetUtcNow(), paramName: nameof(expiresAt));
+            Argument.IsGreaterThan(expiry, _timeProvider.GetUtcNow(), _PastExpiryMessage, nameof(expiresAt));
         }
 
-        var options = _optionsMonitor.Get(_optionsName);
-        var cookie = _CreateCookieOptions(options);
-        cookie.Expires = expiresAt;
-
-        _GetContext().Response.Cookies.Append(options.Name, token, cookie);
+        _Append(token, expiresAt);
     }
 
     public string? Read()
@@ -44,6 +59,15 @@ internal sealed class RefreshTokenCookie(
     {
         var options = _optionsMonitor.Get(_optionsName);
         _GetContext().Response.Cookies.Delete(options.Name, _CreateCookieOptions(options));
+    }
+
+    private void _Append(string token, DateTimeOffset? expiresAt)
+    {
+        var options = _optionsMonitor.Get(_optionsName);
+        var cookie = _CreateCookieOptions(options);
+        cookie.Expires = expiresAt;
+
+        _GetContext().Response.Cookies.Append(options.Name, token, cookie);
     }
 
     // Write and Delete share identical attributes so browsers actually remove path-, domain-, and __Host-scoped cookies.

@@ -56,11 +56,9 @@ internal sealed class JwtAccessTokenIssuer(
 
         // Clamp access token expiry so it never outlives the session's absolute deadline, and refuse already-expired
         // sessions rather than extending them. When the session came from a store with its own clock (e.g. PostgreSQL
-        // or SQL Server), project AbsoluteExpiresAt onto the host TimeProvider via StoreClockOffset so host/DB skew or
-        // an advanced FakeTimeProvider succeeds while caller edits to AbsoluteExpiresAt are still honored.
-        var absoluteExpiresAt = session.StoreClockOffset is { } offset
-            ? _AddClamped(session.AbsoluteExpiresAt, offset)
-            : session.AbsoluteExpiresAt;
+        // or SQL Server), project AbsoluteExpiresAt onto the host TimeProvider so host/DB skew or an advanced
+        // FakeTimeProvider succeeds while caller edits to AbsoluteExpiresAt are still honored.
+        var absoluteExpiresAt = session.ToHostClock(session.AbsoluteExpiresAt);
 
         if (absoluteExpiresAt <= now)
         {
@@ -275,20 +273,5 @@ internal sealed class JwtAccessTokenIssuer(
         }
 
         return dict;
-    }
-
-    private static DateTimeOffset _AddClamped(DateTimeOffset instant, TimeSpan offset)
-    {
-        if (offset > DateTimeOffset.MaxValue - instant)
-        {
-            return DateTimeOffset.MaxValue;
-        }
-
-        if (offset < DateTimeOffset.MinValue - instant)
-        {
-            return DateTimeOffset.MinValue;
-        }
-
-        return instant + offset;
     }
 }

@@ -12,7 +12,32 @@ namespace Headless.Authentication;
 /// </remarks>
 public interface IRefreshTokenCookie
 {
-    /// <summary>Writes <paramref name="token"/> to the response cookie.</summary>
+    /// <summary>Writes the refresh token of <paramref name="session"/> to the response cookie.</summary>
+    /// <remarks>
+    /// Use this overload for every session Headless issued or refreshed. A relational store stamps the session's expiry
+    /// on the database clock, and this overload checks it correctly when that clock and the host's
+    /// <see cref="TimeProvider"/> differ.
+    /// </remarks>
+    /// <param name="token">The refresh token to store.</param>
+    /// <param name="session">The live session that owns <paramref name="token"/>, as sign-in or refresh returned it.</param>
+    /// <param name="persistent">
+    /// <see langword="true"/> for a cookie that expires at <see cref="SessionRecord.IdleExpiresAt"/>, or
+    /// <see langword="false"/> for a cookie that ends with the browser: it carries neither <c>Expires</c> nor
+    /// <c>Max-Age</c>. Pass the same choice on every rotation, because each write replaces the cookie's lifetime.
+    /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="token"/> or <paramref name="session"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="token"/> is empty.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <paramref name="session"/> has expired, or there is no active HTTP request.
+    /// </exception>
+    void Write(string token, SessionRecord session, bool persistent);
+
+    /// <summary>Writes <paramref name="token"/> to the response cookie with an expiry the caller chose.</summary>
+    /// <remarks>
+    /// <paramref name="expiresAt"/> is compared with the host's <see cref="TimeProvider"/>. Never pass
+    /// <see cref="SessionRecord.IdleExpiresAt"/> or <see cref="SessionRecord.AbsoluteExpiresAt"/>, which follow the
+    /// session store's clock: use <see cref="Write(string, SessionRecord, bool)"/>.
+    /// </remarks>
     /// <param name="token">The refresh token to store.</param>
     /// <param name="expiresAt">
     /// When the browser drops the cookie, or <see langword="null"/> for a cookie that ends with the browser: it carries

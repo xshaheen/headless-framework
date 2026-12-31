@@ -737,7 +737,8 @@ app.MapPost(
             var session = result.Session!;
             cookie.Write(
                 result.RefreshToken!,
-                session.LifetimeClass == SessionLifetimeClass.Persistent ? session.IdleExpiresAt : null
+                session,
+                persistent: session.LifetimeClass == SessionLifetimeClass.Persistent
             );
 
             return Results.Ok(new { accessToken = result.AccessToken!.Token });
@@ -746,7 +747,9 @@ app.MapPost(
     .RequireSameOrigin();
 ```
 
-- **Lifetime:** `Write(token, expiresAt)` with a value writes a persistent cookie that expires then, and throws `ArgumentOutOfRangeException` when the value is not in the future. `Write(token, null)` writes a cookie without `Expires` or `Max-Age`, which ends with the browser. Use `null` for a sign-in without "remember me".
+- **Lifetime:** `Write(token, session, persistent: true)` writes a cookie that expires at the session's `IdleExpiresAt`. With `persistent: false` the cookie has neither `Expires` nor `Max-Age` and ends with the browser: use it for a sign-in without "remember me". Both throw `InvalidOperationException` when the session has expired.
+- **Clock skew:** pass the `SessionRecord` that sign-in or refresh returned, not its expiry. A relational store stamps `IdleExpiresAt` and `AbsoluteExpiresAt` on the database clock, and only the session overload allows for a host `TimeProvider` that differs from it, by NTP drift or a `FakeTimeProvider`.
+- **An expiry of your own:** `Write(token, expiresAt)` takes an instant on the host clock and throws `ArgumentOutOfRangeException` when it is not in the future. `Write(token, null)` writes a cookie that ends with the browser. Never pass a session's expiry to it: under clock skew it refuses a live session, after the sign-in or refresh has already been committed.
 - **Rotation:** each write replaces the cookie's lifetime. Never pass a fixed expiry in the refresh endpoint, because the first rotation then turns a browser-session cookie into a persistent one.
 - **Session restore:** a browser that reopens its previous session on startup can also restore a browser-session cookie. Rely on the session's idle and absolute limits, not on the cookie, to end access on a shared computer.
 - **Names:** startup fails with `InvalidOperationException` when two registered cookies share a `Name`, compared without case. A different `Path` or `Domain` does not separate them, because a request carries only the cookie's name and value.
