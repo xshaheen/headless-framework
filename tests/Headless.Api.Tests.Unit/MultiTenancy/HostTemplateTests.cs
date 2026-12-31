@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using Headless.Api;
 using Headless.Testing.Tests;
 
@@ -44,6 +46,26 @@ public sealed class HostTemplateTests : TestBase
         matched.Should().BeTrue();
         identifier.Should().Be(expectedIdentifier);
     }
+
+    [Theory]
+    [InlineData("{tenant}")]
+    [InlineData("{tenant}.example.com")]
+    [InlineData("*.{tenant}.?")]
+    public void should_compile_a_linear_time_matcher_without_a_wall_clock_timeout(string template)
+    {
+        // A match timeout measures wall-clock time, so a busy machine could reject a valid host. Its
+        // absence is safe only while the engine is non-backtracking, so both are pinned together.
+        var parsed = HostTemplate.TryParse(template, out var hostTemplate, out var error);
+
+        parsed.Should().BeTrue(error ?? "TryParse failed.");
+
+        var regex = _RegexOf(hostTemplate!);
+        regex.MatchTimeout.Should().Be(Regex.InfiniteMatchTimeout);
+        regex.Options.Should().HaveFlag(RegexOptions.NonBacktracking);
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_regex")]
+    private static extern ref Regex _RegexOf(HostTemplate template);
 
     [Fact]
     public void should_match_literal_labels_case_insensitively_under_a_turkish_culture()

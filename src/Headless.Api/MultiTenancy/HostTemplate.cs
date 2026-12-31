@@ -20,10 +20,9 @@ namespace Headless.Api;
 /// <see cref="Match"/> never parses per request.
 /// </para>
 /// <para>
-/// The compiled form is an anchored regex carrying <see cref="RegexPatterns.MatchTimeout"/> and
-/// <see cref="RegexOptions.NonBacktracking"/>: the grammar has no backreferences or lookarounds, so
-/// matching is linear in the host length and the timeout is defense in depth, practically
-/// unreachable — the source still catches <see cref="RegexMatchTimeoutException"/>.
+/// The compiled form is an anchored <see cref="RegexOptions.NonBacktracking"/> regex, so matching is
+/// linear in the host length; the caller bounds that length. It carries no match timeout: the timeout
+/// measures wall-clock time, so a thread that is descheduled mid-match would reject a valid host.
 /// </para>
 /// </remarks>
 internal sealed class HostTemplate
@@ -56,8 +55,9 @@ internal sealed class HostTemplate
     /// <param name="hostTemplate">The compiled template, or <see langword="null"/> on failure.</param>
     /// <param name="error">The failure message, or <see langword="null"/> on success.</param>
     /// <param name="matchTimeout">
-    /// Overrides <see cref="RegexPatterns.MatchTimeout"/> on the compiled regex. Test seam for forcing
-    /// <see cref="RegexMatchTimeoutException"/>; production callers take the default.
+    /// Sets a match timeout on the compiled regex. Test seam for forcing
+    /// <see cref="RegexMatchTimeoutException"/>; production callers take the default,
+    /// <see cref="Regex.InfiniteMatchTimeout"/>.
     /// </param>
     /// <returns><see langword="true"/> when the template parsed; <see langword="false"/> otherwise.</returns>
     public static bool TryParse(
@@ -132,8 +132,10 @@ internal sealed class HostTemplate
             return false;
         }
 
+        // Always pass a timeout: the constructor without one takes the AppDomain-wide
+        // REGEX_DEFAULT_MATCH_TIMEOUT, which would bring the wall-clock limit back.
         hostTemplate = new HostTemplate(
-            new Regex(_CompilePattern(labels), _MatchOptions, matchTimeout ?? RegexPatterns.MatchTimeout)
+            new Regex(_CompilePattern(labels), _MatchOptions, matchTimeout ?? Regex.InfiniteMatchTimeout)
         );
         error = null;
         return true;

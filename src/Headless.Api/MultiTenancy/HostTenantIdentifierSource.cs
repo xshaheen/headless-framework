@@ -23,16 +23,14 @@ namespace Headless.Api;
 /// identifiers — <c>ITenantCatalogService</c> owns normalization.
 /// </para>
 /// <para>
-/// The compiled templates are non-backtracking, so a match timeout is practically
-/// unreachable; should one still occur it maps to <see cref="TenantIdentifierSourceResult.Invalid"/>
-/// plus a once-per-process warning that names the operator-supplied template only — never the host.
+/// The compiled templates are non-backtracking and carry no match timeout, so the length guard is
+/// what limits the matching work an untrusted host can cause. A match that does time out maps to
+/// <see cref="TenantIdentifierSourceResult.Invalid"/> plus a once-per-process warning that names the
+/// operator-supplied template only — never the host.
 /// </para>
 /// <para>
 /// <paramref name="matchTimeout"/> and <paramref name="maxHostLength"/> are test seams for forcing
-/// the timeout path, which the production guard combination (253-character cap plus the
-/// non-backtracking engine) makes unreachable through <see cref="GetIdentifier"/>; production
-/// construction takes the defaults (<see cref="Headless.RegexPatterns.MatchTimeout"/> and
-/// the DNS limit).
+/// the timeout path; production construction takes the defaults (no timeout and the DNS limit).
 /// </para>
 /// </remarks>
 internal sealed partial class HostTenantIdentifierSource(
@@ -146,8 +144,7 @@ internal sealed partial class HostTenantIdentifierSource(
         EventName = "HEADLESS_TENANT_HOST_TEMPLATE_TIMEOUT",
         Level = LogLevel.Warning,
         Message = "A host tenant identifier source template exceeded its match timeout and the request "
-            + "was rejected as invalid. The non-backtracking compiled templates make this practically "
-            + "unreachable; if it recurs, shorten or split the template. Template: '{Template}'. "
+            + "was rejected as invalid. Template: '{Template}'. "
             + "This warning is emitted once per host and never logs the request host."
     )]
     private static partial void LogTemplateTimeoutWarning(ILogger logger, string template);

@@ -15,7 +15,7 @@ namespace Tests.MultiTenancy;
 /// <summary>
 /// Pins the host source behavior in isolation: port-excluded host read with casing preserved,
 /// one trailing dot stripped, IP literals and hosts over 253 characters rejected before any matcher
-/// runs, first matching template wins, and the linear-time guarantee's defense in depth — a
+/// runs, first matching template wins, and the timeout catch — a
 /// <see cref="System.Text.RegularExpressions.RegexMatchTimeoutException"/> maps to
 /// <see cref="TenantIdentifierSourceResultKind.Invalid"/> with a once-per-process warning that names
 /// the template only, never the host. Also pins the builder registration semantics
@@ -147,9 +147,8 @@ public sealed class HostTenantIdentifierSourceTests : TestBase
         using var logs = new RecordingLoggerProvider();
         // Test seams, not production settings: a 1-tick match timeout only fires on an input far
         // beyond the 253-character DNS guard, so the host cap is raised too. Together they force
-        // RegexMatchTimeoutException through the real GetIdentifier path — the production path pins
-        // RegexPatterns.MatchTimeout and the 253 cap, which makes the timeout unreachable in production —
-        // the "defense in depth" catch is what this test exercises.
+        // RegexMatchTimeoutException through the real GetIdentifier path. Production construction sets
+        // no timeout; this pins how the catch behaves if a match ever does time out.
         var source = new HostTenantIdentifierSource(
             Options.Create(new HostTenantIdentifierSourceOptions { Templates = ["*.{tenant}.example.com"] }),
             logs.CreateLogger<HostTenantIdentifierSource>(),
