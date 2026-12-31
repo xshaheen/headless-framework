@@ -101,7 +101,8 @@ Before acting on any task below, read its reference. Quoted section names live i
 | Add a `.csproj` project | "New projects" |
 | Answer an escaped consumer mistake | [The order](docs/authoring/AUTHORING.md#when-a-mistake-escapes) |
 | Change a dashboard front end or drive dashboards in a browser | [src/Headless.Dashboard/wwwroot/AGENTS.md](src/Headless.Dashboard/wwwroot/AGENTS.md), "Dashboards", [sandboxes/README.md](sandboxes/README.md) |
-| Change a CI workflow, read CI results, change packaging, or release | [CI](docs/contributing/ci.md), [Releasing](docs/contributing/releasing.md) |
+| Change a CI workflow, read CI results, or change packaging | [CI](docs/contributing/ci.md), [Releasing](docs/contributing/releasing.md) |
+| Cut, publish, or recover a release | [The release skill](.agents/skills/release/SKILL.md) |
 | Open or rewrite a pull request description | [Pull requests](docs/contributing/pull-requests.md) |
 
 ## Documentation
