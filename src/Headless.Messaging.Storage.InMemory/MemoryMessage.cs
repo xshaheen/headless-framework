@@ -53,4 +53,21 @@ internal sealed class MemoryMessage : MediumMessage
     /// compares within one store needs.
     /// </summary>
     public long SequenceNo { get; } = Interlocked.Increment(ref _lastSequenceNo);
+
+    /// <summary>The place in its key's order a replayed row took over from the row it replays.</summary>
+    public long? SequencePosition { get; init; }
+
+    /// <summary>Where the row stands in its key's order.</summary>
+    public long SequencePlace => SequencePosition ?? SequenceNo;
+
+    /// <summary>Whether the row failed for good and kept its key, which parks the later rows of the key.</summary>
+    public bool HoldsParkedKey =>
+        ParksKey && SequenceKey is not null && StatusName is StatusName.Failed && NextRetryAt is null;
+
+    /// <summary>
+    /// Whether removing the row would release its key silently: it holds the key, or it is the unfinished replay of a
+    /// row that did.
+    /// </summary>
+    public bool GuardsParkedKey =>
+        HoldsParkedKey || (ParksKey && SequenceKey is not null && SequencePosition is not null);
 }

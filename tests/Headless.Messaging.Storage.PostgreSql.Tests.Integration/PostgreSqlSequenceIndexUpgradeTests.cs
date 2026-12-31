@@ -50,7 +50,8 @@ public sealed class PostgreSqlSequenceIndexUpgradeTests(PostgreSqlTestFixture fi
                     PostgreSqlMessagingSchemaContribution.SequenceIndexStepVersion,
                     PostgreSqlMessagingSchemaContribution.TrimIndexesStepVersion,
                     PostgreSqlMessagingSchemaContribution.ContentSearchRemovalStepVersion,
-                    PostgreSqlMessagingSchemaContribution.RetryPickupStepVersion
+                    PostgreSqlMessagingSchemaContribution.RetryPickupStepVersion,
+                    PostgreSqlMessagingSchemaContribution.KeyParkingStepVersion
                 );
             provisioned.Mismatches.Should().BeEmpty();
             provisioned
@@ -75,6 +76,11 @@ public sealed class PostgreSqlSequenceIndexUpgradeTests(PostgreSqlTestFixture fi
                         schema,
                         PostgreSqlMessagingSchemaContribution.Feature,
                         PostgreSqlMessagingSchemaContribution.RetryPickupStepVersion
+                    ),
+                    new SchemaAppliedStep(
+                        schema,
+                        PostgreSqlMessagingSchemaContribution.Feature,
+                        PostgreSqlMessagingSchemaContribution.KeyParkingStepVersion
                     )
                 );
             after.Should().BeEmpty();

@@ -50,7 +50,8 @@ public sealed class SqlServerSequenceIndexUpgradeTests(SqlServerTestFixture fixt
                     SqlServerMessagingSchemaContribution.SequenceIndexStepVersion,
                     SqlServerMessagingSchemaContribution.TrimIndexesStepVersion,
                     SqlServerMessagingSchemaContribution.RetryPickupStepVersion,
-                    SqlServerMessagingSchemaContribution.BinaryKeyCollationStepVersion
+                    SqlServerMessagingSchemaContribution.BinaryKeyCollationStepVersion,
+                    SqlServerMessagingSchemaContribution.KeyParkingStepVersion
                 );
             provisioned.Mismatches.Should().BeEmpty();
             provisioned
@@ -75,6 +76,11 @@ public sealed class SqlServerSequenceIndexUpgradeTests(SqlServerTestFixture fixt
                         schema,
                         SqlServerMessagingSchemaContribution.Feature,
                         SqlServerMessagingSchemaContribution.BinaryKeyCollationStepVersion
+                    ),
+                    new SchemaAppliedStep(
+                        schema,
+                        SqlServerMessagingSchemaContribution.Feature,
+                        SqlServerMessagingSchemaContribution.KeyParkingStepVersion
                     )
                 );
             after.Should().BeEmpty();

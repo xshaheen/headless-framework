@@ -118,6 +118,8 @@ internal sealed class MessagingTables
         ConsumerKeyHash = column("ConsumerKeyHash");
         SequenceKey = column("SequenceKey");
         SequenceNo = column("SequenceNo");
+        ParksKey = column("ParksKey");
+        SequencePosition = column("SequencePosition");
         ChangedAt = column("ChangedAt");
         StampChange = $"{ChangedAt}={dialect.NextChangeMarker(ChangedAt)}";
 
@@ -241,12 +243,37 @@ internal sealed class MessagingTables
 
     /// <summary>
     /// The received table's sequential-consumer key: a hash of the routing affinity key, set at admission and cleared
-    /// by the write that makes the row terminal.
+    /// by the write that makes the row terminal, unless <see cref="ParksKey"/> keeps it on a failed row.
     /// </summary>
     public string SequenceKey { get; }
 
     /// <summary>The received table's admission order, an identity column the store assigns on insert.</summary>
     public string SequenceNo { get; }
+
+    /// <summary>
+    /// Whether the received row keeps its <see cref="SequenceKey"/> when it fails for good, which parks the later rows of
+    /// the key until an operator acts.
+    /// </summary>
+    public string ParksKey { get; }
+
+    /// <summary>
+    /// The place in its key's order a replayed received row took over from the row it replays, or null when the row
+    /// stands at its own <see cref="SequenceNo"/>.
+    /// </summary>
+    public string SequencePosition { get; }
+
+    /// <summary>
+    /// Matches a received row that holds its key: it failed for good and kept its <see cref="SequenceKey"/>.
+    /// </summary>
+    public string HoldsParkedKey =>
+        $"({ParksKey} = {True} AND {SequenceKey} IS NOT NULL AND {StatusName} = '{nameof(Messaging.StatusName.Failed)}' AND {NextRetryAt} IS NULL)";
+
+    /// <summary>
+    /// Matches a received row no delete may remove, because removing it would release its key silently: one that holds
+    /// its key, or an unfinished replay standing in for one.
+    /// </summary>
+    public string GuardsParkedKey =>
+        $"({HoldsParkedKey} OR ({ParksKey} = {True} AND {SequenceKey} IS NOT NULL AND {SequencePosition} IS NOT NULL))";
 
     public string IsInboxRecord { get; }
 

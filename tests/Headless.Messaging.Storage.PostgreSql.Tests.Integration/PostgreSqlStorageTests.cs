@@ -383,7 +383,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         indexCount.Should().Be(2);
         constraintCount.Should().Be(2);
         receiptColumnCount.Should().Be(9);
-        steps.Should().Equal("1", "2", "3", "4", "5", "6", "7", "8");
+        steps.Should().Equal("1", "2", "3", "4", "5", "6", "7", "8", "9");
     }
 
     [Fact]

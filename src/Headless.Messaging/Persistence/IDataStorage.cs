@@ -558,7 +558,8 @@ public interface IDataStorage
     /// </summary>
     /// <remarks>
     /// "Earlier" is admission order, which the store records per row. "Unfinished" is any row that is not terminal:
-    /// queued, running, or failed with a retry still due. The lookup is keyed by the row's
+    /// queued, running, or failed with a retry still due. A row that failed for good and <see cref="MediumMessage.ParksKey"/>
+    /// blocks too, reported as <see cref="SequenceBlock.IsParked"/>. The lookup is keyed by the row's
     /// <see cref="MediumMessage.StorageId"/> and reads the key the store wrote at admission, so a row admitted
     /// without a key, or one whose key a terminal write cleared, is never blocked. The store computes
     /// <see cref="SequenceBlock.Wait"/> on its own clock so replica clock skew cannot shift the hold. The default
@@ -583,6 +584,32 @@ public interface IDataStorage
     /// <see cref="KeyFailure.Park"/>, so a provider that does not implement parking can never release a key silently.
     /// </remarks>
     bool SupportsKeyParking => false;
+
+    /// <summary>
+    /// Puts a received row off for <paramref name="recheck"/> when its key is parked, so retry pickup stops claiming a
+    /// row that cannot run until an operator acts.
+    /// </summary>
+    /// <remarks>
+    /// The store decides under the same lock a release of the key takes: when the key was released meanwhile, the row
+    /// keeps the due time it has, and a release that comes later makes every waiting row of the key due again. So a row
+    /// is never put off past its release. A leased or terminal row is left alone.
+    /// </remarks>
+    /// <param name="message">The waiting row, keyed by its <see cref="MediumMessage.StorageId"/>.</param>
+    /// <param name="recheck">How long from the store's current time until retry pickup may take the row again.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>
+    /// <see langword="true"/> when the row was put off; <see langword="false"/> when its key is not parked, or the row is
+    /// leased, terminal, or missing.
+    /// </returns>
+    /// <exception cref="NotSupportedException">The storage provider cannot park a key.</exception>
+    ValueTask<bool> ParkReceivedMessageAsync(
+        MediumMessage message,
+        TimeSpan recheck,
+        CancellationToken cancellationToken
+    ) =>
+        throw new NotSupportedException(
+            $"Messaging storage provider '{GetType().FullName}' does not support parking a sequential consumer's key."
+        );
 
     /// <summary>
     /// Writes a pre-attempt lease on a received message, granting the row's lease to this node so

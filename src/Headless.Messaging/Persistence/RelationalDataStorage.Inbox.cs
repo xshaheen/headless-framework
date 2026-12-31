@@ -323,6 +323,13 @@ internal sealed partial class RelationalDataStorage
         _dialect.AddParameter(command, "GenerationIncarnationId", SqlColumnType.Guid, row.IncarnationId);
         _dialect.AddParameter(command, "InboxRetentionSeconds", SqlColumnType.Int64, retentionSeconds);
         _dialect.AddParameter(command, "SequenceKey", _SequenceKeyType, row.Message.SequenceKey);
+        // Only a keyed row can park a key.
+        _dialect.AddParameter(
+            command,
+            "ParksKey",
+            SqlColumnType.Boolean,
+            row.Message is { ParksKey: true, SequenceKey: not null }
+        );
         _dialect.AddParameter(command, "CorrelationId", _CorrelationType, StoredCorrelation.CorrelationId(headers));
         _dialect.AddParameter(command, "CausationId", _CorrelationType, StoredCorrelation.CausationId(headers));
         _BindFirstAttemptLease(command, row.Message.FirstAttemptLease);
@@ -377,6 +384,7 @@ internal sealed partial class RelationalDataStorage
                     _t.InboxRetentionSeconds,
                     _t.ConsumerKeyHash,
                     _t.SequenceKey,
+                    _t.ParksKey,
                     _t.CorrelationId,
                     _t.CausationId,
                     _t.ChangedAt,
@@ -411,6 +419,7 @@ internal sealed partial class RelationalDataStorage
                     "@InboxRetentionSeconds",
                     "@ConsumerKeyHash",
                     "@SequenceKey",
+                    "@ParksKey",
                     "@CorrelationId",
                     "@CausationId",
                     SqlDialectTokens.Now,

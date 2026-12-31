@@ -1088,6 +1088,43 @@ public sealed class ConsumerRegisterTests : TestBase
         outcomes.Values.Should().Contain("expired");
     }
 
+    [Theory]
+    [InlineData(KeyFailure.Park, "order-42", true)]
+    [InlineData(KeyFailure.Park, null, false)]
+    [InlineData(KeyFailure.Release, "order-42", false)]
+    public async Task should_admit_an_expired_delivery_only_when_dropping_it_would_leave_a_gap_in_a_parking_key(
+        KeyFailure onTerminalFailure,
+        string? affinityKey,
+        bool isAdmitted
+    )
+    {
+        // given
+        var headers = _DeliverByHeaders(_FixedNow.AddSeconds(-1));
+        if (affinityKey is not null)
+        {
+            headers[Headers.RoutingAffinityKey] = affinityKey;
+        }
+
+        // when
+        await using var run = await _RunReceiveDeliveryAsync(
+            "receive-deliver-by-expired-parking",
+            publisherHeaders: headers,
+            configureServices: services =>
+                services.ConfigureMessaging(messaging =>
+                    messaging.Tune(BootstrapReadyConsumer.Identity, tuning =>
+                        tuning.Sequential(onTerminalFailure: onTerminalFailure)
+                    )
+                )
+        );
+
+        // then: an admitted delivery waits its turn, and its attempt's own deadline check fails it
+        run.Client.CommitCount.Should().Be(1);
+        run.Storage.Admissions.Select(static admission => admission.Message.ParksKey)
+            .Should()
+            .Equal(isAdmitted ? [true] : []);
+        await run.Dispatcher.ReceivedWithAnyArgs(isAdmitted ? 1 : 0).EnqueueToExecute(default!, default, AbortToken);
+    }
+
     [Fact]
     public async Task should_admit_and_dispatch_when_delivery_deadline_is_still_ahead()
     {

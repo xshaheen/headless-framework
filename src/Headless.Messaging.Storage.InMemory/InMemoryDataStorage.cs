@@ -597,11 +597,12 @@ internal sealed partial class InMemoryDataStorage(
             {
                 var terminalAt = timeProvider.GetUtcNow();
                 current.TerminalAt = terminalAt;
-                current.EffectiveExpiresAt = terminalAt.Add(current.InboxRetention);
+                // A row that parks its key starts its retention when the key is released, so the purge never deletes it.
+                current.EffectiveExpiresAt = current.HoldsParkedKey ? null : terminalAt.Add(current.InboxRetention);
             }
 
-            // A finished row stops holding its sequential consumer's key in the same write.
-            if (MessageTerminalState.IsTerminal(current.StatusName, current.NextRetryAt))
+            // A finished row stops holding its sequential consumer's key in the same write, unless it parks the key.
+            if (MessageTerminalState.IsTerminal(current.StatusName, current.NextRetryAt) && !current.HoldsParkedKey)
             {
                 current.SequenceKey = null;
             }
@@ -653,36 +654,83 @@ internal sealed partial class InMemoryDataStorage(
         cancellationToken.ThrowIfCancellationRequested();
         lock (_receivedUpsertLock)
         {
-            if (!ReceivedMessages.TryGetValue(message.StorageId, out var row) || row.SequenceKey is not { } key)
+            return ValueTask.FromResult(_ReadSequenceBlock(message.StorageId));
+        }
+    }
+
+    public bool SupportsKeyParking => true;
+
+    public ValueTask<bool> ParkReceivedMessageAsync(
+        MediumMessage message,
+        TimeSpan recheck,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        // A release of the key takes this lock too, so the key cannot be released between the read and the write.
+        lock (_receivedUpsertLock)
+        {
+            if (
+                _ReadSequenceBlock(message.StorageId) is not { IsParked: true }
+                || !ReceivedMessages.TryGetValue(message.StorageId, out var current)
+            )
             {
-                return ValueTask.FromResult<SequenceBlock?>(null);
+                return ValueTask.FromResult(false);
             }
 
-            // A scan, where the SQL providers seek a filtered index: the in-memory store holds a test-sized backlog.
-            MemoryMessage? earliest = null;
-            foreach (var candidate in ReceivedMessages.Values)
+            lock (current)
             {
+                var now = timeProvider.GetUtcNow();
                 if (
-                    candidate.SequenceNo < row.SequenceNo
-                    && (earliest is null || candidate.SequenceNo < earliest.SequenceNo)
-                    && string.Equals(candidate.SequenceKey, key, StringComparison.Ordinal)
-                    && string.Equals(candidate.ConsumerIdentity, row.ConsumerIdentity, StringComparison.Ordinal)
-                    && !MessageTerminalState.IsTerminal(candidate.StatusName, candidate.NextRetryAt)
+                    MessageTerminalState.IsTerminal(current.StatusName, current.NextRetryAt)
+                    || _HasLiveLease(current, now)
                 )
                 {
-                    earliest = candidate;
+                    return ValueTask.FromResult(false);
                 }
-            }
 
-            if (earliest is null)
-            {
-                return ValueTask.FromResult<SequenceBlock?>(null);
+                current.NextRetryAt = now.SafeAdd(recheck);
+                _StampChange(current);
+                return ValueTask.FromResult(true);
             }
-
-            var now = timeProvider.GetUtcNow();
-            var wait = earliest.NextRetryAt is { } due && due > now ? due - now : TimeSpan.Zero;
-            return ValueTask.FromResult<SequenceBlock?>(new SequenceBlock(wait));
         }
+    }
+
+    /// <summary>The row that stands before the row <paramref name="storageId"/>; the caller holds the store lock.</summary>
+    private SequenceBlock? _ReadSequenceBlock(Guid storageId)
+    {
+        if (!ReceivedMessages.TryGetValue(storageId, out var row) || row.SequenceKey is not { } key)
+        {
+            return null;
+        }
+
+        // A scan, where the SQL providers seek a filtered index: the in-memory store holds a test-sized backlog.
+        MemoryMessage? earliest = null;
+        foreach (var candidate in ReceivedMessages.Values)
+        {
+            if (
+                candidate.SequencePlace < row.SequencePlace
+                && (earliest is null || candidate.SequencePlace < earliest.SequencePlace)
+                && string.Equals(candidate.SequenceKey, key, StringComparison.Ordinal)
+                && string.Equals(candidate.ConsumerIdentity, row.ConsumerIdentity, StringComparison.Ordinal)
+                && (
+                    candidate.HoldsParkedKey
+                    || !MessageTerminalState.IsTerminal(candidate.StatusName, candidate.NextRetryAt)
+                )
+            )
+            {
+                earliest = candidate;
+            }
+        }
+
+        if (earliest is null)
+        {
+            return null;
+        }
+
+        var now = timeProvider.GetUtcNow();
+        var wait = earliest.NextRetryAt is { } due && due > now ? due - now : TimeSpan.Zero;
+        return new SequenceBlock(wait, earliest.HoldsParkedKey);
     }
 
     public ValueTask<bool> LeaseReceiveAsync(
@@ -867,6 +915,8 @@ internal sealed partial class InMemoryDataStorage(
             LifecycleId = incarnationId,
             InboxRetention = retention,
             SequenceKey = message.SequenceKey,
+            // Only a keyed row can park a key.
+            ParksKey = message is { ParksKey: true, SequenceKey: not null },
         };
         if (message.FirstAttemptLease is { } firstLease)
         {

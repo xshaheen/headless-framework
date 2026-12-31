@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Reflection;
 using Headless.Fencing;
@@ -1759,7 +1760,8 @@ public sealed class DispatcherTests : TestBase
         IDataStorage? storage = null,
         TimeProvider? timeProvider = null,
         IHostApplicationLifetime? lifetime = null,
-        IServiceProvider? serviceProvider = null
+        IServiceProvider? serviceProvider = null,
+        MethodMatcherCache? methodMatcherCache = null
     )
     {
         var options = new MessagingOptions { EnablePublishParallelSend = false };
@@ -1773,6 +1775,7 @@ public sealed class DispatcherTests : TestBase
             timeProvider ?? TimeProvider.System,
             _scopeFactory,
             lifetime,
+            methodMatcherCache: methodMatcherCache,
             serviceProvider: serviceProvider
         );
     }
@@ -1786,7 +1789,8 @@ public sealed class DispatcherTests : TestBase
         IHostApplicationLifetime? lifetime = null,
         TimeSpan? committedCapacityWait = null,
         CancellationToken? stoppingToken = null,
-        IServiceProvider? serviceProvider = null
+        IServiceProvider? serviceProvider = null,
+        MethodMatcherCache? methodMatcherCache = null
     )
     {
         var dispatcher = _CreateDispatcher(
@@ -1796,7 +1800,8 @@ public sealed class DispatcherTests : TestBase
             storage,
             timeProvider,
             lifetime,
-            serviceProvider
+            serviceProvider,
+            methodMatcherCache
         );
         if (committedCapacityWait.HasValue)
         {
@@ -2032,6 +2037,145 @@ public sealed class DispatcherTests : TestBase
         actualWait.Should().Be(TimeSpan.FromSeconds(expectedDeferSeconds));
         await _executor.DidNotReceiveWithAnyArgs().ExecuteAsync(default!, default!, default, AbortToken);
     }
+
+    [Fact]
+    public async Task should_park_a_first_dispatch_blocked_behind_a_parked_key_after_putting_it_back()
+    {
+        // given
+        var (storage, calls, parked) = _ParkedStorage(putBack: true);
+        await using var dispatcher = await _CreateStartedDispatcherAsync(storage: storage);
+        var message = _CreateTestMessage();
+        message.Origin.Headers[Headers.RoutingAffinityKey] = "order-42";
+
+        // when
+        await dispatcher.EnqueueToExecute(message, _SequentialDescriptor(), AbortToken);
+        var recheck = await parked.Task.Bounded();
+
+        // then: the ordinary put-back came first, so a failed park still leaves the message waiting its turn
+        recheck.Should().Be(TimeSpan.FromDays(1));
+        calls.Should().Equal("defer", "park");
+        await _executor.DidNotReceiveWithAnyArgs().ExecuteAsync(default!, default!, default, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_not_park_a_message_whose_put_back_the_store_refused()
+    {
+        // given: another attempt touched the row since its block was read
+        var (storage, calls, _) = _ParkedStorage(putBack: false);
+        await using var dispatcher = await _CreateStartedDispatcherAsync(storage: storage);
+        var message = _CreateTestMessage();
+        message.Origin.Headers[Headers.RoutingAffinityKey] = "order-42";
+
+        // when: the refused put-back ends the dispatch, which stopping the dispatcher waits for
+        await dispatcher.EnqueueToExecute(message, _SequentialDescriptor(), AbortToken);
+        await Eventually.UntilAsync(() => calls.Contains("defer"), cancellationToken: AbortToken);
+        await dispatcher.DisposeAsync(TimeSpan.FromSeconds(5), AbortToken);
+
+        // then
+        calls.Should().Equal("defer");
+    }
+
+    [Fact]
+    public async Task should_keep_dispatching_when_parking_a_message_fails()
+    {
+        // given
+        var (storage, calls, parked) = _ParkedStorage(putBack: true, new TimeoutException("store is down"));
+        await using var dispatcher = await _CreateStartedDispatcherAsync(storage: storage);
+        var first = _CreateTestMessage();
+        var second = _CreateTestMessage();
+        first.Origin.Headers[Headers.RoutingAffinityKey] = "order-42";
+        second.Origin.Headers[Headers.RoutingAffinityKey] = "order-42";
+
+        // when
+        await dispatcher.EnqueueToExecute(first, _SequentialDescriptor(), AbortToken);
+        await parked.Task.Bounded();
+        await dispatcher.EnqueueToExecute(second, _SequentialDescriptor(), AbortToken);
+
+        // then: the next message of the key is still checked and put back
+        await Eventually.UntilAsync(() => calls.Count == 4, cancellationToken: AbortToken);
+        calls.Should().Equal("defer", "park", "defer", "park");
+    }
+
+    [Fact]
+    public async Task should_park_a_claimed_retry_blocked_behind_a_parked_key_after_deferring_its_claim()
+    {
+        // given
+        var (storage, calls, parked) = _ParkedStorage(putBack: true);
+        ((ICircuitRetryDeferralStorage)storage)
+            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                calls.Enqueue("defer-claim");
+                return new ValueTask<bool>(true);
+            });
+        var selector = Substitute.For<IConsumerServiceSelector>();
+        var descriptor = _SequentialDescriptor();
+        selector.SelectCandidates().Returns([descriptor]);
+        selector
+            .SelectBestCandidate(Arg.Any<string>(), Arg.Any<IReadOnlyList<ConsumerExecutorDescriptor>>())
+            .Returns(descriptor);
+        await using var dispatcher = await _CreateStartedDispatcherAsync(
+            storage: storage,
+            methodMatcherCache: new MethodMatcherCache(selector)
+        );
+        var message = _CreateRetryMessage();
+        message.Origin.Headers[Headers.RoutingAffinityKey] = "order-42";
+        message.Origin.Headers[Headers.MessageName] = "orders.created";
+        message.Origin.Headers[Headers.ConsumerIdentity] = "orders.sequential";
+
+        // when
+        await ((IRetryDispatcher)dispatcher).DispatchReceivedAsync(message, AbortToken);
+        var recheck = await parked.Task.Bounded();
+        await dispatcher.WhenRetryQueuesIdleAsync().Bounded();
+
+        // then: the claim was given back before the park, which refuses a row an attempt holds
+        recheck.Should().Be(TimeSpan.FromDays(1));
+        calls.Should().Equal("defer-claim", "park");
+        await _executor.DidNotReceiveWithAnyArgs().ExecuteAsync(default!, default!, default, AbortToken);
+    }
+
+    private static (
+        IDataStorage Storage,
+        ConcurrentQueue<string> Calls,
+        TaskCompletionSource<TimeSpan> Parked
+    ) _ParkedStorage(bool putBack, Exception? parkFailure = null)
+    {
+        var calls = new ConcurrentQueue<string>();
+        var parked = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage, IGracefulLeaseReleaseStorage>();
+        storage
+            .GetSequenceBlockAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<SequenceBlock?>(new SequenceBlock(TimeSpan.Zero, IsParked: true)));
+        storage
+            .DeferReceivedDispatchAsync(Arg.Any<MediumMessage>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                calls.Enqueue("defer");
+                return new ValueTask<bool>(putBack);
+            });
+        storage
+            .ParkReceivedMessageAsync(Arg.Any<MediumMessage>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                calls.Enqueue("park");
+                parked.TrySetResult(call.ArgAt<TimeSpan>(1));
+                return parkFailure is null ? new ValueTask<bool>(true) : ValueTask.FromException<bool>(parkFailure);
+            });
+
+        return (storage, calls, parked);
+    }
+
+    private static ConsumerExecutorDescriptor _SequentialDescriptor() =>
+        new()
+        {
+            Lane = MessageLane.Bus,
+            ConsumerType = typeof(DispatcherTests),
+            MessageName = "orders.created",
+            SubscriptionName = "orders.sequential",
+            ConsumerIdentity = "orders.sequential",
+            Sequential = true,
+            Concurrency = 1,
+        };
 
     [Fact]
     public async Task should_defer_waiting_sequenced_messages_in_bulk_not_one_by_one()

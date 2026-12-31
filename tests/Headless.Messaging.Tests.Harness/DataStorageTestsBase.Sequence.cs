@@ -238,7 +238,8 @@ public abstract partial class DataStorageTestsBase
     private static async Task<MediumMessage> _AdmitSequencedAsync(
         IDataStorage storage,
         string consumerIdentity,
-        string? sequenceKey
+        string? sequenceKey,
+        bool parksKey = false
     )
     {
         var origin = CreateMessage(messageName: "orders.sequenced");
@@ -253,6 +254,7 @@ public abstract partial class DataStorageTestsBase
                 Content = string.Empty,
                 Lane = MessageLane.Bus,
                 SequenceKey = sequenceKey,
+                ParksKey = parksKey,
             },
             cancellationToken: AbortToken
         );

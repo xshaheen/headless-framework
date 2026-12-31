@@ -201,8 +201,12 @@ internal sealed partial class ConsumerRegister
 
                 // A plain message past its delivery deadline settles the same way, for the same reason: the publisher
                 // said nobody can use it after that instant, so no inbox row, no handler, and no callback — only a
-                // visible drop.
-                if (DeliverByEnvelope.IsExpired(transportMessage.Headers, _timeProvider.GetUtcNow()))
+                // visible drop. A consumer that parks its keys takes the message in instead: dropping it here would let
+                // the later messages of its key run past the gap, so it waits its turn and its attempt ends it as failed.
+                if (
+                    DeliverByEnvelope.IsExpired(transportMessage.Headers, _timeProvider.GetUtcNow())
+                    && !MessageSequenceKey.Parks(executor, transportMessage.Headers)
+                )
                 {
                     if (_logger.IsEnabled(LogLevel.Information))
                     {
@@ -658,6 +662,7 @@ internal sealed partial class ConsumerRegister
                                         Content = admittedContent,
                                         Lane = lane,
                                         SequenceKey = MessageSequenceKey.For(executor, message),
+                                        ParksKey = MessageSequenceKey.Parks(executor, message.Headers),
                                         FirstAttemptLease = _RequestFirstAttemptLease(executor),
                                     },
                                     inboxRetention: executor.InboxRetention,

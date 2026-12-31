@@ -31,6 +31,7 @@ public enum StorageOperation
     RenewReceiveLease,
     DeferReceivedDispatch,
     GetSequenceBlock,
+    ParkReceivedMessage,
     LeaseReceive,
     LeaseReceiveAndReserveAttempt,
     LeaseReceivesAndReserveAttempts,

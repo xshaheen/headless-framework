@@ -616,6 +616,21 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         );
     }
 
+    public bool SupportsKeyParking => Inner.SupportsKeyParking;
+
+    public ValueTask<bool> ParkReceivedMessageAsync(
+        MediumMessage message,
+        TimeSpan recheck,
+        CancellationToken cancellationToken
+    )
+    {
+        return _RunAsync(
+            StorageOperation.ParkReceivedMessage,
+            () => Inner.ParkReceivedMessageAsync(message, recheck, cancellationToken),
+            cancellationToken
+        );
+    }
+
     public async ValueTask<bool> LeaseReceiveAsync(
         MediumMessage message,
         TimeSpan leaseDuration,

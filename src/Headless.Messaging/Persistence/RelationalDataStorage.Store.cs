@@ -867,8 +867,8 @@ internal sealed partial class RelationalDataStorage
         int InlineAttempts
     );
 
-    /// <summary>Deletes a single received message by its storage identifier.</summary>
-    /// <returns>1 if the row was deleted; 0 if not found.</returns>
+    /// <summary>Deletes a single received message by its storage identifier, unless it parks its key.</summary>
+    /// <returns>1 if the row was deleted; 0 if not found or parking its key.</returns>
     public ValueTask<int> DeleteReceivedMessageAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return _DeleteByIdsAsync(_receivedTable, [id], cancellationToken);
@@ -950,7 +950,9 @@ internal sealed partial class RelationalDataStorage
         }
 
         // One list parameter keeps the statement text, and its cached plan, the same whatever the count.
-        var sql = $"DELETE FROM {table} WHERE {_dialect.InList(_t.Id, "Ids", SqlColumnType.Guid)};";
+        // Deleting the row that parks a key would release the key without a trace, so the statement leaves it.
+        var guard = _IsReceived(table) ? $" AND NOT {_t.GuardsParkedKey}" : string.Empty;
+        var sql = $"DELETE FROM {table} WHERE {_dialect.InList(_t.Id, "Ids", SqlColumnType.Guid)}{guard};";
 
         await using var connection = _CreateConnection();
         return await RelationalCommand
