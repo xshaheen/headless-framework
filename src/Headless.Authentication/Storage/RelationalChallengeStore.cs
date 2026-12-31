@@ -31,9 +31,10 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
     private readonly ChallengeColumns _c;
     private readonly string _insertSql;
     private readonly string _acquireReplayMarkerSql;
-    private readonly string _createTargetLockSql;
+    private readonly string _createLockSql;
     private readonly string _invalidateExactWithTenantSql;
     private readonly string _invalidateExactNullTenantSql;
+    private readonly string _invalidateSubjectNullTenantSql;
     private readonly string _revokeByTargetWithTenantSql;
     private readonly string _revokeByTargetAllTenantsSql;
     private readonly string _revokeBySubjectWithTenantSql;
@@ -72,6 +73,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             c.Purpose,
             c.Target,
             c.SubjectId,
+            c.SubjectStampHash,
             c.SecretHash,
             c.KeyId,
             c.Attempts,
@@ -93,6 +95,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
                     "@Purpose",
                     "@Target",
                     "@SubjectId",
+                    "@SubjectStampHash",
                     "@SecretHash",
                     "@KeyId",
                     "0",
@@ -157,7 +160,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         var activePredicate = $"{c.ConsumedAt} IS NULL AND {c.RevokedAt} IS NULL";
 
         // Exact tenant match used when CreateAsync invalidates earlier challenges for the same (purpose, target, tenant).
-        _createTargetLockSql = dialect.Render(new SqlTransactionLock(["TargetLockKey"]));
+        _createLockSql = dialect.Render(new SqlTransactionLock(["LockKey"]));
         _invalidateExactWithTenantSql = dialect.Render(
             new SqlClockedStatement(
                 $"{revoke}WHERE {c.Purpose} = @Purpose AND {c.Target} = @Target AND {c.TenantId} = @TenantId AND {activePredicate};"
@@ -190,6 +193,13 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             )
         );
 
+        // Issuing supersedes only its own tenant's challenges, so a null tenant matches rows without one, unlike a revoke.
+        _invalidateSubjectNullTenantSql = dialect.Render(
+            new SqlClockedStatement(
+                $"{revoke}WHERE {c.Purpose} = @Purpose AND {c.SubjectId} = @SubjectId AND {c.SubjectId} IS NOT NULL AND {c.TenantId} IS NULL AND {activePredicate};"
+            )
+        );
+
         var recordCols =
             $"{c.ChallengeId}, {c.TenantId}, {c.Purpose}, {c.Target}, {c.SubjectId}, "
             + $"{c.Attempts}, {c.MaxAttempts}, {c.CreatedAt}, {c.ExpiresAt}, {c.ConsumedAt}, {c.RevokedAt}, {c.MetadataJson}";
@@ -198,7 +208,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
 
         _peekSql = dialect.Render(
             new SqlClockedStatement(
-                $"SELECT {recordCols}, {c.SecretHash}, CASE WHEN {c.ExpiresAt} <= {SqlDialectTokens.Now} THEN 1 ELSE 0 END "
+                $"SELECT {recordCols}, {c.SecretHash}, {c.SubjectStampHash}, CASE WHEN {c.ExpiresAt} <= {SqlDialectTokens.Now} THEN 1 ELSE 0 END "
                     + $"FROM {_table} WHERE {c.ChallengeId} = @ChallengeId;"
             )
             {
@@ -298,19 +308,24 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         CancellationToken cancellationToken
     )
     {
+        await _LockSupersededAsync(connection, transaction, request, cancellationToken).ConfigureAwait(false);
+
+        if (request.InvalidateExistingForSubject)
+        {
+            await _RevokeBySubjectAsync(
+                    connection,
+                    transaction,
+                    request.TenantId is not null ? _revokeBySubjectWithTenantSql : _invalidateSubjectNullTenantSql,
+                    request.Purpose,
+                    Argument.IsNotNull(request.SubjectId),
+                    request.TenantId,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
         if (request.InvalidateExistingForTarget)
         {
-            await using (var lockCommand = _Command(connection, transaction, _createTargetLockSql))
-            {
-                _dialect.AddParameter(
-                    lockCommand,
-                    "TargetLockKey",
-                    SqlColumnType.KeyText(128),
-                    _BuildTargetLockKey(request.Purpose, request.Target, request.TenantId)
-                );
-                await lockCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            }
-
             var sql = request.TenantId is not null ? _invalidateExactWithTenantSql : _invalidateExactNullTenantSql;
             await using var inv = _Command(connection, transaction, sql);
             _dialect.AddParameter(
@@ -367,6 +382,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             SqlColumnType.KeyText(ChallengeFieldLimits.SubjectIdMaxLength),
             request.SubjectId
         );
+        _dialect.AddParameter(command, "SubjectStampHash", SqlColumnType.FixedBinary(32), request.SubjectStampHash);
         _dialect.AddParameter(command, "SecretHash", SqlColumnType.FixedBinary(32), request.SecretHash);
         _dialect.AddParameter(
             command,
@@ -405,6 +421,55 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         };
     }
 
+    // Takes every lock before the first row update, and the subject's first. Two issues for one subject then serialize
+    // before either touches a row or a target, also when one unit issues for several targets.
+    private async Task _LockSupersededAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        ChallengeStoreCreateRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        if (request.InvalidateExistingForSubject)
+        {
+            await _LockCreateAsync(
+                    connection,
+                    transaction,
+                    _BuildLockKey(
+                        "auth:ch:sub:",
+                        request.Purpose,
+                        Argument.IsNotNull(request.SubjectId),
+                        request.TenantId
+                    ),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        if (request.InvalidateExistingForTarget)
+        {
+            await _LockCreateAsync(
+                    connection,
+                    transaction,
+                    _BuildLockKey("auth:ch:", request.Purpose, request.Target, request.TenantId),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+    }
+
+    private async Task _LockCreateAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string lockKey,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var command = _Command(connection, transaction, _createLockSql);
+        _dialect.AddParameter(command, "LockKey", SqlColumnType.KeyText(128), lockKey);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public Task<ChallengeVerifyResult> VerifyAndConsumeAsync(
         ChallengeStoreVerifyRequest request,
         CancellationToken cancellationToken
@@ -424,6 +489,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
                     request.TenantId,
                     request.ExpectedTarget,
                     request.CandidateHashes,
+                    request.SubjectStampHash,
                     ct
                 ),
             cancellationToken
@@ -453,7 +519,10 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
 
                 var record = await _ReadChallengeAsync(reader, startOrdinal: 0, ct).ConfigureAwait(false);
                 var storedHash = await reader.GetFieldValueAsync<byte[]>(12, ct).ConfigureAwait(false);
-                var isExpired = Convert.ToInt32(reader.GetValue(13), CultureInfo.InvariantCulture) == 1;
+                var storedStampHash = await reader.IsDBNullAsync(13, ct).ConfigureAwait(false)
+                    ? null
+                    : await reader.GetFieldValueAsync<byte[]>(13, ct).ConfigureAwait(false);
+                var isExpired = Convert.ToInt32(reader.GetValue(14), CultureInfo.InvariantCulture) == 1;
 
                 if (!string.Equals(record.Purpose, request.Purpose, StringComparison.Ordinal))
                 {
@@ -499,34 +568,35 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
                     );
                 }
 
-                foreach (var candidate in request.CandidateHashes)
+                if (!ChallengeRequests.MatchesAny(storedHash, request.CandidateHashes))
                 {
-                    if (CryptographicOperations.FixedTimeEquals(storedHash, candidate.Span))
-                    {
-                        return ChallengeVerifyResult.Success(record);
-                    }
+                    return ChallengeVerifyResult.Failure(
+                        ChallengeVerifyFailureReason.InvalidSecret,
+                        remainingAttempts: Math.Max(0, record.MaxAttempts - record.Attempts)
+                    );
                 }
 
-                return ChallengeVerifyResult.Failure(
-                    ChallengeVerifyFailureReason.InvalidSecret,
-                    remainingAttempts: Math.Max(0, record.MaxAttempts - record.Attempts)
-                );
+                return ChallengeRequests.MatchesStamp(storedStampHash, request.SubjectStampHash)
+                    ? ChallengeVerifyResult.Success(record)
+                    : ChallengeVerifyResult.Failure(
+                        ChallengeVerifyFailureReason.SubjectStampChanged,
+                        remainingAttempts: Math.Max(0, record.MaxAttempts - record.Attempts)
+                    );
             },
             cancellationToken
         );
     }
 
     public Task<ChallengeVerifyResult> VerifyAndConsumeByTargetAsync(
-        string purpose,
-        string target,
-        string? tenantId,
-        Func<Guid, string, IReadOnlyList<ReadOnlyMemory<byte>>> computeCandidateHashes,
+        ChallengeStoreVerifyByTargetRequest request,
         CancellationToken cancellationToken
     )
     {
-        Argument.IsNotNullOrWhiteSpace(purpose);
-        Argument.IsNotNullOrWhiteSpace(target);
-        Argument.IsNotNull(computeCandidateHashes);
+        Argument.IsNotNull(request);
+        var purpose = Argument.IsNotNullOrWhiteSpace(request.Purpose);
+        var target = Argument.IsNotNullOrWhiteSpace(request.Target);
+        var tenantId = request.TenantId;
+        var computeCandidateHashes = Argument.IsNotNull(request.ComputeCandidateHashes);
 
         return _RunAsync(
             "auth.challenge.verify_by_target",
@@ -592,6 +662,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
                         tenantId,
                         expectedTarget: null,
                         candidateHashes,
+                        request.SubjectStampHash,
                         ct
                     )
                     .ConfigureAwait(false);
@@ -675,21 +746,33 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         return _RunAsync(
             "auth.challenge.revoke_by_subject",
             (connection, transaction, ct) =>
-                _RevokeBySubjectAsync(connection, transaction, purpose, subjectId, tenantId, ct),
+                _RevokeBySubjectAsync(
+                    connection,
+                    transaction,
+                    _RevokeBySubjectSql(tenantId),
+                    purpose,
+                    subjectId,
+                    tenantId,
+                    ct
+                ),
             cancellationToken
         );
     }
 
+    // An explicit revoke with a null tenant matches across all tenants.
+    private string _RevokeBySubjectSql(string? tenantId) =>
+        tenantId is not null ? _revokeBySubjectWithTenantSql : _revokeBySubjectAllTenantsSql;
+
     private async Task<int> _RevokeBySubjectAsync(
         DbConnection connection,
         DbTransaction transaction,
+        string sql,
         string purpose,
         string subjectId,
         string? tenantId,
         CancellationToken cancellationToken
     )
     {
-        var sql = tenantId is not null ? _revokeBySubjectWithTenantSql : _revokeBySubjectAllTenantsSql;
         await using var command = _Command(connection, transaction, sql);
         _dialect.AddParameter(
             command,
@@ -814,6 +897,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         string? tenantId,
         string? expectedTarget,
         IReadOnlyList<ReadOnlyMemory<byte>> candidateHashes,
+        ReadOnlyMemory<byte>? subjectStampHash,
         CancellationToken cancellationToken
     )
     {
@@ -837,7 +921,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
                     _table,
                     [new(c.ChallengeId, "ChallengeId")],
                     $"{c.Purpose} = @Purpose{tenantPredicate}{targetPredicate} AND {c.ConsumedAt} IS NULL AND {c.RevokedAt} IS NULL AND {c.ExpiresAt} > {SqlDialectTokens.Now} AND {c.Attempts} < {c.MaxAttempts}",
-                    $"{c.Attempts} = {c.Attempts} + 1, {c.ConsumedAt} = CASE WHEN ({hashMatch}) THEN {SqlDialectTokens.Now} ELSE {c.ConsumedAt} END",
+                    $"{c.Attempts} = {c.Attempts} + 1, {c.ConsumedAt} = CASE WHEN ({hashMatch}) AND ({c.SubjectStampHash} IS NULL OR {c.SubjectStampHash} = @SubjectStampHash) THEN {SqlDialectTokens.Now} ELSE {c.ConsumedAt} END",
                     [
                         c.ChallengeId,
                         c.TenantId,
@@ -851,6 +935,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
                         c.ConsumedAt,
                         c.RevokedAt,
                         c.MetadataJson,
+                        c.SecretHash,
                     ]
                 )
             );
@@ -884,6 +969,8 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             );
         }
 
+        _dialect.AddParameter(command, "SubjectStampHash", SqlColumnType.FixedBinary(32), subjectStampHash);
+
         for (var i = 0; i < candidateHashes.Count; i++)
         {
             _dialect.AddParameter(
@@ -912,7 +999,11 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
                             ? null
                             : await reader.GetFieldValueAsync<DateTimeOffset>(6, ct).ConfigureAwait(false)
                     ),
-                static (reader, ct) => _ReadChallengeAsync(reader, startOrdinal: 1, ct),
+                static async (reader, ct) =>
+                    (
+                        Record: await _ReadChallengeAsync(reader, startOrdinal: 1, ct).ConfigureAwait(false),
+                        SecretHash: await reader.GetFieldValueAsync<byte[]>(13, ct).ConfigureAwait(false)
+                    ),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -920,12 +1011,15 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         if (outcome.IsAccepted)
         {
             return outcome.Match(
-                static (record, _) =>
-                    record.ConsumedAt is not null
-                        ? ChallengeVerifyResult.Success(record)
+                (written, _) =>
+                    written.Record.ConsumedAt is not null
+                        ? ChallengeVerifyResult.Success(written.Record)
                         : ChallengeVerifyResult.Failure(
-                            ChallengeVerifyFailureReason.InvalidSecret,
-                            remainingAttempts: Math.Max(0, record.MaxAttempts - record.Attempts)
+                            // The statement did not consume the challenge, so a matching secret means the stamp refused it.
+                            ChallengeRequests.MatchesAny(written.SecretHash, candidateHashes)
+                                ? ChallengeVerifyFailureReason.SubjectStampChanged
+                                : ChallengeVerifyFailureReason.InvalidSecret,
+                            remainingAttempts: Math.Max(0, written.Record.MaxAttempts - written.Record.Attempts)
                         ),
                 static _ => throw new UnreachableException()
             );
@@ -983,14 +1077,14 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.Expired);
     }
 
-    private string _BuildTargetLockKey(string purpose, string target, string? tenantId)
+    private string _BuildLockKey(string prefix, string purpose, string key, string? tenantId)
     {
         var input = string.Create(
             CultureInfo.InvariantCulture,
-            $"{_table}|{purpose.Length}:{purpose}|{target.Length}:{target}|{tenantId?.Length ?? -1}:{tenantId}"
+            $"{_table}|{purpose.Length}:{purpose}|{key.Length}:{key}|{tenantId?.Length ?? -1}:{tenantId}"
         );
         var digest = SHA256.HashData(Encoding.UTF8.GetBytes(input));
-        return "auth:ch:" + Convert.ToHexStringLower(digest);
+        return prefix + Convert.ToHexStringLower(digest);
     }
 
     private static async ValueTask<ChallengeRecord> _ReadChallengeAsync(
@@ -1094,7 +1188,15 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
     {
         var (connection, transaction) = _RequireLive(unitOfWork);
 
-        return await _RevokeBySubjectAsync(connection, transaction, purpose, subjectId, tenantId, cancellationToken)
+        return await _RevokeBySubjectAsync(
+                connection,
+                transaction,
+                _RevokeBySubjectSql(tenantId),
+                purpose,
+                subjectId,
+                tenantId,
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 

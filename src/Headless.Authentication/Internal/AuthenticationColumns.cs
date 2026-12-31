@@ -13,6 +13,7 @@ internal sealed class ChallengeColumns(ISqlDialect dialect)
     public string Purpose { get; } = dialect.Quote(dialect.Name("Purpose"));
     public string Target { get; } = dialect.Quote(dialect.Name("Target"));
     public string SubjectId { get; } = dialect.Quote(dialect.Name("SubjectId"));
+    public string SubjectStampHash { get; } = dialect.Quote(dialect.Name("SubjectStampHash"));
     public string SecretHash { get; } = dialect.Quote(dialect.Name("SecretHash"));
     public string KeyId { get; } = dialect.Quote(dialect.Name("KeyId"));
     public string Attempts { get; } = dialect.Quote(dialect.Name("Attempts"));

@@ -53,6 +53,12 @@ public sealed class HeadlessAuthenticationSetupBuilder
     internal IList<IAuthenticationProviderOptionsExtension> FeatureExtensions { get; } = [];
 
     /// <summary>
+    /// Enables purpose-bound hashed challenges with the options configured elsewhere, or their defaults.
+    /// </summary>
+    /// <remarks><see cref="ChallengeOptions.Pepper"/> has no default, so set it through the options pipeline.</remarks>
+    public HeadlessAuthenticationSetupBuilder AddChallenges() => AddChallenges(static _ => { });
+
+    /// <summary>
     /// Enables purpose-bound hashed challenges (<see cref="IChallengeService"/>) and the built-in OTP and magic-link
     /// credential verifiers.
     /// </summary>
@@ -85,6 +91,12 @@ public sealed class HeadlessAuthenticationSetupBuilder
     }
 
     /// <summary>
+    /// Enables single-row rotating sessions with the options configured elsewhere, or their defaults.
+    /// </summary>
+    /// <remarks><see cref="SessionOptions.Pepper"/> has no default, so set it through the options pipeline.</remarks>
+    public HeadlessAuthenticationSetupBuilder AddSessions() => AddSessions(static _ => { });
+
+    /// <summary>
     /// Enables single-row rotating sessions (<see cref="ISessionManager"/>), impersonation
     /// (<see cref="IImpersonationManager"/>), and flow evaluation (<see cref="IAuthenticationFlowEvaluator"/>).
     /// </summary>
@@ -115,6 +127,15 @@ public sealed class HeadlessAuthenticationSetupBuilder
         SessionConfiguration = configuration;
         return this;
     }
+
+    /// <summary>
+    /// Enables Headless JWT access-token issuance and JWKS exposure with the options configured elsewhere, or their
+    /// defaults.
+    /// </summary>
+    /// <remarks>
+    /// The issuer, audiences, and signing keys have no default, so set them through the options pipeline.
+    /// </remarks>
+    public HeadlessAuthenticationSetupBuilder AddJwtTokens() => AddJwtTokens(static _ => { });
 
     /// <summary>
     /// Enables Headless JWT access-token issuance (<see cref="IAccessTokenIssuer"/>) and public JWKS exposure
@@ -170,6 +191,12 @@ public sealed class HeadlessAuthenticationSetupBuilder
         JwtRealms.Add((realm, configuration, null));
         return this;
     }
+
+    /// <summary>
+    /// Enables the built-in sign-in and step-up flow policy rules with the options configured elsewhere, or their
+    /// defaults.
+    /// </summary>
+    public HeadlessAuthenticationSetupBuilder AddFlowPolicy() => AddFlowPolicy(static _ => { });
 
     /// <summary>Configures built-in sign-in and step-up flow policy rules.</summary>
     public HeadlessAuthenticationSetupBuilder AddFlowPolicy(Action<SignInFlowPolicyOptions> configure)

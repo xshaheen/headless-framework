@@ -28,6 +28,70 @@ public sealed class PostgreSqlAuthenticationConformanceTests(PostgreSqlAuthentic
     }
 
     [Fact]
+    public async Task should_add_subject_stamps_to_a_challenges_table_provisioned_before_them()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessAuthentication(auth =>
+            auth.UsePostgreSql(options =>
+                {
+                    options.ConnectionString = Fixture.ConnectionString;
+                    options.ChallengesTableName = $"ch_up_{suffix}";
+                    options.SessionsTableName = $"se_up_{suffix}";
+                    options.AuthenticatorsTableName = $"au_up_{suffix}";
+                    options.RecoveryCodesTableName = $"rc_up_{suffix}";
+                })
+                .AddChallenges(static options => options.Pepper = "upgrade-pepper-at-least-32-characters-long")
+        );
+        await using var provider = services.BuildServiceProvider();
+        var current = provider.GetServices<SchemaContribution>().Single();
+        var earlier = new SchemaContribution(
+            current.Feature,
+            current.Dialect,
+            current.CreateConnection,
+            current.Schema,
+            [
+                .. current.Steps.TakeWhile(static step =>
+                    !string.Equals(
+                        step.Version,
+                        PostgreSqlAuthenticationSchemaContribution.ChallengeSubjectStampStepVersion,
+                        StringComparison.Ordinal
+                    )
+                ),
+            ]
+        );
+        await new SchemaRunner([earlier]).ApplyAsync(AbortToken);
+        var runner = new SchemaRunner([current]);
+        (await runner.VerifyAsync(AbortToken)).Should().NotBeEmpty();
+
+        await runner.ApplyAsync(AbortToken);
+
+        (await runner.VerifyAsync(AbortToken)).Should().BeEmpty();
+        var challenges = provider.GetRequiredService<IChallengeService>();
+        var issued = await challenges.IssueAsync(
+            new ChallengeIssueRequest
+            {
+                Purpose = "phone_change",
+                Target = "+15550000001",
+                SubjectStamp = "s1",
+            },
+            AbortToken
+        );
+        var stale = new ChallengeVerifyRequest
+        {
+            ChallengeId = issued.ChallengeId,
+            Purpose = "phone_change",
+            Secret = issued.Secret,
+            SubjectStamp = "s2",
+        };
+        (await challenges.VerifyAsync(stale, AbortToken))
+            .FailureReason.Should()
+            .Be(ChallengeVerifyFailureReason.SubjectStampChanged);
+        (await challenges.VerifyAsync(stale with { SubjectStamp = "s1" }, AbortToken)).Succeeded.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task should_reject_over_limit_table_names_and_provision_max_length_table_names()
     {
         var tooLongSessions = new string('s', 41);

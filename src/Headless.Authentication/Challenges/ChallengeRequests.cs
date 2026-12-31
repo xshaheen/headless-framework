@@ -2,6 +2,7 @@
 
 using System.Buffers.Text;
 using System.Security.Cryptography;
+using System.Text;
 using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.Sql;
@@ -28,6 +29,13 @@ internal static class ChallengeRequests
         PortableField.Required(request.Target, ChallengeFieldLimits.TargetMaxLength, nameof(request.Target));
         PortableField.Optional(request.TenantId, ChallengeFieldLimits.TenantIdMaxLength, nameof(request.TenantId));
         PortableField.Optional(request.SubjectId, ChallengeFieldLimits.SubjectIdMaxLength, nameof(request.SubjectId));
+        var subjectStampHash = HashSubjectStamp(request.SubjectStamp, nameof(request.SubjectStamp));
+
+        Argument.IsTrue(
+            !request.InvalidateExistingForSubject || request.SubjectId is not null,
+            "InvalidateExistingForSubject requires a SubjectId.",
+            nameof(request)
+        );
 
         var keyRing = CreateKeyRing(options);
 
@@ -78,15 +86,55 @@ internal static class ChallengeRequests
             Purpose = request.Purpose,
             Target = request.Target,
             SubjectId = request.SubjectId,
+            SubjectStampHash = subjectStampHash,
             SecretHash = hash,
             KeyId = keyRing.ActiveKeyId,
             TimeToLive = ttl,
             MaxAttempts = maxAttempts,
             InvalidateExistingForTarget = request.InvalidateExistingForTarget,
+            InvalidateExistingForSubject = request.InvalidateExistingForSubject,
             Metadata = request.Metadata,
         };
 
         return (create, exposedSecret);
+    }
+
+    /// <summary>Validates and hashes a subject stamp; <see langword="null"/> stays <see langword="null"/>.</summary>
+    /// <remarks>
+    /// Stores keep only this hash because ASP.NET Core Identity uses the security stamp as the key of its own one-time
+    /// codes, so a readable copy in the challenges table would let anyone who reads that table compute them.
+    /// </remarks>
+    public static ReadOnlyMemory<byte>? HashSubjectStamp(string? subjectStamp, string paramName)
+    {
+        PortableField.Optional(subjectStamp, ChallengeFieldLimits.SubjectStampMaxLength, paramName);
+
+        if (subjectStamp is null)
+        {
+            // Not a conditional expression: its null would be a byte[], which converts to an empty hash, not to no hash.
+            return null;
+        }
+
+        return SHA256.HashData(Encoding.UTF8.GetBytes(subjectStamp));
+    }
+
+    public static bool MatchesAny(ReadOnlySpan<byte> storedHash, IReadOnlyList<ReadOnlyMemory<byte>> candidateHashes)
+    {
+        foreach (var candidate in candidateHashes)
+        {
+            if (CryptographicOperations.FixedTimeEquals(storedHash, candidate.Span))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>An unbound challenge matches any stamp; a bound one needs the same stamp and refuses a missing one.</summary>
+    public static bool MatchesStamp(byte[]? storedHash, ReadOnlyMemory<byte>? currentHash)
+    {
+        return storedHash is null
+            || (currentHash is { } current && CryptographicOperations.FixedTimeEquals(storedHash, current.Span));
     }
 
     public static ChallengeIssued ToIssued(ChallengeRecord record, string secret)

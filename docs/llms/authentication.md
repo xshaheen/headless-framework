@@ -40,6 +40,7 @@ When a host uses ASP.NET Core Identity (`AddIdentityCore<TUser>()` and optionall
 - Never enable `AddSessions` on an OpenIddict or Duende host. Call `IChallengeService` and `ICredentialVerifier<T>` from your custom grant or interactive login handler instead so refresh rotation is never duplicated.
 - Do not compare challenge or session expiry against the host clock in application code. Relational stores evaluate expiry, idle deadlines, absolute deadlines (including `CustomAbsoluteExpiresAt`), and grace windows on the database clock.
 - Leave `TenantId = null` on challenge verification (`VerifyAsync`, `VerifyOpaqueTokenAsync`, `VerifyByTargetAsync`) and session lookups (`GetAsync`, `RefreshAsync`) when sign-in runs before a tenant is ambient. Enter `ICurrentTenant.Change(result.Challenge.TenantId)` before touching tenant-owned EF Core entities so `GuardTenantWrites()` passes.
+- Set `SubjectStamp` when you issue a challenge for a known account, and pass the account's current stamp when you verify it. Without it, a code requested before a password reset or a two-step change still works afterwards. ASP.NET Core Identity does not change the stamp when it locks an account, so check `IsLockedOutAsync` before you issue a session.
 - Supply high-entropy server peppers (at least 32 characters) for `ChallengeOptions.Pepper` and `SessionOptions.Pepper` from secrets management, never hard-coded in source. Rotate peppers by moving the old pepper into `PreviousPeppers` and bumping `ActiveKeyId`.
 - Register asymmetric signing keys (`AddRsaPemKey` with >= 2048-bit RSA or `AddECDsaPemKey` matching `ES256`/P-256, `ES384`/P-384, `ES512`/P-521) when external services validate tokens via JWKS. Symmetric keys (`AddSymmetricKey`: >= 32/48/64 UTF-8 bytes for `HS256`/`HS384`/`HS512`) are never exported in JWKS.
 - Never auto-link an external OIDC login by email address alone, and never blindly import upstream roles or assurance levels into local claims. Bind external logins by `(issuer, sub)` and require explicit authenticated linking.
@@ -58,6 +59,65 @@ When a host uses ASP.NET Core Identity (`AddIdentityCore<TUser>()` and optionall
 - **Non-consuming preview:** `PeekAsync` and `PeekOpaqueTokenAsync` validate a challenge (including optional `ExpectedTarget`) without incrementing `Attempts` or consuming it (e.g., for invitation preview pages).
 - **Revocation vs consumption:** superseded or explicitly revoked challenges (`RevokeByTargetAsync`, `RevokeBySubjectAsync`) stamp `RevokedAt` and return `ChallengeVerifyFailureReason.Revoked`, distinct from `AlreadyConsumed`. Passing `tenantId: null` to `RevokeByTargetAsync` or `RevokeBySubjectAsync` revokes across all tenants.
 - **Target binding:** passing `ExpectedTarget` on verification fails with `ChallengeVerifyFailureReason.TargetMismatch` without mutating attempts or consuming the challenge.
+- **Subject stamp binding:** a challenge issued with `ChallengeIssueRequest.SubjectStamp` verifies only when the verify request carries the same value in its own `SubjectStamp`. A different or missing stamp fails with `ChallengeVerifyFailureReason.SubjectStampChanged`; `VerifyAsync` counts it as an attempt and does not consume the challenge, and `PeekAsync` changes nothing. The secret is checked first, so a wrong code returns `InvalidSecret` whatever the stamp. A challenge issued without a stamp verifies whatever the value. Stores keep only a SHA-256 hash of the stamp (at most 256 characters). A stamp that is blank, longer, or malformed (surrounding whitespace, a NUL, an unpaired surrogate) throws `ArgumentException` on every call, for an unbound challenge too.
+- **Superseding earlier challenges:** `InvalidateExistingForTarget` (default `true`) revokes earlier challenges for the same purpose, target, and tenant. `InvalidateExistingForSubject` (default `false`) revokes the subject's earlier challenges for the same purpose and tenant, whatever their target, and throws `ArgumentException` without a `SubjectId`. Both run in the transaction that inserts the new challenge, and a `null` tenant matches only challenges without one. On PostgreSQL and SQL Server a second issue for the same target or subject waits for an open unit that superseded it. Two accounts that take over each other's target at the same moment can still deadlock: `IChallengeService` retries, but on `unit.Challenges` the whole unit fails, so retry it. With `UseInMemory` two open units do not see each other's challenges, so both stay valid after they commit.
+
+#### Sign in with a phone code
+
+```csharp
+// Request: bind the code to the account as it is now.
+var user = await users.FindByPhoneAsync(phone, ct);
+
+if (user is null)
+{
+    return; // Answer as if a code was sent, so the response does not reveal which numbers have an account.
+}
+
+var issued = await challenges.IssueAsync(new ChallengeIssueRequest
+{
+    Purpose = ChallengePurpose.SignInOtp,
+    Target = phone,
+    SubjectId = user.Id,
+    SubjectStamp = user.SecurityStamp,
+}, ct);
+
+// Submit: load the account again and pass its current stamp. No account means no stamp, so a bound code is refused.
+user = await users.FindByPhoneAsync(phone, ct);
+var result = await otpVerifier.VerifyAsync(
+    new OtpCredential { Target = phone, Code = code, SubjectStamp = user?.SecurityStamp },
+    CredentialVerificationContext.Empty,
+    ct);
+```
+
+`OtpCredential` and `MagicLinkCredential` both take `SubjectStamp`, and the verifiers report a changed stamp as `CredentialVerificationFailureReason.InvalidCredentials`. A magic-link handler needs the account before it verifies the token, so put the subject id in the link beside the token, load that account, and pass its stamp: a token issued for another account then fails too.
+
+#### Change a phone number
+
+Each code goes to the new number, so supersede per subject. Otherwise a code sent to an earlier number stays valid after the user asks for another one.
+
+```csharp
+var issued = await challenges.IssueAsync(new ChallengeIssueRequest
+{
+    Purpose = "phone_change",
+    Target = newPhone,
+    SubjectId = user.Id,
+    SubjectStamp = user.SecurityStamp,
+    InvalidateExistingForSubject = true,
+}, ct);
+
+var result = await challenges.VerifyAsync(new ChallengeVerifyRequest
+{
+    ChallengeId = challengeId,
+    Purpose = "phone_change",
+    Secret = code,
+    ExpectedTarget = newPhone,
+    SubjectStamp = user.SecurityStamp, // loaded for this request, not remembered from the first one
+}, ct);
+```
+
+For an opaque token, pass a `ChallengeVerifyOpaqueTokenRequest` to `VerifyOpaqueTokenAsync` or `PeekOpaqueTokenAsync`. The overloads that take separate arguments carry no stamp, so they refuse a bound token.
+
+**Verify:** in a test, issue with `SubjectStamp = "s1"`, verify with `"s2"`, and assert `SubjectStampChanged`; then verify with `"s1"` and assert success.
 
 ### Single-row rotating sessions
 
@@ -386,7 +446,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 - **Lifecycle hooks run after the commit.** `ISessionLifecycleHook.OnIssuedAsync`, `OnRotatedAsync`, and `OnRevokedAsync` run in a new service scope once the unit commits (including one `OnRevokedAsync` notification per session revoked by `unit.Sessions.RevokeAllForSubjectAsync`, with its effective reason and detail). After a rollback only two run, once the revocation is applied again: `OnReuseDetectedAsync` for a replayed token, and `OnRevokedAsync` for a refusal that asked to revoke. Both also run after a commit that threw `UnitOfWorkInDoubtException`, once the revocation is found or applied. A process that dies between the commit and the hook loses the call, so publish work that must happen through `unit.Outbox`. As with `ISessionManager`, updating a scope calls no hook.
 - **Which unit joins.** With PostgreSQL and SQL Server: a unit with a live transaction on the database the store is configured for, whether from EF (`RunAsync(db, …)`) or raw ADO.NET (`RunAsync(connection, …)`). With `UseInMemory`: a unit without a database (`RunAsync(operation, ct)`), whose writes apply at the commit, before any of its `OnCompleted` callbacks run. A revoke from outside does not wait for such a unit as it does on a database: it applies at once and wins over the unit's rotation. `RevokeByRefreshTokenAsync` and `RevokeAllForSubjectAsync` count a session whose refresh another open unit has not yet committed as active until its absolute expiry, so they revoke it even when that unit then rolls back and leaves the session idle-expired. Any other unit throws `InvalidOperationException` before a write, and stays usable.
 - **Replay.** Inside an owned `RunAsync` block the writes replay with the block. In an observed unit, such as a domain-event handler during a `HeadlessDbContext` save, the first write calls `IUnitOfWork.PreventRetry(reason)`. A TOTP code refused before any write leaves the save replayable.
-- **Custom stores.** A custom `IChallengeStore`, `ISessionStore`, or `ITotpStore` joins a unit by also implementing `IEnlistableChallengeStore`, `IEnlistableSessionStore`, or `IEnlistableTotpStore`. `ValidateEnlistment` refuses an unusable unit, and each `*EnlistedAsync` member writes only on the unit's connection and transaction and never commits. Without the interface, calls on `unit.Challenges`, `unit.Sessions`, and `unit.Totp` throw `InvalidOperationException` naming it. Register an enlistable store as a singleton: with a scoped or transient `ISessionStore`, `ITotpStore`, or `IFieldEncryptor`, `ISessionManager` and `ITotpService` work, and `unit.Sessions` and `unit.Totp` throw `InvalidOperationException` naming the lifetime.
+- **Custom stores.** A custom `IChallengeStore` must keep `ChallengeStoreCreateRequest.SubjectStampHash`, compare it on every verify and peek, and honor `InvalidateExistingForSubject` in the create transaction. A custom `IChallengeStore`, `ISessionStore`, or `ITotpStore` joins a unit by also implementing `IEnlistableChallengeStore`, `IEnlistableSessionStore`, or `IEnlistableTotpStore`. `ValidateEnlistment` refuses an unusable unit, and each `*EnlistedAsync` member writes only on the unit's connection and transaction and never commits. Without the interface, calls on `unit.Challenges`, `unit.Sessions`, and `unit.Totp` throw `InvalidOperationException` naming it. Register an enlistable store as a singleton: with a scoped or transient `ISessionStore`, `ITotpStore`, or `IFieldEncryptor`, `ISessionManager` and `ITotpService` work, and `unit.Sessions` and `unit.Totp` throw `InvalidOperationException` naming the lifetime.
 
 ## Choosing a Provider
 
@@ -457,6 +517,8 @@ builder.Services.AddHeadlessAuthentication(auth =>
 **Verify:** host startup passes option validation (missing/short peppers, invalid key/algorithm pairs, or missing active signing key fail start loudly), and calling `ISessionManager.IssueAsync` followed by `RefreshAsync` advances `Session.Generation` from `1` to `2`.
 
 ### Configuration
+
+`AddChallenges()`, `AddSessions()`, `AddJwtTokens()`, and `AddFlowPolicy()` enable a capability without configuring it in place. Use them when `services.Configure<TOptions>(...)` or a post-configure class sets the options. Required values, such as a pepper or the JWT issuer, must still come from there, or startup fails.
 
 - **`ChallengeOptions`**: `DefaultTimeToLive` (10m, min 1µs), `DefaultMaxAttempts` (5), `DefaultNumericCodeLength` (6), `DefaultOpaqueTokenByteLength` (32), `ConsumedRetention` (0s, max `36,500` days), `Retention` (`RetentionBatchOptions`: `BatchSize` 500, `MaxBatchesPerRun` 20, `MaxRunDuration` 30s), `ActiveKeyId` (`"v1"`), `Pepper` (required, >= 32 chars), `PreviousPeppers`.
 - **`SessionOptions`**: `StandardIdleLifetime` (7d, min 1µs), `StandardAbsoluteLifetime` (30d), `PersistentIdleLifetime` (30d, min 1µs), `PersistentAbsoluteLifetime` (90d), `ShortLivedIdleLifetime` (1h, min 1µs), `ShortLivedAbsoluteLifetime` (8h), `DefaultImpersonationLifetime` (1h, min 1µs), `MaxImpersonationLifetime` (4h), `AccountTypeLifetimes`, `GraceWindow` (15s, `0` or 1µs–5m), `GracePolicy` (`Reissue`), `RevokedRetention` (7d, max `36,500` days), `Retention` (`RetentionBatchOptions`: `BatchSize` 500, `MaxBatchesPerRun` 20, `MaxRunDuration` 30s), `ActiveKeyId` (`"v1"`), `Pepper` (required, >= 32 chars), `PreviousPeppers`.

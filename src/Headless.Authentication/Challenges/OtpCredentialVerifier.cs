@@ -35,6 +35,7 @@ internal sealed class OtpCredentialVerifier(IChallengeService challengeService, 
                         Purpose = credential.Purpose,
                         Secret = credential.Code,
                         TenantId = context.TenantId,
+                        SubjectStamp = credential.SubjectStamp,
                     },
                     cancellationToken
                 )
@@ -50,6 +51,7 @@ internal sealed class OtpCredentialVerifier(IChallengeService challengeService, 
                         Target = credential.Target,
                         Secret = credential.Code,
                         TenantId = context.TenantId,
+                        SubjectStamp = credential.SubjectStamp,
                     },
                     cancellationToken
                 )

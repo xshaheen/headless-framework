@@ -9,6 +9,7 @@ public static class ChallengeFieldLimits
     public const int PurposeMaxLength = 128;
     public const int TargetMaxLength = 320;
     public const int SubjectIdMaxLength = 128;
+    public const int SubjectStampMaxLength = 256;
     public const int KeyIdMaxLength = 64;
     public const int SecretMaxLength = 512;
 }

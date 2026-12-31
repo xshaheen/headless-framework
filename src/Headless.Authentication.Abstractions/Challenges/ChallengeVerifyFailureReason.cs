@@ -28,4 +28,10 @@ public enum ChallengeVerifyFailureReason
 
     /// <summary>The challenge's stored target did not match the caller's expected target; the challenge was not consumed.</summary>
     TargetMismatch = 7,
+
+    /// <summary>
+    /// The secret matched, but the challenge is bound to a subject stamp and the caller's current stamp differs or was
+    /// not supplied; the attempt counter was incremented and the challenge was not consumed.
+    /// </summary>
+    SubjectStampChanged = 8,
 }

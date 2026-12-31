@@ -10,4 +10,10 @@ public sealed record MagicLinkCredential
 
     /// <summary>Purpose binding (defaults to <see cref="ChallengePurpose.SignInMagicLink"/>).</summary>
     public string Purpose { get; init; } = ChallengePurpose.SignInMagicLink;
+
+    /// <summary>
+    /// The subject's current security stamp, required when the challenge was issued with
+    /// <see cref="ChallengeIssueRequest.SubjectStamp"/>. A blank, padded, or over-long value throws <see cref="ArgumentException"/>.
+    /// </summary>
+    public string? SubjectStamp { get; init; }
 }

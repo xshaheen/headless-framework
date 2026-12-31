@@ -14,6 +14,7 @@ internal static class SqlServerAuthenticationSchemaContribution
 {
     public const string StepVersion = "1";
     public const string ChallengeRetentionIndexesStepVersion = "2";
+    public const string ChallengeSubjectStampStepVersion = "3";
 
     private const string _KeyCollation = "Latin1_General_100_BIN2";
 
@@ -211,6 +212,12 @@ internal static class SqlServerAuthenticationSchemaContribution
                     WHERE {s.RevokedAt} IS NULL;
             """;
 
+        // Added after the tables step shipped, so it alters in place rather than editing that step.
+        var challengeSubjectStampSql = $"""
+            IF COL_LENGTH(N'{challengesObject}', N'{dialect.Name("SubjectStampHash")}') IS NULL
+                ALTER TABLE {challengesTable} ADD {c.SubjectStampHash} binary(32) NULL;
+            """;
+
         return new SchemaContribution(
             feature: options.SchemaHistoryFeatureId(),
             dialect: SqlServerSchemaDialect.Instance,
@@ -227,6 +234,11 @@ internal static class SqlServerAuthenticationSchemaContribution
                     ChallengeRetentionIndexesStepVersion,
                     "Create filtered retention indexes on consumed and revoked challenges.",
                     challengeRetentionIndexesSql
+                ),
+                new SchemaStep(
+                    ChallengeSubjectStampStepVersion,
+                    "Add the subject stamp hash to challenges.",
+                    challengeSubjectStampSql
                 ),
             ],
             hostStateTables:
