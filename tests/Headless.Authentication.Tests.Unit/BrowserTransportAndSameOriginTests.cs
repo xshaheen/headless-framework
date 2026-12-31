@@ -359,14 +359,14 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         await using var provider = _BuildCookieProvider(clock);
         var cookie = provider.GetRequiredService<IRefreshTokenCookie>();
         var context = provider.GetRequiredService<IHttpContextAccessor>().HttpContext!;
-        DateTimeOffset? expiresAt = persistent ? clock.GetUtcNow().AddDays(7) : null;
+        var expiresAt = clock.GetUtcNow().AddDays(7);
 
-        cookie.Write("token", expiresAt);
+        cookie.Write("token", persistent ? expiresAt : null);
 
         var written = SetCookieHeaderValue.Parse(context.Response.Headers.SetCookie.ToString());
         written.Name.ToString().Should().Be("__Host-headless_session");
         written.Value.ToString().Should().Be("token");
-        written.Expires.Should().Be(expiresAt);
+        written.Expires.Should().Be(persistent ? expiresAt : null);
         written.MaxAge.Should().BeNull();
         written.Path.ToString().Should().Be("/");
         written.Secure.Should().BeTrue();

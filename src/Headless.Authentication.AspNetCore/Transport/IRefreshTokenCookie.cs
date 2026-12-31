@@ -51,6 +51,7 @@ public interface IRefreshTokenCookie
     /// neither <c>Expires</c> nor <c>Max-Age</c>. Pass the same choice on every rotation, because each write replaces the
     /// cookie's lifetime. A browser that restores its previous session on startup can also restore a cookie that ends
     /// with the browser, so the app's own session limits must still decide when the token stops working.
+    /// Name the argument when it is a literal <see langword="null"/>, which otherwise fits both overloads.
     /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="token"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="token"/> is empty.</exception>
