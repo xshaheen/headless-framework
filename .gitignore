@@ -19,6 +19,8 @@ artifacts/
 [Dd]ebug/
 [Dd]ebugPublic/
 [Rr]elease/
+# The release skill is source, not build output.
+!.agents/skills/release/
 [Rr]eleases/
 x64/
 x86/
