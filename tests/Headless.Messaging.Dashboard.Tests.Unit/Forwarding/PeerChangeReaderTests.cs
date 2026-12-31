@@ -735,34 +735,42 @@ public sealed class PeerChangeReaderTests : TestBase
         clock.Advance(PeerDirectory.DiscoveryLifetime);
         await watch1RefreshEntered.Task.WaitAsync(_WaitTimeout, AbortToken);
 
-        // when: watch 1 is unwatched and replaced by watch 2 while watch 1's read is still in flight
         var started2 = _network.NextCallAsync(call => _IsStart(call, "node-b"));
+        var stale = _publisher.NextAsync(e => string.Equals(e.Kind, "stale", StringComparison.Ordinal));
+
+        // Watch 2 creates two poll timers, one to wait for discovery and then one for its loop. Holding the second keeps
+        // watch 2 after its discovery lookup and before its first read. CreateTimer is synchronous, so the hold blocks.
+        var watch2LoopEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWatch2Loop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var watch2Timers = 0;
+
+        clock.CreatingTimer = period =>
+        {
+            if (period == PeerChangeReader.PollInterval && Interlocked.Increment(ref watch2Timers) == 2)
+            {
+                watch2LoopEntered.TrySetResult();
+                releaseWatch2Loop.Task.Wait(_WaitTimeout, AbortToken);
+            }
+        };
+
+        // when: watch 1 is unwatched and replaced by watch 2 while watch 1's read is still in flight
         reader.Unwatch("node-b");
         reader.Watch("node-b");
-        releaseWatch1Refresh.TrySetResult();
+        await watch2LoopEntered.Task.WaitAsync(_WaitTimeout, AbortToken);
 
-        // Wait until watch 1's _RunAsync loop has finished its post-read handling and disposed its PeriodicTimer.
+        // Watch 1's read now returns, and its loop disposes its timer once that read is fully handled.
+        releaseWatch1Refresh.TrySetResult();
         await watch1LoopDisposed.WaitAsync(_WaitTimeout, AbortToken);
 
-        // Ensure watch 2 starts relaying (stepping the clock if watch 2 saw the empty snapshot written by watch 1).
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        timeout.CancelAfter(_WaitTimeout);
-        while (!started2.IsCompleted && !timeout.IsCancellationRequested)
-        {
-            if (_network.InFlight == 0)
-            {
-                clock.Advance(PeerChangeReader.PollInterval);
-            }
+        // Only now does watch 2 make its first read.
+        releaseWatch2Loop.TrySetResult();
+        _ = await Task.WhenAny(started2, stale).WaitAsync(_WaitTimeout, AbortToken);
 
-            await Task.Run(static () => { }, AbortToken);
-        }
-
-        started2.IsCompleted.Should().BeTrue("the replacement watch should start relaying node-b");
-
-        // then: the superseded watch 1 must never publish stale or reset while watch 2 relays normally
-        reader.IsRelaying("node-b").Should().BeTrue();
+        // then: watch 2 starts relaying node-b, and nothing is marked stale or reset
         _publisher.Events.Should().NotContain(e => string.Equals(e.Kind, "stale", StringComparison.Ordinal));
         _publisher.Events.Should().NotContain(e => string.Equals(e.Kind, "reset", StringComparison.Ordinal));
+        started2.IsCompleted.Should().BeTrue("the replacement watch should start relaying node-b");
+        reader.IsRelaying("node-b").Should().BeTrue();
     }
 
     // create-timer: tracks ITimer disposal so tests wait for a stopped watch's PeriodicTimer to exit cleanly.
@@ -781,8 +789,13 @@ public sealed class PeerChangeReaderTests : TestBase
             }
         }
 
+        /// <summary>Runs on the thread creating a timer, before the timer exists, so a test can hold that caller.</summary>
+        public Action<TimeSpan>? CreatingTimer { get; set; }
+
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
+            CreatingTimer?.Invoke(period);
+
             var tracked = new TrackedTimer(base.CreateTimer(callback, state, dueTime, period));
             lock (_lock)
             {
