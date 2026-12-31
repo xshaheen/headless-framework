@@ -85,8 +85,9 @@ public sealed class AuditLogOptions
     /// Strategy applied when a PostgreSQL or SQL Server audit store cannot enroll in the caller's transaction:
     /// no <see cref="IAmbientDbTransactionAccessor"/> is registered, the saving context has no active transaction, or
     /// its connection uses another database driver. Applies to the automatic <c>SaveChanges</c> entries and to
-    /// <c>IAuditLog&lt;TContext&gt;.LogAsync</c>; <c>IAuditLogWriter&lt;TContext&gt;</c> always commits on its own
-    /// connection, and Entity Framework storage always writes in the saving context's transaction.
+    /// <c>IAuditLog&lt;TContext&gt;.LogAsync(request)</c>. <c>LogAsync(unitOfWork, request)</c> always throws when it
+    /// cannot join the unit; <c>IAuditLogWriter&lt;TContext&gt;</c> always commits on its own connection, and Entity
+    /// Framework storage always writes in the saving context's transaction.
     /// Default: <see cref="MissingTransactionStrategy.Continue"/> — write the rows on a separate connection and log a
     /// warning once per context type or driver.
     /// Set to <see cref="MissingTransactionStrategy.Throw"/> to fail before any audit row is written.

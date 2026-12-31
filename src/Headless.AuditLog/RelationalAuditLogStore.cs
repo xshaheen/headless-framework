@@ -37,7 +37,7 @@ internal sealed class RelationalAuditLogStore(RelationalAuditLogWriter writer, R
         }
 
         var (shared, sharedTx) = enlistment.Resolve(savingContext, savingContext.GetType());
-        await writer.WriteAsync(entries, shared, sharedTx, cancellationToken).ConfigureAwait(false);
+        await writer.WriteAsync(entries, shared, sharedTx, cancellationToken: cancellationToken).ConfigureAwait(false);
         return _Entries(entries.Count);
     }
 

@@ -28,6 +28,7 @@ public sealed class EfAuditLogTests : TestBase
 
         return new EfAuditLog<AuditStoreDbContext>(
             db,
+            Substitute.For<IDbContextFactory<AuditStoreDbContext>>(),
             currentUser,
             currentTenant,
             correlationIdProvider,

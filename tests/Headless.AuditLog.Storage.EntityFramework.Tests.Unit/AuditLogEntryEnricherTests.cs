@@ -113,6 +113,7 @@ public sealed class AuditLogEntryEnricherTests : TestBase
     {
         return new EfAuditLog<ExtendedAuditDbContext>(
             context,
+            Substitute.For<IDbContextFactory<ExtendedAuditDbContext>>(),
             Substitute.For<ICurrentUser>(),
             Substitute.For<ICurrentTenant>(),
             Substitute.For<ICorrelationIdProvider>(),
@@ -134,7 +135,7 @@ public sealed class AuditLogEntryEnricherTests : TestBase
     }
 
     /// <summary>The audit model with one column the application added.</summary>
-    private sealed class ExtendedAuditDbContext(DbContextOptions<ExtendedAuditDbContext> options) : DbContext(options)
+    public sealed class ExtendedAuditDbContext(DbContextOptions<ExtendedAuditDbContext> options) : DbContext(options)
     {
         public const string Category = "Category";
 

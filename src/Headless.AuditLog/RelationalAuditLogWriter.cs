@@ -5,6 +5,7 @@ using System.Data.Common;
 using System.Globalization;
 using System.Text;
 using Headless.Sql;
+using Headless.UnitOfWork;
 
 namespace Headless.AuditLog;
 
@@ -51,13 +52,14 @@ internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table, Au
     /// <summary>
     /// Writes audit entries. When <paramref name="sharedConnection"/> and <paramref name="sharedTransaction"/> are
     /// non-null, reuses them, so the rows commit or roll back with the caller's transaction, and counts them when the
-    /// unit of work that carries that transaction commits. Otherwise opens its own connection and transaction, and
-    /// counts the rows once it commits.
+    /// unit of work that carries that transaction commits: <paramref name="unitOfWork"/>, or else the unit bound to the
+    /// connection. Otherwise opens its own connection and transaction, and counts the rows once it commits.
     /// </summary>
     public async Task WriteAsync(
         IReadOnlyList<AuditLogEntryData> entries,
         DbConnection? sharedConnection = null,
         DbTransaction? sharedTransaction = null,
+        IUnitOfWork? unitOfWork = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -70,7 +72,7 @@ internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table, Au
         {
             await _WriteBatchedAsync(entries, sharedConnection, sharedTransaction, cancellationToken)
                 .ConfigureAwait(false);
-            _CountWhenCommitted(entries.Count, sharedConnection, sharedTransaction);
+            _CountWhenCommitted(entries.Count, sharedConnection, sharedTransaction, unitOfWork);
             return;
         }
 
@@ -124,9 +126,14 @@ internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table, Au
         metrics.RowsCommitted(storage, entries.Count);
     }
 
-    // The caller owns the commit, so the rows count only through the unit of work bound to its connection; a
+    // The caller owns the commit, so the rows count only through its unit of work or the one bound to its connection; a
     // transaction begun outside one reports its commit to nobody, and its rows stay uncounted.
-    private void _CountWhenCommitted(int count, DbConnection connection, DbTransaction transaction)
+    private void _CountWhenCommitted(
+        int count,
+        DbConnection connection,
+        DbTransaction transaction,
+        IUnitOfWork? unitOfWork = null
+    )
     {
         if (!metrics.Enabled)
         {
@@ -135,7 +142,7 @@ internal sealed class RelationalAuditLogWriter(RelationalAuditLogTable table, Au
 
         try
         {
-            metrics.CountWhenCommitted(connection.UnitOfWork(), transaction, storage, count);
+            metrics.CountWhenCommitted(unitOfWork ?? connection.UnitOfWork(), transaction, storage, count);
         }
         catch (InvalidOperationException)
         {

@@ -27,16 +27,22 @@ public interface ITabularImportExecutionHook
 
     /// <summary>
     /// Invoked inside the same <see cref="IUnitOfWork" /> transaction as the durable transition of
-    /// <paramref name="completingRun" /> to <see cref="TabularImportStatus.Completed" />. Enlist completion audit
-    /// writes, <c>unitOfWork.Outbox</c> messages, or <c>unitOfWork.Jobs</c> follow-up jobs here so they commit or roll
-    /// back atomically with run completion.
+    /// <paramref name="completingRun" /> to <see cref="TabularImportStatus.Completed" />. Enlist audit rows with
+    /// <c>IAuditLog&lt;TContext&gt;.LogAsync(unitOfWork, request)</c>, <c>unitOfWork.Outbox</c> messages, or
+    /// <c>unitOfWork.Jobs</c> follow-up jobs here so they commit or roll back atomically with run completion.
     /// </summary>
     /// <remarks>
+    /// The PostgreSQL and SQL Server import stores pass a unit over their own ADO.NET connection. A <c>DbContext</c> you
+    /// inject does not take part in it: its <c>SaveChanges</c>, and an <c>IAuditLog&lt;TContext&gt;.LogAsync</c> call
+    /// without the unit, commit on their own. An enlisted write must target the import store's database. The in-memory
+    /// store's unit has no transaction, so it refuses enlisted relational writes.
+    /// <para>
     /// Runs inside the ambient scope established by <see cref="OnExecuteConfirmAsync" />. Throwing, calling
     /// <see cref="IUnitOfWork.MarkRollbackOnly" />, or ending the unit early rolls back the
     /// <see cref="TabularImportStatus.Completed" /> transition and releases the lease so a subsequent retry runs
     /// completion and this hook again. A transient relational fault before commit may replay this hook on the same
     /// scoped instance; keep hook work idempotent within the transaction.
+    /// </para>
     /// </remarks>
     ValueTask OnCompletingAsync(
         IUnitOfWork unitOfWork,

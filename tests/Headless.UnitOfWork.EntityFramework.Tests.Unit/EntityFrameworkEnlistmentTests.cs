@@ -157,16 +157,43 @@ public sealed class EntityFrameworkEnlistmentTests : TestBase
     }
 
     [Fact]
-    public async Task should_refuse_a_retrying_context_outside_an_execution_strategy()
+    public async Task should_join_a_unit_a_retrying_context_did_not_begin()
     {
         // given
         await using var owner = await _CreateOwnerAsync();
-        var storeFactory = _PooledFactory(options =>
-            options
-                .UseSqlite(_connectionString)
-                .ReplaceService<IExecutionStrategyFactory, RetryExecutionStrategyFactory>()
-        );
+        var storeFactory = _RetryingFactory();
+
+        // when
+        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
+        {
+            await EntityFrameworkEnlistment.RunAsync(
+                storeFactory,
+                unit,
+                "the probe store",
+                "probe write",
+                (db, ct) =>
+                {
+                    db.Probes.Add(new ProbeRow { Name = "enlisted" });
+
+                    return db.SaveChangesAsync(ct);
+                },
+                AbortToken
+            );
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // then
+        (await _CountAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_surface_a_transient_fault_to_the_units_owner_instead_of_retrying_it()
+    {
+        // given
+        await using var owner = await _CreateOwnerAsync();
+        var storeFactory = _RetryingFactory();
         await using var unit = await Factory.BeginAsync(owner, AbortToken);
+        var attempts = 0;
 
         // when
         var act = () =>
@@ -174,13 +201,66 @@ public sealed class EntityFrameworkEnlistmentTests : TestBase
                 storeFactory,
                 unit,
                 "the probe store",
-                "probe read",
-                (db, ct) => db.Probes.CountAsync(ct),
+                "probe write",
+                (db, ct) =>
+                    db
+                        .Database.CreateExecutionStrategy()
+                        .ExecuteAsync<int>(
+                            _ =>
+                            {
+                                attempts++;
+
+                                throw new TransientMarkerException();
+                            },
+                            ct
+                        ),
                 AbortToken
             );
 
+        // then - the strategy would run it twice on its own, and it is free to retry again after the call
+        await act.Should().ThrowAsync<TransientMarkerException>();
+        attempts.Should().Be(1);
+        ExecutionStrategy.Current.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_give_the_pooled_context_its_connection_back_when_the_work_is_cancelled()
+    {
+        // given
+        await using var owner = await _CreateOwnerAsync();
+        var storeFactory = _PooledFactory(options => options.UseSqlite(_connectionString));
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+
+        // when - the call is cancelled after it wrote its row
+        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
+        {
+            var act = () =>
+                EntityFrameworkEnlistment.RunAsync(
+                    storeFactory,
+                    unit,
+                    "the probe store",
+                    "probe write",
+                    async (db, ct) =>
+                    {
+                        db.Probes.Add(new ProbeRow { Name = "enlisted" });
+                        await db.SaveChangesAsync(ct);
+                        await cancellation.CancelAsync();
+
+                        return await db.Probes.CountAsync(ct);
+                    },
+                    cancellation.Token
+                );
+
+            await act.Should().ThrowAsync<OperationCanceledException>();
+            await unit.RollbackAsync();
+        }
+
         // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*RunAsync(db, …)*");
+        await using var next = await storeFactory.CreateDbContextAsync(AbortToken);
+        next.Database.GetDbConnection().Should().NotBeSameAs(_unitConnection);
+        next.Database.GetConnectionString().Should().Be(_connectionString);
+        next.Database.CurrentTransaction.Should().BeNull();
+        (await next.Probes.CountAsync(AbortToken)).Should().Be(0);
     }
 
     [Fact]
@@ -326,6 +406,13 @@ public sealed class EntityFrameworkEnlistmentTests : TestBase
 
         return new PooledDbContextFactory<ProbeDbContext>(builder.Options, poolSize: 1);
     }
+
+    private PooledDbContextFactory<ProbeDbContext> _RetryingFactory() =>
+        _PooledFactory(options =>
+            options
+                .UseSqlite(_connectionString)
+                .ReplaceService<IExecutionStrategyFactory, RetryExecutionStrategyFactory>()
+        );
 
     private async Task<int> _CountAsync()
     {

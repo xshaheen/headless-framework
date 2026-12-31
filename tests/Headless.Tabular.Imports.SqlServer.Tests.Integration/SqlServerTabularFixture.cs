@@ -7,6 +7,7 @@ using Headless.Tabular;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
 using Xunit;
 
 namespace Tests;
@@ -25,7 +26,7 @@ public sealed class SqlServerRcsiTabularFixture
     public override bool ReadCommittedSnapshot => true;
 }
 
-public abstract class SqlServerTabularFixtureBase : HeadlessSqlServerFixture, ITabularImportFixture
+public abstract class SqlServerTabularFixtureBase : HeadlessSqlServerFixture, IEntityFrameworkTabularImportFixture
 {
     private const string _Table = $"[{HeadlessStorageDefaults.Schema}].[TabularImportRuns]";
     private const string _RowResultsTable = $"[{HeadlessStorageDefaults.Schema}].[TabularImportRowResults]";
@@ -110,6 +111,17 @@ public abstract class SqlServerTabularFixtureBase : HeadlessSqlServerFixture, IT
             _AddShift(command, by);
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
+    }
+
+    public void ConfigureDbContext(DbContextOptionsBuilder options, bool retryOnFailure)
+    {
+        options.UseSqlServer(ConnectionString, sqlServer =>
+        {
+            if (retryOnFailure)
+            {
+                sqlServer.EnableRetryOnFailure();
+            }
+        });
     }
 
     public DbConnection CreateConnection() => new SqlConnection(ConnectionString);
