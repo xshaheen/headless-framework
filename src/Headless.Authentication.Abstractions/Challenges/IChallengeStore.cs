@@ -120,6 +120,13 @@ public interface IChallengeStore
     );
 
     /// <summary>
+    /// Lists the challenges of the query's purpose and subjects, optionally tenant-scoped, newest first (ties broken by
+    /// identifier). Unless <see cref="ChallengeListQuery.IncludeEnded"/> is set, lists only challenges that are
+    /// unconsumed, unrevoked, unexpired on the store clock, and below their attempt cap. The caller validated the query.
+    /// </summary>
+    Task<ChallengePage> ListForSubjectsAsync(ChallengeListQuery query, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Atomically acquires a single-use replay marker keyed by <paramref name="markerId"/> for
     /// <paramref name="window"/> on the store clock. Returns <see langword="true"/> if no unexpired marker existed and
     /// this caller acquired it; returns <see langword="false"/> if an unexpired marker is already active.

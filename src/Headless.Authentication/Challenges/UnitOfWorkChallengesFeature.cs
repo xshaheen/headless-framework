@@ -7,7 +7,10 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Authentication;
 
-/// <summary>Enlisted challenges: every refusal happens before the store runs a command, and nothing here retries.</summary>
+/// <summary>
+/// Enlisted challenges: every refusal happens before the store runs a command, and nothing here retries. The one write
+/// outside the unit is the recount of a failed attempt after the unit failed.
+/// </summary>
 internal sealed class UnitOfWorkChallengesFeature(
     IChallengeStore store,
     IGuidGenerator guidGenerator,
@@ -32,6 +35,71 @@ internal sealed class UnitOfWorkChallengesFeature(
         UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
 
         return ChallengeRequests.ToIssued(record, secret);
+    }
+
+    public async Task<ChallengeVerifyResult> VerifyAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeVerifyRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        var verify = ChallengeRequests.PrepareVerify(request, optionsMonitor.CurrentValue);
+        var enlisted = _Enlist(unitOfWork);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (verify is null)
+        {
+            return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.InvalidSecret);
+        }
+
+        var outcome = await enlisted
+            .VerifyAndConsumeEnlistedAsync(unitOfWork, verify, cancellationToken)
+            .ConfigureAwait(false);
+
+        return _Settle(unitOfWork, enlisted, outcome);
+    }
+
+    public Task<ChallengeVerifyResult> VerifyOpaqueTokenAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeVerifyOpaqueTokenRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+
+        if (ChallengeRequests.TryParseOpaqueToken(request, out var parsed))
+        {
+            return VerifyAsync(unitOfWork, parsed, cancellationToken);
+        }
+
+        // Refused like a well-formed token would be on a unit it cannot join, so a caller never mistakes one for the other.
+        _Enlist(unitOfWork);
+
+        return Task.FromResult(ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.NotFound));
+    }
+
+    public async Task<ChallengeVerifyResult> VerifyByTargetAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeVerifyByTargetRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        var verify = ChallengeRequests.PrepareVerifyByTarget(request, optionsMonitor.CurrentValue);
+        var enlisted = _Enlist(unitOfWork);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (verify is null)
+        {
+            return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.InvalidSecret);
+        }
+
+        var outcome = await enlisted
+            .VerifyAndConsumeByTargetEnlistedAsync(unitOfWork, verify, cancellationToken)
+            .ConfigureAwait(false);
+
+        return _Settle(unitOfWork, enlisted, outcome);
     }
 
     public async Task<int> RevokeByTargetAsync(
@@ -80,6 +148,42 @@ internal sealed class UnitOfWorkChallengesFeature(
         }
 
         return revokedCount;
+    }
+
+    private static ChallengeVerifyResult _Settle(
+        IUnitOfWork unitOfWork,
+        IEnlistableChallengeStore enlisted,
+        ChallengeStoreVerifyOutcome outcome
+    )
+    {
+        if (outcome.Result.Succeeded || outcome.FailedAttemptChallengeId is not null)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        }
+
+        if (outcome.FailedAttemptChallengeId is { } challengeId)
+        {
+            // A caller answers a wrong code with an error, and a block that returns one rolls back. Refunding the attempt
+            // then would give a guesser unlimited tries, so the failure counts it again on the store's own connection.
+            unitOfWork.OnFailed(failure => _CountAgainAsync(enlisted, challengeId, failure.Reason));
+        }
+
+        return outcome.Result;
+    }
+
+    private static async ValueTask _CountAgainAsync(
+        IEnlistableChallengeStore enlisted,
+        Guid challengeId,
+        UnitOfWorkFailureReason failure
+    )
+    {
+        if (failure == UnitOfWorkFailureReason.Rehearsed)
+        {
+            // The block runs again with the same secret and counts the attempt itself.
+            return;
+        }
+
+        await enlisted.CountFailedAttemptAsync(challengeId, CancellationToken.None).ConfigureAwait(false);
     }
 
     private IEnlistableChallengeStore _Enlist(IUnitOfWork unitOfWork)

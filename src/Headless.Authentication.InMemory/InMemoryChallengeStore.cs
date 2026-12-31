@@ -2,13 +2,18 @@
 
 using Headless.Checks;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Authentication.InMemory;
 
-internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
+internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore, IDisposable
 {
     private readonly Lock _gate = new();
+
+    // The in-memory stand-in for the row lock a relational verify holds: a unit that verifies a challenge keeps it until
+    // the unit ends, so a second verifier waits and then sees the consumption, or the rollback.
+    private readonly InMemoryRowTable<Guid, VerifyLock> _verifyLocks = new(static id => id.ToString("N"));
     private readonly Dictionary<Guid, StoredChallenge> _challenges = [];
     private readonly CommittedRows<StoredChallenge> _committed;
     private readonly TimeProvider _timeProvider;
@@ -32,7 +37,7 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
         }
     }
 
-    public Task<ChallengeVerifyResult> VerifyAndConsumeAsync(
+    public async Task<ChallengeVerifyResult> VerifyAndConsumeAsync(
         ChallengeStoreVerifyRequest request,
         CancellationToken cancellationToken
     )
@@ -41,21 +46,11 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
         Argument.IsNotNullOrEmpty(request.CandidateHashes);
         cancellationToken.ThrowIfCancellationRequested();
 
+        using var held = await _verifyLocks.LockAsync(request.ChallengeId, cancellationToken).ConfigureAwait(false);
+
         lock (_gate)
         {
-            var now = _timeProvider.GetUtcNow();
-            return Task.FromResult(
-                _VerifyCoreLocked(
-                    request.ChallengeId,
-                    request.Purpose,
-                    request.TenantId,
-                    request.ExpectedTarget,
-                    request.CandidateHashes,
-                    request.SubjectStampHash,
-                    now,
-                    consume: true
-                )
-            );
+            return _VerifyByIdLocked(_committed, request).Result;
         }
     }
 
@@ -70,102 +65,51 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
 
         lock (_gate)
         {
-            var now = _timeProvider.GetUtcNow();
             return Task.FromResult(
                 _VerifyCoreLocked(
+                    _committed,
                     request.ChallengeId,
                     request.Purpose,
                     request.TenantId,
                     request.ExpectedTarget,
                     request.CandidateHashes,
                     request.SubjectStampHash,
-                    now,
                     consume: false
-                )
+                ).Result
             );
         }
     }
 
-    public Task<ChallengeVerifyResult> VerifyAndConsumeByTargetAsync(
+    public async Task<ChallengeVerifyResult> VerifyAndConsumeByTargetAsync(
         ChallengeStoreVerifyByTargetRequest request,
         CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(request);
-        var purpose = Argument.IsNotNullOrWhiteSpace(request.Purpose);
-        var target = Argument.IsNotNullOrWhiteSpace(request.Target);
-        var tenantId = request.TenantId;
-        var computeCandidateHashes = Argument.IsNotNull(request.ComputeCandidateHashes);
+        Argument.IsNotNullOrWhiteSpace(request.Purpose);
+        Argument.IsNotNullOrWhiteSpace(request.Target);
+        Argument.IsNotNull(request.ComputeCandidateHashes);
         cancellationToken.ThrowIfCancellationRequested();
+
+        Guid selectedId;
 
         lock (_gate)
         {
-            var now = _timeProvider.GetUtcNow();
-            StoredChallenge? selected = null;
-
-            foreach (var entry in _challenges.Values)
+            if (_SelectLatestByTargetLocked(_committed, request) is not { } selected)
             {
-                var r = entry.Record;
-
-                if (
-                    !string.Equals(r.Purpose, purpose, StringComparison.Ordinal)
-                    || !string.Equals(r.Target, target, StringComparison.Ordinal)
-                )
-                {
-                    continue;
-                }
-
-                if (tenantId is not null && !string.Equals(r.TenantId, tenantId, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                if (selected is null)
-                {
-                    selected = entry;
-                    continue;
-                }
-
-                var entryActive = r.ConsumedAt is null && r.RevokedAt is null;
-                var selectedActive = selected.Record.ConsumedAt is null && selected.Record.RevokedAt is null;
-
-                if (entryActive != selectedActive)
-                {
-                    if (entryActive)
-                    {
-                        selected = entry;
-                    }
-                }
-                else if (r.CreatedAt > selected.Record.CreatedAt)
-                {
-                    selected = entry;
-                }
+                return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.NotFound);
             }
 
-            if (selected is null)
-            {
-                return Task.FromResult(ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.NotFound));
-            }
+            selectedId = selected.Record.ChallengeId;
+        }
 
-            var candidateHashes = computeCandidateHashes(selected.Record.ChallengeId, selected.KeyId);
+        // As on a relational engine, the selection is not locked: the lock is taken on the chosen challenge, and a
+        // verifier that waited for it then finds it as the holder left it.
+        using var held = await _verifyLocks.LockAsync(selectedId, cancellationToken).ConfigureAwait(false);
 
-            if (candidateHashes.Count == 0)
-            {
-                return Task.FromResult(ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.InvalidSecret));
-            }
-
-            return Task.FromResult(
-                _VerifyCoreLocked(
-                    selected.Record.ChallengeId,
-                    purpose,
-                    tenantId,
-                    expectedTarget: null,
-                    candidateHashes,
-                    request.SubjectStampHash,
-                    now,
-                    consume: true
-                )
-            );
+        lock (_gate)
+        {
+            return _VerifyByTargetLocked(_committed, request, selectedId).Result;
         }
     }
 
@@ -206,6 +150,64 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
         lock (_gate)
         {
             return Task.FromResult(_RevokeBySubjectLocked(_committed, purpose, subjectId, tenantId));
+        }
+    }
+
+    public Task<ChallengePage> ListForSubjectsAsync(ChallengeListQuery query, CancellationToken cancellationToken)
+    {
+        Argument.IsNotNull(query);
+        cancellationToken.ThrowIfCancellationRequested();
+        var subjectIds = query.SubjectIds.ToHashSet(StringComparer.Ordinal);
+
+        lock (_gate)
+        {
+            var now = _timeProvider.GetUtcNow();
+            var matching = _challenges
+                .Values.Select(static entry => entry.Record)
+                .Where(r =>
+                    string.Equals(r.Purpose, query.Purpose, StringComparison.Ordinal)
+                    && r.SubjectId is not null
+                    && subjectIds.Contains(r.SubjectId)
+                    && (query.TenantId is null || string.Equals(r.TenantId, query.TenantId, StringComparison.Ordinal))
+                    && (query.IncludeEnded || (_IsUnsettled(r) && r.ExpiresAt > now && r.Attempts < r.MaxAttempts))
+                )
+                .OrderByDescending(static r => r.CreatedAt)
+                .ThenByDescending(static r => r.ChallengeId)
+                .ToList();
+
+            return Task.FromResult(
+                new ChallengePage
+                {
+                    Items = [.. matching.Skip(query.Offset).Take(query.Limit)],
+                    TotalCount = matching.Count,
+                }
+            );
+        }
+    }
+
+    public async Task<bool> CountFailedAttemptAsync(Guid challengeId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        using var held = await _verifyLocks.LockAsync(challengeId, cancellationToken).ConfigureAwait(false);
+
+        lock (_gate)
+        {
+            if (
+                !_challenges.TryGetValue(challengeId, out var entry)
+                || !_IsUnsettled(entry.Record)
+                || entry.Record.Attempts >= entry.Record.MaxAttempts
+            )
+            {
+                return false;
+            }
+
+            _challenges[challengeId] = entry with
+            {
+                Record = entry.Record with { Attempts = entry.Record.Attempts + 1 },
+            };
+
+            return true;
         }
     }
 
@@ -311,6 +313,72 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
         return _RunEnlisted(unitOfWork, rows => _CreateLocked(rows, request), cancellationToken);
     }
 
+    public async Task<ChallengeStoreVerifyOutcome> VerifyAndConsumeEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeStoreVerifyRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(request);
+        Argument.IsNotNullOrEmpty(request.CandidateHashes);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        await _verifyLocks.Join(unitOfWork).LockAsync(request.ChallengeId, cancellationToken).ConfigureAwait(false);
+        var staged = StagedRows<StoredChallenge>.Join(unitOfWork, _committed, _gate);
+
+        lock (_gate)
+        {
+            staged.Rebase(request.ChallengeId);
+
+            return _VerifyByIdLocked(staged, request);
+        }
+    }
+
+    public async Task<ChallengeStoreVerifyOutcome> VerifyAndConsumeByTargetEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeStoreVerifyByTargetRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(request);
+        Argument.IsNotNullOrWhiteSpace(request.Purpose);
+        Argument.IsNotNullOrWhiteSpace(request.Target);
+        Argument.IsNotNull(request.ComputeCandidateHashes);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var staged = StagedRows<StoredChallenge>.Join(unitOfWork, _committed, _gate);
+        Guid selectedId;
+
+        lock (_gate)
+        {
+            staged.RebaseAll();
+
+            if (_SelectLatestByTargetLocked(staged, request) is not { } selected)
+            {
+                return new ChallengeStoreVerifyOutcome
+                {
+                    Result = ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.NotFound),
+                };
+            }
+
+            selectedId = selected.Record.ChallengeId;
+        }
+
+        await _verifyLocks.Join(unitOfWork).LockAsync(selectedId, cancellationToken).ConfigureAwait(false);
+
+        lock (_gate)
+        {
+            staged.Rebase(selectedId);
+
+            return _VerifyByTargetLocked(staged, request, selectedId);
+        }
+    }
+
+    public void Dispose()
+    {
+        _verifyLocks.Dispose();
+    }
+
     public Task<int> RevokeByTargetEnlistedAsync(
         IUnitOfWork unitOfWork,
         string purpose,
@@ -356,60 +424,162 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
         }
     }
 
-    private ChallengeVerifyResult _VerifyCoreLocked(
+    private ChallengeStoreVerifyOutcome _VerifyByIdLocked(
+        IRowView<StoredChallenge> rows,
+        ChallengeStoreVerifyRequest request
+    )
+    {
+        return _VerifyCoreLocked(
+            rows,
+            request.ChallengeId,
+            request.Purpose,
+            request.TenantId,
+            request.ExpectedTarget,
+            request.CandidateHashes,
+            request.SubjectStampHash,
+            consume: true
+        );
+    }
+
+    private ChallengeStoreVerifyOutcome _VerifyByTargetLocked(
+        IRowView<StoredChallenge> rows,
+        ChallengeStoreVerifyByTargetRequest request,
+        Guid selectedId
+    )
+    {
+        if (rows.Find(selectedId) is not { } selected)
+        {
+            // Purged while this call waited for its lock.
+            return new ChallengeStoreVerifyOutcome
+            {
+                Result = ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.NotFound),
+            };
+        }
+
+        var candidateHashes = request.ComputeCandidateHashes(selectedId, selected.KeyId);
+
+        if (candidateHashes.Count == 0)
+        {
+            return new ChallengeStoreVerifyOutcome
+            {
+                Result = ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.InvalidSecret),
+            };
+        }
+
+        return _VerifyCoreLocked(
+            rows,
+            selectedId,
+            request.Purpose,
+            request.TenantId,
+            expectedTarget: null,
+            candidateHashes,
+            request.SubjectStampHash,
+            consume: true
+        );
+    }
+
+    /// <summary>The latest challenge of a purpose and target, preferring an unsettled one, as the relational query orders.</summary>
+    private static StoredChallenge? _SelectLatestByTargetLocked(
+        IRowView<StoredChallenge> rows,
+        ChallengeStoreVerifyByTargetRequest request
+    )
+    {
+        StoredChallenge? selected = null;
+
+        foreach (var entry in rows.Rows)
+        {
+            var r = entry.Record;
+
+            if (
+                !string.Equals(r.Purpose, request.Purpose, StringComparison.Ordinal)
+                || !string.Equals(r.Target, request.Target, StringComparison.Ordinal)
+                || (
+                    request.TenantId is not null
+                    && !string.Equals(r.TenantId, request.TenantId, StringComparison.Ordinal)
+                )
+            )
+            {
+                continue;
+            }
+
+            if (selected is null)
+            {
+                selected = entry;
+                continue;
+            }
+
+            var entryActive = _IsUnsettled(r);
+            var selectedActive = _IsUnsettled(selected.Record);
+
+            if (entryActive != selectedActive)
+            {
+                if (entryActive)
+                {
+                    selected = entry;
+                }
+            }
+            else if (r.CreatedAt > selected.Record.CreatedAt)
+            {
+                selected = entry;
+            }
+        }
+
+        return selected;
+    }
+
+    private ChallengeStoreVerifyOutcome _VerifyCoreLocked(
+        IRowView<StoredChallenge> rows,
         Guid challengeId,
         string purpose,
         string? tenantId,
         string? expectedTarget,
         IReadOnlyList<ReadOnlyMemory<byte>> candidateHashes,
         ReadOnlyMemory<byte>? subjectStampHash,
-        DateTimeOffset now,
         bool consume
     )
     {
-        if (!_challenges.TryGetValue(challengeId, out var entry))
+        var now = _timeProvider.GetUtcNow();
+
+        if (rows.Find(challengeId) is not { } entry)
         {
-            return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.NotFound);
+            return _Refused(ChallengeVerifyFailureReason.NotFound);
         }
 
         var record = entry.Record;
 
         if (!string.Equals(record.Purpose, purpose, StringComparison.Ordinal))
         {
-            return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.NotFound);
+            return _Refused(ChallengeVerifyFailureReason.NotFound);
         }
 
         if (tenantId is not null && !string.Equals(record.TenantId, tenantId, StringComparison.Ordinal))
         {
-            return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.NotFound);
+            return _Refused(ChallengeVerifyFailureReason.NotFound);
         }
 
         if (expectedTarget is not null && !string.Equals(record.Target, expectedTarget, StringComparison.Ordinal))
         {
-            return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.TargetMismatch);
+            return _Refused(ChallengeVerifyFailureReason.TargetMismatch);
         }
 
         if (record.RevokedAt is not null)
         {
-            return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.Revoked);
+            return _Refused(ChallengeVerifyFailureReason.Revoked);
         }
 
         if (record.ConsumedAt is not null)
         {
-            return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.AlreadyConsumed);
+            return _Refused(ChallengeVerifyFailureReason.AlreadyConsumed);
         }
 
         if (record.ExpiresAt <= now)
         {
-            return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.Expired);
+            return _Refused(ChallengeVerifyFailureReason.Expired);
         }
 
         if (record.Attempts >= record.MaxAttempts)
         {
-            return ChallengeVerifyResult.Failure(
-                ChallengeVerifyFailureReason.MaxAttemptsExceeded,
-                remainingAttempts: 0
-            );
+            return _Refused(ChallengeVerifyFailureReason.MaxAttemptsExceeded, remainingAttempts: 0);
         }
 
         // The secret is checked first, so a caller without it cannot learn that the subject's stamp changed.
@@ -423,22 +593,47 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
         if (!consume)
         {
             return refusal is null
-                ? ChallengeVerifyResult.Success(record)
-                : ChallengeVerifyResult.Failure(
-                    refusal.Value,
-                    remainingAttempts: Math.Max(0, record.MaxAttempts - record.Attempts)
-                );
+                ? new ChallengeStoreVerifyOutcome { Result = ChallengeVerifyResult.Success(record) }
+                : _Refused(refusal.Value, remainingAttempts: Math.Max(0, record.MaxAttempts - record.Attempts));
         }
 
-        var updated = record with { Attempts = record.Attempts + 1, ConsumedAt = refusal is null ? now : null };
-        _challenges[challengeId] = entry with { Record = updated };
+        var consumes = refusal is null;
 
-        return refusal is null
-            ? ChallengeVerifyResult.Success(updated)
-            : ChallengeVerifyResult.Failure(
-                refusal.Value,
-                remainingAttempts: Math.Max(0, updated.MaxAttempts - updated.Attempts)
-            );
+        // A unit applies this again at commit. Its verify lock keeps other verifiers off the challenge meanwhile, so the
+        // row is as this call saw it unless a revoke or purge ran; the counted attempt and the consumption still land.
+        rows.Write(challengeId, current =>
+            current is null
+                ? null
+                : current with
+                {
+                    Record = current.Record with
+                    {
+                        Attempts = current.Record.Attempts + 1,
+                        ConsumedAt = consumes ? current.Record.ConsumedAt ?? now : current.Record.ConsumedAt,
+                    },
+                }
+        );
+
+        var updated = rows.Find(challengeId)!.Record;
+
+        return consumes
+            ? new ChallengeStoreVerifyOutcome { Result = ChallengeVerifyResult.Success(updated) }
+            : new ChallengeStoreVerifyOutcome
+            {
+                Result = ChallengeVerifyResult.Failure(
+                    refusal!.Value,
+                    remainingAttempts: Math.Max(0, updated.MaxAttempts - updated.Attempts)
+                ),
+                FailedAttemptChallengeId = challengeId,
+            };
+    }
+
+    private static ChallengeStoreVerifyOutcome _Refused(
+        ChallengeVerifyFailureReason reason,
+        int? remainingAttempts = null
+    )
+    {
+        return new ChallengeStoreVerifyOutcome { Result = ChallengeVerifyResult.Failure(reason, remainingAttempts) };
     }
 
     private ChallengeRecord _CreateLocked(IRowView<StoredChallenge> rows, ChallengeStoreCreateRequest request)
@@ -573,6 +768,9 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
             _challenges.Remove(oldest);
         }
     }
+
+    /// <summary>A lock-only row: the table holds no data, only the per-challenge verify locks.</summary>
+    private sealed class VerifyLock;
 
     private sealed record StoredChallenge(
         ChallengeRecord Record,

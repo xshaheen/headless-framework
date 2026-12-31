@@ -90,6 +90,21 @@ public interface IChallengeService
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>
+    /// Lists the challenges of one purpose issued to the query's subjects, newest first, with the total count across
+    /// pages. By default only challenges that can still verify are listed.
+    /// </summary>
+    /// <remarks>
+    /// Reads committed rows on its own connection, so a challenge an open unit of work issued or revoked shows its
+    /// committed state. Expiry is judged on the store clock.
+    /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// The purpose, a subject id, or the tenant id is invalid, the subject list is empty, longer than
+    /// <see cref="ChallengeFieldLimits.ListSubjectIdsMaxCount"/>, or repeats an id.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">The offset is negative, or the limit is outside 1 to <see cref="ChallengeFieldLimits.ListLimitMax"/>.</exception>
+    Task<ChallengePage> ListForSubjectsAsync(ChallengeListQuery query, CancellationToken cancellationToken = default);
+
     /// <summary>Purges expired, consumed, and revoked challenges past retention in a bounded batch.</summary>
     Task<int> PurgeExpiredAsync(int batchSize = 500, CancellationToken cancellationToken = default);
 }

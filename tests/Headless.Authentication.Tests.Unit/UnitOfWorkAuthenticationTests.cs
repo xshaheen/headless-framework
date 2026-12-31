@@ -32,10 +32,24 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
                     new ChallengeIssueRequest { Purpose = ChallengePurpose.SignInOtp, Target = "a@example.com" },
                     AbortToken
                 );
+            var verifyChallenge = () =>
+                unit.Challenges.VerifyAsync(
+                    new ChallengeVerifyRequest
+                    {
+                        ChallengeId = Guid.NewGuid(),
+                        Purpose = ChallengePurpose.SignInOtp,
+                        Secret = "123456",
+                    },
+                    AbortToken
+                );
             var revokeSession = () => unit.Sessions.RevokeAsync(Guid.NewGuid(), cancellationToken: AbortToken);
             var disableTotp = () => unit.Totp.DisableAsync("user", AbortToken);
 
             await issueChallenge
+                .Should()
+                .ThrowAsync<InvalidOperationException>()
+                .WithMessage("*does not implement IEnlistableChallengeStore*");
+            await verifyChallenge
                 .Should()
                 .ThrowAsync<InvalidOperationException>()
                 .WithMessage("*does not implement IEnlistableChallengeStore*");
@@ -369,6 +383,35 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
         });
 
         (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_not_count_a_failed_challenge_attempt_again_when_only_a_rehearsal_rolled_back()
+    {
+        await using var provider = _CreateProvider();
+        var challenges = provider.GetRequiredService<IChallengeService>();
+        var store = provider.GetRequiredService<IChallengeStore>();
+        var issued = await challenges.IssueAsync(
+            new ChallengeIssueRequest { Purpose = ChallengePurpose.SignInOtp, Target = "rehearsed@example.com" },
+            AbortToken
+        );
+        var wrong = new ChallengeVerifyRequest
+        {
+            ChallengeId = issued.ChallengeId,
+            Purpose = ChallengePurpose.SignInOtp,
+            Secret = string.Equals(issued.Secret, "000000", StringComparison.Ordinal) ? "111111" : "000000",
+        };
+
+        // The block of a rehearsal runs again with the same code and counts it there.
+        await _RunAsync(provider, async unit =>
+        {
+            (await unit.Challenges.VerifyAsync(wrong, AbortToken))
+                .FailureReason.Should()
+                .Be(ChallengeVerifyFailureReason.InvalidSecret);
+            await ((UnitOfWorkHandle)unit).RollBackRehearsalAsync();
+        });
+
+        (await store.GetAsync(issued.ChallengeId, AbortToken))!.Attempts.Should().Be(0);
     }
 
     [Fact]

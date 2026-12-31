@@ -1839,12 +1839,22 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         await using var scope = await Fixture.BeginIncompatibleUnitAsync(factory, AbortToken);
 
         var issueChallenge = () => scope.Unit.Challenges.IssueAsync(_MakeOtp("wrong@example.com"), AbortToken);
+        var verifyChallenge = () =>
+            scope.Unit.Challenges.VerifyOpaqueTokenAsync(
+                ChallengePurpose.SignInOtp,
+                "malformed",
+                cancellationToken: AbortToken
+            );
         var revokeSessions = () =>
             scope.Unit.Sessions.RevokeAllForSubjectAsync("wrong-user", cancellationToken: AbortToken);
         var disableTotp = () => scope.Unit.Totp.DisableAsync("wrong-user", AbortToken);
 
         // The message names the package whose configuration the unit does not match.
         await issueChallenge.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Headless.Authentication.*");
+        await verifyChallenge
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*Headless.Authentication.*");
         await revokeSessions.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Headless.Authentication.*");
         await disableTotp.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Headless.Authentication.*");
         scope.Unit.IsRetryPrevented.Should().BeFalse();

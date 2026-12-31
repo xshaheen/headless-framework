@@ -9,8 +9,7 @@ namespace Headless.Authentication;
 /// inside that unit's transaction, so it takes effect only when the unit commits.
 /// </summary>
 /// <remarks>
-/// Verification has no counterpart here: <see cref="IChallengeService" /> always commits on its own, so a failed attempt
-/// stays counted when the unit rolls back.
+/// Peeking, listing, and replay markers have no counterpart here: they go through <see cref="IChallengeService" />.
 /// One binding per unit, created on the first read of <c>unit.Challenges</c>; it owns nothing to dispose. The unit's
 /// liveness is checked on each call, so a binding kept past the unit's completion throws on its next call.
 /// </remarks>
@@ -43,6 +42,150 @@ public sealed class UnitOfWorkChallenges
     )
     {
         return _challenges.IssueAsync(_unitOfWork, request, cancellationToken);
+    }
+
+    /// <summary>Verifies and consumes a challenge by its identifier inside the bound unit's transaction.</summary>
+    /// <remarks>
+    /// <para>
+    /// The consumption is part of the unit: once the unit commits the challenge is spent, and if it rolls back the same
+    /// secret verifies again. Other verifiers of the challenge wait until the unit ends, so verify before slow work.
+    /// </para>
+    /// <para>
+    /// A failed attempt (<see cref="ChallengeVerifyFailureReason.InvalidSecret" /> or
+    /// <see cref="ChallengeVerifyFailureReason.SubjectStampChanged" />) is counted in the unit and, when the unit fails, counted
+    /// again on the store's own connection, so a rollback never refunds a wrong guess. A rehearsal pass is not counted again,
+    /// because the block runs again and counts it itself. Counting is at least once: a process that stops between the
+    /// rollback and the recount loses that attempt, and a unit whose commit is in doubt, or that is retried after a failed
+    /// commit, can count it twice.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The challenge and secret to verify.</param>
+    /// <param name="cancellationToken">Token used to cancel the database command.</param>
+    /// <returns>The outcome. A refusal is returned, not thrown, and leaves the unit active.</returns>
+    /// <exception cref="ArgumentException">A field of <paramref name="request" /> is invalid.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit is no longer active, or the configured store cannot write inside it.
+    /// </exception>
+    public Task<ChallengeVerifyResult> VerifyAsync(
+        ChallengeVerifyRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _challenges.VerifyAsync(_unitOfWork, request, cancellationToken);
+    }
+
+    /// <summary>
+    /// Verifies and consumes a self-describing opaque token inside the bound unit's transaction. Refuses a challenge bound
+    /// to a subject stamp: use the <see cref="ChallengeVerifyOpaqueTokenRequest" /> overload for one.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The consumption is part of the unit: once the unit commits the challenge is spent, and if it rolls back the same
+    /// secret verifies again. Other verifiers of the challenge wait until the unit ends, so verify before slow work.
+    /// </para>
+    /// <para>
+    /// A failed attempt (<see cref="ChallengeVerifyFailureReason.InvalidSecret" /> or
+    /// <see cref="ChallengeVerifyFailureReason.SubjectStampChanged" />) is counted in the unit and, when the unit fails, counted
+    /// again on the store's own connection, so a rollback never refunds a wrong guess. A rehearsal pass is not counted again,
+    /// because the block runs again and counts it itself. Counting is at least once: a process that stops between the
+    /// rollback and the recount loses that attempt, and a unit whose commit is in doubt, or that is retried after a failed
+    /// commit, can count it twice.
+    /// </para>
+    /// </remarks>
+    /// <param name="purpose">The expected purpose.</param>
+    /// <param name="token">The token returned as <see cref="ChallengeIssued.Secret" />.</param>
+    /// <param name="tenantId">The tenant to match, or <see langword="null" /> to match the challenge's own.</param>
+    /// <param name="expectedTarget">The target the challenge must carry, or <see langword="null" /> for any.</param>
+    /// <param name="cancellationToken">Token used to cancel the database command.</param>
+    /// <returns>The outcome. A malformed token returns <see cref="ChallengeVerifyFailureReason.NotFound" />.</returns>
+    /// <exception cref="ArgumentException">The purpose, tenant id, or expected target is invalid.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit is no longer active, or the configured store cannot write inside it.
+    /// </exception>
+    public Task<ChallengeVerifyResult> VerifyOpaqueTokenAsync(
+        string purpose,
+        string token,
+        string? tenantId = null,
+        string? expectedTarget = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _challenges.VerifyOpaqueTokenAsync(
+            _unitOfWork,
+            new ChallengeVerifyOpaqueTokenRequest
+            {
+                Purpose = purpose,
+                Token = token,
+                TenantId = tenantId,
+                ExpectedTarget = expectedTarget,
+            },
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Verifies and consumes a self-describing opaque token inside the bound unit's transaction, optionally checking the
+    /// subject's current stamp.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The consumption is part of the unit: once the unit commits the challenge is spent, and if it rolls back the same
+    /// secret verifies again. Other verifiers of the challenge wait until the unit ends, so verify before slow work.
+    /// </para>
+    /// <para>
+    /// A failed attempt (<see cref="ChallengeVerifyFailureReason.InvalidSecret" /> or
+    /// <see cref="ChallengeVerifyFailureReason.SubjectStampChanged" />) is counted in the unit and, when the unit fails, counted
+    /// again on the store's own connection, so a rollback never refunds a wrong guess. A rehearsal pass is not counted again,
+    /// because the block runs again and counts it itself. Counting is at least once: a process that stops between the
+    /// rollback and the recount loses that attempt, and a unit whose commit is in doubt, or that is retried after a failed
+    /// commit, can count it twice.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The token to verify.</param>
+    /// <param name="cancellationToken">Token used to cancel the database command.</param>
+    /// <returns>The outcome. A malformed token returns <see cref="ChallengeVerifyFailureReason.NotFound" />.</returns>
+    /// <exception cref="ArgumentException">A field of <paramref name="request" /> is invalid.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit is no longer active, or the configured store cannot write inside it.
+    /// </exception>
+    public Task<ChallengeVerifyResult> VerifyOpaqueTokenAsync(
+        ChallengeVerifyOpaqueTokenRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _challenges.VerifyOpaqueTokenAsync(_unitOfWork, request, cancellationToken);
+    }
+
+    /// <summary>
+    /// Verifies and consumes the latest active challenge of a purpose and target inside the bound unit's transaction.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The consumption is part of the unit: once the unit commits the challenge is spent, and if it rolls back the same
+    /// secret verifies again. Other verifiers of the challenge wait until the unit ends, so verify before slow work.
+    /// </para>
+    /// <para>
+    /// A failed attempt (<see cref="ChallengeVerifyFailureReason.InvalidSecret" /> or
+    /// <see cref="ChallengeVerifyFailureReason.SubjectStampChanged" />) is counted in the unit and, when the unit fails, counted
+    /// again on the store's own connection, so a rollback never refunds a wrong guess. A rehearsal pass is not counted again,
+    /// because the block runs again and counts it itself. Counting is at least once: a process that stops between the
+    /// rollback and the recount loses that attempt, and a unit whose commit is in doubt, or that is retried after a failed
+    /// commit, can count it twice.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The purpose, target, and secret to verify.</param>
+    /// <param name="cancellationToken">Token used to cancel the database commands.</param>
+    /// <returns>The outcome. A refusal is returned, not thrown, and leaves the unit active.</returns>
+    /// <exception cref="ArgumentException">A field of <paramref name="request" /> is invalid.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit is no longer active, or the configured store cannot write inside it.
+    /// </exception>
+    public Task<ChallengeVerifyResult> VerifyByTargetAsync(
+        ChallengeVerifyByTargetRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _challenges.VerifyByTargetAsync(_unitOfWork, request, cancellationToken);
     }
 
     /// <summary>Revokes the active challenges of a purpose and target inside the bound unit's transaction.</summary>

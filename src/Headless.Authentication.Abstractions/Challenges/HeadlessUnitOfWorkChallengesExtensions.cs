@@ -6,7 +6,7 @@ using Headless.Checks;
 namespace Headless.UnitOfWork;
 
 /// <summary>
-/// Adds the enlisted challenge accessor to <see cref="IUnitOfWork" />, so issuing or revoking a challenge commits or rolls back with the
+/// Adds the enlisted challenge accessor to <see cref="IUnitOfWork" />, so issuing, verifying, or revoking a challenge commits or rolls back with the
 /// business writes of the unit that makes it.
 /// </summary>
 public static class HeadlessUnitOfWorkChallengesExtensions

@@ -9,9 +9,10 @@ namespace Headless.Authentication;
 /// does not implement it keeps working, and <c>unit.Challenges</c> refuses it.
 /// </summary>
 /// <remarks>
-/// Each member does what its <see cref="IChallengeStore" /> counterpart does, on the unit's own transaction: it opens no
-/// connection, commits nothing, and retries nothing, so the unit's outcome alone decides whether the write happened.
-/// The caller runs <see cref="ValidateEnlistment" /> first.
+/// Each <c>*EnlistedAsync</c> member does what its <see cref="IChallengeStore" /> counterpart does, on the unit's own
+/// transaction: it opens no connection, commits nothing, and retries nothing, so the unit's outcome alone decides whether
+/// the write happened. The caller runs <see cref="ValidateEnlistment" /> first. <see cref="CountFailedAttemptAsync" /> is
+/// the one exception: it commits on its own, after the unit failed.
 /// </remarks>
 public interface IEnlistableChallengeStore : IChallengeStore
 {
@@ -28,6 +29,39 @@ public interface IEnlistableChallengeStore : IChallengeStore
         ChallengeStoreCreateRequest request,
         CancellationToken cancellationToken
     );
+
+    /// <summary>
+    /// Verifies and consumes a challenge inside the unit's transaction, as <see cref="IChallengeStore.VerifyAndConsumeAsync" />
+    /// does, keeping the challenge locked against other verifiers until the unit ends.
+    /// </summary>
+    /// <returns>The result, and the challenge the call counted a failed attempt on, if any.</returns>
+    Task<ChallengeStoreVerifyOutcome> VerifyAndConsumeEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeStoreVerifyRequest request,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Verifies and consumes the latest active challenge of a purpose and target inside the unit's transaction, as
+    /// <see cref="IChallengeStore.VerifyAndConsumeByTargetAsync" /> does, keeping it locked until the unit ends.
+    /// </summary>
+    /// <returns>The result, and the challenge the call counted a failed attempt on, if any.</returns>
+    Task<ChallengeStoreVerifyOutcome> VerifyAndConsumeByTargetEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeStoreVerifyByTargetRequest request,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Counts one failed attempt on a challenge, on the store's own connection, committing at once. Called after a unit
+    /// that counted the attempt failed, so a rollback never refunds a wrong guess.
+    /// </summary>
+    /// <remarks>
+    /// Increments the attempt counter of an unconsumed, unrevoked challenge below its cap, and never consumes it. A
+    /// challenge that was consumed, revoked, purged, or exhausted meanwhile is left as it is.
+    /// </remarks>
+    /// <returns><see langword="true" /> when the counter was incremented.</returns>
+    Task<bool> CountFailedAttemptAsync(Guid challengeId, CancellationToken cancellationToken);
 
     /// <summary>Revokes the active challenges of a purpose and target inside the unit's transaction.</summary>
     Task<int> RevokeByTargetEnlistedAsync(
