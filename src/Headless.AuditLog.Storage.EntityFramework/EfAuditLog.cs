@@ -78,15 +78,19 @@ internal sealed class EfAuditLog<TContext>(
             unitOfWork,
             _Owner,
             AuditLogUnitWrites.Operation,
-            (enlisted, ct) =>
+            async (enlisted, ct) =>
             {
                 var entry = enlisted.Set<AuditLogEntry>().Add(_CreateEntry(request));
                 enrichers.Enrich(entry, request.Properties);
-                committedRows.Track(enlisted, entry.Entity);
                 AuditLogUnitWrites.PreventReplayWhenObserved(unitOfWork);
 
                 // The context is disposed right after, so skip AcceptAllChanges and its JSON column snapshotting.
-                return enlisted.SaveChangesAsync(acceptAllChangesOnSuccess: false, ct);
+                var written = await enlisted
+                    .SaveChangesAsync(acceptAllChangesOnSuccess: false, ct)
+                    .ConfigureAwait(false);
+                committedRows.CountWithUnit(unitOfWork, enlisted, count: 1);
+
+                return written;
             },
             cancellationToken
         );

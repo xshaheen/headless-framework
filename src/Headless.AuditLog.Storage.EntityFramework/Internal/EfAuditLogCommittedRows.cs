@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.CompilerServices;
+using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -38,6 +39,34 @@ internal sealed class EfAuditLogCommittedRows(AuditLogMetrics metrics)
 
         _rowsByContext.GetValue(context, static _ => new ContextRows()).AddRange(rows);
         _Subscribe(context);
+    }
+
+    /// <summary>
+    /// Counts <paramref name="count"/> rows <paramref name="context"/> already wrote in the transaction of
+    /// <paramref name="unitOfWork"/> once that unit commits. Tracking the context instead would miss a unit over raw
+    /// ADO.NET, which no context is bound to.
+    /// </summary>
+    public void CountWithUnit(IUnitOfWork unitOfWork, DbContext context, int count)
+    {
+        if (!metrics.Enabled || context.Database.CurrentTransaction is not { } transaction)
+        {
+            return;
+        }
+
+        try
+        {
+            metrics.CountWhenCommitted(
+                unitOfWork,
+                transaction.GetDbTransaction(),
+                AuditLogMetrics.StorageEntityFramework,
+                count
+            );
+        }
+        catch (InvalidOperationException)
+        {
+            // The unit is completing or no longer accepts registrations. The rows are written, and a throw here would
+            // report the write as failed, so they stay uncounted instead.
+        }
     }
 
     private void _Subscribe(DbContext context)

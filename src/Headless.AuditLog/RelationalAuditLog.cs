@@ -9,9 +9,10 @@ using Microsoft.Extensions.Options;
 namespace Headless.AuditLog;
 
 /// <summary>
-/// The relational <see cref="IAuditLog{TContext}"/>: writes each entry in the transaction of the scope's
-/// <typeparamref name="TContext"/>, so it commits or rolls back with the caller's changes. Without one, it writes on a
-/// separate connection or throws, as <see cref="AuditLogOptions.MissingTransactionStrategy"/> says.
+/// The relational <see cref="IAuditLog{TContext}"/>: writes each entry in the transaction of the unit the caller passes,
+/// or else of the scope's <typeparamref name="TContext"/>, so it commits or rolls back with the caller's changes. Without
+/// a transaction on that context, it writes on a separate connection or throws, as
+/// <see cref="AuditLogOptions.MissingTransactionStrategy"/> says. A unit it cannot join is always refused.
 /// </summary>
 internal sealed class RelationalAuditLog<TContext>(
     IServiceProvider services,
@@ -72,9 +73,10 @@ internal sealed class RelationalAuditLog<TContext>(
             _Owner,
             AuditLogUnitWrites.Operation
         );
+        var entry = _CreateEntry(request);
         AuditLogUnitWrites.PreventReplayWhenObserved(unitOfWork);
 
-        return writer.WriteAsync([_CreateEntry(request)], connection, transaction, cancellationToken);
+        return writer.WriteAsync([entry], connection, transaction, cancellationToken);
     }
 
     private AuditLogEntryData _CreateEntry(AuditLogWriteRequest request) =>

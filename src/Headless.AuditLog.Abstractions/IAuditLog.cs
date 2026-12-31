@@ -43,6 +43,9 @@ public interface IAuditLog<TContext>
     /// Use it where you hold a unit you did not begin on <typeparamref name="TContext"/>, such as one over a raw ADO.NET
     /// transaction. The unit must run on the database that holds the audit table.
     /// <see cref="AuditLogOptions.MissingTransactionStrategy"/> does not apply: a unit the row cannot join is refused.
+    /// A replay of the block that owns the unit writes the row again. On a unit that only observes someone else's
+    /// transaction, the call also calls <see cref="IUnitOfWork.PreventRetry()"/>, because the transaction's owner can
+    /// replay without running this call.
     /// </remarks>
     /// <param name="unitOfWork">The active unit whose transaction the row joins.</param>
     /// <param name="request">The action and optional event metadata to record.</param>
@@ -52,7 +55,8 @@ public interface IAuditLog<TContext>
     /// </exception>
     /// <exception cref="InvalidOperationException">
     /// <paramref name="unitOfWork"/> is not active, carries no live relational transaction, or runs on another database
-    /// than the audit log.
+    /// than the audit log. On EF Core storage, also when the options of <typeparamref name="TContext"/> supply a
+    /// connection that the context owns.
     /// </exception>
     Task LogAsync(IUnitOfWork unitOfWork, AuditLogWriteRequest request, CancellationToken cancellationToken = default);
 }

@@ -224,6 +224,46 @@ public sealed class EntityFrameworkEnlistmentTests : TestBase
     }
 
     [Fact]
+    public async Task should_give_the_pooled_context_its_connection_back_when_the_work_is_cancelled()
+    {
+        // given
+        await using var owner = await _CreateOwnerAsync();
+        var storeFactory = _PooledFactory(options => options.UseSqlite(_connectionString));
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+
+        // when - the call is cancelled after it wrote its row
+        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
+        {
+            var act = () =>
+                EntityFrameworkEnlistment.RunAsync(
+                    storeFactory,
+                    unit,
+                    "the probe store",
+                    "probe write",
+                    async (db, ct) =>
+                    {
+                        db.Probes.Add(new ProbeRow { Name = "enlisted" });
+                        await db.SaveChangesAsync(ct);
+                        await cancellation.CancelAsync();
+
+                        return await db.Probes.CountAsync(ct);
+                    },
+                    cancellation.Token
+                );
+
+            await act.Should().ThrowAsync<OperationCanceledException>();
+            await unit.RollbackAsync();
+        }
+
+        // then
+        await using var next = await storeFactory.CreateDbContextAsync(AbortToken);
+        next.Database.GetDbConnection().Should().NotBeSameAs(_unitConnection);
+        next.Database.GetConnectionString().Should().Be(_connectionString);
+        next.Database.CurrentTransaction.Should().BeNull();
+        (await next.Probes.CountAsync(AbortToken)).Should().Be(0);
+    }
+
+    [Fact]
     public async Task should_refuse_a_unit_on_another_database()
     {
         // given

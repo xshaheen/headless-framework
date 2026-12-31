@@ -119,9 +119,10 @@ await unitOfWorkFactory.RunAsync(connection, async (unit, ct) =>
 ```
 
 - The unit can come from `RunAsync(db, …)`, from `RunAsync(connection, …)`, or from a framework callback such as `ITabularImportExecutionHook.OnCompletingAsync`. It must run on the database that holds the audit table.
-- The call throws `InvalidOperationException` and writes nothing when the unit is not active, has no relational transaction, or runs on another database. `MissingTransactionStrategy` does not apply.
+- The call throws `InvalidOperationException` and writes nothing when the unit is not active, has no relational transaction, or runs on another database. EF storage also refuses a `TContext` whose options supply a connection the context owns: configure a connection string, a data source, or `contextOwnsConnection: false`. `MissingTransactionStrategy` does not apply.
 - On EF storage the row goes through a context of its own from `IDbContextFactory<TContext>`. The scope's `TContext` is not saved, and its pending changes stay pending. Enrichers run as usual.
 - A `TContext` with `EnableRetryOnFailure` works. A transient fault is not retried inside the call. It reaches the code that runs the unit, which replays the whole unit or fails.
+- A `RunAsync` block that replays writes the row again in its new transaction, so the row exists once. On a unit from `Enlist(…)`, whose transaction someone else commits, the call also calls `unitOfWork.PreventRetry()`.
 - With `IsEnabled = false` the call does nothing.
 
 ### Transaction enrollment on raw storage
@@ -380,7 +381,7 @@ Every storage records the rows it committed under the `Headless.AuditLog` meter 
 A row counts when its transaction commits, never when it is written, so a rollback adds nothing:
 
 - A write that commits on its own counts at once: `IAuditLogWriter<TContext>.WriteAsync`, a `MissingTransactionStrategy.Continue` fallback, and a save with no transaction open.
-- A write inside a unit of work counts when the unit commits. This covers `IUnitOfWorkFactory.RunAsync(db, …)`, a unit from `Enlist(db, transaction)`, and the transaction a `HeadlessDbContext` save begins for itself.
+- A write inside a unit of work counts when the unit commits. This covers `IUnitOfWorkFactory.RunAsync(db, …)`, a unit from `Enlist(db, transaction)`, any unit you pass to `LogAsync(unitOfWork, request)` (one over a raw connection included), and the transaction a `HeadlessDbContext` save begins for itself.
 - A write inside a transaction you began without a unit of work, such as `db.Database.BeginTransactionAsync()`, is not counted, because nothing reports that commit. To count those rows, run the work in `IUnitOfWorkFactory.RunAsync(db, …)` instead.
 - With EF storage, a `LogAsync(request)` row counts when the `SaveChanges` that writes it commits. A row the caller never saves is never counted.
 

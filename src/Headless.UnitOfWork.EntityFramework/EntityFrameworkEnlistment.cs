@@ -15,8 +15,8 @@ namespace Headless.UnitOfWork;
 /// its own connection back.
 /// </summary>
 /// <remarks>
-/// A seam for storage packages whose writes accept an <see cref="IUnitOfWork" /> (permissions, settings, features), not
-/// an application API. The unit may be an EF or a raw-ADO unit on the same database. The context's own connection is
+/// A seam for storage packages whose writes accept an <see cref="IUnitOfWork" />, such as the EF Core audit log, not an
+/// application API. The unit may be an EF or a raw-ADO unit on the same database. The context's own connection is
 /// restored before it is disposed, because a pooled context keeps a connection it does not own for its next lease.
 /// A context that retries on failure does not retry inside the call: a transient fault takes the unit's transaction with
 /// it, so only the code that runs the unit can replay the work.
@@ -106,7 +106,13 @@ public static class EntityFrameworkEnlistment
                 else
                 {
                     db.Database.SetDbConnection(connection: null, contextOwnsConnection: true);
-                    db.Database.SetConnectionString(connectionString);
+
+                    // Npgsql drops the data source of its context when a connection string is set, and the string that
+                    // source reports has no password. A context that still reports a string never lost its source.
+                    if (db.Database.GetConnectionString() is null)
+                    {
+                        db.Database.SetConnectionString(connectionString);
+                    }
                 }
             }
         }

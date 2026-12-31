@@ -170,6 +170,26 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
     }
 
     [Fact]
+    public async Task should_end_replay_of_a_unit_whose_transaction_someone_else_commits()
+    {
+        // given
+        using var host = await _StartHostAsync(MissingTransactionStrategy.Throw);
+        await using var scope = host.Services.CreateAsyncScope();
+        var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<StrictAuditDbContext>>();
+        var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+        await using var unit = factory.Enlist(connection, transaction);
+
+        // when
+        await auditLog.LogAsync(unit, new AuditLogWriteRequest { Action = "unit.observed" }, AbortToken);
+
+        // then
+        unit.IsRetryPrevented.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task should_refuse_log_in_a_unit_on_another_database()
     {
         // given
@@ -181,18 +201,19 @@ public sealed class PostgreSqlAuditLogMissingTransactionTests(PostgreSqlAuditLog
             new NpgsqlConnectionStringBuilder(fixture.ConnectionString) { Database = "postgres" }.ConnectionString
         );
 
+        await connection.OpenAsync(AbortToken);
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+        await using var unit = factory.Enlist(connection, transaction);
+
         // when
         var act = async () =>
-            await factory.RunAsync(
-                connection,
-                (unit, ct) => auditLog.LogAsync(unit, new AuditLogWriteRequest { Action = "unit.other_database" }, ct),
-                AbortToken
-            );
+            await auditLog.LogAsync(unit, new AuditLogWriteRequest { Action = "unit.other_database" }, AbortToken);
 
         // then
         await act.Should()
             .ThrowAsync<InvalidOperationException>()
             .WithMessage("*the relational audit log storage is configured for database*");
+        unit.IsRetryPrevented.Should().BeFalse();
         (await _CountAuditRowsAsync("action", "unit.other_database")).Should().Be(0);
     }
 
