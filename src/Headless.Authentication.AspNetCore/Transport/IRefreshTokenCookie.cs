@@ -14,9 +14,10 @@ public interface IRefreshTokenCookie
 {
     /// <summary>Writes the refresh token of <paramref name="session"/> to the response cookie.</summary>
     /// <remarks>
-    /// Use this overload for every session Headless issued or refreshed. A relational store stamps the session's expiry
-    /// on the database clock, and this overload checks it correctly when that clock and the host's
-    /// <see cref="TimeProvider"/> differ.
+    /// Use this overload for every session Headless issued or refreshed. The PostgreSQL and SQL Server stores stamp the
+    /// session's expiry on the database clock, and this overload checks it correctly when that clock and the host's
+    /// <see cref="TimeProvider"/> differ. The expiry of a session from a custom <see cref="ISessionStore"/> is compared
+    /// with the host's clock as it is.
     /// </remarks>
     /// <param name="token">The refresh token to store.</param>
     /// <param name="session">The live session that owns <paramref name="token"/>, as sign-in or refresh returned it.</param>
@@ -28,7 +29,8 @@ public interface IRefreshTokenCookie
     /// <exception cref="ArgumentNullException"><paramref name="token"/> or <paramref name="session"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="token"/> is empty.</exception>
     /// <exception cref="InvalidOperationException">
-    /// <paramref name="session"/> has expired, or there is no active HTTP request.
+    /// <paramref name="persistent"/> is <see langword="true"/> and <paramref name="session"/> has expired, or there is no
+    /// active HTTP request.
     /// </exception>
     void Write(string token, SessionRecord session, bool persistent);
 

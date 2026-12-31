@@ -328,7 +328,9 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
     [InlineData(3)]
     [InlineData(-3)]
     [InlineData(null)]
-    public async Task should_refuse_session_cookie_when_the_session_expired_on_the_store_clock(int? hostLeadsByDays)
+    public async Task should_refuse_persistent_session_cookie_when_the_session_expired_on_the_store_clock(
+        int? hostLeadsByDays
+    )
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
         await using var provider = _BuildCookieProvider(clock);
@@ -336,11 +338,9 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         var context = provider.GetRequiredService<IHttpContextAccessor>().HttpContext!;
         var session = _MakeCookieSession(clock, hostLeadsByDays, idleLifetime: TimeSpan.Zero);
 
-        var persistent = () => cookie.Write("token", session, persistent: true);
-        var browserSession = () => cookie.Write("token", session, persistent: false);
+        var act = () => cookie.Write("token", session, persistent: true);
 
-        persistent.Should().Throw<InvalidOperationException>().WithMessage("*already-expired session*");
-        browserSession.Should().Throw<InvalidOperationException>().WithMessage("*already-expired session*");
+        act.Should().Throw<InvalidOperationException>().WithMessage("*already-expired session*");
         context.Response.Headers.SetCookie.Should().BeEmpty();
     }
 
@@ -352,7 +352,8 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         var cookie = provider.GetRequiredService<IRefreshTokenCookie>();
         var context = provider.GetRequiredService<IHttpContextAccessor>().HttpContext!;
 
-        cookie.Write("token", _MakeCookieSession(clock, 3, TimeSpan.FromDays(1)), persistent: false);
+        // No offset and an expiry behind the host clock: a live session from a custom store whose clock runs behind.
+        cookie.Write("token", _MakeCookieSession(clock, null, TimeSpan.FromMinutes(-5)), persistent: false);
 
         var written = SetCookieHeaderValue.Parse(context.Response.Headers.SetCookie.ToString());
         written.Expires.Should().BeNull();

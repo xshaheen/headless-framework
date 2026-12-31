@@ -27,13 +27,14 @@ internal sealed class RefreshTokenCookie(
         Argument.IsNotNullOrEmpty(token);
         Argument.IsNotNull(session);
 
-        if (session.ToHostClock(session.IdleExpiresAt) <= _timeProvider.GetUtcNow())
+        // A cookie that ends with the browser carries no expiry, so there is nothing to check.
+        if (persistent && session.ToHostClock(session.IdleExpiresAt) <= _timeProvider.GetUtcNow())
         {
             throw new InvalidOperationException("Cannot write a refresh-token cookie for an already-expired session.");
         }
 
         // The browser reads Expires on its own wall clock, which the store clock tracks and a skewed or fake host
-        // clock does not. So only the check above uses the host clock.
+        // clock does not. Only the check above uses the host clock.
         _Append(token, persistent ? session.IdleExpiresAt : null);
     }
 

@@ -1676,13 +1676,13 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
     }
 
     [Theory]
-    [InlineData(3)]
-    [InlineData(-3)]
+    [InlineData(2100)]
+    [InlineData(2020)]
     public async Task should_write_refresh_cookie_for_live_session_when_time_provider_and_store_clock_differ(
-        int hostLeadsByDays
+        int hostYear
     )
     {
-        var clock = new FakeTimeProvider(TimeProvider.System.GetUtcNow().AddDays(hostLeadsByDays));
+        var clock = new FakeTimeProvider(new DateTimeOffset(hostYear, 1, 1, 0, 0, 0, TimeSpan.Zero));
         await using var host = await CreateHostAsync(
             configureSessions: s =>
             {
@@ -1716,6 +1716,16 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
         writeCookie(refreshed.RefreshToken!, refreshed.Session!)
             .Should()
             .Be(toWholeSeconds(refreshed.Session!.IdleExpiresAt));
+
+        // A second tab that replays the old token inside the grace window gets a reissued token for the same session.
+        var reissued = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+            AbortToken
+        );
+        reissued.Succeeded.Should().BeTrue();
+        writeCookie(reissued.RefreshToken!, reissued.Session!)
+            .Should()
+            .Be(toWholeSeconds(reissued.Session!.IdleExpiresAt));
 
         // A session committed by the caller's own unit of work carries the same store-clock expiry.
         UnitOfWorkSessionIssued unitIssued = null!;
