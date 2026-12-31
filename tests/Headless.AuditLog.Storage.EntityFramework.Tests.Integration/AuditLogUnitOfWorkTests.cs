@@ -151,6 +151,42 @@ public sealed class AuditLogUnitOfWorkTests : TestBase
     }
 
     [Fact]
+    public async Task should_write_the_row_once_when_a_fault_after_the_write_replays_the_unit()
+    {
+        // given
+        await using var services = await _CreateServicesAsync(configureContext: static options =>
+            options.ReplaceService<IExecutionStrategyFactory, RetryTransientMarkerFactory>()
+        );
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AuditTestDbContext>();
+        var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<AuditTestDbContext>>();
+        var faulted = false;
+
+        // when
+        await services
+            .GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                db,
+                async (unit, ct) =>
+                {
+                    await auditLog.LogAsync(unit, new() { Action = "import.completed" }, ct);
+
+                    if (!faulted)
+                    {
+                        faulted = true;
+
+                        throw new TransientMarkerException();
+                    }
+                },
+                AbortToken
+            );
+
+        // then
+        faulted.Should().BeTrue();
+        (await _CountRowsAsync(services)).Should().Be(1);
+    }
+
+    [Fact]
     public async Task should_write_nothing_when_an_enricher_fails_and_leave_the_unit_usable()
     {
         // given

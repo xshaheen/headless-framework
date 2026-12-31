@@ -41,7 +41,12 @@ internal sealed class RelationalAuditLog<TContext>(
         // The scope's context is the one the caller saves through, the same instance the EF storage adds its entry to.
         var (connection, transaction) = enlistment.Resolve(services.GetService(typeof(TContext)), typeof(TContext));
 
-        return writer.WriteAsync([_CreateEntry(request)], connection, transaction, cancellationToken);
+        return writer.WriteAsync(
+            [_CreateEntry(request)],
+            connection,
+            transaction,
+            cancellationToken: cancellationToken
+        );
     }
 
     public Task LogAsync(
@@ -76,7 +81,7 @@ internal sealed class RelationalAuditLog<TContext>(
         var entry = _CreateEntry(request);
         AuditLogUnitWrites.PreventReplayWhenObserved(unitOfWork);
 
-        return writer.WriteAsync([entry], connection, transaction, cancellationToken);
+        return writer.WriteAsync([entry], connection, transaction, unitOfWork, cancellationToken);
     }
 
     private AuditLogEntryData _CreateEntry(AuditLogWriteRequest request) =>

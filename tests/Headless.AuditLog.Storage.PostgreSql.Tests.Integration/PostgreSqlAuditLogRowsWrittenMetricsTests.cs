@@ -136,6 +136,37 @@ public sealed class PostgreSqlAuditLogRowsWrittenMetricsTests(PostgreSqlAuditLog
     }
 
     [Fact]
+    public async Task should_count_a_row_written_in_a_passed_unit_no_connection_is_bound_to()
+    {
+        // given - a unit over a custom resource, which the row's connection cannot lead back to
+        using var host = await _StartHostAsync();
+        using var capture = TelemetryRecorder.ForMeterFactory(
+            host.Services.GetRequiredService<IMeterFactory>(),
+            AuditLogDiagnostics.MeterName
+        );
+        await using var scope = host.Services.CreateAsyncScope();
+        var auditLog = scope.ServiceProvider.GetRequiredService<IAuditLog<MetricsAuditDbContext>>();
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+        var resource = Substitute.For<IRelationalUnitOfWorkResource>();
+        resource.Connection.Returns(connection);
+        resource.Transaction.Returns(transaction);
+        await using var unit = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>().Enlist(resource);
+
+        // when
+        await auditLog.LogAsync(unit, new AuditLogWriteRequest { Action = "metrics.passed_unit" }, AbortToken);
+        var countedBeforeCommit = _RowsCounted(capture);
+        await transaction.CommitAsync(AbortToken);
+        await unit.CompleteAsync(AbortToken);
+
+        // then
+        countedBeforeCommit.Should().Be(0);
+        _RowsCounted(capture).Should().Be(1);
+        (await _CountAuditRowsAsync()).Should().Be(1);
+    }
+
+    [Fact]
     public async Task should_not_count_rows_committed_by_a_transaction_begun_outside_a_unit()
     {
         // given
