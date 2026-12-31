@@ -35,6 +35,30 @@ public interface IRefreshTokenCookie
     /// </exception>
     void Write(string token, SessionRecord session, bool? persistent = null);
 
+    /// <summary>
+    /// Writes <paramref name="token"/> to the response cookie with the caller's own expiry, for an app that keeps its
+    /// sessions outside Headless and so has no <see cref="SessionRecord"/>.
+    /// </summary>
+    /// <remarks>
+    /// <paramref name="expiresAt"/> is compared with the host's <see cref="TimeProvider"/>. Never pass
+    /// <see cref="SessionRecord.IdleExpiresAt"/> or <see cref="SessionRecord.AbsoluteExpiresAt"/>, which can follow the
+    /// database clock: this method can then refuse a live session. Use
+    /// <see cref="Write(string, SessionRecord, bool?)"/> for those sessions.
+    /// </remarks>
+    /// <param name="token">The refresh token to store.</param>
+    /// <param name="expiresAt">
+    /// When the browser drops the cookie, or <see langword="null"/> for a cookie that ends with the browser: it carries
+    /// neither <c>Expires</c> nor <c>Max-Age</c>. Pass the same choice on every rotation, because each write replaces the
+    /// cookie's lifetime. A browser that restores its previous session on startup can also restore a cookie that ends
+    /// with the browser, so the app's own session limits must still decide when the token stops working.
+    /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="token"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="token"/> is empty.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <paramref name="expiresAt"/> is set and not in the future, or there is no active HTTP request.
+    /// </exception>
+    void Write(string token, DateTimeOffset? expiresAt);
+
     /// <summary>Reads the refresh token from the current request's cookies, or returns <see langword="null"/> if absent or empty.</summary>
     string? Read();
 

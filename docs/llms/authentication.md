@@ -708,7 +708,7 @@ builder.Services.AddHeadlessAuthentication(auth =>
 });
 ```
 
-Inject the default cookie as `IRefreshTokenCookie` and a realm's cookie with `[FromKeyedServices]`. Pass the session on every write, so the cookie's lifetime follows it:
+Inject the default cookie as `IRefreshTokenCookie` and a realm's cookie with `[FromKeyedServices]`. For a session Headless issued, pass the session on every write, so the cookie's lifetime follows it:
 
 ```csharp
 app.MapPost(
@@ -744,7 +744,8 @@ app.MapPost(
 
 - **Lifetime:** `Write(token, session)` follows the session. A `Persistent` session gets a cookie that expires at its `IdleExpiresAt`. A `Standard` or `ShortLived` session gets a cookie with neither `Expires` nor `Max-Age`, which ends with the browser: use it for a sign-in without "remember me". Pass `persistent: true` or `persistent: false` to override that. A persistent write throws `InvalidOperationException` when the session has expired.
 - **Clock skew:** pass the `SessionRecord` that sign-in or refresh returned, not its expiry. The PostgreSQL and SQL Server stores stamp `IdleExpiresAt` and `AbsoluteExpiresAt` on the database clock, and `Write` allows for a host `TimeProvider` that differs from it, by NTP drift or a `FakeTimeProvider`. The expiry of a session from a custom `ISessionStore` is compared with the host clock as it is.
-- **Rotation:** each write replaces the cookie's lifetime. When you override `persistent` at sign-in, pass the same value in the refresh endpoint, because the first rotation otherwise returns the cookie to the session's own lifetime.
+- **Sessions you store yourself:** when the app keeps refresh tokens outside `ISessionManager` and has no `SessionRecord`, call `Write(token, expiresAt)`. The cookie expires at that instant, and `expiresAt: null` writes one that ends with the browser. The expiry is compared with the host `TimeProvider`, and one that is not in the future throws `InvalidOperationException`. Never pass a `SessionRecord`'s expiry to it: under clock skew it refuses a live session after the sign-in or refresh has already been committed.
+- **Rotation:** each write replaces the cookie's lifetime. When you override `persistent` at sign-in, pass the same value in the refresh endpoint, because the first rotation otherwise returns the cookie to the session's own lifetime. With `Write(token, expiresAt)`, keep passing `null` for a sign-in that started without "remember me".
 - **Session restore:** a browser that reopens its previous session on startup can also restore a browser-session cookie. Rely on the session's idle and absolute limits, not on the cookie, to end access on a shared computer.
 - **Names:** startup fails with `InvalidOperationException` when two registered cookies share a `Name`, compared without case. A different `Path` or `Domain` does not separate them, because a request carries only the cookie's name and value.
 - **Realm options:** a realm's cookie starts from the option defaults and never inherits the default cookie's values. Resolving a realm that has no registered cookie fails like any missing keyed service.

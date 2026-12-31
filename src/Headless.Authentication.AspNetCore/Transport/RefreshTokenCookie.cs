@@ -31,14 +31,24 @@ internal sealed class RefreshTokenCookie(
             throw new InvalidOperationException("Cannot write a refresh-token cookie for an already-expired session.");
         }
 
-        var options = _optionsMonitor.Get(_optionsName);
-        var cookie = _CreateCookieOptions(options);
-
         // The browser reads Expires on its own wall clock, which the store clock tracks and a skewed or fake host
         // clock does not. Only the check above uses the host clock.
-        cookie.Expires = isPersistent ? session.IdleExpiresAt : null;
+        _Append(token, isPersistent ? session.IdleExpiresAt : null);
+    }
 
-        _GetContext().Response.Cookies.Append(options.Name, token, cookie);
+    public void Write(string token, DateTimeOffset? expiresAt)
+    {
+        Argument.IsNotNullOrEmpty(token);
+
+        if (expiresAt <= _timeProvider.GetUtcNow())
+        {
+            throw new InvalidOperationException(
+                "Cannot write a refresh-token cookie whose expiry is not in the future on the host clock. For a session "
+                    + "Headless issued, call Write(token, session)."
+            );
+        }
+
+        _Append(token, expiresAt);
     }
 
     public string? Read()
@@ -51,6 +61,15 @@ internal sealed class RefreshTokenCookie(
     {
         var options = _optionsMonitor.Get(_optionsName);
         _GetContext().Response.Cookies.Delete(options.Name, _CreateCookieOptions(options));
+    }
+
+    private void _Append(string token, DateTimeOffset? expiresAt)
+    {
+        var options = _optionsMonitor.Get(_optionsName);
+        var cookie = _CreateCookieOptions(options);
+        cookie.Expires = expiresAt;
+
+        _GetContext().Response.Cookies.Append(options.Name, token, cookie);
     }
 
     // Write and Delete share identical attributes so browsers actually remove path-, domain-, and __Host-scoped cookies.
