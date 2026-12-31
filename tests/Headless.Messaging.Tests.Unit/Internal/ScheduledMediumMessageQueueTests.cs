@@ -228,6 +228,10 @@ public sealed class ScheduledMediumMessageQueueTests : TestBase
         olderClaim.Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, now.AddMinutes(10), "node-a", 0);
         var handOff = _CreateMediumMessage(1);
 
+        // Start on an empty queue: a change signal left by an earlier enqueue ends the first wait at once, and the
+        // re-armed timer then races the clock advance.
+        await using var enumerator = queue.GetConsumingEnumerable(AbortToken).GetAsyncEnumerator(AbortToken);
+        var moveNextTask = enumerator.MoveNextAsync().AsTask();
         queue.TryEnqueue(claimed, now.AddMinutes(5).Ticks).Should().BeTrue();
 
         // when
@@ -238,8 +242,6 @@ public sealed class ScheduledMediumMessageQueueTests : TestBase
         queue.Count.Should().Be(1);
         queue.UnorderedItems.Should().ContainSingle().Which.Should().BeSameAs(claimed);
 
-        await using var enumerator = queue.GetConsumingEnumerable(AbortToken).GetAsyncEnumerator(AbortToken);
-        var moveNextTask = enumerator.MoveNextAsync().AsTask();
         await timeProvider.AdvanceOnTimerAsync(TimeSpan.FromMinutes(2), AbortToken);
         moveNextTask.IsCompleted.Should().BeFalse();
 
