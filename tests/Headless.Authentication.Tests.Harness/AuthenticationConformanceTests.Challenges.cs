@@ -428,7 +428,9 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         (await store.GetAsync(link.ChallengeId, AbortToken))!.ConsumedAt.Should().NotBeNull();
     }
 
-    // The in-memory store stamps the fake clock, so each issue moves it on to give every challenge its own instant.
+    // Relational stores stamp CreatedAt on the database clock, so issues a few milliseconds apart can tie, and the
+    // id tie-break then follows each engine's own uniqueidentifier order. Moving the store clock on after each issue
+    // gives every challenge its own instant on every provider.
     private static async Task<ChallengeIssued> _IssueInOrderAsync(
         TestHostScope host,
         IChallengeService challenges,
@@ -437,7 +439,7 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
     )
     {
         var issued = await challenges.IssueAsync(request, cancellationToken);
-        host.TimeProvider.Advance(TimeSpan.FromSeconds(1));
+        await host.AdvanceAsync(TimeSpan.FromSeconds(1), cancellationToken);
 
         return issued;
     }
