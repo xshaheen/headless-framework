@@ -46,6 +46,15 @@ public sealed class RegexTimeoutTests : TestBase
     [InlineData("string A(string x) => Regex.Replace(x, \"a\", \"b\", RegexOptions.None, TimeSpan.FromSeconds(1));")]
     [InlineData("A() { RuleFor(x => x.Name).Matches(\"a\"); }")]
     [InlineData("A() { RuleFor(x => x.Name).Matches($\"a{B}\"); }")]
+    [InlineData("bool A(string x) => global::System.Text.RegularExpressions.Regex.IsMatch(x, \"a\");")]
+    [InlineData("string A(string x) => Regex.Replace(x, \"a\", m => B(Timeout.Infinite));")]
+    [InlineData("private readonly Regex _a = new(B(Timeout.Infinite), RegexOptions.None, TimeSpan.FromSeconds(1));")]
+    [InlineData("Regex A(bool x) => new(\"a\", RegexOptions.None, x ? B : Regex.InfiniteMatchTimeout);")]
+    [InlineData("Regex A() { return new(\"a\"); }")]
+    [InlineData("static Regex A { get { return field ??= new(\"a\"); } }")]
+    [InlineData("private readonly Regex _a; C() { _a = new(\"a\"); }")]
+    [InlineData("A() { RuleFor(x => x.Name).Matches(\"a\" + \"b\"); }")]
+    [InlineData("static void A<T>(IRuleBuilder<T, string> rule) { rule.Matches(\"a\"); }")]
     [InlineData("// regex-timeout:\nprivate readonly Regex _a = new(\"a\");")]
     public void should_report_when_a_pattern_has_a_stated_or_implied_timeout(string member)
     {
@@ -62,6 +71,10 @@ public sealed class RegexTimeoutTests : TestBase
     [InlineData("// regex-timeout: the application supplies the pattern\nprivate readonly Regex _a = new(\"a\");")]
     [InlineData("void A()\n{\n// regex-timeout: the application supplies it\nvar a = new Regex(\"a\");\n}")]
     [InlineData("private readonly List<Regex> _a = new();")]
+    [InlineData("private readonly Regex _a = new(\"a\", RegexOptions.None, Timeout.InfiniteTimeSpan);")]
+    [InlineData("void A(Regex x) { _ = x.Matches(\"a\"); }")]
+    [InlineData("bool A(string x) => SubjectFilter.Matches(\"a\", x);")]
+    [InlineData("private readonly List<string> _a; C() { _a = new(); }")]
     public void should_not_report_when_a_pattern_has_no_timeout_or_a_stated_reason(string member)
     {
         RegexTimeoutScanner.Scan($"partial class C\n{{\n{member}\n}}", AbortToken).Should().BeEmpty();
