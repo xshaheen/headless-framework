@@ -299,7 +299,93 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
 
         var act = () => cookie.Write("token", clock.GetUtcNow().AddSeconds(secondsFromNow));
 
-        act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("expiresAt");
+        act.Should()
+            .Throw<ArgumentOutOfRangeException>()
+            .WithParameterName("expiresAt")
+            .WithMessage("*call Write(token, session, persistent)*");
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(-3)]
+    [InlineData(null)]
+    public async Task should_write_session_cookie_on_the_store_clock_when_the_host_clock_differs(int? hostLeadsByDays)
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        await using var provider = _BuildCookieProvider(clock);
+        var cookie = provider.GetRequiredService<IRefreshTokenCookie>();
+        var context = provider.GetRequiredService<IHttpContextAccessor>().HttpContext!;
+        var session = _MakeCookieSession(clock, hostLeadsByDays, idleLifetime: TimeSpan.FromDays(1));
+
+        cookie.Write("token", session, persistent: true);
+
+        var written = SetCookieHeaderValue.Parse(context.Response.Headers.SetCookie.ToString());
+        written.Value.ToString().Should().Be("token");
+        written.Expires.Should().Be(session.IdleExpiresAt);
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(-3)]
+    [InlineData(null)]
+    public async Task should_refuse_persistent_session_cookie_when_the_session_expired_on_the_store_clock(
+        int? hostLeadsByDays
+    )
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        await using var provider = _BuildCookieProvider(clock);
+        var cookie = provider.GetRequiredService<IRefreshTokenCookie>();
+        var context = provider.GetRequiredService<IHttpContextAccessor>().HttpContext!;
+        var session = _MakeCookieSession(clock, hostLeadsByDays, idleLifetime: TimeSpan.Zero);
+
+        var act = () => cookie.Write("token", session, persistent: true);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*already-expired session*");
+        context.Response.Headers.SetCookie.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_write_session_cookie_without_expiry_when_not_persistent()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        await using var provider = _BuildCookieProvider(clock);
+        var cookie = provider.GetRequiredService<IRefreshTokenCookie>();
+        var context = provider.GetRequiredService<IHttpContextAccessor>().HttpContext!;
+
+        // No offset and an expiry behind the host clock: a live session from a custom store whose clock runs behind.
+        cookie.Write("token", _MakeCookieSession(clock, null, TimeSpan.FromMinutes(-5)), persistent: false);
+
+        var written = SetCookieHeaderValue.Parse(context.Response.Headers.SetCookie.ToString());
+        written.Expires.Should().BeNull();
+        written.MaxAge.Should().BeNull();
+    }
+
+    private static ServiceProvider _BuildCookieProvider(FakeTimeProvider clock)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddHeadlessAuthentication(auth => auth.AddRefreshTokenCookie());
+        services.AddSingleton<IHttpContextAccessor>(new HttpContextAccessor { HttpContext = new DefaultHttpContext() });
+        return services.BuildServiceProvider();
+    }
+
+    private static SessionRecord _MakeCookieSession(FakeTimeProvider clock, int? hostLeadsByDays, TimeSpan idleLifetime)
+    {
+        TimeSpan? offset = hostLeadsByDays is { } days ? TimeSpan.FromDays(days) : null;
+        var storeNow = clock.GetUtcNow() - (offset ?? TimeSpan.Zero);
+
+        return new SessionRecord
+        {
+            SessionId = Guid.NewGuid(),
+            SubjectId = "u1",
+            LifetimeClass = SessionLifetimeClass.Standard,
+            Generation = 1,
+            CreatedAt = storeNow,
+            IdleExpiresAt = storeNow + idleLifetime,
+            AbsoluteExpiresAt = storeNow.AddDays(7),
+            StoreClockOffset = offset,
+            FactorProofs = [],
+        };
     }
 
     [Fact]
@@ -865,7 +951,7 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
                 },
                 context.RequestAborted
             );
-            getCookie(context).Write(issued.RefreshToken, expiresAt: null);
+            getCookie(context).Write(issued.RefreshToken, issued.Session, persistent: false);
         });
         app.MapPost(prefix + "/refresh", async (HttpContext context, ISessionManager sessions) =>
         {
@@ -880,7 +966,7 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
                 return Results.Unauthorized();
             }
 
-            cookie.Write(result.RefreshToken!, expiresAt: null);
+            cookie.Write(result.RefreshToken!, result.Session!, persistent: false);
             return Results.Ok();
         });
         app.MapPost(prefix + "/sign-out", (HttpContext context) => getCookie(context).Delete());

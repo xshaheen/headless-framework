@@ -570,6 +570,7 @@
           "AwesomeAssertions.Json": "[9.0.0, )",
           "Bogus": "[35.6.5, )",
           "Headless.Authentication": "[1.0.0, )",
+          "Headless.Authentication.AspNetCore": "[1.0.0, )",
           "Headless.Testing": "[1.0.0, )",
           "Microsoft.Extensions.TimeProvider.Testing": "[11.1.0, )",
           "NSubstitute": "[6.2.0, )"

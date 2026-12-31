@@ -10,6 +10,7 @@
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.Authentication.AspNetCore\Headless.Authentication.AspNetCore.csproj" />
     <ProjectReference Include="..\..\src\Headless.Authentication\Headless.Authentication.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>

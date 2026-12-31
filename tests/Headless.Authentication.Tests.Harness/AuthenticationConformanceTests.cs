@@ -2,13 +2,16 @@
 
 using System.Transactions;
 using Headless.Authentication;
+using Headless.Authentication.AspNetCore;
 using Headless.Encryption;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
+using SetCookieHeaderValue = Microsoft.Net.Http.Headers.SetCookieHeaderValue;
 
 namespace Tests;
 
@@ -1670,6 +1673,85 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
                 AbortToken
             );
         await expiredCall.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Theory]
+    [InlineData(2100)]
+    [InlineData(2020)]
+    public async Task should_write_refresh_cookie_for_live_session_when_time_provider_and_store_clock_differ(
+        int hostYear
+    )
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(hostYear, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var host = await CreateHostAsync(
+            configureSessions: s =>
+            {
+                s.StandardIdleLifetime = TimeSpan.FromDays(1);
+                s.StandardAbsoluteLifetime = TimeSpan.FromDays(2);
+            },
+            configureExtra: auth => auth.AddRefreshTokenCookie(),
+            clock: clock
+        );
+        await using var scope = host.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var cookie = scope.ServiceProvider.GetRequiredService<IRefreshTokenCookie>();
+        var accessor = scope.ServiceProvider.GetRequiredService<IHttpContextAccessor>();
+
+        // Sign-in, then refresh: each returned session is live on the store clock, so its cookie must be written.
+        var issued = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("cookie-skew-user", "t1", clock.GetUtcNow()),
+                LifetimeClass = SessionLifetimeClass.Standard,
+            },
+            AbortToken
+        );
+        writeCookie(issued.RefreshToken, issued.Session).Should().Be(toWholeSeconds(issued.Session.IdleExpiresAt));
+
+        var refreshed = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+            AbortToken
+        );
+        refreshed.Succeeded.Should().BeTrue();
+        writeCookie(refreshed.RefreshToken!, refreshed.Session!)
+            .Should()
+            .Be(toWholeSeconds(refreshed.Session!.IdleExpiresAt));
+
+        // A second tab that replays the old token inside the grace window gets a reissued token for the same session.
+        var reissued = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+            AbortToken
+        );
+        reissued.Succeeded.Should().BeTrue();
+        writeCookie(reissued.RefreshToken!, reissued.Session!)
+            .Should()
+            .Be(toWholeSeconds(reissued.Session!.IdleExpiresAt));
+
+        // A session committed by the caller's own unit of work carries the same store-clock expiry.
+        UnitOfWorkSessionIssued unitIssued = null!;
+        await _RunAsync(host, async unit =>
+            unitIssued = await unit.Sessions.IssueAsync(_MakeSession(host, "cookie-skew-unit-user"), AbortToken)
+        );
+        writeCookie(unitIssued.RefreshToken, unitIssued.Session)
+            .Should()
+            .Be(toWholeSeconds(unitIssued.Session.IdleExpiresAt));
+
+        // Once the session's lifetime has passed, the same snapshot is refused.
+        clock.Advance(TimeSpan.FromDays(3));
+        var stale = () => writeCookie(refreshed.RefreshToken!, refreshed.Session!);
+        stale.Should().Throw<InvalidOperationException>().WithMessage("*already-expired session*");
+
+        DateTimeOffset? writeCookie(string token, SessionRecord session)
+        {
+            var context = new DefaultHttpContext();
+            accessor.HttpContext = context;
+            cookie.Write(token, session, persistent: true);
+            return SetCookieHeaderValue.Parse(context.Response.Headers.SetCookie.ToString()).Expires;
+        }
+
+        // The Expires attribute has no fraction of a second.
+        static DateTimeOffset toWholeSeconds(DateTimeOffset value) =>
+            DateTimeOffset.FromUnixTimeSeconds(value.ToUnixTimeSeconds());
     }
 
     [Fact]
