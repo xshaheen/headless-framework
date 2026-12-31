@@ -12,6 +12,7 @@ Each fact lives on one surface; the others link to it.
 | `docs/llms/card.md` | The same agent, building its first feature | One feature across the usual parts, with code copied from the demo, and the rules every feature needs |
 | `docs/llms/<domain>.md` and `docs/llms/<domain>/<topic>.md` | The same agent, using one domain | Package choice, setup, behavior, constraints, operations: the canonical consumer contract |
 | `docs/llms/diagnostics.md` | The same agent, holding a build error | Every Headless build diagnostic: meaning, wrong code, right code, suppression |
+| `compound-packs/headless-apps/` | An agent planning or reviewing a consumer app's change | Short rules for calls that compile and are still wrong, each linked to the guide that owns the behavior |
 | `src/Headless.<Package>/README.md` | A NuGet visitor | Why the package exists, how to install it, links to the root README and the domain guide |
 | `README.md`, `README.ar.md` | Evaluators | Why Headless, first setup, the package catalog |
 
