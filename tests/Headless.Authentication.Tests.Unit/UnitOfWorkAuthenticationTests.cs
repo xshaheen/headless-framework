@@ -438,6 +438,72 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_erase_a_totp_replay_marker_reacquired_before_an_in_memory_unit_commits()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        await using var provider = _CreateProvider(services =>
+            services.Replace(ServiceDescriptor.Singleton<TimeProvider>(clock))
+        );
+        var store = provider.GetRequiredService<IChallengeStore>();
+        var markerId = Guid.CreateVersion7();
+
+        (
+            await store.TryAcquireReplayMarkerAsync(
+                markerId,
+                ChallengePurpose.TotpReplay,
+                "code-digest",
+                subjectId: "s1",
+                TimeSpan.FromMinutes(1),
+                AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+
+        clock.Advance(TimeSpan.FromMinutes(2));
+
+        await _RunAsync(provider, async unit =>
+        {
+            (
+                await unit.Challenges.DeleteForSubjectsAsync(
+                    new ChallengeDeleteRequest { SubjectIds = ["s1"] },
+                    AbortToken
+                )
+            )
+                .Should()
+                .Be(1);
+
+            // Re-acquired outside the unit while the staged delete is still uncommitted.
+            (
+                await store.TryAcquireReplayMarkerAsync(
+                    markerId,
+                    ChallengePurpose.TotpReplay,
+                    "code-digest",
+                    subjectId: "s1",
+                    TimeSpan.FromMinutes(5),
+                    AbortToken
+                )
+            )
+                .Should()
+                .BeTrue();
+        });
+
+        // The live marker survived commit and still blocks replay.
+        (
+            await store.TryAcquireReplayMarkerAsync(
+                markerId,
+                ChallengePurpose.TotpReplay,
+                "code-digest",
+                subjectId: "s1",
+                TimeSpan.FromMinutes(5),
+                AbortToken
+            )
+        )
+            .Should()
+            .BeFalse();
+    }
+
+    [Fact]
     public async Task should_not_count_a_failed_challenge_attempt_again_when_only_a_rehearsal_rolled_back()
     {
         await using var provider = _CreateProvider();

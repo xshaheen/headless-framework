@@ -24,8 +24,11 @@ internal interface IRowView<TRow>
     /// </summary>
     void Write(Guid id, Func<TRow?, TRow?> change);
 
-    /// <summary>Removes a row by identifier; no-op when the row does not exist.</summary>
-    void Remove(Guid id);
+    /// <summary>
+    /// Removes a row when <paramref name="shouldRemove" /> accepts its current value. A unit runs the check again at
+    /// commit on the row as it is then, so a row replaced meanwhile is removed only if it still qualifies.
+    /// </summary>
+    void Remove(Guid id, Func<TRow, bool> shouldRemove);
 }
 
 /// <summary>The committed rows; a write takes effect at once.</summary>
@@ -56,7 +59,13 @@ internal sealed class CommittedRows<TRow>(Dictionary<Guid, TRow> rows, Action ma
         rows[id] = next;
     }
 
-    public void Remove(Guid id) => rows.Remove(id);
+    public void Remove(Guid id, Func<TRow, bool> shouldRemove)
+    {
+        if (rows.TryGetValue(id, out var current) && shouldRemove(current))
+        {
+            rows.Remove(id);
+        }
+    }
 }
 
 /// <summary>
@@ -98,13 +107,18 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>, IUnitOfWorkCommitApply
         }
 
         _own[id] = next;
-        _changes.Add(new(id, change, IsRemove: false));
+        _changes.Add(new(id, change, ShouldRemove: null));
     }
 
-    public void Remove(Guid id)
+    public void Remove(Guid id, Func<TRow, bool> shouldRemove)
     {
+        if (Find(id) is not { } current || !shouldRemove(current))
+        {
+            return;
+        }
+
         _own[id] = null;
-        _changes.Add(new(id, Change: null, IsRemove: true));
+        _changes.Add(new(id, Change: null, shouldRemove));
     }
 
     /// <summary>
@@ -125,9 +139,12 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>, IUnitOfWorkCommitApply
                 continue;
             }
 
-            if (op.IsRemove)
+            if (op.ShouldRemove is { } shouldRemove)
             {
-                _own[id] = null;
+                if (Find(id) is { } current && shouldRemove(current))
+                {
+                    _own[id] = null;
+                }
             }
             else if (op.Change!(Find(id)) is { } next)
             {
@@ -151,9 +168,12 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>, IUnitOfWorkCommitApply
 
         foreach (var op in _changes)
         {
-            if (op.IsRemove)
+            if (op.ShouldRemove is { } shouldRemove)
             {
-                _own[op.Id] = null;
+                if (Find(op.Id) is { } current && shouldRemove(current))
+                {
+                    _own[op.Id] = null;
+                }
             }
             else if (op.Change!(Find(op.Id)) is { } next)
             {
@@ -170,9 +190,9 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>, IUnitOfWorkCommitApply
         {
             foreach (var op in _changes)
             {
-                if (op.IsRemove)
+                if (op.ShouldRemove is { } shouldRemove)
                 {
-                    _committed.Remove(op.Id);
+                    _committed.Remove(op.Id, shouldRemove);
                 }
                 else
                 {
@@ -182,7 +202,7 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>, IUnitOfWorkCommitApply
         }
     }
 
-    private readonly record struct StagedChange(Guid Id, Func<TRow?, TRow?>? Change, bool IsRemove);
+    private readonly record struct StagedChange(Guid Id, Func<TRow?, TRow?>? Change, Func<TRow, bool>? ShouldRemove);
 }
 
 /// <summary>The check the in-memory stores run before they write inside a unit of work.</summary>

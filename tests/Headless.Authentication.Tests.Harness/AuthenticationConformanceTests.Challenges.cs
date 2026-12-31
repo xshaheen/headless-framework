@@ -894,6 +894,14 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         {
             (
                 await unit.Challenges.DeleteForSubjectsAsync(
+                    new ChallengeDeleteRequest { SubjectIds = ["s1"], Purpose = ChallengePurpose.TotpReplay },
+                    AbortToken
+                )
+            )
+                .Should()
+                .Be(0);
+            (
+                await unit.Challenges.DeleteForSubjectsAsync(
                     new ChallengeDeleteRequest { SubjectIds = ["s1"] },
                     AbortToken
                 )
@@ -916,16 +924,19 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
             .Should()
             .BeFalse();
 
-        // Once expired on the store clock, it is deleted.
+        // Once expired on the store clock, it is deleted inside a unit too.
         await host.AdvanceAsync(TimeSpan.FromMinutes(6), AbortToken);
-        (
-            await challenges.DeleteForSubjectsAsync(
-                new ChallengeDeleteRequest { SubjectIds = ["s1"], Purpose = ChallengePurpose.TotpReplay },
-                AbortToken
+        await _RunAsync(host, async unit =>
+        {
+            (
+                await unit.Challenges.DeleteForSubjectsAsync(
+                    new ChallengeDeleteRequest { SubjectIds = ["s1"], Purpose = ChallengePurpose.TotpReplay },
+                    AbortToken
+                )
             )
-        )
-            .Should()
-            .Be(1);
+                .Should()
+                .Be(1);
+        });
         (await store.GetAsync(liveMarkerId, AbortToken)).Should().BeNull();
     }
 

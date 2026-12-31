@@ -785,21 +785,22 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore, IDispo
                         request.TenantId is null
                         || string.Equals(r.TenantId, request.TenantId, StringComparison.Ordinal)
                     )
-                    && !(
-                        string.Equals(r.Purpose, ChallengePurpose.TotpReplay, StringComparison.Ordinal)
-                        && r.ExpiresAt > now
-                    );
+                    && !_IsLiveTotpReplayMarker(r, now);
             })
             .Select(static entry => entry.Record.ChallengeId)
             .ToList();
 
         foreach (var id in matching)
         {
-            rows.Remove(id);
+            // Re-evaluate liveness at commit so a replay marker re-acquired while a unit is open is not erased.
+            rows.Remove(id, entry => !_IsLiveTotpReplayMarker(entry.Record, _timeProvider.GetUtcNow()));
         }
 
         return matching.Count;
     }
+
+    private static bool _IsLiveTotpReplayMarker(ChallengeRecord record, DateTimeOffset now) =>
+        string.Equals(record.Purpose, ChallengePurpose.TotpReplay, StringComparison.Ordinal) && record.ExpiresAt > now;
 
     private static bool _IsUnsettled(ChallengeRecord record) => record.ConsumedAt is null && record.RevokedAt is null;
 
