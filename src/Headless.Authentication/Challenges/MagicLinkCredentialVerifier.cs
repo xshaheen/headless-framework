@@ -25,10 +25,13 @@ internal sealed class MagicLinkCredentialVerifier(IChallengeService challengeSer
 
         var result = await _challengeService
             .VerifyOpaqueTokenAsync(
-                credential.Purpose,
-                credential.Token,
-                context.TenantId,
-                expectedTarget: null,
+                new ChallengeVerifyOpaqueTokenRequest
+                {
+                    Purpose = credential.Purpose,
+                    Token = credential.Token,
+                    TenantId = context.TenantId,
+                    SubjectStamp = credential.SubjectStamp,
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);

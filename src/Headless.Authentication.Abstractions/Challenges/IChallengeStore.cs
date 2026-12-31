@@ -12,11 +12,21 @@ public sealed record ChallengeStoreCreateRequest
     public required string Purpose { get; init; }
     public required string Target { get; init; }
     public string? SubjectId { get; init; }
+
+    /// <summary>Hash of the subject stamp the challenge is bound to, or <see langword="null"/> when it is unbound.</summary>
+    public ReadOnlyMemory<byte>? SubjectStampHash { get; init; }
     public required ReadOnlyMemory<byte> SecretHash { get; init; }
     public required string KeyId { get; init; }
     public required TimeSpan TimeToLive { get; init; }
     public required int MaxAttempts { get; init; }
     public bool InvalidateExistingForTarget { get; init; }
+
+    /// <summary>
+    /// Revokes the subject's active challenges for the same purpose and tenant (a <see langword="null"/> tenant matches
+    /// only challenges without one) in the transaction that inserts the new challenge. A <see langword="null"/>
+    /// <see cref="SubjectId"/> is refused before any write.
+    /// </summary>
+    public bool InvalidateExistingForSubject { get; init; }
     public IReadOnlyDictionary<string, string>? Metadata { get; init; }
 }
 
@@ -28,12 +38,36 @@ public sealed record ChallengeStoreVerifyRequest
     public required IReadOnlyList<ReadOnlyMemory<byte>> CandidateHashes { get; init; }
     public string? TenantId { get; init; }
     public string? ExpectedTarget { get; init; }
+
+    /// <summary>Hash of the subject's current stamp, or <see langword="null"/> when the caller supplied none.</summary>
+    public ReadOnlyMemory<byte>? SubjectStampHash { get; init; }
+}
+
+/// <summary>Store-level payload to verify the latest active challenge of a purpose and target.</summary>
+public sealed record ChallengeStoreVerifyByTargetRequest
+{
+    public required string Purpose { get; init; }
+    public required string Target { get; init; }
+    public string? TenantId { get; init; }
+
+    /// <summary>Computes the candidate digests for the challenge the store selected, from its identifier and key id.</summary>
+    public required Func<Guid, string, IReadOnlyList<ReadOnlyMemory<byte>>> ComputeCandidateHashes { get; init; }
+
+    /// <summary>Hash of the subject's current stamp, or <see langword="null"/> when the caller supplied none.</summary>
+    public ReadOnlyMemory<byte>? SubjectStampHash { get; init; }
 }
 
 /// <summary>
 /// Provider contract for durable challenge storage. Implementations evaluate expiry on the store clock and perform
 /// attempt-count increment and consumption atomically.
 /// </summary>
+/// <remarks>
+/// A challenge created with a <see cref="ChallengeStoreCreateRequest.SubjectStampHash"/> is consumed only when the verify
+/// request carries the same hash. When the secret matches and the stamp hash differs or is absent, the store counts the
+/// attempt, leaves the challenge unconsumed, and returns <see cref="ChallengeVerifyFailureReason.SubjectStampChanged"/>.
+/// A wrong secret returns <see cref="ChallengeVerifyFailureReason.InvalidSecret"/> whatever the stamp, so a caller without
+/// the secret learns nothing about the subject.
+/// </remarks>
 public interface IChallengeStore
 {
     /// <summary>Persists a new challenge row and returns its store-clock timestamps.</summary>
@@ -41,7 +75,8 @@ public interface IChallengeStore
 
     /// <summary>
     /// Atomically increments the attempt counter and marks the challenge consumed when one of
-    /// <see cref="ChallengeStoreVerifyRequest.CandidateHashes"/> matches the stored digest.
+    /// <see cref="ChallengeStoreVerifyRequest.CandidateHashes"/> matches the stored digest and the challenge is unbound or
+    /// carries the request's <see cref="ChallengeStoreVerifyRequest.SubjectStampHash"/>.
     /// </summary>
     Task<ChallengeVerifyResult> VerifyAndConsumeAsync(
         ChallengeStoreVerifyRequest request,
@@ -49,20 +84,17 @@ public interface IChallengeStore
     );
 
     /// <summary>
-    /// Locks the latest active challenge for (<paramref name="purpose"/>, <paramref name="target"/>, optional
-    /// <paramref name="tenantId"/>), computes candidate digests for its identifier and key id, and atomically
-    /// increments attempts and marks consumed on match.
+    /// Locks the latest active challenge for the request's purpose, target, and optional tenant, computes candidate
+    /// digests for its identifier and key id, and atomically increments attempts and marks consumed under the
+    /// same conditions as <see cref="VerifyAndConsumeAsync"/>.
     /// </summary>
     Task<ChallengeVerifyResult> VerifyAndConsumeByTargetAsync(
-        string purpose,
-        string target,
-        string? tenantId,
-        Func<Guid, string, IReadOnlyList<ReadOnlyMemory<byte>>> computeCandidateHashes,
+        ChallengeStoreVerifyByTargetRequest request,
         CancellationToken cancellationToken
     );
 
     /// <summary>
-    /// Verifies a challenge's HMAC digest, purpose, tenant, expected target, expiry, and remaining attempts without
+    /// Verifies a challenge's HMAC digest, purpose, tenant, expected target, subject stamp, expiry, and remaining attempts without
     /// incrementing the attempt counter or consuming the challenge.
     /// </summary>
     Task<ChallengeVerifyResult> PeekAsync(ChallengeStoreVerifyRequest request, CancellationToken cancellationToken);

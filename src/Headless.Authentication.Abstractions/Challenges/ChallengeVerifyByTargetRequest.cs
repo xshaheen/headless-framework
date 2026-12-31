@@ -19,4 +19,12 @@ public sealed record ChallengeVerifyByTargetRequest
     /// so pre-tenant sign-in can discover the challenge's tenant.
     /// </summary>
     public string? TenantId { get; init; }
+
+    /// <summary>
+    /// The subject's current security stamp. A challenge issued with a <see cref="ChallengeIssueRequest.SubjectStamp"/>
+    /// is refused with <see cref="ChallengeVerifyFailureReason.SubjectStampChanged"/> when this differs or is
+    /// <see langword="null"/>. A challenge issued without one succeeds whatever this value is, but
+    /// a blank, padded, or over-long value always throws <see cref="ArgumentException"/>.
+    /// </summary>
+    public string? SubjectStamp { get; init; }
 }

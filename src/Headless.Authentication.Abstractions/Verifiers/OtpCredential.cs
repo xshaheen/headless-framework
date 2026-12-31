@@ -19,4 +19,10 @@ public sealed record OtpCredential
 
     /// <summary>Optional delivery channel method name (e.g., <c>email</c> or <c>sms</c>) added alongside <c>otp</c>.</summary>
     public string? ChannelMethod { get; init; }
+
+    /// <summary>
+    /// The subject's current security stamp, required when the challenge was issued with
+    /// <see cref="ChallengeIssueRequest.SubjectStamp"/>. A blank, padded, or over-long value throws <see cref="ArgumentException"/>.
+    /// </summary>
+    public string? SubjectStamp { get; init; }
 }

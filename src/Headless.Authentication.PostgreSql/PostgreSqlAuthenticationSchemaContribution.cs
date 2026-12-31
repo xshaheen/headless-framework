@@ -14,6 +14,7 @@ internal static class PostgreSqlAuthenticationSchemaContribution
 {
     public const string StepVersion = "1";
     public const string ChallengeRetentionIndexesStepVersion = "2";
+    public const string ChallengeSubjectStampStepVersion = "3";
 
     public static SchemaContribution Create(PostgreSqlAuthenticationOptions options)
     {
@@ -173,6 +174,11 @@ internal static class PostgreSqlAuthenticationSchemaContribution
                 WHERE {s.RevokedAt} IS NULL;
             """;
 
+        // Added after the tables step shipped, so it alters in place rather than editing that step.
+        var challengeSubjectStampSql = $"""
+            ALTER TABLE {challengesTable} ADD COLUMN IF NOT EXISTS {c.SubjectStampHash} bytea NULL;
+            """;
+
         return new SchemaContribution(
             feature: options.SchemaHistoryFeatureId(),
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -189,6 +195,11 @@ internal static class PostgreSqlAuthenticationSchemaContribution
                     ChallengeRetentionIndexesStepVersion,
                     "Create filtered retention indexes on consumed and revoked challenges.",
                     challengeRetentionIndexesSql
+                ),
+                new SchemaStep(
+                    ChallengeSubjectStampStepVersion,
+                    "Add the subject stamp hash to challenges.",
+                    challengeSubjectStampSql
                 ),
             ],
             hostStateTables:

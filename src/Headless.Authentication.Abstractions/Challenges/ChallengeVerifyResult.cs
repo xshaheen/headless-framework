@@ -14,7 +14,7 @@ public sealed record ChallengeVerifyResult
     /// <summary>The consumed challenge record when <see cref="Succeeded"/> is <see langword="true"/>.</summary>
     public ChallengeRecord? Challenge { get; init; }
 
-    /// <summary>Remaining attempts after a failed secret check, when known.</summary>
+    /// <summary>Remaining attempts after a failed secret or subject-stamp check, when known.</summary>
     public int? RemainingAttempts { get; init; }
 
     public static ChallengeVerifyResult Success(ChallengeRecord challenge) =>

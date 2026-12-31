@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Security.Cryptography;
 using Headless.Checks;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Options;
@@ -52,6 +51,7 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
                     request.TenantId,
                     request.ExpectedTarget,
                     request.CandidateHashes,
+                    request.SubjectStampHash,
                     now,
                     consume: true
                 )
@@ -78,6 +78,7 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
                     request.TenantId,
                     request.ExpectedTarget,
                     request.CandidateHashes,
+                    request.SubjectStampHash,
                     now,
                     consume: false
                 )
@@ -86,16 +87,15 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
     }
 
     public Task<ChallengeVerifyResult> VerifyAndConsumeByTargetAsync(
-        string purpose,
-        string target,
-        string? tenantId,
-        Func<Guid, string, IReadOnlyList<ReadOnlyMemory<byte>>> computeCandidateHashes,
+        ChallengeStoreVerifyByTargetRequest request,
         CancellationToken cancellationToken
     )
     {
-        Argument.IsNotNullOrWhiteSpace(purpose);
-        Argument.IsNotNullOrWhiteSpace(target);
-        Argument.IsNotNull(computeCandidateHashes);
+        Argument.IsNotNull(request);
+        var purpose = Argument.IsNotNullOrWhiteSpace(request.Purpose);
+        var target = Argument.IsNotNullOrWhiteSpace(request.Target);
+        var tenantId = request.TenantId;
+        var computeCandidateHashes = Argument.IsNotNull(request.ComputeCandidateHashes);
         cancellationToken.ThrowIfCancellationRequested();
 
         lock (_gate)
@@ -161,6 +161,7 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
                     tenantId,
                     expectedTarget: null,
                     candidateHashes,
+                    request.SubjectStampHash,
                     now,
                     consume: true
                 )
@@ -250,7 +251,7 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
                 Metadata = null,
             };
 
-            _challenges[markerId] = new StoredChallenge(record, new byte[32], "replay");
+            _challenges[markerId] = new StoredChallenge(record, new byte[32], "replay", SubjectStampHash: null);
             return Task.FromResult(true);
         }
     }
@@ -361,6 +362,7 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
         string? tenantId,
         string? expectedTarget,
         IReadOnlyList<ReadOnlyMemory<byte>> candidateHashes,
+        ReadOnlyMemory<byte>? subjectStampHash,
         DateTimeOffset now,
         bool consume
     )
@@ -410,40 +412,43 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
             );
         }
 
-        var matched = false;
-
-        foreach (var candidate in candidateHashes)
-        {
-            if (CryptographicOperations.FixedTimeEquals(entry.SecretHash, candidate.Span))
-            {
-                matched = true;
-                break;
-            }
-        }
+        // The secret is checked first, so a caller without it cannot learn that the subject's stamp changed.
+        ChallengeVerifyFailureReason? refusal =
+            !ChallengeRequests.MatchesAny(entry.SecretHash, candidateHashes)
+                ? ChallengeVerifyFailureReason.InvalidSecret
+            : !ChallengeRequests.MatchesStamp(entry.SubjectStampHash, subjectStampHash)
+                ? ChallengeVerifyFailureReason.SubjectStampChanged
+            : null;
 
         if (!consume)
         {
-            return matched
+            return refusal is null
                 ? ChallengeVerifyResult.Success(record)
                 : ChallengeVerifyResult.Failure(
-                    ChallengeVerifyFailureReason.InvalidSecret,
+                    refusal.Value,
                     remainingAttempts: Math.Max(0, record.MaxAttempts - record.Attempts)
                 );
         }
 
-        var updated = record with { Attempts = record.Attempts + 1, ConsumedAt = matched ? now : null };
+        var updated = record with { Attempts = record.Attempts + 1, ConsumedAt = refusal is null ? now : null };
         _challenges[challengeId] = entry with { Record = updated };
 
-        return matched
+        return refusal is null
             ? ChallengeVerifyResult.Success(updated)
             : ChallengeVerifyResult.Failure(
-                ChallengeVerifyFailureReason.InvalidSecret,
+                refusal.Value,
                 remainingAttempts: Math.Max(0, updated.MaxAttempts - updated.Attempts)
             );
     }
 
     private ChallengeRecord _CreateLocked(IRowView<StoredChallenge> rows, ChallengeStoreCreateRequest request)
     {
+        if (request.InvalidateExistingForSubject)
+        {
+            // Checked before the first revoke, because no transaction undoes one here.
+            Argument.IsNotNull(request.SubjectId);
+        }
+
         var now = _timeProvider.GetUtcNow();
 
         if (request.InvalidateExistingForTarget)
@@ -451,6 +456,15 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
             _RevokeLocked(rows, r =>
                 string.Equals(r.Purpose, request.Purpose, StringComparison.Ordinal)
                 && string.Equals(r.Target, request.Target, StringComparison.Ordinal)
+                && string.Equals(r.TenantId, request.TenantId, StringComparison.Ordinal)
+            );
+        }
+
+        if (request.InvalidateExistingForSubject)
+        {
+            _RevokeLocked(rows, r =>
+                string.Equals(r.Purpose, request.Purpose, StringComparison.Ordinal)
+                && string.Equals(r.SubjectId, request.SubjectId, StringComparison.Ordinal)
                 && string.Equals(r.TenantId, request.TenantId, StringComparison.Ordinal)
             );
         }
@@ -473,7 +487,12 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
                 : new Dictionary<string, string>(request.Metadata, StringComparer.Ordinal),
         };
 
-        var stored = new StoredChallenge(record, request.SecretHash.ToArray(), request.KeyId);
+        var stored = new StoredChallenge(
+            record,
+            request.SecretHash.ToArray(),
+            request.KeyId,
+            request.SubjectStampHash?.ToArray()
+        );
         rows.Write(request.ChallengeId, _ => stored);
 
         return record;
@@ -555,5 +574,10 @@ internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
         }
     }
 
-    private sealed record StoredChallenge(ChallengeRecord Record, byte[] SecretHash, string KeyId);
+    private sealed record StoredChallenge(
+        ChallengeRecord Record,
+        byte[] SecretHash,
+        string KeyId,
+        byte[]? SubjectStampHash
+    );
 }

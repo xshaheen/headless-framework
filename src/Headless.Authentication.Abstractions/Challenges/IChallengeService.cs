@@ -19,13 +19,23 @@ public interface IChallengeService
 
     /// <summary>
     /// Verifies and atomically consumes a self-describing opaque token issued with
-    /// <see cref="ChallengeSecretKind.OpaqueToken"/>.
+    /// <see cref="ChallengeSecretKind.OpaqueToken"/>. Refuses a challenge bound to a subject stamp: use the
+    /// <see cref="ChallengeVerifyOpaqueTokenRequest"/> overload for one.
     /// </summary>
     Task<ChallengeVerifyResult> VerifyOpaqueTokenAsync(
         string purpose,
         string token,
         string? tenantId = null,
         string? expectedTarget = null,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Verifies and atomically consumes a self-describing opaque token, optionally checking the subject's current
+    /// stamp.
+    /// </summary>
+    Task<ChallengeVerifyResult> VerifyOpaqueTokenAsync(
+        ChallengeVerifyOpaqueTokenRequest request,
         CancellationToken cancellationToken = default
     );
 
@@ -38,13 +48,23 @@ public interface IChallengeService
     );
 
     /// <summary>
-    /// Verifies a self-describing opaque token without consuming it or incrementing its attempt counter.
+    /// Verifies a self-describing opaque token without consuming it or incrementing its attempt counter. Refuses a
+    /// challenge bound to a subject stamp: use the <see cref="ChallengeVerifyOpaqueTokenRequest"/> overload for one.
     /// </summary>
     Task<ChallengeVerifyResult> PeekOpaqueTokenAsync(
         string purpose,
         string token,
         string? tenantId = null,
         string? expectedTarget = null,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Verifies a self-describing opaque token, optionally checking the subject's current stamp, without consuming it or
+    /// incrementing its attempt counter.
+    /// </summary>
+    Task<ChallengeVerifyResult> PeekOpaqueTokenAsync(
+        ChallengeVerifyOpaqueTokenRequest request,
         CancellationToken cancellationToken = default
     );
 
