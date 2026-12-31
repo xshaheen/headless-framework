@@ -52,6 +52,8 @@ export interface MessageRow {
   reason?: string
   /** Whether a received row is held; missing when the read did not say. */
   isHeld?: boolean
+  /** Whether a received row parks its key until it is re-executed or discarded; missing when the read did not say. */
+  parksKey?: boolean
   /** Failed with no retry pending. */
   terminal: boolean
   version?: string
@@ -540,6 +542,7 @@ export const viewOnlyReason = 'Needs operate permission'
 
 export type MessageCommandName =
   | 're-execute'
+  | 'discard'
   | 'purge'
   | 'hold'
   | 'release'
@@ -578,6 +581,7 @@ export function useMessagingCommands() {
 /** The words a row reads while a finished command waits for its change: `Re-executing…`. */
 export const pendingLabels: Readonly<Partial<Record<MessageCommandName, string>>> = {
   're-execute': 'Re-executing…',
+  discard: 'Discarding…',
   purge: 'Purging…',
   hold: 'Holding…',
   release: 'Releasing…',

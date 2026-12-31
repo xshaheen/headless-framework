@@ -2,6 +2,7 @@
 
 namespace Headless.Messaging;
 
+#pragma warning disable MA0048 // The per-consumer entry exists only as a member of the view the file is named for.
 /// <summary>
 /// How much stored work is still waiting, returned by <see cref="IMonitoringApi.GetBacklogAsync"/>: per table, the
 /// number of pending rows and how long the oldest of them has been waiting.
@@ -37,4 +38,23 @@ public sealed class BacklogView
     /// Gets how long the oldest pending received row has been waiting, or <see langword="null"/> when none is.
     /// </summary>
     public TimeSpan? OldestReceivedPendingAge { get; init; }
+
+    /// <summary>
+    /// Gets the parked keys of each sequential consumer that has any. A key is parked while a message that failed for
+    /// good holds it back until an operator acts.
+    /// </summary>
+    public IReadOnlyList<ParkedKeyBacklog> ParkedKeys { get; init; } = [];
+}
+
+/// <summary>How many keys of one sequential consumer are parked, and how many messages wait behind them.</summary>
+public sealed record ParkedKeyBacklog
+{
+    /// <summary>Gets the consumer whose keys are parked.</summary>
+    public required string ConsumerIdentity { get; init; }
+
+    /// <summary>Gets the number of parked keys.</summary>
+    public required long Keys { get; init; }
+
+    /// <summary>Gets the number of unfinished messages waiting behind those keys.</summary>
+    public required long Messages { get; init; }
 }

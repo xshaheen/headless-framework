@@ -28,6 +28,7 @@ internal sealed partial class RelationalDataStorage
         IDelayedMessageClaimStorage,
         IGracefulLeaseReleaseStorage,
         ICircuitRetryDeferralStorage,
+        IKeyParkingStorage,
         ITransactionalInboxStorage,
         IInboxOperationsApi,
         IScheduledDeliveryOperationsApi,
@@ -110,6 +111,7 @@ internal sealed partial class RelationalDataStorage
     private readonly string _sequenceRowSql;
     private readonly string _sequenceBlockSql;
     private readonly string _sequenceLockSql;
+    private readonly string _parkReceivedSql;
     private readonly string[] _missingSubscriptionCondition;
     private readonly string[] _inboxRoutabilitySet;
     private readonly string _inboxRoutabilityCondition;
@@ -216,24 +218,12 @@ internal sealed partial class RelationalDataStorage
         // returns the blocker's due time beside the same database-clock reading, so the hold wait is computed purely
         // on the store's clock.
         _sequenceRowSql =
-            $"SELECT {_t.Version}, {_t.ConsumerIdentity}, {_t.SequenceKey}, {_t.SequenceNo} FROM {_receivedTable} WHERE {_t.Id} = @Id;";
+            $"SELECT {_t.Version}, {_t.ConsumerIdentity}, {_t.SequenceKey}, COALESCE({_t.SequencePosition}, {_t.SequenceNo}) FROM {_receivedTable} WHERE {_t.Id} = @Id;";
         _sequenceLockSql = _dialect.Render(new SqlTransactionLock(["SequenceLockKey"]));
-        _sequenceBlockSql = _dialect.Render(
+        _sequenceBlockSql = _RenderSequenceBlock();
+        _parkReceivedSql = _dialect.Render(
             new SqlClockedStatement(
-                $"""
-                SELECT b.{_t.NextRetryAt}, {SqlDialectTokens.Now}
-                FROM {_receivedTable} b
-                WHERE b.{_t.Version} = @Version
-                  AND b.{_t.ConsumerIdentity} = @ConsumerIdentity
-                  AND b.{_t.SequenceKey} = @SequenceKey
-                  AND b.{_t.SequenceKey} IS NOT NULL
-                  AND b.{_t.SequenceNo} < @SequenceNo
-                  AND NOT (b.{_t.StatusName} IN ('{nameof(StatusName.Succeeded)}','{nameof(
-                    StatusName.Failed
-                )}') AND b.{_t.NextRetryAt} IS NULL)
-                ORDER BY b.{_t.SequenceNo}
-                {_dialect.Limit("Limit")};
-                """
+                $"UPDATE {_receivedTable} SET {_deferReceivedRetrySet} WHERE {_t.Id}=@Id AND {_t.SequenceKey} IS NOT NULL AND NOT ({_t.LeaseState} = {_t.ActiveLease} AND {_t.LeaseExpiresAt} > {SqlDialectTokens.Now}) AND {_terminalGuard};"
             )
         );
         _missingSubscriptionCondition =
@@ -255,6 +245,46 @@ internal sealed partial class RelationalDataStorage
         ClaimDelayedSqlForTest = _RenderClaimDelayed();
         ClaimStaleQueuedSqlForTest = _RenderClaimStaleQueued();
         _batchReceiveSql = _RenderBatchReceive();
+    }
+
+    /// <summary>
+    /// Renders the lookup of the row that stands before a keyed row: the earliest one of the key that is unfinished or
+    /// that parks it, its due time beside the same database-clock reading, and whether it parks the key.
+    /// </summary>
+    private string _RenderSequenceBlock()
+    {
+        // A replayed row stands at the place it took over, every other row at its own number. Each kind is read in its
+        // own index order, so finding the earliest of both sorts two rows however long the key's backlog is.
+        string earliest(string kind, string position, string positionFilter) => $"""
+            SELECT * FROM (
+                SELECT {_t.NextRetryAt} AS due_at, {position} AS place, CASE WHEN {_t.HoldsParkedKey} THEN 1 ELSE 0 END AS is_parked
+                FROM {_receivedTable}
+                WHERE {_t.Version} = @Version
+                  AND {_t.ConsumerIdentity} = @ConsumerIdentity
+                  AND {_t.SequenceKey} = @SequenceKey
+                  AND {_t.SequenceKey} IS NOT NULL
+                  AND {_t.SequencePosition} {positionFilter}
+                  AND {position} < @SequenceNo
+                  AND ({_terminalGuard} OR {_t.HoldsParkedKey})
+                ORDER BY {position}
+                {_dialect.Limit("Limit")}
+            ) earliest_{kind}
+            """;
+
+        return _dialect.Render(
+            new SqlClockedStatement(
+                $"""
+                SELECT b.due_at, {SqlDialectTokens.Now}, b.is_parked
+                FROM (
+                {earliest("admitted", _t.SequenceNo, "IS NULL")}
+                UNION ALL
+                {earliest("replayed", _t.SequencePosition, "IS NOT NULL")}
+                ) b
+                ORDER BY b.place
+                {_dialect.Limit("Limit")};
+                """
+            )
+        );
     }
 
     /// <summary>

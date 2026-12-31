@@ -22,6 +22,7 @@ internal static class PostgreSqlMessagingSchemaContribution
     public const string TrimIndexesStepVersion = "6";
     public const string ContentSearchRemovalStepVersion = "7";
     public const string RetryPickupStepVersion = "8";
+    public const string KeyParkingStepVersion = "9";
 
     // The additional outbox has no sequence-index step, so its later steps are one number behind.
     public const string OutboxTrimIndexesStepVersion = "5";
@@ -145,6 +146,13 @@ internal static class PostgreSqlMessagingSchemaContribution
                     _RetryPickupSql(schema)
                 )
             );
+            steps.Add(
+                new SchemaStep(
+                    KeyParkingStepVersion,
+                    "Add the received columns a parked sequential key needs, with an index on the rows that hold one and on replayed positions.",
+                    _KeyParkingSql(schema)
+                )
+            );
         }
 
         return new SchemaContribution(
@@ -156,6 +164,26 @@ internal static class PostgreSqlMessagingSchemaContribution
             exportOnly: exportOnly,
             objects: objects
         );
+    }
+
+    private static string _KeyParkingSql(string schema)
+    {
+        // A failed row that parks its key is rare, so the operator list and the gauges read a small index of those rows
+        // alone. A replayed row stands at the place it took over, which the sequence index does not hold, so the block
+        // lookup reads those rows through their own.
+        var received = _Table(schema, "MessagingReceived");
+
+        return $"""
+            ALTER TABLE {received} ADD COLUMN IF NOT EXISTS "parks_key" BOOLEAN NOT NULL DEFAULT FALSE;
+            ALTER TABLE {received} ADD COLUMN IF NOT EXISTS "sequence_position" BIGINT NULL;
+            CREATE INDEX IF NOT EXISTS "idx_messaging_received_parked_key" ON {received} ("terminal_at","id")
+                INCLUDE ("version","consumer_identity","sequence_key")
+                WHERE "parks_key" = TRUE AND "sequence_key" IS NOT NULL AND "status_name" = 'Failed' AND "next_retry_at" IS NULL;
+            CREATE INDEX IF NOT EXISTS "idx_messaging_received_sequence_position" ON {received} ("version","consumer_identity","sequence_key","sequence_position")
+                INCLUDE ("status_name","next_retry_at")
+                WHERE "sequence_key" IS NOT NULL AND "sequence_position" IS NOT NULL;
+
+            """;
     }
 
     private static string _RetryPickupSql(string schema)

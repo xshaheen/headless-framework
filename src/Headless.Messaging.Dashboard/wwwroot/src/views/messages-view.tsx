@@ -55,6 +55,7 @@ import {
   NodeSwitch,
   StaleNotice,
   offers,
+  commandReach,
   rowCommands,
   useConsumers,
   useContracts,
@@ -958,6 +959,7 @@ function CheckedActions({
             ids={ids}
             noun={ids.length === 1 ? 'message' : 'messages'}
             variant={variant}
+            reach={commandReach[name]}
             commands={commands.all}
             refused={allowed.refused(command.id)}
             onRefused={(reasons) => onRefused(reasons, versions)}

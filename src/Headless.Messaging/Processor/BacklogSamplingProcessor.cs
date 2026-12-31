@@ -27,6 +27,7 @@ internal sealed class BacklogSamplingProcessor : IProcessor, IDisposable
     private readonly TimeSpan _interval;
     private List<StorageSource>? _sources;
     private volatile BacklogMeasurement[] _measurements = [];
+    private volatile ParkedKeyBacklog[] _parkedKeys = [];
 
     public BacklogSamplingProcessor(
         ILogger<BacklogSamplingProcessor> logger,
@@ -43,6 +44,12 @@ internal sealed class BacklogSamplingProcessor : IProcessor, IDisposable
 
     /// <summary>The measurements of the last sample of every storage; empty until one succeeds.</summary>
     internal IReadOnlyList<BacklogMeasurement> Measurements => _measurements;
+
+    /// <summary>
+    /// The parked keys of the last sample, per consumer. A consumer seen parked once stays, at zero, so its series
+    /// falls to zero instead of vanishing when an operator releases its last key.
+    /// </summary>
+    internal IReadOnlyList<ParkedKeyBacklog> ParkedKeys => _parkedKeys;
 
     public async Task ProcessAsync(ProcessingContext context)
     {
@@ -68,6 +75,7 @@ internal sealed class BacklogSamplingProcessor : IProcessor, IDisposable
             {
                 var backlog = await source.Read(cancellationToken).ConfigureAwait(false);
                 source.Measurements = source.Measure(backlog);
+                source.ParkedKeys = _WithReleasedConsumers(source.ParkedKeys, backlog.ParkedKeys);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -80,6 +88,22 @@ internal sealed class BacklogSamplingProcessor : IProcessor, IDisposable
         }
 
         _measurements = [.. sources.SelectMany(static source => source.Measurements)];
+        _parkedKeys = [.. sources.SelectMany(static source => source.ParkedKeys)];
+    }
+
+    private static ParkedKeyBacklog[] _WithReleasedConsumers(
+        ParkedKeyBacklog[] previous,
+        IReadOnlyList<ParkedKeyBacklog> current
+    )
+    {
+        var parked = current.Select(static entry => entry.ConsumerIdentity).ToHashSet(StringComparer.Ordinal);
+        return
+        [
+            .. current,
+            .. previous
+                .Where(entry => !parked.Contains(entry.ConsumerIdentity))
+                .Select(static entry => entry with { Keys = 0, Messages = 0 }),
+        ];
     }
 
     public void Dispose()
@@ -155,6 +179,8 @@ internal sealed class BacklogSamplingProcessor : IProcessor, IDisposable
         public Func<CancellationToken, ValueTask<BacklogView>> Read { get; } = read;
 
         public BacklogMeasurement[] Measurements { get; set; } = [];
+
+        public ParkedKeyBacklog[] ParkedKeys { get; set; } = [];
 
         public BacklogMeasurement[] Measure(BacklogView backlog)
         {

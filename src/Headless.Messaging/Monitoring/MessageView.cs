@@ -89,6 +89,13 @@ public sealed class MessageView
     public bool IsHeld { get; set; }
 
     /// <summary>
+    /// Gets or sets whether a received inbox row parks its key until an operator replays or discards it, by the same
+    /// rule as <see cref="IInboxOperationsApi.QueryParkedKeysAsync"/>. Set by
+    /// <see cref="IMonitoringApi.ListMessagesAsync"/>.
+    /// </summary>
+    public bool HoldsParkedKey { get; set; }
+
+    /// <summary>
     /// Gets or sets a received inbox row's incarnation, the identity its audited operations fence on, or
     /// <see langword="null"/>. Set by <see cref="IMonitoringApi.ListMessagesAsync"/>.
     /// </summary>

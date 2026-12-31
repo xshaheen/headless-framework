@@ -21,6 +21,7 @@ internal static class SqlServerMessagingSchemaContribution
     public const string TrimIndexesStepVersion = "5";
     public const string RetryPickupStepVersion = "6";
     public const string BinaryKeyCollationStepVersion = "7";
+    public const string KeyParkingStepVersion = "8";
 
     // The additional outbox's own history has one step before this, so its step is the second.
     public const string OutboxCorrelationStepVersion = "2";
@@ -86,6 +87,11 @@ internal static class SqlServerMessagingSchemaContribution
                     BinaryKeyCollationStepVersion,
                     _BinaryKeyCollationDescription,
                     _BinaryKeyCollationSql(schema, options.LeaseHolderMaxLength, inbox: true)
+                ),
+                new SchemaStep(
+                    KeyParkingStepVersion,
+                    "Add the received columns a parked sequential key needs, with an index on the rows that hold one and on replayed positions.",
+                    _KeyParkingSql(schema)
                 ),
             ],
             // Creation order: the audit table references the receipts table, so the reverse drops it first.
@@ -510,6 +516,30 @@ internal static class SqlServerMessagingSchemaContribution
                 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_MessagingReceived_Correlation' AND object_id = OBJECT_ID(N'{received}'))
                     EXEC(N'CREATE NONCLUSTERED INDEX [IX_MessagingReceived_Correlation] ON {received} ([CorrelationId] ASC,[Added] ASC,[Id] ASC)');
                 """;
+    }
+
+    private static string _KeyParkingSql(string schema)
+    {
+        // A failed row that parks its key is rare, so the operator list and the gauges read a small index of those rows
+        // alone. A replayed row stands at the place it took over, which the sequence index does not hold, so the block
+        // lookup reads those rows through their own. Each statement runs through EXEC, so the batch compiles before the
+        // columns it names exist.
+        var received = _Table(schema, "MessagingReceived");
+
+        return $"""
+            IF COL_LENGTH(N'{received}',N'ParksKey') IS NULL
+                EXEC(N'ALTER TABLE {received} ADD [ParksKey] [bit] NOT NULL CONSTRAINT [DF_MessagingReceived_ParksKey] DEFAULT 0');
+
+            IF COL_LENGTH(N'{received}',N'SequencePosition') IS NULL
+                EXEC(N'ALTER TABLE {received} ADD [SequencePosition] [bigint] NULL');
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_MessagingReceived_ParkedKey' AND object_id = OBJECT_ID(N'{received}'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_MessagingReceived_ParkedKey] ON {received} ([TerminalAt] ASC,[Id] ASC) INCLUDE ([Version],[ConsumerIdentity],[SequenceKey],[ParksKey],[StatusName],[NextRetryAt]) WHERE [ParksKey] = 1 AND [SequenceKey] IS NOT NULL AND [StatusName] = N''Failed'' AND [NextRetryAt] IS NULL');
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_MessagingReceived_SequencePosition' AND object_id = OBJECT_ID(N'{received}'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_MessagingReceived_SequencePosition] ON {received} ([Version] ASC,[ConsumerIdentity] ASC,[SequenceKey] ASC,[SequencePosition] ASC) INCLUDE ([StatusName],[NextRetryAt]) WHERE [SequenceKey] IS NOT NULL AND [SequencePosition] IS NOT NULL');
+
+            """;
     }
 
     private static string _RetryPickupSql(string schema)

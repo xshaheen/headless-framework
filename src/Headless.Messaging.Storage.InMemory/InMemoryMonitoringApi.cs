@@ -228,6 +228,7 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
                 ReceivedPending = receivedPending,
                 OldestPublishedPendingAge = _AgeSince(oldestPublished, now),
                 OldestReceivedPendingAge = _AgeSince(oldestReceived, now),
+                ParkedKeys = storage.ReadParkedKeyBacklog(),
             }
         );
     }
@@ -478,6 +479,7 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
             TransportName = received ? null : message.TransportName,
             TenantId = received ? message.InboxKey?.TenantId : null,
             IsHeld = received && message.IsHeld,
+            HoldsParkedKey = received && message.NeedsKeyResolution,
             IncarnationId = message.InboxGeneration?.IncarnationId,
         };
 

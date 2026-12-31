@@ -5,7 +5,7 @@ packages:
 
 # Messaging ordering and throughput
 
-> Part of [Messaging](../messaging.md). Order handling per key with `Sequential()`, what each broker delivers in order, and how to throttle a consumer with a rate limit.
+> Part of [Messaging](../messaging.md). Order handling per key with `Sequential()`, what each broker delivers in order, and how to throttle a consumer with a rate limit. It also covers what happens to a key after one of its messages fails for good.
 
 A consumer handles messages in order only when two things hold: the broker hands them over in order, and the host does not run them side by side. `Sequential()` makes the second hold per routing affinity key on every transport. Without it, order depends on the broker and on running one delivery at a time.
 
@@ -56,17 +56,58 @@ await unit.Outbox.EnqueueAsync(
 ### Retries and waiting messages
 
 - **Retries hold the key.** Immediate retries run inside the first dispatch. A message waiting for a delayed retry keeps its key until it finishes: later messages of the key wait, other keys keep running. A message that keeps failing stalls only its own key, for as long as its failure policy retries it. A parked backlog resumes on retry pickup, not at once.
-- **A failed message releases its key.** Once a message ends `Failed` with no retry left (budget spent, a fail rule, or any other [terminal failure](retries.md#terminal-failure), the ones that call `OnTerminal`), later messages of its key run. `Sequential()` does not keep strict order past a terminal failure. If a later message is wrong without the failed one, detect the gap in the handler, for example with a per-key version on the message.
+- **A failed message releases its key by default.** Once a message ends `Failed` with no retry left (budget spent, a fail rule, or any other [terminal failure](retries.md#terminal-failure), the ones that call `OnTerminal`), later messages of its key run. `Sequential()` does not keep strict order past a terminal failure. If a later message is wrong without the failed one, [park the key](#park-a-key-after-a-failure), or detect the gap in the handler, for example with a per-key version on the message.
 - **A waiting message is not retried early.** A message is stored and acknowledged before it waits, and a stored row becomes eligible for retry pickup after `RetryPolicy.InitialDispatchGrace`. The host puts off that pickup while the message waits. A host that stops or crashes leaves its waiting rows to retry pickup, on whichever host claims them, at most one grace after the last deferral.
-- **Operator re-execution is not ordered.** A requeue or replay of a row that already ended runs without the store check.
+- **Operator re-execution is not ordered,** unless the message parks its key. A replay of any other row that already ended runs without the store check. A replay of a message that parks its key runs in that message's place, before the messages behind it.
 - **Every-instance consumers** cannot be sequential. Tuning one so fails startup.
 - **Batch consumers** cannot be sequential. A batch mixes routing affinity keys, so it cannot keep per-key order: startup refuses `Sequential()` on a consumer that implements `IConsumeBatch<T>`. Messages inside one batch keep their arrival order, and batches run side by side up to `Concurrency`. See [Batch consumers](consumers.md#batch-consumers).
+
+### Park a key after a failure
+
+By default the next message of a key runs once an earlier one fails for good. Park the key instead when a later message is wrong, or harmful, without the earlier one: a balance update after a failed deposit, or a shipment after a failed payment. The failed message then holds its key, and the later messages of the key stay stored, in order, until an operator replays or discards the failed one. Other keys keep running.
+
+```csharp
+services.AddHeadlessMessaging(setup =>
+{
+    setup.UseRabbitMq(rabbit => rabbit.HostName = "localhost");
+    setup.UseInMemoryStorage();
+
+    setup.Tune(
+        "ledger.projection",
+        consumer => consumer.Concurrency(8).Sequential(onTerminalFailure: KeyFailure.Park)
+    );
+});
+```
+
+**The cost: a parked key waits until someone acts.** No timeout, retention window, or limit on parked keys or messages releases it, and new messages of the key keep adding up behind it. Turn parking on only for a consumer whose failures someone watches, and [alert on the parked-key gauges](observability.md#parked-keys).
+
+An operator resolves a parked key in one of two ways, from the **Parked keys** list of the [Messaging dashboard](../dashboards/messaging-module.md#commands) or through [`IInboxOperationsApi`](operations.md#inbox-operations-iinboxoperationsapi):
+
+| Action | Effect |
+| --- | --- |
+| **Re-execute** (`ForceReprocessAsync`) | Runs the failed message again in its own place. When it succeeds, the messages behind it run in order. When it fails for good again, the key stays parked, and the replay is now the message that holds it |
+| **Discard** (`DiscardAsync`) | Releases the key without running the failed message again. The messages behind it run in order, and the failed message stays stored as `Failed` |
+
+- **Fix the cause first.** A replay runs the same stored message, so replay after you fix the handler or the data. Discard when the message must never run.
+- **After a release, the messages run on retry pickup,** within its poll interval, not at once.
+- **Hosts and restarts.** The parked key lives in the store, so every host sees it and it survives a restart.
+- **Retention and deletes.** A message that holds a key is never removed by `InboxRetention`, which counts from the release of the key. A purge of it is refused, and a delete over a filter skips it. Replay or discard it first.
+- **What parks a key.** Every [terminal failure](retries.md#terminal-failure) of a message with a `RoutingAffinityKey` that the inbox admitted. A message without a key never parks. A message the host rejects on arrival, such as one it cannot read, never enters the key's order and does not park it.
+- **Expired messages.** A message past its [`DeliverWithin` deadline](publishing.md#delivery-deadline-deliverwithin) on arrival is stored and fails in its turn, so it parks its key. Messages with deadlines can expire while they wait, and after a release each expired one parks the key again. Avoid short deadlines on a consumer that parks. A replay ignores the deadline. A request that expires before its handler ran is dropped and does not park its key. One that expires after an earlier attempt crashed or failed parks it, because that attempt can have left partial work.
+- **Tenants share a key.** The key is the `RoutingAffinityKey` alone, whichever tenant published the message, so one tenant's failed message holds the messages of every tenant that uses the same value. When tenants must not affect each other, put the tenant id in the `RoutingAffinityKey`.
+- **The setting applies to messages stored after it.** A message keeps the choice it was stored with, so one stored before you turn parking on releases its key, and one stored before you turn it off still parks.
+- **To stop parking, set `KeyFailure` to `Release` and keep `Sequential` on.** Turning `Sequential` off drops the order of the consumer altogether: messages that wait behind a parked key then run past the failed one when they next fall due, within a day, while the key stays listed as parked. Replay or discard every parked key first.
+- **Turn it on after the rollout.** A host on an earlier version of the package releases the key of a message that fails there. Enable parking once every host runs a version that has it.
+- **Storage.** The in-memory, PostgreSQL, and SQL Server storages support it. On a [custom storage](custom-storage.md#inbox-and-ordering-checks) that does not, startup fails and names the consumer.
+
+**Verify:** the `describe` output shows `keyFailure: park` for the consumer. Publish two messages with one `RoutingAffinityKey`, the first of which fails for good: the dashboard's Parked keys list shows one key with one message waiting, and Discard runs the second message.
 
 ### Configuration and logs
 
 - `Headless:Messaging:Consumers:{identity}:Sequential` is `true` or `false` and replaces the `Tune` value. Any other value fails startup.
-- The host manifest writes `sequential: true` with `activeHost`: `keyRouted`, `broker`, `lock`, or `none`.
-- Logs: 4142 (Warning) no messaging lock, every host listens. 4143 (Information) this host took the lock and listens. 4144 (Warning) this host lost the lock and stopped listening. 4145 (Warning) acquiring the lock threw; the host retries after the interval. 4146 (Error) the listening client returned before the host stopped it; the host releases the lock and competes again after the interval. A standby host that finds the lock held logs nothing above Debug.
+- `Headless:Messaging:Consumers:{identity}:KeyFailure` is `Release` or `Park` and replaces the `Tune` value. Any other value fails startup, and so does `Park` on a consumer that is not sequential. Setting `Sequential` to `false` alone also turns parking off.
+- The host manifest writes `sequential: true` with `activeHost`: `keyRouted`, `broker`, `lock`, or `none`. It adds `keyFailure: park` for a consumer that parks.
+- Logs: 4142 (Warning) no messaging lock, every host listens. 4143 (Information) this host took the lock and listens. 4144 (Warning) this host lost the lock and stopped listening. 4145 (Warning) acquiring the lock threw; the host retries after the interval. 4146 (Error) the listening client returned before the host stopped it; the host releases the lock and competes again after the interval. A standby host that finds the lock held logs nothing above Debug. 4171 (Warning) the store failed to put off a message behind a parked key. The message still waits, and retry pickup checks it again more often until the write succeeds.
 
 ## Transport-Specific Ordering
 

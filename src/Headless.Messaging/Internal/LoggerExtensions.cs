@@ -1383,6 +1383,14 @@ internal static partial class LoggerExtensions
     internal static partial void SequenceGatePutBackFailed(this ILogger logger, Exception exception, Guid storageId);
 
     [LoggerMessage(
+        EventId = 4171,
+        EventName = "SequenceKeyParkFailed",
+        Level = LogLevel.Warning,
+        Message = "Putting off message {StorageId}, whose routing affinity key is parked behind a failed message, failed; the message stays blocked, and the retry pickup claims it again at its next due time instead of leaving it until the key is released."
+    )]
+    internal static partial void SequenceKeyParkFailed(this ILogger logger, Exception exception, Guid storageId);
+
+    [LoggerMessage(
         EventId = 4158,
         EventName = "WaitingRowsHoldFailed",
         Level = LogLevel.Warning,

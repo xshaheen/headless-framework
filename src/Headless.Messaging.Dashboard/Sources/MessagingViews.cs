@@ -463,6 +463,12 @@ internal sealed record MessagingRowView
     public bool? IsHeld { get; init; }
 
     /// <summary>
+    /// Whether a received row parks its key until an operator re-executes or discards it; <see langword="null"/> when
+    /// the read did not say.
+    /// </summary>
+    public bool? ParksKey { get; init; }
+
+    /// <summary>
     /// The inbox generation a received row is, set only by the generations read, and <see langword="null"/> there for
     /// a row the store keeps no generation for.
     /// </summary>
@@ -492,6 +498,7 @@ internal sealed record MessagingRowView
             TenantId = view.TenantId,
             Reason = MessagingViews.ReasonOf(view.StatusName, exceptionInfo),
             IsHeld = view.IsHeld,
+            ParksKey = view.HoldsParkedKey,
         };
 
     public static MessagingRowView From(
@@ -700,6 +707,50 @@ internal sealed record MessagingScheduledList(
     string? Reason
 );
 
+/// <summary>
+/// One page of the keys a message parks, the longest parked first, or why the store cannot list them.
+/// </summary>
+internal sealed record MessagingParkedKeyList(
+    string Store,
+    bool Supported,
+    IReadOnlyList<MessagingParkedKeyRow> Items,
+    long TotalCount,
+    string? Reason
+);
+
+/// <summary>One parked key, named by the message that parks it.</summary>
+/// <param name="Id">The object id of the message that parks the key, which Re-execute and Discard act on.</param>
+/// <param name="Status">
+/// <see cref="StatusName.Failed"/>, unless the row is a replay that lost its consumer, which only Discard ends.
+/// </param>
+/// <param name="FailedAt">When the message failed for good; <see langword="null"/> for an unfinished replay.</param>
+/// <param name="ParkedMessages">How many later messages of the key wait behind it.</param>
+internal sealed record MessagingParkedKeyRow(
+    string Id,
+    string MessageId,
+    string Name,
+    string Consumer,
+    MessageLane Lane,
+    StatusName Status,
+    string? TenantId,
+    DateTimeOffset? FailedAt,
+    long ParkedMessages
+)
+{
+    public static MessagingParkedKeyRow From(MessagingObjectId id, ParkedKeyView view) =>
+        new(
+            id.ToString(),
+            view.MessageId,
+            view.MessageName,
+            view.ConsumerIdentity,
+            view.Lane,
+            view.Status,
+            view.TenantId,
+            view.FailedAt,
+            view.ParkedMessages
+        );
+}
+
 /// <summary>One page of the operator ledger, newest first, and the cursor of the next page.</summary>
 internal sealed record MessagingReceiptList(IReadOnlyList<MessagingOperationReceiptView> Items, string? NextCursor);
 
@@ -905,6 +956,7 @@ internal sealed record MessagingListScope
 [JsonSerializable(typeof(MessagingRowList))]
 [JsonSerializable(typeof(MessagingGenerationList))]
 [JsonSerializable(typeof(MessagingScheduledList))]
+[JsonSerializable(typeof(MessagingParkedKeyList))]
 [JsonSerializable(typeof(MessagingReceiptList))]
 [JsonSerializable(typeof(MessagingCircuitList))]
 [JsonSerializable(typeof(MessagingSequentialState))]

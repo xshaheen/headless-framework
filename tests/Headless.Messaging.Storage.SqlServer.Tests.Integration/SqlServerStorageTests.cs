@@ -358,7 +358,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         indexCount.Should().Be(2);
         constraintCount.Should().Be(2);
         receiptColumnCount.Should().Be(9);
-        steps.Should().Equal("1", "2", "3", "4", "5", "6", "7");
+        steps.Should().Equal("1", "2", "3", "4", "5", "6", "7", "8");
     }
 
     [Fact]
@@ -1178,6 +1178,14 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         "SequenceKey",
         "IS NOT NULL"
     )]
+    [InlineData(
+        "MessagingReceived",
+        "IX_MessagingReceived_SequencePosition",
+        "Version,ConsumerIdentity,SequenceKey,SequencePosition",
+        "SequencePosition",
+        "IS NOT NULL"
+    )]
+    [InlineData("MessagingReceived", "IX_MessagingReceived_ParkedKey", "TerminalAt,Id", "ParksKey", "(1)")]
     public async Task should_key_filtered_indexes_with_expected_columns_and_predicates(
         string tableName,
         string indexName,
@@ -1336,33 +1344,48 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [Fact]
     public Task should_serialize_concurrent_keyed_admission_and_sequence_block_reads()
     {
-        return VerifyKeyedAdmissionSerializesWithBlockReadsAsync(async cancellationToken =>
-        {
-            await using var connection = new SqlConnection(fixture.ConnectionString);
-            await connection.OpenAsync(cancellationToken);
+        return VerifyKeyedAdmissionSerializesWithBlockReadsAsync(cancellationToken =>
+            _WaitForTwoLockWaitersAsync("APPLICATION:%", cancellationToken)
+        );
+    }
 
-            // Not sys.dm_tran_locks: the server ends a session that reads it (error 596) when another test module on this
-            // shared server drops its database at that moment.
-            await Eventually.UntilAsync(
-                async token =>
-                    await connection.ExecuteScalarAsync<int>(
-                        new CommandDefinition(
-                            """
-                            SELECT COUNT(*)
-                            FROM sys.dm_exec_requests
-                            WHERE database_id = DB_ID()
-                              AND wait_type LIKE 'LCK[_]M[_]%'
-                              AND wait_resource LIKE 'APPLICATION:%';
-                            """,
-                            cancellationToken: token
-                        )
-                    ) >= 2,
-                TimeSpan.FromSeconds(10),
-                TimeSpan.FromMilliseconds(25),
-                cancellationToken: cancellationToken,
-                conditionExpression: "both concurrent keyed admission and sequence block check to wait on the application lock"
-            );
-        });
+    [Fact]
+    public Task should_serialize_a_key_release_with_putting_a_row_off_behind_the_key()
+    {
+        // Any lock, not only the key's: the release first reads the failed row to learn its key, and on a table this small
+        // the server scans, so that read can stop at the uncommitted row before the release asks for the key's lock.
+        return VerifyKeyReleaseSerializesWithParkingAsync(cancellationToken =>
+            _WaitForTwoLockWaitersAsync("%", cancellationToken)
+        );
+    }
+
+    private async Task _WaitForTwoLockWaitersAsync(string resource, CancellationToken cancellationToken)
+    {
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        // Not sys.dm_tran_locks: the server ends a session that reads it (error 596) when another test module on this
+        // shared server drops its database at that moment.
+        await Eventually.UntilAsync(
+            async token =>
+                await connection.ExecuteScalarAsync<int>(
+                    new CommandDefinition(
+                        """
+                        SELECT COUNT(*)
+                        FROM sys.dm_exec_requests
+                        WHERE database_id = DB_ID()
+                          AND wait_type LIKE 'LCK[_]M[_]%'
+                          AND wait_resource LIKE @resource;
+                        """,
+                        new { resource },
+                        cancellationToken: token
+                    )
+                ) >= 2,
+            TimeSpan.FromSeconds(10),
+            TimeSpan.FromMilliseconds(25),
+            cancellationToken: cancellationToken,
+            conditionExpression: "both callers to wait on a lock"
+        );
     }
 
     private static async Task<IReadOnlyList<MediumMessage>> _ClaimRetryAsync(

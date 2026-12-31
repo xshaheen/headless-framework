@@ -15,6 +15,7 @@ import type {
   RealtimeMetrics,
 } from '../src/parts.tsx'
 import type { HourlyHistory } from '../src/insight.tsx'
+import type { ParkedKeyList } from '../src/views/parked.tsx'
 import type { ScheduledList } from '../src/views/scheduled.tsx'
 
 export const now = new Date('2026-11-05T10:00:00Z')
@@ -90,6 +91,7 @@ function definition(
 
 export const commands: CommandDefinition[] = [
   definition('re-execute', 'Re-execute', 'received', 'confirm', true),
+  definition('discard', 'Discard', 'received', 'confirm'),
   definition('hold', 'Hold', 'received', 'confirm'),
   definition('release', 'Release', 'received', 'confirm'),
   definition('purge', 'Purge', 'received', 'confirm', true),
@@ -110,6 +112,14 @@ function refusal(row: MessageRow | undefined, commandId: string): string | undef
 
   if (commandId === 'messaging.re-execute' || commandId === 'messaging.re-send') {
     return row.status === 'Failed' ? undefined : 'Not failed'
+  }
+
+  if (commandId === 'messaging.discard') {
+    return row.parksKey ? undefined : 'Parks no key'
+  }
+
+  if (commandId === 'messaging.purge') {
+    return row.parksKey ? 'Parks its key — re-execute or discard it first' : undefined
   }
 
   return undefined
@@ -150,6 +160,7 @@ export interface FakeServer {
   circuits?: MessagingCircuit[]
   backlog?: MessagingBacklog
   providers?: MessagingProviders
+  parked?: ParkedKeyList
   scheduled?: ScheduledList
   realtime?: RealtimeMetrics
   hourly?: HourlyHistory
@@ -184,6 +195,7 @@ export function server({
   circuits = [],
   backlog = { asOf: now.toISOString(), stores: [], unavailable: [] },
   providers = { transports: {}, outboxes: [] },
+  parked = { store: 'primary', supported: true, items: [], totalCount: 0 },
   scheduled = { store: 'primary', supported: true, items: [], totalCount: 0 },
   realtime = { seconds: [], publishedPerSecond: [], consumedPerSecond: [], consumeElapsedMs: [] },
   hourly = { interval: 'PT1H', zone: 'UTC', asOf: now.toISOString(), hourStarts: [], stores: [], unavailable: [] },
@@ -249,6 +261,8 @@ export function server({
         return backlog
       case 'messaging/providers':
         return providers
+      case 'messaging/received/parked':
+        return parked
       case 'messaging/scheduled':
         return scheduled
       case 'messaging/metrics/realtime':

@@ -306,6 +306,12 @@ internal sealed class MessagingHostManifestSection(ConsumerRegistry registry, IS
         {
             writer.WriteBoolean("sequential", value: true);
 
+            // Written only when set: an absent field means a message that fails for good releases its key.
+            if (first.KeyFailure is KeyFailure.Park)
+            {
+                writer.WriteString("keyFailure", "park");
+            }
+
             // How hosts share it: by the transport's key routing, by the broker delivering it to one consumer at a
             // time, by the host that holds the messaging lock, or not at all ("none": every host listens).
             var intake = SequentialIntakeResolver.Resolve(

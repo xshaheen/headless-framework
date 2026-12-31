@@ -267,6 +267,23 @@ public sealed class MessagingHostManifestTests : TestBase
 
         invoices.GetProperty("sequential").GetBoolean().Should().BeTrue();
         invoices.GetProperty("concurrency").GetInt32().Should().Be(4);
+        invoices.TryGetProperty("keyFailure", out _).Should().BeFalse("a key is released unless the consumer parks");
+    }
+
+    [Fact]
+    public void should_print_that_a_sequential_consumer_parks_a_failed_key()
+    {
+        using var provider = _BuildProvider(setup =>
+            setup
+                .AddModule<BillingModule>()
+                .Tune(TestConsumers.InvoiceProjection, consumer =>
+                    consumer.Sequential(onTerminalFailure: KeyFailure.Park)
+                )
+        );
+
+        var invoices = _Consumer(_Describe(provider), TestConsumers.InvoiceProjection, "bus");
+
+        invoices.GetProperty("keyFailure").GetString().Should().Be("park");
     }
 
     [Theory]

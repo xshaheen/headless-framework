@@ -33,6 +33,64 @@ public sealed class MessagingOperationEvaluatorTests : TestBase
         }
     }
 
+    [Theory]
+    // The failed row that holds a key: only a discard or a replay may resolve it, held or not.
+    [InlineData(MessagingOperationType.Discard, StatusName.Failed, false, false, false, InboxOperationOutcome.Applied)]
+    [InlineData(MessagingOperationType.Purge, StatusName.Failed, false, false, false, InboxOperationOutcome.KeyParked)]
+    [InlineData(
+        MessagingOperationType.ForceReprocess,
+        StatusName.Failed,
+        false,
+        false,
+        false,
+        InboxOperationOutcome.Applied
+    )]
+    [InlineData(MessagingOperationType.Hold, StatusName.Failed, false, false, false, InboxOperationOutcome.Applied)]
+    // Its unfinished replay: nothing may touch it until it loses its consumer, and then only a discard may.
+    [InlineData(MessagingOperationType.Discard, StatusName.Scheduled, true, false, false, InboxOperationOutcome.Active)]
+    [InlineData(MessagingOperationType.Discard, StatusName.Scheduled, true, true, false, InboxOperationOutcome.Applied)]
+    [InlineData(MessagingOperationType.Discard, StatusName.Scheduled, true, true, true, InboxOperationOutcome.Active)]
+    [InlineData(MessagingOperationType.Purge, StatusName.Scheduled, true, true, false, InboxOperationOutcome.KeyParked)]
+    public void should_let_only_replay_and_discard_resolve_a_row_that_parks_its_key(
+        MessagingOperationType operation,
+        StatusName status,
+        bool hasNextRetry,
+        bool isOrphaned,
+        bool hasLiveClaim,
+        InboxOperationOutcome expected
+    )
+    {
+        foreach (var isHeld in new[] { false, operation is MessagingOperationType.Purge })
+        {
+            var state = new InboxOperationState(
+                status,
+                hasNextRetry,
+                isHeld,
+                IsCurrentGeneration: true,
+                Generation: 0,
+                isOrphaned,
+                hasLiveClaim,
+                GuardsParkedKey: true
+            );
+            MessagingOperationEvaluator.Evaluate(operation, status, state).Should().Be(expected);
+        }
+    }
+
+    [Theory]
+    [InlineData(StatusName.Failed, false, false, InboxOperationOutcome.StateConflict)]
+    [InlineData(StatusName.Succeeded, false, false, InboxOperationOutcome.StateConflict)]
+    [InlineData(StatusName.Scheduled, true, true, InboxOperationOutcome.Active)]
+    public void should_refuse_to_discard_a_row_that_parks_no_key(
+        StatusName status,
+        bool hasNextRetry,
+        bool isOrphaned,
+        InboxOperationOutcome expected
+    )
+    {
+        var state = new InboxOperationState(status, hasNextRetry, false, true, 0, isOrphaned);
+        MessagingOperationEvaluator.Evaluate(MessagingOperationType.Discard, status, state).Should().Be(expected);
+    }
+
     [Fact]
     public void should_return_not_found_for_missing_state()
     {

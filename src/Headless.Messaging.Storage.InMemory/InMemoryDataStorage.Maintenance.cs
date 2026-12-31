@@ -187,9 +187,8 @@ internal sealed partial class InMemoryDataStorage
         cancellationToken.ThrowIfCancellationRequested();
         lock (_receivedUpsertLock)
         {
-            if (ReceivedMessages.TryRemove(id, out var removed))
+            if (_TryRemoveReceived(id))
             {
-                _RemoveFromIdentityIndex(removed);
                 return ValueTask.FromResult(1);
             }
 
@@ -210,15 +209,30 @@ internal sealed partial class InMemoryDataStorage
             foreach (var id in ids)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (ReceivedMessages.TryRemove(id, out var removed))
+                if (_TryRemoveReceived(id))
                 {
-                    _RemoveFromIdentityIndex(removed);
                     deleted++;
                 }
             }
         }
 
         return ValueTask.FromResult(deleted);
+    }
+
+    private bool _TryRemoveReceived(Guid id)
+    {
+        // Removing the row that parks a key would release the key without a trace, so it stays.
+        if (
+            !ReceivedMessages.TryGetValue(id, out var row)
+            || row.GuardsParkedKey
+            || !ReceivedMessages.TryRemove(id, out var removed)
+        )
+        {
+            return false;
+        }
+
+        _RemoveFromIdentityIndex(removed);
+        return true;
     }
 
     private void _RemoveFromIdentityIndex(MemoryMessage removed)

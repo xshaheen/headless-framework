@@ -431,6 +431,7 @@ internal sealed class SubscribeExecutor(
             {
                 return await _EndExpiredRequestAsync(
                         message,
+                        mayHaveRun: true,
                         budget,
                         dispatchServices,
                         executionState,
@@ -533,7 +534,15 @@ internal sealed class SubscribeExecutor(
         // circuit, or for a crashed attempt's lease long after its caller gave up.
         if (RequestEnvelope.IsExpired(message.Lane, message.Origin.Headers, timeProvider.GetUtcNow()))
         {
-            return await _EndExpiredRequestAsync(message, budget, dispatchServices, executionState, cancellationToken)
+            return await _EndExpiredRequestAsync(
+                    message,
+                    // The reservation above counts this attempt, so anything more is an earlier one.
+                    mayHaveRun: message.InlineAttempts > 1 || message.Retries > 0,
+                    budget,
+                    dispatchServices,
+                    executionState,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
@@ -1009,6 +1018,7 @@ internal sealed class SubscribeExecutor(
 
     private async Task<MessagingRetryAttempt> _EndExpiredRequestAsync(
         MediumMessage message,
+        bool mayHaveRun,
         ConsumeRetryBudget budget,
         IServiceProvider dispatchServices,
         RetryExecutionState? executionState,
@@ -1017,6 +1027,9 @@ internal sealed class SubscribeExecutor(
     {
         logger.RequestExpiredBeforeAttempt(message.StorageId);
 
+        // Its caller is gone, so holding the later messages of its key until an operator acts would help nobody. A request
+        // whose handler may have run can have left its work half done, so that one parks its key like any failure.
+        message.ReleasesKey = !mayHaveRun;
         var expired = new RequestExpiredException(RequestEnvelope.GetDeadline(message.Origin.Headers));
         await _SetFailedState(
                 message,

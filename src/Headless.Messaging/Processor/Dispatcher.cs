@@ -20,6 +20,10 @@ internal sealed class Dispatcher
         IRetryDispatcher,
         IProcessingServerShutdown
 {
+    // A release of the key wakes its waiting rows, so this only bounds how long a missed wake could strand one. It is
+    // long because every waiting row is claimed once per interval, out of the pickup capacity all keys share.
+    private static readonly TimeSpan _ParkedKeyRecheck = TimeSpan.FromDays(1);
+
     private readonly ISubscribeExecutor _executor;
     private readonly MessagingMetrics _metrics;
     private readonly ILogger<Dispatcher> _logger;
@@ -1521,6 +1525,7 @@ internal sealed class Dispatcher
     {
         var message = work.Message;
         var grace = _options.RetryPolicy.InitialDispatchGrace;
+        var isParked = false;
         TimeSpan wait;
         try
         {
@@ -1529,6 +1534,7 @@ internal sealed class Dispatcher
                 return false;
             }
 
+            isParked = block.IsParked;
             wait = block.Wait > grace ? block.Wait : grace;
         }
         catch (OperationCanceledException) when (TasksCts.IsCancellationRequested)
@@ -1554,7 +1560,11 @@ internal sealed class Dispatcher
 
         if (work.RetryAttempt is not { } attempt)
         {
-            await _PutBackFirstDispatchAsync(message, wait).ConfigureAwait(false);
+            if (await _PutBackFirstDispatchAsync(message, wait).ConfigureAwait(false) && isParked)
+            {
+                await _ParkAsync(message).ConfigureAwait(false);
+            }
+
             return true;
         }
 
@@ -1562,6 +1572,11 @@ internal sealed class Dispatcher
         {
             // Without a deferral the claim is released, and the retry pickup claims the row again on its next poll.
             await attempt.AbandonAsync().ConfigureAwait(false);
+            if (isParked)
+            {
+                await _ParkAsync(message).ConfigureAwait(false);
+            }
+
             return true;
         }
 
@@ -1582,22 +1597,55 @@ internal sealed class Dispatcher
         {
             _logger.SequenceGatePutBackFailed(e, message.StorageId);
             await attempt.CompleteAsync(leaseClearedByTransition: false).ConfigureAwait(false);
+            return true;
+        }
+
+        if (isParked)
+        {
+            await _ParkAsync(message).ConfigureAwait(false);
         }
 
         return true;
     }
 
-    private async ValueTask _PutBackFirstDispatchAsync(MediumMessage message, TimeSpan wait)
+    /// <summary>
+    /// Keeps a message that was just put back out of retry pickup while its key is parked. The put-back stands on its
+    /// own: when this fails, the message is claimed and put back again each time it falls due.
+    /// </summary>
+    private async ValueTask _ParkAsync(MediumMessage message)
+    {
+        if (_storage is not IKeyParkingStorage parking)
+        {
+            return;
+        }
+
+        try
+        {
+            // Refused when the key was released since the block was read: the message then runs at its put-back time.
+            _ = await parking
+                .ParkReceivedMessageAsync(message, _ParkedKeyRecheck, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _logger.SequenceKeyParkFailed(e, message.StorageId);
+        }
+    }
+
+    private async ValueTask<bool> _PutBackFirstDispatchAsync(MediumMessage message, TimeSpan wait)
     {
         try
         {
             // A refused write means another attempt touched the row since, and that attempt asks the store itself.
-            _ = await _storage.DeferReceivedDispatchAsync(message, wait, CancellationToken.None).ConfigureAwait(false);
+            return await _storage
+                .DeferReceivedDispatchAsync(message, wait, CancellationToken.None)
+                .ConfigureAwait(false);
         }
         catch (Exception e)
         {
             // The row keeps its earlier due time, so the retry pickup still takes it, and asks again.
             _logger.SequenceGatePutBackFailed(e, message.StorageId);
+            return false;
         }
     }
 

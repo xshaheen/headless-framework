@@ -219,6 +219,11 @@ builder.Services.AddHeadlessMessaging(setup =>
     // delivery starts, so one delivery at a time would leave the rest of a burst in the transport, where no backlog
     // counts it; the concurrency stores the whole burst at once.
     setup.Tune(SandboxConsumerIds.StockCounts, consumer => consumer.Concurrency(8));
+    // One change of an account at a time. A change that fails for good keeps its account parked until an operator
+    // re-executes or discards it, while other accounts run.
+    setup.Tune(SandboxConsumerIds.Accounts, consumer =>
+        consumer.Concurrency(4).Sequential(onTerminalFailure: KeyFailure.Park)
+    );
     // One quote every 30 s, the dispatch grace, so a burst waits for its permits past the point where retry pickup
     // claims a row with no lease. The concurrency stores the whole burst at once, as it does for the stock counts.
     setup.Tune(SandboxConsumerIds.CarrierQuotes, consumer =>
@@ -260,6 +265,7 @@ builder.Services.ConfigureMessaging(messaging =>
     messaging.Message(SandboxPaymentCaptured.Topic, MessageLanes.Bus);
     messaging.Message(SandboxShipmentRequested.Topic, MessageLanes.Queue);
     messaging.Message(SandboxStockCounted.Topic, MessageLanes.Queue);
+    messaging.Message(SandboxAccountChanged.Topic, MessageLanes.Queue);
     messaging
         .Message(SandboxDocumentAttached.Topic, MessageLanes.Bus)
         .OnBus(bus => bus.ClaimCheck(SandboxDocumentAttached.ClaimCheckThresholdBytes));

@@ -211,7 +211,7 @@ Deployment settings are keyed by consumer identity. An identity that no register
 | Call | Effect |
 | --- | --- |
 | `Concurrency(byte n)` | Handlers running at once for the identity. On a batch consumer it counts batches, not messages. `0` is rejected |
-| `Sequential()` | One message per routing affinity key at a time; see [Sequential consumers](ordering.md#sequential-consumers) |
+| `Sequential(bool enabled = true, KeyFailure? onTerminalFailure = null)` | One message per routing affinity key at a time; see [Sequential consumers](ordering.md#sequential-consumers). `KeyFailure.Park` holds a key after one of its messages fails for good; see [Park a key after a failure](ordering.md#park-a-key-after-a-failure). Omitted, it keeps what an earlier `Tune` set, `Release` by default |
 | `RateLimit(ConsumerRateLimit)` | Throttles handler starts; see [Consumer Rate Limit](ordering.md#consumer-rate-limit) |
 | `InboxRetention(TimeSpan)` | Terminal inbox generations kept this long, positive whole seconds. Default 30 days |
 | `CircuitBreaker(Action<ConsumerCircuitBreakerOptions>)` | See [Circuit Breaker](retries.md#circuit-breaker) |
@@ -238,6 +238,7 @@ Inbox retention bounds duplicate suppression. While a message's inbox row is ret
 - `FailurePolicy:ImmediateRetries`, `FailurePolicy:DelayedRetries`, `FailurePolicy:DelayedInitialDelay`, `FailurePolicy:DelayedMaxDelay`.
 - `RateLimit`, holding exactly one of `FixedWindow:PermitLimit` with `FixedWindow:Window`, or `TokenBucket:TokenLimit`, `TokenBucket:TokensPerPeriod`, and `TokenBucket:ReplenishmentPeriod`.
 - `Sequential`, `true` or `false`.
+- `KeyFailure`, `Release` or `Park`. `Park` needs a sequential consumer.
 - `Rehearse`, `true` or `false`.
 - `Batch:MaxSize` (1 to 1000), `Batch:MaxWait`, a positive `TimeSpan` such as `00:00:01`, and `Batch:Intake` (1 to 255). Set any of them alone, and the others keep their `Tune` value or default. Only a batch consumer accepts them.
 - `Transport`, the name of a [named transport](transports.md#named-transports).
@@ -287,6 +288,7 @@ services.AddHeadlessMessaging(setup =>
 When a startup check or a test needs a consumer's resolved settings, read them from `IConsumerRegistry`, not by parsing the `describe` JSON. Each `ConsumerMetadata` entry carries the values after `Tune`, configuration, and the host default resolve:
 
 - `Sequential` is `true` when `Tune` or `Sequential` configuration made the consumer handle one message per routing affinity key at a time.
+- `KeyFailure` is `Park` when a message that fails for good holds its key, else `Release`.
 - `FailurePolicy` is the resolved `FailurePolicyDefinition`: the `Tune` policy, else the declared one, else the host default, with `FailurePolicy:*` configuration applied over it. It is `null` for an every-instance consumer, which never retries.
 - `Concurrency`, `InboxRetention`, `EveryInstance`, `Rehearse`, and `TransportName` carry their resolved values too.
 

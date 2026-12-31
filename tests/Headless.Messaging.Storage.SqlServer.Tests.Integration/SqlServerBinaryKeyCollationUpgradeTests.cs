@@ -51,6 +51,15 @@ public sealed class SqlServerBinaryKeyCollationUpgradeTests(SqlServerTestFixture
             priorSteps,
             objects: latest.Objects
         );
+        // Later steps add indexes and columns of their own, so the comparison stops at this one.
+        var upgraded = new SchemaContribution(
+            latest.Feature,
+            latest.Dialect,
+            latest.CreateConnection,
+            latest.Schema,
+            [.. priorSteps, step],
+            objects: latest.Objects
+        );
 
         try
         {
@@ -61,7 +70,7 @@ public sealed class SqlServerBinaryKeyCollationUpgradeTests(SqlServerTestFixture
             var columnsBefore = await _TargetColumnsAsync(schema, outbox);
 
             // when: provisioning applies the binary-collation step on populated tables
-            var provisioned = await new SchemaRunner([latest]).ApplyAsync(AbortToken);
+            var provisioned = await new SchemaRunner([upgraded]).ApplyAsync(AbortToken);
 
             // then: only the new step ran, index definitions and column metadata remain intact, seeded wide
             // LeaseHolder values survive without truncation, and every target column uses Latin1_General_100_BIN2

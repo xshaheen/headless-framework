@@ -547,6 +547,12 @@ public static class MessagingGuarantees
             realSystem: false,
             "On a transport without key routing or a single active consumer, only the host holding a sequential consumer's lock listens, and another host takes over its backlog in publish order when it stops or loses the lock."
         ),
+        _Bound(
+            "MSG-LANE-09",
+            GuaranteeArea.Lanes,
+            realSystem: false,
+            "On a sequential consumer that parks, a message that fails for good holds the later messages of its key, on every host and across a restart, until an operator replays or discards it; they then run in admission order, and other keys run throughout."
+        ),
         // Envelope
         _Bound(
             "MSG-ENV-01",

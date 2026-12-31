@@ -128,13 +128,15 @@ public sealed class SqlServerTrimIndexesTests(SqlServerTestFixture fixture) : Te
         await monitoring.GetHourlyFailedJobsAsync(MessageType.Publish, AbortToken);
         await monitoring.GetBacklogAsync(AbortToken);
 
-        // then: each statement's plan names the filtered index, and none reads the clustered index end to end
+        // then: the plan of each statement that reads the published table names the filtered index, and none reads
+        // the clustered index end to end
         counted.Count.Should().Be(5);
         listed.Items.Should().HaveCount(5);
         failed.Should().Be(5);
         var plans = (await SqlServerQueryStore.ReadAsync(connection, _schema, AbortToken))
             .Where(static x =>
                 !x.QueryText.Contains("INSERT INTO", StringComparison.Ordinal)
+                && x.QueryText.Contains("[MessagingPublished]", StringComparison.Ordinal)
                 && (
                     x.QueryText.Contains("'Succeeded'", StringComparison.Ordinal)
                     || x.QueryText.Contains("'Failed'", StringComparison.Ordinal)

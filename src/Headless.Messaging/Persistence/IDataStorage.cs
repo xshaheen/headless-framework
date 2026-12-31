@@ -558,7 +558,8 @@ public interface IDataStorage
     /// </summary>
     /// <remarks>
     /// "Earlier" is admission order, which the store records per row. "Unfinished" is any row that is not terminal:
-    /// queued, running, or failed with a retry still due. The lookup is keyed by the row's
+    /// queued, running, or failed with a retry still due. A row that failed for good and <see cref="MediumMessage.ParksKey"/>
+    /// blocks too, reported as <see cref="SequenceBlock.IsParked"/>. The lookup is keyed by the row's
     /// <see cref="MediumMessage.StorageId"/> and reads the key the store wrote at admission, so a row admitted
     /// without a key, or one whose key a terminal write cleared, is never blocked. The store computes
     /// <see cref="SequenceBlock.Wait"/> on its own clock so replica clock skew cannot shift the hold. The default
@@ -1041,6 +1042,10 @@ public interface IDataStorage
     /// <summary>
     /// Deletes a single received message row by its storage id.
     /// </summary>
+    /// <remarks>
+    /// A row that parks its key, or the unfinished replay of one, is left in place and not counted: deleting it would
+    /// release the key without an operator's decision.
+    /// </remarks>
     /// <param name="id">The internal storage row identifier.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The number of rows deleted (0 or 1).</returns>
@@ -1049,6 +1054,10 @@ public interface IDataStorage
     /// <summary>
     /// Deletes multiple received message rows by their storage ids in a single operation.
     /// </summary>
+    /// <remarks>
+    /// Rows that park their key, and unfinished replays of such rows, are left in place and not counted, as in
+    /// <see cref="DeleteReceivedMessageAsync"/>.
+    /// </remarks>
     /// <param name="ids">The internal storage row identifiers to delete.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The number of rows deleted.</returns>

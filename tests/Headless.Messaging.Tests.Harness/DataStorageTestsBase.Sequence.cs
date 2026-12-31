@@ -238,10 +238,17 @@ public abstract partial class DataStorageTestsBase
     private static async Task<MediumMessage> _AdmitSequencedAsync(
         IDataStorage storage,
         string consumerIdentity,
-        string? sequenceKey
+        string? sequenceKey,
+        bool parksKey = false,
+        string? tenantId = null
     )
     {
         var origin = CreateMessage(messageName: "orders.sequenced");
+        if (tenantId is not null)
+        {
+            origin.Headers[Headers.TenantId] = tenantId;
+        }
+
         var admitted = await storage.AdmitReceivedMessageAsync(
             origin.Name,
             consumerIdentity,
@@ -253,6 +260,7 @@ public abstract partial class DataStorageTestsBase
                 Content = string.Empty,
                 Lane = MessageLane.Bus,
                 SequenceKey = sequenceKey,
+                ParksKey = parksKey,
             },
             cancellationToken: AbortToken
         );
@@ -266,14 +274,17 @@ public abstract partial class DataStorageTestsBase
         IDataStorage storage,
         MediumMessage message,
         StatusName state,
-        RetryDelay? retryDelay
+        RetryDelay? retryDelay,
+        bool isClaimed = false
     )
     {
         var original = message.InlineAttempts;
         message.InlineAttempts++;
-        (await storage.LeaseReceiveAndReserveAttemptAsync(message, TimeSpan.FromMinutes(1), original, AbortToken))
-            .Should()
-            .BeTrue();
+        // A row the retry pickup claimed already holds its lease, so its attempt is only reserved.
+        var reserved = isClaimed
+            ? await storage.ReserveReceiveAttemptAsync(message, original, AbortToken)
+            : await storage.LeaseReceiveAndReserveAttemptAsync(message, TimeSpan.FromMinutes(1), original, AbortToken);
+        reserved.Should().BeTrue();
         (
             await storage.ChangeReceiveRetryStateAsync(
                 message,

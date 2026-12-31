@@ -368,8 +368,9 @@ internal sealed partial class RelationalDataStorage
         // Expiry is decided against the database clock by the purge, so the database clock also stamps it.
         var received = _IsReceived(table);
         var receivedAssignments = received
-            // The inbox generation ends, and its retention starts, and the row stops holding its sequential key.
-            ? $", {_t.SequenceKey}=NULL, {_t.AttemptId}=CASE WHEN {_t.IsInboxRecord} = {_t.True} THEN NULL ELSE {_t.AttemptId} END, {_t.TerminalAt}=CASE WHEN {_t.IsInboxRecord} = {_t.True} THEN {SqlDialectTokens.Now} ELSE {_t.TerminalAt} END, {_t.EffectiveExpiresAt}=CASE WHEN {_t.IsInboxRecord} = {_t.True} THEN {_dialect.ShiftBySeconds(SqlDialectTokens.Now, _t.InboxRetentionSeconds)} ELSE {_t.EffectiveExpiresAt} END"
+            // The inbox generation ends, and its retention starts, and the row stops holding its sequential key. A row
+            // that parks its key keeps it, and its retention starts when the key is released.
+            ? $", {_t.SequenceKey}=CASE WHEN {_t.ParksKey} = {_t.True} THEN {_t.SequenceKey} END, {_t.AttemptId}=CASE WHEN {_t.IsInboxRecord} = {_t.True} THEN NULL ELSE {_t.AttemptId} END, {_t.TerminalAt}=CASE WHEN {_t.IsInboxRecord} = {_t.True} THEN {SqlDialectTokens.Now} ELSE {_t.TerminalAt} END, {_t.EffectiveExpiresAt}=CASE WHEN {_t.IsInboxRecord} = {_t.True} AND {_t.ParksKey} = {_t.False} THEN {_dialect.ShiftBySeconds(SqlDialectTokens.Now, _t.InboxRetentionSeconds)} ELSE {_t.EffectiveExpiresAt} END"
             : string.Empty;
 
         const string savepointName = "headless_poison_mark_batch";

@@ -16,6 +16,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Helpers;
 using Tests.Simulation;
+using Fixture = Headless.Messaging.GeneratedModuleFixture;
 
 namespace Tests;
 
@@ -888,6 +889,37 @@ public sealed class BootstrapperTests : TestBase
                 "the processor must receive the messaging-keyed provider, not the un-keyed app-level one"
             );
         injected.Should().NotBeSameAs(appLevelProvider);
+    }
+
+    [Fact]
+    public async Task should_refuse_to_start_a_consumer_that_parks_on_a_storage_that_cannot()
+    {
+        // given: a consumer that parks a failed key, on a storage that never declared support for it
+        await using var never = new PhasedProcessingServer();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<Fixture.FixtureProbe>();
+        services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            setup.UseProcessLocalInMemoryStorage();
+            setup.AddModule<Fixture.FixtureModule>();
+            setup.Tune(Fixture.LedgerProjection.Identity, consumer =>
+                consumer.Sequential(onTerminalFailure: KeyFailure.Park)
+            );
+        });
+        services.Replace(ServiceDescriptor.Singleton(Substitute.For<IDataStorage>()));
+        services.AddSingleton<IProcessingServer>(never);
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IBootstrapper>().BootstrapAsync(AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage($"*'{Fixture.LedgerProjection.Identity}' parks a key*does not support it*");
+        never.StartCount.Should().Be(0);
     }
 
     private ServiceProvider _CreateProvider(

@@ -52,6 +52,8 @@ internal sealed class MessagingMetrics
     internal const string BacklogPendingName = "headless.messaging.backlog.pending";
     internal const string BacklogOldestAgeName = "headless.messaging.backlog.oldest_age";
     internal const string SequentialWaitingName = "headless.messaging.sequential.waiting";
+    internal const string SequentialParkedKeysName = "headless.messaging.sequential.parked_keys";
+    internal const string SequentialParkedMessagesName = "headless.messaging.sequential.parked_messages";
     internal const string RetentionDeletedName = "headless.messaging.retention.deleted";
 
     // --- Attribute (tag) names --------------------------------------------------------------------------------
@@ -229,6 +231,8 @@ internal sealed class MessagingMetrics
     private readonly Counter<long> _consumeTerminal;
     private readonly ObservableGauge<long> _backlogPending;
     private readonly ObservableGauge<double> _backlogOldestAge;
+    private readonly ObservableGauge<long> _sequentialParkedKeys;
+    private readonly ObservableGauge<long> _sequentialParkedMessages;
     private readonly ObservableGauge<long> _sequentialWaiting;
     private readonly Counter<long> _retentionDeleted;
 
@@ -311,6 +315,18 @@ internal sealed class MessagingMetrics
             unit: "{message}",
             description: "Messages a sequential consumer has stored and taken in on this host that wait to run, behind an earlier message of their key or for a free concurrency slot."
         );
+        _sequentialParkedKeys = meter.CreateObservableGauge(
+            SequentialParkedKeysName,
+            () => _ObserveParkedKeys(static parked => parked.Keys),
+            unit: "{key}",
+            description: "Keys of a sequential consumer that a message which failed for good holds back until an operator replays or discards it, as of the backlog sampler's last read. Every host reports the shared store, so take the maximum across hosts."
+        );
+        _sequentialParkedMessages = meter.CreateObservableGauge(
+            SequentialParkedMessagesName,
+            () => _ObserveParkedKeys(static parked => parked.Messages),
+            unit: "{message}",
+            description: "Messages of a sequential consumer that wait behind its parked keys, as of the backlog sampler's last read. Every host reports the shared store, so take the maximum across hosts."
+        );
         _retentionDeleted = meter.CreateCounter<long>(
             RetentionDeletedName,
             unit: "{row}",
@@ -346,6 +362,8 @@ internal sealed class MessagingMetrics
         || _backlogPending.Enabled
         || _backlogOldestAge.Enabled
         || _sequentialWaiting.Enabled
+        || _sequentialParkedKeys.Enabled
+        || _sequentialParkedMessages.Enabled
         || _retentionDeleted.Enabled;
 
     internal void RegisterBacklogSampler(BacklogSamplingProcessor sampler)
@@ -777,6 +795,20 @@ internal sealed class MessagingMetrics
         }
     }
 
+    private IEnumerable<Measurement<long>> _ObserveParkedKeys(Func<ParkedKeyBacklog, long> value)
+    {
+        foreach (var sampler in _backlogSamplers.Keys)
+        {
+            foreach (var parked in sampler.ParkedKeys)
+            {
+                yield return new Measurement<long>(
+                    value(parked),
+                    new KeyValuePair<string, object?>(TagConsumerGroupName, parked.ConsumerIdentity)
+                );
+            }
+        }
+    }
+
     private IEnumerable<Measurement<long>> _ObserveSequentialWaiting()
     {
         // Sum by consumer so overlapping dispatchers on this host never duplicate a set of attributes.
@@ -910,6 +942,9 @@ internal enum InboxMetricOutcome
     // A delivery stored as a poison row on arrival: no consumer attempt ran, so neither a spent budget nor an expiry
     // describes it, and an operator tells malformed or unroutable input apart from handler failures by it.
     FailedOnArrival = 15,
+
+    // An operator released the key a failed row held, without running the row again.
+    Discarded = 16,
 }
 
 /// <summary>How inbox measurements treat the tenant dimension, resolved once from the host configuration.</summary>

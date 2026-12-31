@@ -9,13 +9,13 @@ using Headless.Messaging.Persistence;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using CircuitRefusals = (string? Reset, string? ForceOpen);
-using ReceivedRefusals = (string? ReExecute, string? Purge, string? Hold, string? Release);
+using ReceivedRefusals = (string? ReExecute, string? Discard, string? Purge, string? Hold, string? Release);
 using ScheduledRefusals = (string? DispatchNow, string? Revoke);
 
 namespace Headless.Messaging.Dashboard;
 
 /// <summary>
-/// The Messaging module's commands: Re-execute, Purge, Hold, and Release on a received row; Re-send, Delete, Dispatch
+/// The Messaging module's commands: Re-execute, Discard, Purge, Hold, and Release on a received row; Re-send, Delete, Dispatch
 /// now, and Revoke on a published row; Reset and Force open on a circuit; and Reset back-pressure on a node.
 /// Re-execute, Purge, Re-send, and Delete also run over a filter as Operations.
 /// </summary>
@@ -60,11 +60,14 @@ internal sealed class MessagingCommands(
     internal const string Gone = "Gone";
     internal const string OtherNode = "Served by another node";
     internal const string StillProcessing = "Still processing";
+    internal const string ReplayLostConsumer = "Its consumer is gone — discard it";
     internal const string ReleaseFirst = "Release first";
     internal const string HeldReleaseFirst = "Held — release first";
     internal const string AlreadyHeld = "Already held";
     internal const string NotHeld = "Not held";
     internal const string NotFailed = "Not failed";
+    internal const string ParksNoKey = "Parks no key";
+    internal const string KeyParked = "Parks its key — re-execute or discard it first";
     internal const string Changed = "Changed since it was read";
     internal const string OperationIdUsed = "Operation id already used";
     internal const string NotSupportedForOutboxes = "Not supported for additional outboxes";
@@ -81,6 +84,7 @@ internal sealed class MessagingCommands(
     private const string _Prefix = MessagingDashboardOptions.ModuleId + ".";
 
     public const string ReExecuteId = _Prefix + "re-execute";
+    public const string DiscardId = _Prefix + "discard";
     public const string PurgeId = _Prefix + "purge";
     public const string HoldId = _Prefix + "hold";
     public const string ReleaseId = _Prefix + "release";
@@ -111,6 +115,13 @@ internal sealed class MessagingCommands(
         {
             Id = ReExecuteId,
             Label = "Re-execute",
+            ObjectKind = MessagingViews.ReceivedKind,
+            Confirmation = DashboardConfirmation.Confirm,
+        },
+        new()
+        {
+            Id = DiscardId,
+            Label = "Discard",
             ObjectKind = MessagingViews.ReceivedKind,
             Confirmation = DashboardConfirmation.Confirm,
         },
@@ -195,6 +206,11 @@ internal sealed class MessagingCommands(
             keepsRow: true,
             (MessageType.Subscribe, MessageOperationKind.ReExecute)
         ),
+        [DiscardId] = _Received(
+            static rules => rules.Discard,
+            static (inbox, write, token) => inbox.DiscardAsync(write, token),
+            keepsRow: true
+        ),
         [PurgeId] = _Received(
             static rules => rules.Purge,
             static (inbox, write, token) => inbox.PurgeAsync(write, token),
@@ -268,10 +284,17 @@ internal sealed class MessagingCommands(
             {
                 case MessagingViews.ReceivedKind:
                 {
-                    var (reExecute, purge, hold, release) = authority.IsSuccess
+                    var (reExecute, discard, purge, hold, release) = authority.IsSuccess
                         ? await _ReceivedRefusalsAsync(target, cancellationToken).ConfigureAwait(false)
-                        : (NeedsNamedOperator, NeedsNamedOperator, NeedsNamedOperator, NeedsNamedOperator);
+                        : (
+                            NeedsNamedOperator,
+                            NeedsNamedOperator,
+                            NeedsNamedOperator,
+                            NeedsNamedOperator,
+                            NeedsNamedOperator
+                        );
                     answers.Add(_Answer(target, ReExecuteId, reExecute));
+                    answers.Add(_Answer(target, DiscardId, discard));
                     answers.Add(_Answer(target, PurgeId, purge));
                     answers.Add(_Answer(target, HoldId, hold));
                     answers.Add(_Answer(target, ReleaseId, release));
@@ -943,7 +966,7 @@ internal sealed class MessagingCommands(
     {
         var (_, view, refusal) = await _ReadReceivedAsync(target.Id, cancellationToken).ConfigureAwait(false);
 
-        return refusal is null ? _ReceivedRules(view!) : (refusal, refusal, refusal, refusal);
+        return refusal is null ? _ReceivedRules(view!) : (refusal, refusal, refusal, refusal, refusal);
     }
 
     private async Task<(string? Resend, string? Delete, string? DispatchNow, string? Revoke)> _PublishedRefusalsAsync(
@@ -1187,12 +1210,19 @@ internal sealed class MessagingCommands(
 
     private static ReceivedRefusals _ReceivedRules(MessageView view)
     {
+        // A row that parks a key can be a replay that lost its consumer: it never finishes, so only Discard ends it.
+        var discard = view.HoldsParkedKey ? null : ParksNoKey;
+        var purge = view.HoldsParkedKey ? KeyParked : null;
+
         if (!_IsTerminal(view))
         {
-            return (StillProcessing, StillProcessing, StillProcessing, view.IsHeld ? null : NotHeld);
+            var unfinished = view.HoldsParkedKey ? ReplayLostConsumer : StillProcessing;
+            return (unfinished, discard, purge ?? unfinished, unfinished, view.IsHeld ? null : NotHeld);
         }
 
-        return view.IsHeld ? (ReleaseFirst, HeldReleaseFirst, AlreadyHeld, null) : (null, null, null, NotHeld);
+        return view.IsHeld
+            ? (ReleaseFirst, discard, purge ?? HeldReleaseFirst, AlreadyHeld, null)
+            : (null, discard, purge, null, NotHeld);
     }
 
     private static (string? Resend, string? Delete) _PublishedRules(MessageView view)
@@ -1530,6 +1560,7 @@ internal sealed class MessagingCommands(
             InboxOperationOutcome.NotFound => Gone,
             InboxOperationOutcome.Active => StillProcessing,
             InboxOperationOutcome.Held => HeldReleaseFirst,
+            InboxOperationOutcome.KeyParked => KeyParked,
             InboxOperationOutcome.OperationConflict => OperationIdUsed,
             _ => Changed,
         };

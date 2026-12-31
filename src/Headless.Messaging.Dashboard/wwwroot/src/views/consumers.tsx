@@ -466,6 +466,11 @@ function ConsumerPanel({
                       : format.number(consumer.concurrency)}
                   </GridField>
                   {consumer.sequential ? <GridField label="Ordering">One at a time per key</GridField> : null}
+                  {consumer.sequential && consumer.keyFailure === 'park' ? (
+                    <GridField label="After a failure">
+                      <NodeLink to={`parked?consumer=${encodeURIComponent(consumer.identity)}`}>Parks the key</NodeLink>
+                    </GridField>
+                  ) : null}
                   {batch ? (
                     <GridField label="Batch">
                       {`${format.number(batch.maxSize)} messages / ${formatSeconds(batch.maxWaitSeconds, format.number)}`}

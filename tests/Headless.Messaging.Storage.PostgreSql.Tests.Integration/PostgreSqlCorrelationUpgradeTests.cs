@@ -71,7 +71,7 @@ public sealed class PostgreSqlCorrelationUpgradeTests(PostgreSqlTestFixture fixt
             (await start.Should().ThrowAsync<Exception>())
                 .Which.Message.Should()
                 .Contain(
-                    $"Steps {PostgreSqlMessagingSchemaContribution.CorrelationStepVersion}, {PostgreSqlMessagingSchemaContribution.SequenceIndexStepVersion}, {PostgreSqlMessagingSchemaContribution.TrimIndexesStepVersion}, {PostgreSqlMessagingSchemaContribution.ContentSearchRemovalStepVersion}, {PostgreSqlMessagingSchemaContribution.RetryPickupStepVersion} of Messaging"
+                    $"Steps {PostgreSqlMessagingSchemaContribution.CorrelationStepVersion}, {PostgreSqlMessagingSchemaContribution.SequenceIndexStepVersion}, {PostgreSqlMessagingSchemaContribution.TrimIndexesStepVersion}, {PostgreSqlMessagingSchemaContribution.ContentSearchRemovalStepVersion}, {PostgreSqlMessagingSchemaContribution.RetryPickupStepVersion}, {PostgreSqlMessagingSchemaContribution.KeyParkingStepVersion} of Messaging"
                 );
 
             // when: provisioning runs
@@ -105,6 +105,11 @@ public sealed class PostgreSqlCorrelationUpgradeTests(PostgreSqlTestFixture fixt
                         schema,
                         "Messaging",
                         PostgreSqlMessagingSchemaContribution.RetryPickupStepVersion
+                    ),
+                    new SchemaAppliedStep(
+                        schema,
+                        "Messaging",
+                        PostgreSqlMessagingSchemaContribution.KeyParkingStepVersion
                     )
                 );
             (await _ReadHistoryAsync(schema)).Take(historyBefore.Count).Should().Equal(historyBefore);

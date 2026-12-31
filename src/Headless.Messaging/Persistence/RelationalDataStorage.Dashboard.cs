@@ -205,7 +205,7 @@ internal sealed partial class RelationalDataStorage
         where += scope.Kind switch
         {
             MessageOperationKind.ReExecute => $" AND {_t.IsCurrentGeneration} = {_t.True}",
-            MessageOperationKind.Delete => $" AND {_t.IsHeld} = {_t.False}",
+            MessageOperationKind.Delete => $" AND {_t.IsHeld} = {_t.False} AND NOT {_t.GuardsParkedKey}",
             _ => throw new ArgumentOutOfRangeException(nameof(scope), scope.Kind, "Unknown Operation kind."),
         };
 

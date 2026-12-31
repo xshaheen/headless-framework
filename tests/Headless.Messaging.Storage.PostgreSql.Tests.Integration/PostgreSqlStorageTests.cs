@@ -383,7 +383,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         indexCount.Should().Be(2);
         constraintCount.Should().Be(2);
         receiptColumnCount.Should().Be(9);
-        steps.Should().Equal("1", "2", "3", "4", "5", "6", "7", "8");
+        steps.Should().Equal("1", "2", "3", "4", "5", "6", "7", "8", "9");
     }
 
     [Fact]
@@ -1117,6 +1117,13 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         "sequence_key",
         "IS NOT NULL"
     )]
+    [InlineData(
+        "idx_messaging_received_sequence_position",
+        "version,consumer_identity,sequence_key,sequence_position",
+        "sequence_position",
+        "IS NOT NULL"
+    )]
+    [InlineData("idx_messaging_received_parked_key", "terminal_at,id", "parks_key", "Failed")]
     public async Task should_key_partial_indexes_with_expected_columns_and_predicates(
         string indexName,
         string expectedColumnsCsv,
@@ -1529,30 +1536,38 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     [Fact]
     public Task should_serialize_concurrent_keyed_admission_and_sequence_block_reads()
     {
-        return VerifyKeyedAdmissionSerializesWithBlockReadsAsync(async cancellationToken =>
-        {
-            await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-            await connection.OpenAsync(cancellationToken);
-            await Eventually.UntilAsync(
-                async token =>
-                    await connection.ExecuteScalarAsync<long>(
-                        new CommandDefinition(
-                            """
-                            SELECT COUNT(*)
-                            FROM pg_locks
-                            WHERE locktype = 'advisory'
-                              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                              AND NOT granted;
-                            """,
-                            cancellationToken: token
-                        )
-                    ) >= 2,
-                TimeSpan.FromSeconds(10),
-                TimeSpan.FromMilliseconds(25),
-                cancellationToken: cancellationToken,
-                conditionExpression: "both concurrent keyed admission and sequence block check to wait on the advisory lock"
-            );
-        });
+        return VerifyKeyedAdmissionSerializesWithBlockReadsAsync(_WaitForTwoSequenceLockWaitersAsync);
+    }
+
+    [Fact]
+    public Task should_serialize_a_key_release_with_putting_a_row_off_behind_the_key()
+    {
+        return VerifyKeyReleaseSerializesWithParkingAsync(_WaitForTwoSequenceLockWaitersAsync);
+    }
+
+    private async Task _WaitForTwoSequenceLockWaitersAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        await Eventually.UntilAsync(
+            async token =>
+                await connection.ExecuteScalarAsync<long>(
+                    new CommandDefinition(
+                        """
+                        SELECT COUNT(*)
+                        FROM pg_locks
+                        WHERE locktype = 'advisory'
+                          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                          AND NOT granted;
+                        """,
+                        cancellationToken: token
+                    )
+                ) >= 2,
+            TimeSpan.FromSeconds(10),
+            TimeSpan.FromMilliseconds(25),
+            cancellationToken: cancellationToken,
+            conditionExpression: "both callers to wait on the advisory lock"
+        );
     }
 
     private static Task _WaitForAdvisoryLockWaiterAsync(

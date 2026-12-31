@@ -57,7 +57,7 @@ public sealed class MessagingCommandTests : TestBase
             .GetProperty("commands")
             .EnumerateArray()
             .ToArray();
-        commands.Should().HaveCount(4);
+        commands.Should().HaveCount(5);
         commands.Should().OnlyContain(command => !command.GetProperty("allowed").GetBoolean());
         commands
             .Select(command => command.GetProperty("disabledReason").GetString())

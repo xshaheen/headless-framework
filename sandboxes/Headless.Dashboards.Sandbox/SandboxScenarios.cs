@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Security.Claims;
+using System.Security.Cryptography;
 using Headless.Checks;
 using Headless.Jobs;
 using Headless.Messaging;
@@ -111,6 +112,8 @@ public static class SandboxScenarios
             "Six Queue-lane messages for sandbox.carrier-quotes, which handles one every 30 s: rows that wait for a permit past the dispatch grace while other consumers' retries still run on time.",
         ["message-batch"] =
             "1,100 Queue-lane stock movements for sandbox.stock-levels, which handles them in batches of up to 500 or 1 s of waiting.",
+        ["message-parked-key"] =
+            "Five Queue-lane changes for sandbox.accounts, which handles an account's changes in order: the first of three for one account fails for good and parks the other two, while another account's two changes run.",
         ["claim-check"] =
             "Two documents over the documents lane's 1 KiB claim-check threshold and one under it: two claimed published rows and their claimed received rows, whose bodies sit as files under the claim-check folder, beside one stored whole.",
         ["message-publish-failed"] =
@@ -223,6 +226,7 @@ public static class SandboxScenarios
             "message-backlog" => await _EnqueueStockCountsAsync(queue, cancellationToken),
             "message-rate-limited" => await _EnqueueQuotesAsync(queue, cancellationToken),
             "message-batch" => await _EnqueueStockMovementsAsync(queue, cancellationToken),
+            "message-parked-key" => await _EnqueueAccountChangesAsync(queue, cancellationToken),
             "claim-check" => await _PublishDocumentsAsync(bus, cancellationToken),
             "message-publish-failed" =>
             [
@@ -799,6 +803,38 @@ public static class SandboxScenarios
         {
             var message = new SandboxStockCounted(Sku: 4001 + index, CountSeconds: 45 + (30 * index));
             receipts.Add(_Id(await queue.EnqueueAsync(SandboxStockCounted.Topic, message, cancellationToken)));
+        }
+
+        return receipts;
+    }
+
+    // A new pair of accounts on every run, so a key an earlier run left parked holds none of this run's changes.
+    private static async Task<IReadOnlyList<string>> _EnqueueAccountChangesAsync(
+        IQueue queue,
+        CancellationToken cancellationToken
+    )
+    {
+        var parked = RandomNumberGenerator.GetInt32(10_000, 1_000_000);
+        var running = parked + 1_000_000;
+        SandboxAccountChanged[] changes =
+        [
+            new(parked, Change: 1, ShouldFail: true),
+            new(parked, Change: 2, ShouldFail: false),
+            new(parked, Change: 3, ShouldFail: false),
+            new(running, Change: 1, ShouldFail: false),
+            new(running, Change: 2, ShouldFail: false),
+        ];
+
+        var receipts = new List<string>();
+        foreach (var change in changes)
+        {
+            var options = new QueueOptions
+            {
+                RoutingAffinityKey = change.AccountId.ToString(CultureInfo.InvariantCulture),
+            };
+            receipts.Add(
+                _Id(await queue.EnqueueAsync(SandboxAccountChanged.Topic, change, options, cancellationToken))
+            );
         }
 
         return receipts;

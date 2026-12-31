@@ -27,6 +27,7 @@ describe('messaging accessibility', () => {
     '',
     'published',
     'received',
+    'parked',
     'scheduled',
     'consumers',
     'contracts',

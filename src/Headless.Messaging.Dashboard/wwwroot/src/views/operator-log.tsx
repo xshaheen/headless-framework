@@ -52,6 +52,7 @@ const operationLabels: Readonly<Record<string, string>> = {
   Hold: 'Hold',
   ReleaseHold: 'Release',
   ForceReprocess: 'Re-execute',
+  Discard: 'Discard',
   Purge: 'Purge',
   Cleanup: 'Cleanup',
   Revoke: 'Revoke',
@@ -59,7 +60,7 @@ const operationLabels: Readonly<Record<string, string>> = {
   Resend: 'Re-send',
 }
 
-// A receipt is applied or one of the refusals (NotFound, StateConflict, Active, Held, OperationConflict): a refused
+// A receipt is applied or one of the refusals (NotFound, StateConflict, Active, Held, KeyParked, OperationConflict): a refused
 // action changed nothing, so it reads as off, not as a failure.
 function outcomeTone(outcome: string): DashboardStateRole {
   return outcome === 'Applied' ? 'ok' : 'off'
@@ -144,7 +145,7 @@ export default function OperatorLogView() {
           rows={rows}
           emptyIcon={OperatorLogIcon}
           emptyTitle="No interventions yet"
-          emptyState="No operator has acted on a stored message yet. An entry appears each time one re-executes, holds, releases, purges, dispatches, or revokes a message."
+          emptyState="No operator has acted on a stored message yet. An entry appears each time one re-executes, discards, holds, releases, purges, dispatches, or revokes a message."
           hasMore={receipts.hasNextPage}
           isLoadingMore={receipts.isFetchingNextPage}
           onLoadMore={() => void receipts.fetchNextPage()}

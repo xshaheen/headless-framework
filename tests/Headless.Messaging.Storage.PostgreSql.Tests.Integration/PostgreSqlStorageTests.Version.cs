@@ -31,6 +31,12 @@ public partial class PostgreSqlStorageTests
         return base.should_not_block_a_keyed_row_behind_an_earlier_row_of_another_version();
     }
 
+    [Fact]
+    public Task should_park_the_key_of_a_row_the_retry_pickup_cannot_read()
+    {
+        return VerifyPoisonRowParksItsKeyAsync();
+    }
+
     protected override async Task<string?> GetStoredVersionAsync(Guid storageId, CancellationToken cancellationToken)
     {
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);

@@ -39,6 +39,7 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
     private FailurePolicyDefinition? _failurePolicy;
     private ConsumerRateLimit? _rateLimit;
     private bool? _sequential;
+    private KeyFailure? _keyFailure;
     private bool? _rehearse;
     private string? _transport;
     private int? _batchMaxSize;
@@ -208,11 +209,35 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
     /// other keys keep running. A message that keeps failing stalls only its own key. An every-instance consumer cannot
     /// be sequential, and tuning it so fails startup.
     /// </para>
+    /// <para>
+    /// With <see cref="KeyFailure.Park"/>, a message that fails for good keeps its key: later messages of the key wait
+    /// in the store, with no time limit, until an operator replays or discards the failed one. Startup fails when the
+    /// storage cannot park (<see cref="Persistence.IKeyParkingStorage"/>) or the consumer is not sequential.
+    /// </para>
     /// </remarks>
-    /// <param name="enabled"><see langword="false"/> turns off sequencing an earlier <c>Tune</c> call turned on.</param>
+    /// <param name="enabled">
+    /// <see langword="false"/> turns off sequencing an earlier <c>Tune</c> call turned on, and parking with it.
+    /// </param>
+    /// <param name="onTerminalFailure">
+    /// What happens to a key once one of its messages fails for good. <see langword="null"/> keeps what an earlier
+    /// <c>Tune</c> call set, which is <see cref="KeyFailure.Release"/> when none did.
+    /// </param>
     /// <returns>This builder, for chaining.</returns>
-    public ConsumerTuningBuilder Sequential(bool enabled = true)
+    /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">
+    /// <paramref name="onTerminalFailure"/> is not a defined value.
+    /// </exception>
+    public ConsumerTuningBuilder Sequential(bool enabled = true, KeyFailure? onTerminalFailure = null)
     {
+        if (onTerminalFailure is { } keyFailure)
+        {
+            _keyFailure = Argument.IsInEnum(keyFailure, paramName: nameof(onTerminalFailure));
+        }
+        else if (!enabled)
+        {
+            // An earlier call on this builder may have asked to park, which a consumer that is not sequential cannot.
+            _keyFailure = null;
+        }
+
         _sequential = enabled;
         return this;
     }
@@ -326,6 +351,7 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
             BatchIntake = _batchIntake,
             BatchMiddleware = [.. _batchMiddleware],
             Rehearse = _rehearse,
+            KeyFailure = _keyFailure,
         };
 
     internal static TimeSpan ValidateInboxRetention(TimeSpan retention)
@@ -365,6 +391,9 @@ internal sealed record ConsumerTuning(
 
     /// <summary>Batch middleware this tuning attaches to the consumer, in the order it runs.</summary>
     public Type[] BatchMiddleware { get; init; } = [];
+
+    /// <summary>What a terminal failure does to its key, when this tuning sets it.</summary>
+    public KeyFailure? KeyFailure { get; init; }
 
     /// <summary>Whether the consumer is rehearsed, when this tuning sets it.</summary>
     public bool? Rehearse { get; init; }

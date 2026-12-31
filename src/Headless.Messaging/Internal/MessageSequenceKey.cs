@@ -24,4 +24,15 @@ internal static class MessageSequenceKey
             ? Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))
             : null;
     }
+
+    /// <summary>
+    /// Whether <paramref name="consumer"/> parks the key a message with <paramref name="headers"/> carries when that
+    /// message fails for good.
+    /// </summary>
+    public static bool Parks(ConsumerExecutorDescriptor? consumer, IDictionary<string, string?> headers)
+    {
+        return consumer is { Sequential: true, KeyFailure: KeyFailure.Park }
+            && headers.TryGetValue(Headers.RoutingAffinityKey, out var key)
+            && key is not null;
+    }
 }
