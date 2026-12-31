@@ -187,6 +187,12 @@ public sealed class ConsumerExecutorDescriptor
     internal bool Sequential { get; init; }
 
     /// <summary>
+    /// What a message that fails for good does to its key. Every descriptor of one consumer identity carries the same
+    /// value, and it is <see cref="KeyFailure.Release"/> unless the consumer is <see cref="Sequential"/>.
+    /// </summary>
+    internal KeyFailure KeyFailure { get; init; }
+
+    /// <summary>
     /// Whether a host that rehearses runs this consumer twice, first rolled back and then committed. Every descriptor of
     /// one consumer identity carries the same value.
     /// </summary>

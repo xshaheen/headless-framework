@@ -31,9 +31,17 @@ public class MediumMessage
     /// The key a sequential consumer orders this received row under: a fixed-size hash of
     /// <see cref="RoutingAffinityKey"/>, written at admission only when the consumer is sequential and the message has
     /// a key, and <see langword="null"/> otherwise. A storage provider persists it with the admitted row and clears it in
-    /// the same write that makes the row terminal, so a finished row never blocks a later one of its key.
+    /// the same write that makes the row terminal, so a finished row never blocks a later one of its key. The exception
+    /// is a row that <see cref="ParksKey"/> and fails for good: it keeps its key until an operator acts.
     /// </summary>
     public string? SequenceKey { get; set; }
+
+    /// <summary>
+    /// Whether this received inbox row keeps its <see cref="SequenceKey"/> when it fails for good, which parks the later
+    /// messages of the key. Written at admission from the consumer's <see cref="KeyFailure"/>, and persisted because a
+    /// storage provider ends an unreadable row without knowing its consumer.
+    /// </summary>
+    public bool ParksKey { get; set; }
 
     public required MessageLane Lane { get; set; }
 

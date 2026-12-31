@@ -574,6 +574,17 @@ public interface IDataStorage
         ValueTask.FromResult<SequenceBlock?>(null);
 
     /// <summary>
+    /// Gets whether this provider can park a sequential consumer's key: keep the key of an inbox row admitted with
+    /// <see cref="MediumMessage.ParksKey"/> when it fails for good, and release it only through
+    /// <see cref="IInboxOperationsApi"/>.
+    /// </summary>
+    /// <remarks>
+    /// The default is <see langword="false"/>, and startup then refuses a consumer tuned with
+    /// <see cref="KeyFailure.Park"/>, so a provider that does not implement parking can never release a key silently.
+    /// </remarks>
+    bool SupportsKeyParking => false;
+
+    /// <summary>
     /// Writes a pre-attempt lease on a received message, granting the row's lease to this node so
     /// the persisted retry processor excludes it while a consume attempt is active.
     /// </summary>

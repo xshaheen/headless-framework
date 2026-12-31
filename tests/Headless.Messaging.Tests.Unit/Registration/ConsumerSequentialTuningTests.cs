@@ -16,6 +16,7 @@ public sealed class ConsumerSequentialTuningTests : TestBase
 {
     private const string _Ledger = Fixture.LedgerProjection.Identity;
     private const string _ConfigurationKey = $"Headless:Messaging:Consumers:{_Ledger}:Sequential";
+    private const string _KeyFailureKey = $"Headless:Messaging:Consumers:{_Ledger}:KeyFailure";
 
     [Fact]
     public void should_leave_an_untuned_consumer_unsequenced()
@@ -155,6 +156,132 @@ public sealed class ConsumerSequentialTuningTests : TestBase
 
         // then
         act.Should().NotThrow();
+    }
+
+    [Fact]
+    public void should_release_the_key_of_a_sequential_consumer_by_default()
+    {
+        // given
+        using var provider = _BuildProvider(setup => setup.Tune(_Ledger, consumer => consumer.Sequential()));
+
+        // when
+        var ledger = _LedgerConsumers(provider);
+
+        // then
+        ledger.Should().OnlyContain(x => x.KeyFailure == KeyFailure.Release);
+    }
+
+    [Fact]
+    public void should_park_the_key_of_every_message_of_a_consumer_tuned_to_park()
+    {
+        // given
+        using var provider = _BuildProvider(setup =>
+            setup.Tune(_Ledger, consumer => consumer.Sequential(onTerminalFailure: KeyFailure.Park))
+        );
+
+        // when
+        var ledger = _LedgerConsumers(provider);
+        var descriptors = provider
+            .GetRequiredService<IConsumerServiceSelector>()
+            .SelectCandidates()
+            .Where(x => string.Equals(x.ConsumerIdentity, _Ledger, StringComparison.Ordinal))
+            .ToList();
+
+        // then
+        ledger.Should().HaveCount(2).And.OnlyContain(x => x.Sequential && x.KeyFailure == KeyFailure.Park);
+        descriptors.Should().HaveCount(2).And.OnlyContain(x => x.KeyFailure == KeyFailure.Park);
+    }
+
+    [Theory]
+    [InlineData("Park", KeyFailure.Release, KeyFailure.Park)]
+    [InlineData("park", KeyFailure.Release, KeyFailure.Park)]
+    [InlineData("Release", KeyFailure.Park, KeyFailure.Release)]
+    public void should_apply_the_configured_key_failure_over_the_tuned_one(
+        string configured,
+        KeyFailure tuned,
+        KeyFailure expected
+    )
+    {
+        // given
+        using var provider = _BuildProvider(
+            setup => setup.Tune(_Ledger, consumer => consumer.Sequential(onTerminalFailure: tuned)),
+            _Configuration((_KeyFailureKey, configured))
+        );
+
+        // when
+        var ledger = _LedgerConsumers(provider);
+
+        // then
+        ledger.Should().OnlyContain(x => x.Sequential && x.KeyFailure == expected);
+    }
+
+    [Theory]
+    [InlineData("hold")]
+    [InlineData("1")]
+    [InlineData("")]
+    public void should_fail_startup_on_a_configured_key_failure_that_is_not_a_mode(string configured)
+    {
+        // given
+        using var provider = _BuildProvider(
+            setup => setup.Tune(_Ledger, consumer => consumer.Sequential()),
+            _Configuration((_KeyFailureKey, configured))
+        );
+
+        // when
+        var act = () => provider.GetRequiredService<ConsumerRegistry>();
+
+        // then
+        act.Should().Throw<InvalidOperationException>().WithMessage("*KeyFailure' must be Release or Park*");
+    }
+
+    [Fact]
+    public void should_fail_startup_when_a_consumer_parks_without_being_sequential()
+    {
+        // given
+        using var provider = _BuildProvider(configureServices: _Configuration((_KeyFailureKey, "Park")));
+
+        // when
+        var act = () => provider.GetRequiredService<ConsumerRegistry>();
+
+        // then
+        act.Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage($"*Consumer '{_Ledger}' parks a key after a failure but is not sequential*");
+    }
+
+    [Fact]
+    public void should_turn_parking_off_when_configuration_turns_sequencing_off()
+    {
+        // given
+        using var provider = _BuildProvider(
+            setup => setup.Tune(_Ledger, consumer => consumer.Sequential(onTerminalFailure: KeyFailure.Park)),
+            _Configuration((_ConfigurationKey, "false"))
+        );
+
+        // when
+        var ledger = _LedgerConsumers(provider);
+
+        // then
+        ledger.Should().OnlyContain(x => !x.Sequential && x.KeyFailure == KeyFailure.Release);
+    }
+
+    [Fact]
+    public void should_fail_startup_when_configuration_makes_an_every_instance_consumer_park()
+    {
+        // given
+        using var provider = _BuildProvider(
+            configureServices: _Configuration(
+                ($"Headless:Messaging:Consumers:{Fixture.InvoiceProjection.Identity}:KeyFailure", "Park")
+            )
+        );
+
+        // when
+        var act = () => provider.GetRequiredService<ConsumerRegistry>();
+
+        // then
+        act.Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage($"*gives every-instance consumer '{Fixture.InvoiceProjection.Identity}' per-key sequencing*");
     }
 
     private static Action<IServiceCollection> _Configuration(params (string Key, string Value)[] entries) =>

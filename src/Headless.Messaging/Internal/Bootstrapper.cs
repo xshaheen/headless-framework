@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Coordination;
 using Headless.DistributedLocks;
+using Headless.Messaging.Persistence;
 using Headless.Messaging.RequestReply;
 using Headless.Messaging.Retry;
 using Headless.Messaging.Transport;
@@ -446,6 +447,19 @@ internal sealed class Bootstrapper(
                     ? transports.Get(transportName).Capabilities
                     : gate;
             consumerGate.EnsureEveryInstanceSupported(consumer.ConsumerIdentity);
+        }
+
+        // Runs before any delivery is admitted, because a store that cannot park would release the key instead.
+        if (
+            consumers.FirstOrDefault(static x => x.KeyFailure is KeyFailure.Park) is { } parking
+            && serviceProvider.GetService<IDataStorage>() is { SupportsKeyParking: false } storage
+        )
+        {
+            throw new InvalidOperationException(
+                $"Consumer '{parking.ConsumerIdentity}' parks a key after a failure, but messaging storage provider "
+                    + $"'{storage.GetType().FullName}' does not support it. Use a storage whose SupportsKeyParking is "
+                    + "true, or set the consumer's KeyFailure to Release."
+            );
         }
 
         // Runs before the reply listener and any processor start, so a host that sends requests or answers them on a

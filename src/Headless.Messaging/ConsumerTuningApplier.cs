@@ -89,6 +89,8 @@ internal static class ConsumerTuningApplier
             FailurePolicy = tuning.FailurePolicy ?? metadata.FailurePolicy,
             RateLimit = tuning.RateLimit ?? metadata.RateLimit,
             Sequential = tuning.Sequential ?? metadata.Sequential,
+            // Turning sequencing off turns parking off with it, so one setting is enough to disable both.
+            KeyFailure = tuning.KeyFailure ?? (tuning.Sequential is false ? KeyFailure.Release : metadata.KeyFailure),
             Rehearse = tuning.Rehearse ?? metadata.Rehearse,
             BatchMaxSize = tuning.BatchMaxSize ?? metadata.BatchMaxSize,
             BatchMaxWait = tuning.BatchMaxWait ?? metadata.BatchMaxWait,
@@ -119,7 +121,7 @@ internal static class ConsumerTuningApplier
             tuning.InboxRetention is not null ? "an inbox retention"
             : tuning.CircuitBreaker is not null ? "a circuit breaker"
             : tuning.FailurePolicy is not null || configuresFailurePolicy ? "a failure policy"
-            : tuning.Sequential is true ? "per-key sequencing"
+            : tuning.Sequential is true || tuning.KeyFailure is KeyFailure.Park ? "per-key sequencing"
             : tuning.Rehearse is not null ? "a rehearsal setting"
             : null;
 
@@ -210,6 +212,7 @@ internal static class ConsumerTuningApplier
                 BatchMaxWait = settings.BatchMaxWait,
                 BatchIntake = settings.BatchIntake,
                 Rehearse = settings.Rehearse,
+                KeyFailure = settings.KeyFailure,
             };
 
             if (
@@ -293,6 +296,7 @@ internal static class ConsumerTuningApplier
         FailurePolicyOverrides? failurePolicy = null;
         ConsumerRateLimit? rateLimit = null;
         bool? sequential = null;
+        KeyFailure? keyFailure = null;
         bool? rehearse = null;
         string? transport = null;
         int? batchMaxSize = null;
@@ -335,6 +339,10 @@ internal static class ConsumerTuningApplier
             {
                 sequential = _ReadFlag(setting, errors);
             }
+            else if (string.Equals(setting.Key, "KeyFailure", StringComparison.OrdinalIgnoreCase))
+            {
+                keyFailure = _ReadKeyFailure(setting, errors);
+            }
             else if (string.Equals(setting.Key, "Rehearse", StringComparison.OrdinalIgnoreCase))
             {
                 rehearse = _ReadFlag(setting, errors);
@@ -361,8 +369,8 @@ internal static class ConsumerTuningApplier
             {
                 errors.Add(
                     $"Configuration '{setting.Path}' is not a consumer setting. The supported settings are "
-                        + "Concurrency, InboxRetention, CircuitBreaker, FailurePolicy, RateLimit, Sequential, Rehearse, "
-                        + "Batch, and Transport."
+                        + "Concurrency, InboxRetention, CircuitBreaker, FailurePolicy, RateLimit, Sequential, KeyFailure, "
+                        + "Rehearse, Batch, and Transport."
                 );
             }
         }
@@ -374,6 +382,7 @@ internal static class ConsumerTuningApplier
             failurePolicy,
             rateLimit,
             sequential,
+            keyFailure,
             rehearse,
             transport,
             batchMaxSize,
@@ -390,6 +399,26 @@ internal static class ConsumerTuningApplier
         }
 
         errors.Add($"Configuration '{setting.Path}' must be true or false.");
+
+        return null;
+    }
+
+    // Matched by name, because Enum.TryParse also accepts a number.
+    private static KeyFailure? _ReadKeyFailure(IConfigurationSection setting, List<string> errors)
+    {
+        if (string.Equals(setting.Value, nameof(KeyFailure.Release), StringComparison.OrdinalIgnoreCase))
+        {
+            return KeyFailure.Release;
+        }
+
+        if (string.Equals(setting.Value, nameof(KeyFailure.Park), StringComparison.OrdinalIgnoreCase))
+        {
+            return KeyFailure.Park;
+        }
+
+        errors.Add(
+            $"Configuration '{setting.Path}' must be {nameof(KeyFailure.Release)} or {nameof(KeyFailure.Park)}."
+        );
 
         return null;
     }
@@ -725,6 +754,7 @@ internal static class ConsumerTuningApplier
         FailurePolicyOverrides? FailurePolicy,
         ConsumerRateLimit? RateLimit,
         bool? Sequential,
+        KeyFailure? KeyFailure,
         bool? Rehearse,
         string? Transport,
         int? BatchMaxSize,
@@ -739,6 +769,7 @@ internal static class ConsumerTuningApplier
             && FailurePolicy is null
             && RateLimit is null
             && Sequential is null
+            && KeyFailure is null
             && Rehearse is null
             && Transport is null
             && BatchMaxSize is null

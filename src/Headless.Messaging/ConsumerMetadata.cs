@@ -152,6 +152,12 @@ public sealed record ConsumerMetadata(
     public bool Sequential { get; init; }
 
     /// <summary>
+    /// What a message of this sequential consumer does to its key once it fails for good, from <c>Tune</c> or
+    /// <c>Headless:Messaging:Consumers:{identity}:KeyFailure</c> configuration.
+    /// </summary>
+    public KeyFailure KeyFailure { get; init; }
+
+    /// <summary>
     /// Whether this consumer takes part in the <c>Development</c> and <c>Test</c> rehearsal.
     /// <see langword="false"/> when <c>Tune</c> or <c>Headless:Messaging:Consumers:{identity}:Rehearse</c> configuration
     /// opted it out.

@@ -688,6 +688,7 @@ public static class SetupMessaging
         var tuned = ConsumerTuningApplier.Apply(consumers, controls, errors);
         _BindTransports(tuned, transportNames, errors);
         _RejectInvalidBatchConsumers(tuned, options.RetryPolicy.InitialDispatchGrace, errors);
+        _RejectParkingWithoutSequencing(tuned, errors);
         _RejectUnreachableConsumeMiddleware(tuned, middleware, errors);
         _RejectOverlongOpenDurations(tuned, maxOpenDuration, errors);
         var circuitBreakerKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -831,6 +832,26 @@ public static class SetupMessaging
             }
 
             tuned[index] = consumer with { TransportName = registered };
+        }
+    }
+
+    /// <summary>
+    /// Reports every consumer told to park a key it does not order by, which would silently do nothing. The check runs
+    /// after all tuning, because sequencing and parking can come from different <c>Tune</c> calls or configuration keys.
+    /// </summary>
+    private static void _RejectParkingWithoutSequencing(ConsumerMetadata[] tuned, List<string> errors)
+    {
+        foreach (
+            var identity in tuned
+                .Where(static x => x is { KeyFailure: KeyFailure.Park, Sequential: false, EveryInstance: false })
+                .Select(static x => x.ConsumerIdentity)
+                .Distinct(StringComparer.Ordinal)
+        )
+        {
+            errors.Add(
+                $"Consumer '{identity}' parks a key after a failure but is not sequential, so it has no key order to "
+                    + "keep. Turn on Sequential for it, or set KeyFailure to Release."
+            );
         }
     }
 
