@@ -96,7 +96,6 @@ internal sealed class XlsxWorkbook : IDisposable
             switch (type)
             {
                 case "worksheet":
-                    Budget.Charge(XlsxMemoryBudget.SizeOf(id.Length) + XlsxMemoryBudget.SizeOf(part.Length));
                     if (!worksheetParts.TryAdd(id, part))
                     {
                         throw new InvalidDataException("Two workbook relationships have the same id.");
@@ -143,11 +142,11 @@ internal sealed class XlsxWorkbook : IDisposable
         using var part = XlsxXmlPart.Open(entry, Budget);
         while (part.Read())
         {
-            if (part.IsStart("workbookPr"))
+            if (part.IsStart("workbookPr", depth: 1))
             {
                 Uses1904Dates = part.GetAttribute("date1904") is "1" or "true";
             }
-            else if (part.IsStart("sheet"))
+            else if (part.IsStart("sheet", depth: 2))
             {
                 // Excel refuses a sheet without a numeric id, so the workbook is damaged.
                 _ = int.Parse(part.GetAttribute("sheetId") ?? "", NumberStyles.Integer, CultureInfo.InvariantCulture);
@@ -187,7 +186,7 @@ internal sealed class XlsxWorkbook : IDisposable
             {
                 while (part.ReadInside(1))
                 {
-                    if (part.IsStart("numFmt"))
+                    if (part.IsStart("numFmt", depth: 2))
                     {
                         Budget.Charge(3 * sizeof(int));
                         var id = int.Parse(
@@ -230,7 +229,7 @@ internal sealed class XlsxWorkbook : IDisposable
         using var part = XlsxXmlPart.Open(entry, Budget);
         while (part.Read())
         {
-            if (!part.IsStart("Relationship"))
+            if (!part.IsStart("Relationship", depth: 1))
             {
                 continue;
             }
@@ -244,7 +243,10 @@ internal sealed class XlsxWorkbook : IDisposable
 
             if (kind is "officeDocument" or "worksheet" or "styles" or "sharedStrings")
             {
-                relationships.Add((part.GetAttribute("Id") ?? "", kind, part.GetAttribute("Target") ?? ""));
+                var id = part.GetAttribute("Id") ?? "";
+                var target = part.GetAttribute("Target") ?? "";
+                Budget.Charge(XlsxMemoryBudget.SizeOf(id.Length) + XlsxMemoryBudget.SizeOf(target.Length));
+                relationships.Add((id, kind, target));
             }
         }
 

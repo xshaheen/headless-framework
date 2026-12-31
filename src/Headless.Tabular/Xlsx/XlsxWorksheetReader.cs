@@ -50,7 +50,7 @@ internal sealed class XlsxWorksheetReader : IDisposable
 
         while (part.Read())
         {
-            if (part.IsStart("sheetData"))
+            if (part.IsStart("sheetData", depth: 1))
             {
                 _isInSheetData = !part.Xml.IsEmptyElement;
                 break;
@@ -70,9 +70,9 @@ internal sealed class XlsxWorksheetReader : IDisposable
     /// <summary>Gets whether the worksheet stores the current row.</summary>
     public bool IsStored { get; private set; }
 
-    public bool Read()
+    public bool Read(CancellationToken cancellationToken)
     {
-        if (!_isParsedRowPending && !_ParseNextRow())
+        if (!_isParsedRowPending && !_ParseNextRow(cancellationToken))
         {
             return false;
         }
@@ -112,10 +112,12 @@ internal sealed class XlsxWorksheetReader : IDisposable
 
     public void Dispose() => _part.Dispose();
 
-    private bool _ParseNextRow()
+    private bool _ParseNextRow(CancellationToken cancellationToken)
     {
         while (_MoveToRow())
         {
+            // A sheet can store a million rows without a value, and the caller sees none of them.
+            cancellationToken.ThrowIfCancellationRequested();
             _ParseRow();
             var isFirst = !_hasSeenRow;
             _hasSeenRow = true;
@@ -142,7 +144,7 @@ internal sealed class XlsxWorksheetReader : IDisposable
     {
         while (_part.Read())
         {
-            if (_isInSheetData && _part.IsStart("row"))
+            if (_isInSheetData && _part.IsStart("row", depth: 2))
             {
                 return true;
             }
@@ -192,7 +194,7 @@ internal sealed class XlsxWorksheetReader : IDisposable
         var column = -1;
         while (_part.ReadInside(depth))
         {
-            if (_part.IsStart("c"))
+            if (_part.IsStart("c", depth + 1))
             {
                 column = _ParseCell(column + 1);
             }
@@ -274,13 +276,13 @@ internal sealed class XlsxWorksheetReader : IDisposable
 
             if (type == XlsxCellType.InlineText)
             {
-                if (_part.IsStart("is"))
+                if (_part.IsStart("is", depth + 1))
                 {
                     _text.AppendRichText(_part);
                     hasValue = true;
                 }
             }
-            else if (_part.IsStart("v"))
+            else if (_part.IsStart("v", depth + 1))
             {
                 var preserve = _part.Xml.XmlSpace == XmlSpace.Preserve;
                 _text.AppendElement(_part);

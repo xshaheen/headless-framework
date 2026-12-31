@@ -100,7 +100,7 @@ internal sealed class XlsxTabularReader : ITabularRowReader
             yield return first;
         }
 
-        while (_workbookSession.ReadNextRow(_reader))
+        while (_workbookSession.ReadNextRow(_reader, cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -313,13 +313,13 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
             ? _OpenSheet(options.SheetIndex, options, ownsWorkbookSession: true, cancellationToken)
             : _OpenSheet(options.SheetName, options, ownsWorkbookSession: true, cancellationToken);
 
-    internal bool ReadNextRow(XlsxWorksheetReader reader)
+    internal bool ReadNextRow(XlsxWorksheetReader reader, CancellationToken cancellationToken)
     {
         Ensure.NotDisposed(_disposed, this);
 
         try
         {
-            return reader.Read();
+            return reader.Read(cancellationToken);
         }
         catch (Exception ex) when (_IsInvalidContent(ex))
         {
@@ -407,7 +407,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         TabularRow? preReadFirstDataRow = null;
         List<TabularRowError> errors = [];
 
-        while (ReadNextRow(reader))
+        while (ReadNextRow(reader, cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -464,7 +464,13 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
 
     private string[] _ReadHeaders(XlsxWorksheetReader reader, TabularLimitsOptions limits, TabularReadOptions options)
     {
-        var (values, _, _) = ReadRowValues(reader, minimumWidth: 0, limits, options);
+        var (values, _, formulaErrors) = ReadRowValues(reader, minimumWidth: 0, limits, options);
+
+        // An error is not a column name, also when IncludeErrorText returns its text for data cells.
+        foreach (var (ordinal, _) in formulaErrors ?? [])
+        {
+            values[ordinal] = null;
+        }
 
         // Trim trailing empty header columns caused by Excel trailing formatted cells.
         var count = values.Length;

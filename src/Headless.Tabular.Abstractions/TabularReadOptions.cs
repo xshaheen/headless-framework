@@ -110,8 +110,8 @@ public sealed class TabularReadOptions
 
     /// <summary>
     /// Whether an <c>.xlsx</c> formula error cell reads as its error text, such as <c>#N/A</c>, instead of
-    /// <see langword="null" />. The cell is listed in <see cref="ITabularRowReader.Errors" /> either way. Default:
-    /// <see langword="false" />.
+    /// <see langword="null" />. The cell is listed in <see cref="ITabularRowReader.Errors" /> either way. A header
+    /// cell that holds an error is an empty header in both cases. Default: <see langword="false" />.
     /// </summary>
     public bool IncludeErrorText { get; init; }
 

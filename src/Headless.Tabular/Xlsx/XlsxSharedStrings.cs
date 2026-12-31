@@ -46,7 +46,7 @@ internal sealed class XlsxSharedStrings(ZipArchiveEntry? entry, XlsxMemoryBudget
                     throw new InvalidDataException("A cell points past the last shared string.");
                 }
 
-                if (!_part.IsStart("si"))
+                if (!_part.IsStart("si", depth: 1))
                 {
                     continue;
                 }

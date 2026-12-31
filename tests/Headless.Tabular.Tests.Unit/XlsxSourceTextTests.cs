@@ -91,6 +91,90 @@ public sealed class XlsxSourceTextTests : TestBase
         reader.Errors.Should().ContainSingle().Which.Code.Should().Be(TabularErrors.Codes.TabularFormulaError);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_read_a_header_error_as_an_empty_header(bool includeErrorText)
+    {
+        var workbook = _Workbook(
+            """<row r="1"><c t="e"><v>#N/A</v></c><c t="str"><v>b</v></c></row><row r="2"><c><v>1</v></c></row>"""
+        );
+
+        await using var reader = await _OpenAsync(
+            workbook,
+            new TabularReadOptions { IncludeErrorText = includeErrorText }
+        );
+
+        reader.Headers.Should().Equal("", "b");
+    }
+
+    [Fact]
+    public async Task should_not_take_extension_elements_for_the_elements_they_are_named_after()
+    {
+        // Excel writes x15:workbookPr after the real one, and its missing date1904 attribute means nothing.
+        const string x15 = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
+        var workbook = _Workbook(
+            """<row r="1"><c s="2"><v>45000</v><extLst><ext><v>1</v></ext></extLst></c><extLst><ext><c><v>9</v></c></ext></extLst></row>""",
+            workbookStart: """<workbookPr date1904="1"/>""",
+            workbookEnd: $"""<extLst><ext xmlns:x15="{x15}"><x15:workbookPr chartTrackingRefBase="1"/><x15:sheet name="No"/></ext></extLst>"""
+        );
+
+        await using var reader = await _OpenAsync(workbook, new TabularReadOptions { HasHeaderRow = false });
+
+        (await _ReadAllAsync(reader)).Should().ContainSingle().Which.Values.Should().Equal("2027-03-16");
+    }
+
+    [Fact]
+    public async Task should_stop_between_rows_without_a_value_when_canceled()
+    {
+        var workbook = _Workbook(
+            """<row r="1"><c><v>1</v></c></row>""" + string.Concat(Enumerable.Repeat("<row/>", 100))
+        );
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        await using var reader = await _OpenAsync(workbook, new TabularReadOptions { HasHeaderRow = false });
+
+        await using var rows = reader.ReadRowsAsync(cancellation.Token).GetAsyncEnumerator(cancellation.Token);
+        (await rows.MoveNextAsync()).Should().BeTrue();
+        await cancellation.CancelAsync();
+
+        var act = async () => await rows.MoveNextAsync();
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_count_xml_names_against_the_memory_cap()
+    {
+        var names = string.Concat(Enumerable.Range(0, 20_000).Select(static i => $"<n{i}/>"));
+        var workbook = _Workbook("<row><c><v>1</v></c></row>", afterSheetData: names);
+
+        var act = async () =>
+        {
+            await using var reader = await _OpenAsync(workbook, _Capped(1024 * 1024));
+            await _ReadAllAsync(reader);
+        };
+
+        (await act.Should().ThrowAsync<TabularException>())
+            .Which.Code.Should()
+            .Be(TabularErrors.Codes.TabularRetainedMemoryLimitExceeded);
+    }
+
+    [Fact]
+    public async Task should_refuse_xml_that_nests_too_deep()
+    {
+        var nested = string.Concat(Enumerable.Repeat("<n>", 100)) + string.Concat(Enumerable.Repeat("</n>", 100));
+        var workbook = _Workbook("<row><c><v>1</v></c></row>", afterSheetData: nested);
+
+        var act = async () =>
+        {
+            await using var reader = await _OpenAsync(workbook, new TabularReadOptions { HasHeaderRow = false });
+            await _ReadAllAsync(reader);
+        };
+
+        (await act.Should().ThrowAsync<TabularException>())
+            .Which.Code.Should()
+            .Be(TabularErrors.Codes.TabularInvalidArchive);
+    }
+
     [Fact]
     public async Task should_write_numbers_in_the_read_culture()
     {
@@ -345,6 +429,8 @@ public sealed class XlsxSourceTextTests : TestBase
         string rows,
         string sharedStrings = "",
         string afterSheetData = "",
+        string workbookStart = "",
+        string workbookEnd = "",
         CompressionLevel compression = CompressionLevel.Fastest
     )
     {
@@ -357,7 +443,7 @@ public sealed class XlsxSourceTextTests : TestBase
             ("[Content_Types].xml", "<Types/>"),
             (
                 "xl/workbook.xml",
-                $"""<workbook xmlns="{main}" xmlns:r="{relationships}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"""
+                $"""<workbook xmlns="{main}" xmlns:r="{relationships}">{workbookStart}<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>{workbookEnd}</workbook>"""
             ),
             (
                 "xl/_rels/workbook.xml.rels",

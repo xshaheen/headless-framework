@@ -12,11 +12,16 @@ namespace Headless.Tabular.Xlsx;
 /// </summary>
 internal sealed class XlsxXmlPart : IDisposable
 {
-    private readonly NodeBudgetStream _stream;
+    // The parts nest fewer than ten elements deep, and the XML reader keeps every element that is still open.
+    private const int _MaxDepth = 64;
 
-    private XlsxXmlPart(NodeBudgetStream stream, XmlReader xml)
+    private readonly NodeBudgetStream _stream;
+    private readonly BudgetNameTable _names;
+
+    private XlsxXmlPart(NodeBudgetStream stream, BudgetNameTable names, XmlReader xml)
     {
         _stream = stream;
+        _names = names;
         Xml = xml;
     }
 
@@ -24,8 +29,10 @@ internal sealed class XlsxXmlPart : IDisposable
 
     public static XlsxXmlPart Open(ZipArchiveEntry entry, XlsxMemoryBudget budget)
     {
+        var names = new BudgetNameTable(budget);
         var settings = new XmlReaderSettings
         {
+            NameTable = names,
             // Some writers store control characters that XML does not allow.
             CheckCharacters = false,
             CloseInput = true,
@@ -37,11 +44,12 @@ internal sealed class XlsxXmlPart : IDisposable
         var stream = new NodeBudgetStream(entry.Open(), budget);
         try
         {
-            return new XlsxXmlPart(stream, XmlReader.Create(stream, settings));
+            return new XlsxXmlPart(stream, names, XmlReader.Create(stream, settings));
         }
         catch
         {
             stream.Dispose();
+            names.Release();
             throw;
         }
     }
@@ -50,8 +58,13 @@ internal sealed class XlsxXmlPart : IDisposable
     public bool Read()
     {
         _stream.StartNode();
+        var isRead = Xml.Read();
+        if (Xml.Depth > _MaxDepth)
+        {
+            throw new InvalidDataException("The XML nests too many elements.");
+        }
 
-        return Xml.Read();
+        return isRead;
     }
 
     /// <summary>Moves inside the element at <paramref name="depth" />, or returns <see langword="false" /> at its end.</summary>
@@ -68,6 +81,12 @@ internal sealed class XlsxXmlPart : IDisposable
         var depth = Xml.Depth;
         while (ReadInside(depth)) { }
     }
+
+    /// <summary>
+    /// Returns whether the reader is at the start of the element <paramref name="localName" /> at this depth. The depth
+    /// matters, because extension lists hold elements with the same local names, such as <c>x15:workbookPr</c>.
+    /// </summary>
+    public bool IsStart(string localName, int depth) => Xml.Depth == depth && IsStart(localName);
 
     /// <summary>Returns whether the reader is at the start of the element <paramref name="localName" />.</summary>
     public bool IsStart(string localName) =>
@@ -95,6 +114,53 @@ internal sealed class XlsxXmlPart : IDisposable
     {
         Xml.Dispose();
         _stream.Dispose();
+        _names.Release();
+    }
+
+    /// <summary>Counts the element and attribute names that <see cref="XmlReader" /> keeps until it closes.</summary>
+    private sealed class BudgetNameTable(XlsxMemoryBudget budget) : NameTable
+    {
+        // The table entry, and the node object that the XML reader keeps for an attribute name.
+        private const int _EntryOverhead = 200;
+
+        private long _chargedBytes;
+
+        public override string Add(string key)
+        {
+            if (Get(key) is { } name)
+            {
+                return name;
+            }
+
+            _Charge(key.Length);
+
+            return base.Add(key);
+        }
+
+        public override string Add(char[] key, int start, int len)
+        {
+            if (Get(key, start, len) is { } name)
+            {
+                return name;
+            }
+
+            _Charge(len);
+
+            return base.Add(key, start, len);
+        }
+
+        public void Release()
+        {
+            budget.Release(_chargedBytes);
+            _chargedBytes = 0;
+        }
+
+        private void _Charge(int length)
+        {
+            var bytes = XlsxMemoryBudget.SizeOf(length) + _EntryOverhead;
+            budget.Charge(bytes);
+            _chargedBytes += bytes;
+        }
     }
 
     /// <summary>
