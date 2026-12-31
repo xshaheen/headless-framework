@@ -15,6 +15,7 @@ internal static class PostgreSqlAuthenticationSchemaContribution
     public const string StepVersion = "1";
     public const string ChallengeRetentionIndexesStepVersion = "2";
     public const string ChallengeSubjectStampStepVersion = "3";
+    public const string ChallengeSubjectIdIndexStepVersion = "4";
 
     public static SchemaContribution Create(PostgreSqlAuthenticationOptions options)
     {
@@ -31,6 +32,7 @@ internal static class PostgreSqlAuthenticationSchemaContribution
         var challengesPk = dialect.Quote("pk_" + options.ChallengesTableName);
         var challengesTargetIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_purpose_target");
         var challengesSubjectIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_purpose_subject");
+        var challengesSubjectIdIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_subject_id");
         var challengesExpiresIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_expires_at");
         var challengesConsumedIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_consumed_at");
         var challengesRevokedIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_revoked_at");
@@ -179,6 +181,12 @@ internal static class PostgreSqlAuthenticationSchemaContribution
             ALTER TABLE {challengesTable} ADD COLUMN IF NOT EXISTS {c.SubjectStampHash} bytea NULL;
             """;
 
+        var challengeSubjectIdIndexSql = $"""
+            CREATE INDEX IF NOT EXISTS {challengesSubjectIdIdx}
+                ON {challengesTable} ({c.SubjectId})
+                WHERE {c.SubjectId} IS NOT NULL;
+            """;
+
         return new SchemaContribution(
             feature: options.SchemaHistoryFeatureId(),
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -200,6 +208,11 @@ internal static class PostgreSqlAuthenticationSchemaContribution
                     ChallengeSubjectStampStepVersion,
                     "Add the subject stamp hash to challenges.",
                     challengeSubjectStampSql
+                ),
+                new SchemaStep(
+                    ChallengeSubjectIdIndexStepVersion,
+                    "Create a filtered index on subject_id for cross-purpose subject challenge deletes.",
+                    challengeSubjectIdIndexSql
                 ),
             ],
             hostStateTables:

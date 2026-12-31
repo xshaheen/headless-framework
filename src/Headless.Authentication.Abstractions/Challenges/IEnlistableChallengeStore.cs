@@ -80,4 +80,15 @@ public interface IEnlistableChallengeStore : IChallengeStore
         string? tenantId,
         CancellationToken cancellationToken
     );
+
+    /// <summary>
+    /// Deletes all challenges matching the request's subjects, optional purpose, and optional tenant inside the unit's
+    /// transaction, regardless of state, except unexpired <see cref="ChallengePurpose.TotpReplay"/> markers judged on
+    /// the store clock.
+    /// </summary>
+    Task<int> DeleteForSubjectsEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeDeleteRequest request,
+        CancellationToken cancellationToken
+    );
 }

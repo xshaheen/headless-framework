@@ -930,6 +930,139 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         }
     }
 
+    public Task<int> DeleteForSubjectsAsync(ChallengeDeleteRequest request, CancellationToken cancellationToken)
+    {
+        Argument.IsNotNull(request);
+
+        return _RunAsync(
+            "auth.challenge.delete_for_subjects",
+            (connection, transaction, ct) => _DeleteForSubjectsAsync(connection, transaction, request, ct),
+            cancellationToken
+        );
+    }
+
+    private async Task<int> _DeleteForSubjectsAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        ChallengeDeleteRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        var c = _c;
+        var isPostgres = string.Equals(_dialect.DisplayName, "PostgreSQL", StringComparison.OrdinalIgnoreCase);
+        var prefix = isPostgres ? "" : "t.";
+        var isTotpReplayPurpose = string.Equals(request.Purpose, ChallengePurpose.TotpReplay, StringComparison.Ordinal);
+        var needsClock = request.Purpose is null || isTotpReplayPurpose;
+        // Naming SubjectId IS NOT NULL explicitly lets SQL Server match its filtered subject index.
+        List<string> filters =
+        [
+            $"{prefix}{c.SubjectId} IS NOT NULL",
+            _dialect.InList(
+                $"{prefix}{c.SubjectId}",
+                "SubjectIds",
+                SqlColumnType.KeyText(ChallengeFieldLimits.SubjectIdMaxLength)
+            ),
+        ];
+
+        if (isPostgres)
+        {
+            if (request.Purpose is not null)
+            {
+                filters.Add($"{c.Purpose} = @Purpose");
+            }
+
+            if (isTotpReplayPurpose)
+            {
+                filters.Add($"{c.ExpiresAt} <= {SqlDialectTokens.Now}");
+            }
+            else if (request.Purpose is null)
+            {
+                filters.Add($"({c.Purpose} <> @TotpReplayPurpose OR {c.ExpiresAt} <= {SqlDialectTokens.Now})");
+            }
+        }
+        else
+        {
+            // Keep SubjectId the only seekable predicate on SQL Server: a bare Purpose = @Purpose satisfies
+            // FORCESEEK via (Purpose, SubjectId) and scans every subject of that purpose on a small table, blocking
+            // on unrelated open units, and a bare ExpiresAt predicate could pick the expiry index.
+            if (isTotpReplayPurpose)
+            {
+                filters.Add(
+                    $"CASE WHEN {prefix}{c.Purpose} = @Purpose AND {prefix}{c.ExpiresAt} <= {SqlDialectTokens.Now} THEN 1 ELSE 0 END = 1"
+                );
+            }
+            else if (request.Purpose is not null)
+            {
+                filters.Add($"CASE WHEN {prefix}{c.Purpose} = @Purpose THEN 1 ELSE 0 END = 1");
+            }
+            else
+            {
+                filters.Add(
+                    $"CASE WHEN {prefix}{c.Purpose} = @TotpReplayPurpose AND {prefix}{c.ExpiresAt} > {SqlDialectTokens.Now} THEN 0 ELSE 1 END = 1"
+                );
+            }
+        }
+
+        if (request.TenantId is not null)
+        {
+            filters.Add($"{prefix}{c.TenantId} = @TenantId");
+        }
+
+        var where = string.Join(" AND ", filters);
+
+        // On a small table SQL Server prefers a heap scan, which waits on unrelated uncommitted rows in open units.
+        var sql = isPostgres
+            ? $"DELETE FROM {_table} WHERE {where};"
+            : $"DELETE t FROM {_table} AS t WITH (FORCESEEK) WHERE {where};";
+
+        if (needsClock)
+        {
+            sql = _dialect.Render(new SqlClockedStatement(sql));
+        }
+
+        var subjectIds = request.SubjectIds as IReadOnlyList<string> ?? [.. request.SubjectIds];
+
+        await using var command = _Command(connection, transaction, sql);
+
+        if (request.Purpose is not null)
+        {
+            _dialect.AddParameter(
+                command,
+                "Purpose",
+                SqlColumnType.KeyText(ChallengeFieldLimits.PurposeMaxLength),
+                request.Purpose
+            );
+        }
+        else
+        {
+            _dialect.AddParameter(
+                command,
+                "TotpReplayPurpose",
+                SqlColumnType.KeyText(ChallengeFieldLimits.PurposeMaxLength),
+                ChallengePurpose.TotpReplay
+            );
+        }
+
+        _dialect.AddListParameter(
+            command,
+            "SubjectIds",
+            SqlColumnType.KeyText(ChallengeFieldLimits.SubjectIdMaxLength),
+            subjectIds
+        );
+
+        if (request.TenantId is not null)
+        {
+            _dialect.AddParameter(
+                command,
+                "TenantId",
+                SqlColumnType.KeyText(ChallengeFieldLimits.TenantIdMaxLength),
+                request.TenantId
+            );
+        }
+
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public Task<bool> TryAcquireReplayMarkerAsync(
         Guid markerId,
         string purpose,
@@ -1398,6 +1531,18 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
                 cancellationToken
             )
             .ConfigureAwait(false);
+    }
+
+    public async Task<int> DeleteForSubjectsEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeDeleteRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(request);
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _DeleteForSubjectsAsync(connection, transaction, request, cancellationToken).ConfigureAwait(false);
     }
 
     private (DbConnection Connection, DbTransaction Transaction) _RequireLive(IUnitOfWork unitOfWork)

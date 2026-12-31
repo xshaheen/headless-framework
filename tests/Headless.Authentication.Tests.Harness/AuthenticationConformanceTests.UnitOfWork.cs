@@ -1438,6 +1438,23 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
             (await challenges.RevokeBySubjectAsync(otp.Purpose, "free-user", cancellationToken: AbortToken))
                 .Should()
                 .Be(1);
+            (
+                await challenges.DeleteForSubjectsAsync(
+                    new ChallengeDeleteRequest { SubjectIds = ["free-user"], Purpose = otp.Purpose },
+                    AbortToken
+                )
+            )
+                .Should()
+                .Be(2);
+            await challenges.IssueAsync(otp with { Purpose = "other" }, AbortToken);
+            (
+                await challenges.DeleteForSubjectsAsync(
+                    new ChallengeDeleteRequest { SubjectIds = ["free-user"] },
+                    AbortToken
+                )
+            )
+                .Should()
+                .Be(1);
             var child = await impersonation.StartAsync(
                 new ImpersonationStartRequest
                 {

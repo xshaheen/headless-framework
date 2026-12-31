@@ -238,27 +238,48 @@ internal static class ChallengeRequests
         Argument.IsNotNull(query);
         PortableField.Required(query.Purpose, ChallengeFieldLimits.PurposeMaxLength, nameof(query.Purpose));
         PortableField.Optional(query.TenantId, ChallengeFieldLimits.TenantIdMaxLength, nameof(query.TenantId));
-        Argument.IsNotNull(query.SubjectIds, paramName: nameof(query.SubjectIds));
-        Argument.IsTrue(query.SubjectIds.Count > 0, "SubjectIds must name at least one subject.", nameof(query));
-        Argument.IsTrue(
-            query.SubjectIds.Count <= ChallengeFieldLimits.ListSubjectIdsMaxCount,
-            $"SubjectIds can name at most {ChallengeFieldLimits.ListSubjectIdsMaxCount} subjects.",
-            nameof(query)
-        );
-
-        var seen = new HashSet<string>(query.SubjectIds.Count, StringComparer.Ordinal);
-
-        foreach (var subjectId in query.SubjectIds)
-        {
-            PortableField.Required(subjectId, ChallengeFieldLimits.SubjectIdMaxLength, nameof(query.SubjectIds));
-
-            // A repeat is a caller bug that would otherwise pass silently, as the store matches the set.
-            Argument.IsTrue(seen.Add(subjectId), "SubjectIds must not repeat an id.", nameof(query));
-        }
+        _ValidateSubjectIds(query.SubjectIds, ChallengeFieldLimits.ListSubjectIdsMaxCount, nameof(query));
 
         Argument.IsPositiveOrZero(query.Offset, paramName: nameof(query.Offset));
         Argument.IsPositive(query.Limit, paramName: nameof(query.Limit));
         Argument.IsLessThanOrEqualTo(query.Limit, ChallengeFieldLimits.ListLimitMax, paramName: nameof(query.Limit));
+    }
+
+    public static void ValidateDeleteRequest(ChallengeDeleteRequest request)
+    {
+        Argument.IsNotNull(request);
+        PortableField.Optional(request.Purpose, ChallengeFieldLimits.PurposeMaxLength, nameof(request.Purpose));
+        PortableField.Optional(request.TenantId, ChallengeFieldLimits.TenantIdMaxLength, nameof(request.TenantId));
+        _ValidateSubjectIds(request.SubjectIds, ChallengeFieldLimits.DeleteSubjectIdsMaxCount, nameof(request));
+    }
+
+    private static void _ValidateSubjectIds(
+        IReadOnlyCollection<string> subjectIds,
+        int maxCount,
+        string requestParamName
+    )
+    {
+        Argument.IsNotNull(subjectIds, paramName: nameof(ChallengeDeleteRequest.SubjectIds));
+        Argument.IsTrue(subjectIds.Count > 0, "SubjectIds must name at least one subject.", requestParamName);
+        Argument.IsTrue(
+            subjectIds.Count <= maxCount,
+            $"SubjectIds can name at most {maxCount} subjects.",
+            requestParamName
+        );
+
+        var seen = new HashSet<string>(subjectIds.Count, StringComparer.Ordinal);
+
+        foreach (var subjectId in subjectIds)
+        {
+            PortableField.Required(
+                subjectId,
+                ChallengeFieldLimits.SubjectIdMaxLength,
+                nameof(ChallengeDeleteRequest.SubjectIds)
+            );
+
+            // A repeat is a caller bug that would otherwise pass silently, as the store matches the set.
+            Argument.IsTrue(seen.Add(subjectId), "SubjectIds must not repeat an id.", requestParamName);
+        }
     }
 
     /// <summary>Validates and hashes a subject stamp; <see langword="null"/> stays <see langword="null"/>.</summary>

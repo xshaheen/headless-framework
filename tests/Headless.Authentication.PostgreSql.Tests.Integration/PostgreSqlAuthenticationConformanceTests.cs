@@ -92,6 +92,77 @@ public sealed class PostgreSqlAuthenticationConformanceTests(PostgreSqlAuthentic
     }
 
     [Fact]
+    public async Task should_add_subject_id_index_to_a_challenges_table_provisioned_before_it()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessAuthentication(auth =>
+            auth.UsePostgreSql(options =>
+                {
+                    options.ConnectionString = Fixture.ConnectionString;
+                    options.ChallengesTableName = $"ch_si_{suffix}";
+                    options.SessionsTableName = $"se_si_{suffix}";
+                    options.AuthenticatorsTableName = $"au_si_{suffix}";
+                    options.RecoveryCodesTableName = $"rc_si_{suffix}";
+                })
+                .AddChallenges(static options => options.Pepper = "upgrade-pepper-at-least-32-characters-long")
+        );
+        await using var provider = services.BuildServiceProvider();
+        var current = provider.GetServices<SchemaContribution>().Single();
+        var earlier = new SchemaContribution(
+            current.Feature,
+            current.Dialect,
+            current.CreateConnection,
+            current.Schema,
+            [
+                .. current.Steps.TakeWhile(static step =>
+                    !string.Equals(
+                        step.Version,
+                        PostgreSqlAuthenticationSchemaContribution.ChallengeSubjectIdIndexStepVersion,
+                        StringComparison.Ordinal
+                    )
+                ),
+            ]
+        );
+        await new SchemaRunner([earlier]).ApplyAsync(AbortToken);
+        var runner = new SchemaRunner([current]);
+        (await runner.VerifyAsync(AbortToken)).Should().NotBeEmpty();
+
+        await runner.ApplyAsync(AbortToken);
+
+        (await runner.VerifyAsync(AbortToken)).Should().BeEmpty();
+        var expectedIndexName = $"ix_ch_si_{suffix}_subject_id";
+        await using (var connection = new NpgsqlConnection(Fixture.ConnectionString))
+        {
+            await connection.OpenAsync(AbortToken);
+            await using var cmd = new NpgsqlCommand(
+                "SELECT indexdef FROM pg_indexes WHERE schemaname = 'headless' AND tablename = @table AND indexname = @index;",
+                connection
+            );
+            cmd.Parameters.AddWithValue("table", $"ch_si_{suffix}");
+            cmd.Parameters.AddWithValue("index", expectedIndexName);
+            var indexDef = (string?)await cmd.ExecuteScalarAsync(AbortToken);
+            indexDef.Should().NotBeNull();
+            indexDef.Should().Contain("subject_id IS NOT NULL");
+        }
+
+        var challenges = provider.GetRequiredService<IChallengeService>();
+        await challenges.IssueAsync(
+            new ChallengeIssueRequest
+            {
+                Purpose = "invitation",
+                Target = "a@example.com",
+                SubjectId = "user-1",
+            },
+            AbortToken
+        );
+        (await challenges.DeleteForSubjectsAsync(new ChallengeDeleteRequest { SubjectIds = ["user-1"] }, AbortToken))
+            .Should()
+            .Be(1);
+    }
+
+    [Fact]
     public async Task should_reject_over_limit_table_names_and_provision_max_length_table_names()
     {
         var tooLongSessions = new string('s', 41);

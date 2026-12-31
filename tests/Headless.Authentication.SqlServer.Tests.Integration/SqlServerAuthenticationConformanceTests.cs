@@ -94,6 +94,62 @@ public sealed class SqlServerAuthenticationConformanceTests(SqlServerAuthenticat
     }
 
     [Fact]
+    public async Task should_add_subject_id_index_to_a_challenges_table_provisioned_before_it()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessAuthentication(auth =>
+            auth.UseSqlServer(options =>
+                {
+                    options.ConnectionString = Fixture.ConnectionString;
+                    options.ChallengesTableName = $"ChSi_{suffix}";
+                    options.SessionsTableName = $"SeSi_{suffix}";
+                    options.AuthenticatorsTableName = $"AuSi_{suffix}";
+                    options.RecoveryCodesTableName = $"RcSi_{suffix}";
+                })
+                .AddChallenges(static options => options.Pepper = "upgrade-pepper-at-least-32-characters-long")
+        );
+        await using var provider = services.BuildServiceProvider();
+        var current = provider.GetServices<SchemaContribution>().Single();
+        var earlier = new SchemaContribution(
+            current.Feature,
+            current.Dialect,
+            current.CreateConnection,
+            current.Schema,
+            [
+                .. current.Steps.TakeWhile(static step =>
+                    !string.Equals(
+                        step.Version,
+                        SqlServerAuthenticationSchemaContribution.ChallengeSubjectIdIndexStepVersion,
+                        StringComparison.Ordinal
+                    )
+                ),
+            ]
+        );
+        await new SchemaRunner([earlier]).ApplyAsync(AbortToken);
+        var runner = new SchemaRunner([current]);
+        (await runner.VerifyAsync(AbortToken)).Should().NotBeEmpty();
+
+        await runner.ApplyAsync(AbortToken);
+
+        (await runner.VerifyAsync(AbortToken)).Should().BeEmpty();
+        var challenges = provider.GetRequiredService<IChallengeService>();
+        await challenges.IssueAsync(
+            new ChallengeIssueRequest
+            {
+                Purpose = "invitation",
+                Target = "a@example.com",
+                SubjectId = "user-1",
+            },
+            AbortToken
+        );
+        (await challenges.DeleteForSubjectsAsync(new ChallengeDeleteRequest { SubjectIds = ["user-1"] }, AbortToken))
+            .Should()
+            .Be(1);
+    }
+
+    [Fact]
     public async Task should_reject_over_limit_table_names_and_provision_max_length_table_names()
     {
         var tooLongRecovery = new string('r', 47);

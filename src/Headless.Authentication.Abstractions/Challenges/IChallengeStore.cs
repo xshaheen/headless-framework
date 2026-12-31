@@ -127,6 +127,15 @@ public interface IChallengeStore
     Task<ChallengePage> ListForSubjectsAsync(ChallengeListQuery query, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Deletes all challenges matching the request's subjects, optional purpose, and optional tenant regardless of
+    /// state (active, consumed, revoked, or expired), except unexpired <see cref="ChallengePurpose.TotpReplay"/>
+    /// markers judged on the store clock. When <see cref="ChallengeDeleteRequest.Purpose"/> is <see langword="null"/>,
+    /// matches every purpose; when <see cref="ChallengeDeleteRequest.TenantId"/> is <see langword="null"/>, matches
+    /// every tenant. The caller validated the request.
+    /// </summary>
+    Task<int> DeleteForSubjectsAsync(ChallengeDeleteRequest request, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Atomically acquires a single-use replay marker keyed by <paramref name="markerId"/> for
     /// <paramref name="window"/> on the store clock. Returns <see langword="true"/> if no unexpired marker existed and
     /// this caller acquired it; returns <see langword="false"/> if an unexpired marker is already active.

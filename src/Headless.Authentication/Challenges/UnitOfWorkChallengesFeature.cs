@@ -150,6 +150,28 @@ internal sealed class UnitOfWorkChallengesFeature(
         return revokedCount;
     }
 
+    public async Task<int> DeleteForSubjectsAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeDeleteRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        ChallengeRequests.ValidateDeleteRequest(request);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var deletedCount = await _Enlist(unitOfWork)
+            .DeleteForSubjectsEnlistedAsync(unitOfWork, request, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (deletedCount > 0)
+        {
+            UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+        }
+
+        return deletedCount;
+    }
+
     private static ChallengeVerifyResult _Settle(
         IUnitOfWork unitOfWork,
         IEnlistableChallengeStore enlisted,
