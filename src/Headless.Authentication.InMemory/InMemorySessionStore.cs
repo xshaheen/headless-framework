@@ -19,8 +19,48 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
     // Holds no rows, only one lock per session: every rotation takes it, and a unit keeps it until the unit ends, so two
     // open units can never both rotate one refresh token.
     private readonly InMemoryRowTable<Guid, SessionStoreRecord> _rotations = new(static id => id.ToString("N"));
+
+    // Sessions whose refresh succeeded inside a unit that has not ended. An active-only revocation counts such a session
+    // as live past its committed idle deadline, because the unit's commit slides that deadline. It never waits for the
+    // unit the way the relational stores wait on a row lock: without a database's deadlock detection, a wait here can
+    // hang when the unit's own callbacks or another waiting unit revoke the same sessions.
+    private readonly Dictionary<Guid, IUnitOfWork> _uncommittedRotations = [];
     private readonly TimeProvider _timeProvider;
     private readonly InMemoryAuthenticationOptions _options;
+
+    private sealed class UncommittedRotations : IUnitOfWorkFailureCleanup, IDisposable
+    {
+        private readonly InMemorySessionStore _store;
+
+        public UncommittedRotations(InMemorySessionStore store, IUnitOfWork unitOfWork)
+        {
+            _store = store;
+            UnitOfWork = unitOfWork;
+            unitOfWork.OnCompleted(() =>
+            {
+                Release();
+                return ValueTask.CompletedTask;
+            });
+            unitOfWork.OnFailed(_ =>
+            {
+                Release();
+                return ValueTask.CompletedTask;
+            });
+        }
+
+        public IUnitOfWork UnitOfWork { get; }
+
+        public List<Guid> SessionIds { get; } = [];
+
+        // Set once the unit ends, so a refresh the caller did not await before ending it registers nothing.
+        public bool Ended { get; set; }
+
+        public void Release() => _store._ReleaseUncommittedRotations(this);
+
+        void IUnitOfWorkFailureCleanup.ReleaseBeforeFailureDrain() => Release();
+
+        public void Dispose() => Release();
+    }
 
     public InMemorySessionStore(TimeProvider timeProvider, IOptions<InMemoryAuthenticationOptions> optionsAccessor)
     {
@@ -201,10 +241,35 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
                 reason,
                 revocationDetail,
                 revokedBySubjectId,
-                _timeProvider.GetUtcNow(),
-                filterReturnedToActive: false
+                _timeProvider.GetUtcNow()
             );
             return Task.FromResult(revoked.Count > 0);
+        }
+    }
+
+    public Task<SessionRecord?> RevokeActiveAsync(
+        Guid sessionId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_gate)
+        {
+            var (revoked, _) = _RevokeActiveChainLocked(
+                _committed,
+                sessionId,
+                reason,
+                revocationDetail,
+                revokedBySubjectId,
+                _timeProvider.GetUtcNow(),
+                _LiveUncommittedRotationsLocked(exceptUnit: null)
+            );
+
+            return Task.FromResult(revoked);
         }
     }
 
@@ -231,8 +296,10 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
                 reason,
                 revocationDetail,
                 revokedBySubjectId,
-                exceptSessionId
+                exceptSessionId,
+                _LiveUncommittedRotationsLocked(exceptUnit: null)
             );
+
             return Task.FromResult<IReadOnlyList<SessionRecord>>(liveRevoked);
         }
     }
@@ -419,8 +486,10 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         Argument.IsNotNull(request);
         PortableField.Optional(request.ActiveKeyId, SessionFieldLimits.KeyIdMaxLength, nameof(request.ActiveKeyId));
 
-        // Joined before the lock, so the unit's commit writes the rotation before it releases the session.
+        // Joined in commit order: the staged rows reach the committed rows before the unit forgets its uncommitted
+        // rotations, and both before it releases the session's rotation lock.
         var staged = StagedRows<SessionStoreRecord>.Join(unitOfWork, _committed, _gate);
+        var uncommitted = unitOfWork.GetOrAdd(this, static (unit, store) => new UncommittedRotations(store, unit));
         await _rotations.Join(unitOfWork).LockAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
 
         lock (_gate)
@@ -428,7 +497,15 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
             // Another rotation may have committed while this one waited, under a write this unit staged earlier.
             staged.Rebase(request.SessionId);
 
-            return _RotateLocked(staged, request);
+            var result = _RotateLocked(staged, request);
+
+            if (result.Succeeded && !result.ReusedWithinGrace && !uncommitted.Ended)
+            {
+                _uncommittedRotations[request.SessionId] = unitOfWork;
+                uncommitted.SessionIds.Add(request.SessionId);
+            }
+
+            return result;
         }
     }
 
@@ -508,11 +585,46 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
                     reason,
                     revocationDetail,
                     revokedBySubjectId,
-                    _timeProvider.GetUtcNow(),
-                    filterReturnedToActive: false
+                    _timeProvider.GetUtcNow()
                 ).Revoked.Count > 0,
             cancellationToken
         );
+    }
+
+    public Task<SessionRecord?> RevokeActiveEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var staged = StagedRows<SessionStoreRecord>.Join(unitOfWork, _committed, _gate);
+
+        lock (_gate)
+        {
+            // Writes others committed since this unit staged its copies must show through before judging expiry.
+            staged.RebaseAll();
+
+            var (revoked, anyWritten) = _RevokeActiveChainLocked(
+                staged,
+                sessionId,
+                reason,
+                revocationDetail,
+                revokedBySubjectId,
+                _timeProvider.GetUtcNow(),
+                _LiveUncommittedRotationsLocked(unitOfWork)
+            );
+
+            if (anyWritten)
+            {
+                Headless.Authentication.Internal.UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+            }
+
+            return Task.FromResult(revoked);
+        }
     }
 
     public Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectEnlistedAsync(
@@ -527,30 +639,33 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         CancellationToken cancellationToken
     )
     {
-        return _RunEnlisted<IReadOnlyList<SessionRecord>>(
-            unitOfWork,
-            rows =>
+        cancellationToken.ThrowIfCancellationRequested();
+        var staged = StagedRows<SessionStoreRecord>.Join(unitOfWork, _committed, _gate);
+
+        lock (_gate)
+        {
+            // Writes others committed since this unit staged its copies must show through before judging expiry.
+            staged.RebaseAll();
+
+            var (liveRevoked, anyWritten) = _RevokeAllLocked(
+                staged,
+                subjectId,
+                tenantId,
+                accountId,
+                reason,
+                revocationDetail,
+                revokedBySubjectId,
+                exceptSessionId,
+                _LiveUncommittedRotationsLocked(unitOfWork)
+            );
+
+            if (anyWritten)
             {
-                var (liveRevoked, anyWritten) = _RevokeAllLocked(
-                    rows,
-                    subjectId,
-                    tenantId,
-                    accountId,
-                    reason,
-                    revocationDetail,
-                    revokedBySubjectId,
-                    exceptSessionId
-                );
+                Headless.Authentication.Internal.UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
+            }
 
-                if (anyWritten)
-                {
-                    Headless.Authentication.Internal.UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
-                }
-
-                return liveRevoked;
-            },
-            cancellationToken
-        );
+            return Task.FromResult<IReadOnlyList<SessionRecord>>(liveRevoked);
+        }
     }
 
     public void Dispose()
@@ -906,11 +1021,12 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         SessionRevocationReason reason,
         string? revocationDetail,
         string? revokedBySubjectId,
-        Guid? exceptSessionId
+        Guid? exceptSessionId,
+        HashSet<Guid>? uncommittedRotations
     )
     {
         var now = _timeProvider.GetUtcNow();
-        var matching = new List<Guid>();
+        var activeRoots = new List<Guid>();
 
         foreach (var stored in rows.Rows)
         {
@@ -941,30 +1057,113 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
                 continue;
             }
 
-            matching.Add(s.SessionId);
+            if (_IsChainActiveLocked(rows, s.SessionId, now, uncommittedRotations))
+            {
+                activeRoots.Add(s.SessionId);
+            }
         }
 
-        // Revoke every unrevoked match (even if its idle deadline passed) so an outside revoke still wins over a
-        // unit's uncommitted rotation, then return only sessions that were active on the store clock.
         return _RevokeWithDescendantsLocked(
             rows,
-            CollectionsMarshal.AsSpan(matching),
+            CollectionsMarshal.AsSpan(activeRoots),
             reason,
             revocationDetail,
             revokedBySubjectId,
             now,
-            filterReturnedToActive: true
+            onlyActiveDescendants: true,
+            uncommittedRotations
         );
     }
 
-    private static bool _IsChainActiveLocked(IRowView<SessionStoreRecord> rows, Guid sessionId, DateTimeOffset now)
+    /// <summary>
+    /// The sessions another live unit has rotated but not yet committed. A failed unit's rotation never lands, so it
+    /// does not count; a completed unit's does, even while an earlier completion callback runs before its rows apply.
+    /// </summary>
+    private HashSet<Guid>? _LiveUncommittedRotationsLocked(IUnitOfWork? exceptUnit)
+    {
+        HashSet<Guid>? live = null;
+
+        foreach (var (sessionId, unit) in _uncommittedRotations)
+        {
+            // The calling unit already sees its own rotation in its staged rows.
+            if (!ReferenceEquals(unit, exceptUnit) && unit.State != UnitOfWorkState.Failed)
+            {
+                (live ??= []).Add(sessionId);
+            }
+        }
+
+        return live;
+    }
+
+    private void _ReleaseUncommittedRotations(UncommittedRotations scope)
+    {
+        lock (_gate)
+        {
+            foreach (var sessionId in scope.SessionIds)
+            {
+                if (
+                    _uncommittedRotations.TryGetValue(sessionId, out var unit)
+                    && ReferenceEquals(unit, scope.UnitOfWork)
+                )
+                {
+                    _uncommittedRotations.Remove(sessionId);
+                }
+            }
+
+            scope.SessionIds.Clear();
+            scope.Ended = true;
+        }
+    }
+
+    private static (SessionRecord? Revoked, bool AnyWritten) _RevokeActiveChainLocked(
+        IRowView<SessionStoreRecord> rows,
+        Guid sessionId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        DateTimeOffset now,
+        HashSet<Guid>? uncommittedRotations
+    )
+    {
+        if (!_IsChainActiveLocked(rows, sessionId, now, uncommittedRotations))
+        {
+            return (null, false);
+        }
+
+        var (revoked, anyWritten) = _RevokeWithDescendantsLocked(
+            rows,
+            [sessionId],
+            reason,
+            revocationDetail,
+            revokedBySubjectId,
+            now,
+            onlyActiveDescendants: true,
+            uncommittedRotations
+        );
+
+        return (revoked.FirstOrDefault(s => s.SessionId == sessionId), anyWritten);
+    }
+
+    /// <param name="uncommittedRotations">
+    /// Sessions another live unit has rotated but not committed; their committed idle deadline does not end them, since
+    /// the commit slides it.
+    /// </param>
+    private static bool _IsChainActiveLocked(
+        IRowView<SessionStoreRecord> rows,
+        Guid sessionId,
+        DateTimeOffset now,
+        HashSet<Guid>? uncommittedRotations = null
+    )
     {
         var depth = 0;
         var currentId = sessionId;
 
         while (depth <= SessionFieldLimits.MaxActorChainDepth)
         {
-            if (rows.Find(currentId) is not { } stored || !_IsSingleRowActiveLocked(stored.Session, now))
+            if (
+                rows.Find(currentId) is not { } stored
+                || !_IsSingleRowActiveLocked(stored.Session, now, uncommittedRotations)
+            )
             {
                 return false;
             }
@@ -981,9 +1180,15 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         return false;
     }
 
-    private static bool _IsSingleRowActiveLocked(SessionRecord session, DateTimeOffset now)
+    private static bool _IsSingleRowActiveLocked(
+        SessionRecord session,
+        DateTimeOffset now,
+        HashSet<Guid>? uncommittedRotations = null
+    )
     {
-        return !session.IsRevoked && session.IdleExpiresAt > now && session.AbsoluteExpiresAt > now;
+        return !session.IsRevoked
+            && session.AbsoluteExpiresAt > now
+            && (session.IdleExpiresAt > now || uncommittedRotations?.Contains(session.SessionId) == true);
     }
 
     private static (List<SessionRecord> Revoked, bool AnyWritten) _RevokeWithDescendantsLocked(
@@ -993,7 +1198,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         string? revocationDetail,
         string? revokedBySubjectId,
         DateTimeOffset now,
-        bool filterReturnedToActive = false
+        bool onlyActiveDescendants = false
     ) =>
         _RevokeWithDescendantsLocked(
             rows,
@@ -1002,7 +1207,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
             revocationDetail,
             revokedBySubjectId,
             now,
-            filterReturnedToActive
+            onlyActiveDescendants
         );
 
     private static (List<SessionRecord> Revoked, bool AnyWritten) _RevokeWithDescendantsLocked(
@@ -1012,47 +1217,10 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         string? revocationDetail,
         string? revokedBySubjectId,
         DateTimeOffset now,
-        bool filterReturnedToActive
+        bool onlyActiveDescendants,
+        HashSet<Guid>? uncommittedRotations = null
     )
     {
-        HashSet<Guid>? liveIds = null;
-
-        if (filterReturnedToActive)
-        {
-            liveIds = [];
-            var probe = new Queue<(Guid Id, int Depth)>();
-
-            foreach (var rootId in rootSessionIds)
-            {
-                if (_IsChainActiveLocked(rows, rootId, now) && liveIds.Add(rootId))
-                {
-                    probe.Enqueue((rootId, 0));
-                }
-            }
-
-            while (probe.Count > 0)
-            {
-                var (currentId, depth) = probe.Dequeue();
-
-                if (depth >= SessionFieldLimits.MaxActorChainDepth)
-                {
-                    continue;
-                }
-
-                foreach (var candidate in rows.Rows)
-                {
-                    if (
-                        candidate.Session.Impersonation?.ImpersonatorSessionId == currentId
-                        && _IsSingleRowActiveLocked(candidate.Session, now)
-                        && liveIds.Add(candidate.Session.SessionId)
-                    )
-                    {
-                        probe.Enqueue((candidate.Session.SessionId, depth + 1));
-                    }
-                }
-            }
-        }
-
         var revoked = new List<SessionRecord>();
         var anyWritten = false;
         var queue = new Queue<(Guid Id, bool IsRoot, int Depth)>();
@@ -1067,11 +1235,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
             )
             {
                 anyWritten = true;
-
-                if (liveIds is null || liveIds.Contains(rootRecord.SessionId))
-                {
-                    revoked.Add(rootRecord);
-                }
+                revoked.Add(rootRecord);
             }
 
             queue.Enqueue((rootId, IsRoot: true, Depth: 0));
@@ -1096,11 +1260,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
             )
             {
                 anyWritten = true;
-
-                if (liveIds is null || liveIds.Contains(descendantRecord.SessionId))
-                {
-                    revoked.Add(descendantRecord);
-                }
+                revoked.Add(descendantRecord);
             }
 
             if (depth >= SessionFieldLimits.MaxActorChainDepth)
@@ -1110,7 +1270,14 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
 
             foreach (var candidate in rows.Rows)
             {
-                if (!candidate.Session.IsRevoked && candidate.Session.Impersonation?.ImpersonatorSessionId == currentId)
+                if (
+                    candidate.Session.Impersonation?.ImpersonatorSessionId == currentId
+                    && (
+                        onlyActiveDescendants
+                            ? _IsSingleRowActiveLocked(candidate.Session, now, uncommittedRotations)
+                            : !candidate.Session.IsRevoked
+                    )
+                )
                 {
                     queue.Enqueue((candidate.Session.SessionId, IsRoot: false, Depth: depth + 1));
                 }

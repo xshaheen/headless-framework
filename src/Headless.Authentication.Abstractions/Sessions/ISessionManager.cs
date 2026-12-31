@@ -72,10 +72,26 @@ public interface ISessionManager
     );
 
     /// <summary>
-    /// Revokes all unrevoked sessions for a subject, optionally filtered by tenant/account and preserving one session,
-    /// cascading to unrevoked descendant impersonation sessions. Returns the sessions that were active on the store
-    /// clock when revoked (excluding already-revoked and expired sessions) and notifies
-    /// <see cref="ISessionLifecycleHook.OnRevokedAsync"/> for each returned session.
+    /// Parses and verifies <paramref name="refreshToken"/> against the configured session pepper key ring without
+    /// rotating or triggering reuse detection, atomically revokes the target session chain (regardless of realm,
+    /// matching <see cref="RevokeAsync"/>, and cascading to active descendant impersonation sessions) if active on the
+    /// store clock, and fires <see cref="ISessionLifecycleHook.OnRevokedAsync"/> for the revoked target session.
+    /// Returns the revoked session record, or <see langword="null"/> if the token is malformed, forged, unknown,
+    /// already revoked, or expired.
+    /// </summary>
+    Task<SessionRecord?> RevokeByRefreshTokenAsync(
+        string refreshToken,
+        SessionRevocationReason reason = SessionRevocationReason.UserSignOut,
+        string? revocationDetail = null,
+        string? revokedBySubjectId = null,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Revokes all active sessions for a subject, optionally filtered by tenant/account and preserving one session,
+    /// cascading to active descendant impersonation sessions while leaving already-expired sessions untouched. Returns
+    /// the sessions that were active on the store clock when revoked (excluding already-revoked and expired sessions)
+    /// and notifies <see cref="ISessionLifecycleHook.OnRevokedAsync"/> for each returned session.
     /// </summary>
     Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectAsync(
         string subjectId,

@@ -180,10 +180,24 @@ public interface ISessionStore
     );
 
     /// <summary>
-    /// Revokes all unrevoked sessions for a subject (and optional tenant / account id), optionally preserving one
-    /// session identifier, and cascades revocation with <see cref="SessionRevocationReason.ParentSessionRevoked"/> to
-    /// unrevoked bound descendant impersonation sessions. Returns the sessions that were active on the store clock when
-    /// revoked, excluding already-revoked and expired sessions.
+    /// Atomically revokes an active session chain (judged on the store clock, including any impersonator ancestor
+    /// chain) and cascades revocation (<see cref="SessionRevocationReason.ParentSessionRevoked"/>) to active descendant
+    /// impersonation sessions, leaving already-expired sessions untouched. Returns the revoked session record, or
+    /// <see langword="null"/> when the session does not exist, is already revoked, or is expired.
+    /// </summary>
+    Task<SessionRecord?> RevokeActiveAsync(
+        Guid sessionId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Revokes all active sessions for a subject (and optional tenant / account id), optionally preserving one session
+    /// identifier, and cascades revocation with <see cref="SessionRevocationReason.ParentSessionRevoked"/> to active
+    /// bound descendant impersonation sessions while leaving already-expired sessions untouched. Returns the sessions
+    /// that were active on the store clock when revoked, excluding already-revoked and expired sessions.
     /// </summary>
     Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectAsync(
         string subjectId,

@@ -4,6 +4,7 @@ using System.Transactions;
 using Headless.Authentication;
 using Headless.Encryption;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
@@ -1162,6 +1163,29 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
             )
         ).Session!;
 
+        // An active matching admin whose impersonation child expires first: the cascade must skip the expired child.
+        var activeAdmin = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("bulk-user", "t1", now) with { AccountId = "acc-1", AccountType = "member" },
+                CustomIdleLifetime = TimeSpan.FromMinutes(60),
+                CustomAbsoluteLifetime = TimeSpan.FromMinutes(120),
+            },
+            AbortToken
+        );
+        var expiredChildImp = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = activeAdmin.Session.SessionId,
+                    TargetSubject = _MakeSubject("expired-child-target", "t1", now),
+                    Reason = "Child expires before parent",
+                    Duration = TimeSpan.FromMinutes(5),
+                },
+                AbortToken
+            )
+        ).Session!;
+
         await host.AdvanceAsync(TimeSpan.FromMinutes(15), AbortToken);
         var later = host.TimeProvider.GetUtcNow();
 
@@ -1244,12 +1268,24 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
             cancellationToken: AbortToken
         );
 
-        revoked.Should().HaveCount(3);
+        revoked.Should().HaveCount(4);
         var byId = revoked.ToDictionary(static s => s.SessionId);
         byId.Keys.Should()
-            .BeEquivalentTo([matching1.Session.SessionId, matching2.Session.SessionId, childImp.Session.SessionId]);
+            .BeEquivalentTo([
+                matching1.Session.SessionId,
+                matching2.Session.SessionId,
+                activeAdmin.Session.SessionId,
+                childImp.Session.SessionId,
+            ]);
 
-        foreach (var rootId in new[] { matching1.Session.SessionId, matching2.Session.SessionId })
+        foreach (
+            var rootId in new[]
+            {
+                matching1.Session.SessionId,
+                matching2.Session.SessionId,
+                activeAdmin.Session.SessionId,
+            }
+        )
         {
             var r = byId[rootId];
             r.SubjectId.Should().Be("bulk-user");
@@ -1279,7 +1315,48 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
                 idleExpired.Session.SessionId,
                 absExpired.Session.SessionId,
                 expiredParentImp.Session.SessionId,
+                expiredChildImp.Session.SessionId,
             ]);
+
+        // Already-expired sessions must remain untouched in storage (RevokedAt stays null, original expiry preserved).
+        foreach (
+            var expiredId in new[]
+            {
+                idleExpired.Session.SessionId,
+                absExpired.Session.SessionId,
+                expiredParentImp.Session.SessionId,
+                expiredChildImp.Session.SessionId,
+            }
+        )
+        {
+            var expiredRow = await sessions.GetAsync(expiredId, AbortToken);
+            expiredRow.Should().NotBeNull();
+            expiredRow!.RevokedAt.Should().BeNull();
+            expiredRow.RevocationReason.Should().BeNull();
+            expiredRow.RevocationDetail.Should().BeNull();
+            expiredRow.RevokedBySubjectId.Should().BeNull();
+        }
+
+        var listedWithEnded = await sessions.ListForSubjectAsync(
+            new SessionListQuery
+            {
+                SubjectId = "bulk-user",
+                TenantId = "t1",
+                AccountId = "acc-1",
+                IncludeEnded = true,
+                Limit = 50,
+            },
+            AbortToken
+        );
+        listedWithEnded
+            .Items.Where(s =>
+                s.SessionId == idleExpired.Session.SessionId
+                || s.SessionId == absExpired.Session.SessionId
+                || s.SessionId == expiredParentImp.Session.SessionId
+            )
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(static s => s.RevokedAt == null && s.RevocationReason == null);
 
         // Non-matching / excluded sessions stay active.
         (await sessions.IsActiveAsync(kept.Session.SessionId, AbortToken)).Should().BeTrue();
@@ -1291,8 +1368,308 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
             .BeEquivalentTo([
                 (matching1.Session.SessionId, SessionRevocationReason.SecurityStampChanged, (string?)"password_change"),
                 (matching2.Session.SessionId, SessionRevocationReason.SecurityStampChanged, (string?)"password_change"),
+                (
+                    activeAdmin.Session.SessionId,
+                    SessionRevocationReason.SecurityStampChanged,
+                    (string?)"password_change"
+                ),
                 (childImp.Session.SessionId, SessionRevocationReason.ParentSessionRevoked, (string?)null),
             ]);
+    }
+
+    [Fact]
+    public async Task should_revoke_active_session_by_refresh_token_and_ignore_invalid_revoked_or_expired_tokens()
+    {
+        const string rotatedPepper = "session-rotated-pepper-for-revoke-token-test-002";
+        var monitor = new MutableSessionOptionsMonitor(
+            new SessionOptions
+            {
+                ActiveKeyId = "v1",
+                Pepper = _ActiveSessionPepper,
+                StandardIdleLifetime = TimeSpan.FromMinutes(10),
+                StandardAbsoluteLifetime = TimeSpan.FromMinutes(30),
+                GraceWindow = TimeSpan.Zero,
+            }
+        );
+
+        await using var host = await CreateHostAsync(
+            configureExtra: auth => auth.AddLifecycleHook<RecordingLifecycleHook>(),
+            configureServices: services =>
+                services.Replace(ServiceDescriptor.Singleton<IOptionsMonitor<SessionOptions>>(monitor))
+        );
+        await using var scope = host.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var impersonation = scope.ServiceProvider.GetRequiredService<IImpersonationManager>();
+        var hook = (RecordingLifecycleHook)scope.ServiceProvider.GetServices<ISessionLifecycleHook>().Single();
+        var now = host.TimeProvider.GetUtcNow();
+
+        // 1. Expired sessions (idle and absolute) must return null and remain untouched.
+        var idleExpired = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("rt-revoke-user", "t1", now),
+                CustomIdleLifetime = TimeSpan.FromMinutes(5),
+                CustomAbsoluteLifetime = TimeSpan.FromMinutes(60),
+            },
+            AbortToken
+        );
+        var absExpired = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("rt-revoke-user", "t1", now),
+                CustomIdleLifetime = TimeSpan.FromMinutes(10),
+                CustomAbsoluteLifetime = TimeSpan.FromMinutes(10),
+            },
+            AbortToken
+        );
+
+        await host.AdvanceAsync(TimeSpan.FromMinutes(15), AbortToken);
+        var later = host.TimeProvider.GetUtcNow();
+
+        var active = await sessions.IssueAsync(
+            new SessionIssueRequest { Subject = _MakeSubject("rt-revoke-user", "t1", later) },
+            AbortToken
+        );
+        var activeChild = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = active.Session.SessionId,
+                    TargetSubject = _MakeSubject("rt-revoke-child", "t1", later),
+                    Reason = "Active child",
+                },
+                AbortToken
+            )
+        ).Session!;
+
+        hook.RevokedEvents.Clear();
+        hook.ReuseDetectedIds.Clear();
+        hook.RotatedIds.Clear();
+
+        // 2. Malformed, unknown, and tampered tokens return null without mutating or rotating the session.
+        var unknownToken = active.RefreshToken.Replace(
+            active.Session.SessionId.ToString("N"),
+            Guid.NewGuid().ToString("N"),
+            StringComparison.Ordinal
+        );
+        var tamperedGeneration = active.RefreshToken.Replace(".1.", ".2.", StringComparison.Ordinal);
+        var tamperedMac = active.RefreshToken[..^1] + (active.RefreshToken[^1] == 'A' ? 'B' : 'A');
+
+        foreach (
+            var bad in new[] { "", "   ", "not-a-token", "rt2.invalid", unknownToken, tamperedGeneration, tamperedMac }
+        )
+        {
+            (await sessions.RevokeByRefreshTokenAsync(bad, cancellationToken: AbortToken)).Should().BeNull();
+        }
+
+        // Expired tokens return null and leave RevokedAt untouched.
+        (await sessions.RevokeByRefreshTokenAsync(idleExpired.RefreshToken, cancellationToken: AbortToken))
+            .Should()
+            .BeNull();
+        (await sessions.RevokeByRefreshTokenAsync(absExpired.RefreshToken, cancellationToken: AbortToken))
+            .Should()
+            .BeNull();
+        (await sessions.GetAsync(idleExpired.Session.SessionId, AbortToken))!.RevokedAt.Should().BeNull();
+        (await sessions.GetAsync(absExpired.Session.SessionId, AbortToken))!.RevokedAt.Should().BeNull();
+
+        // Active session is completely unaffected by bad/expired attempts.
+        (await sessions.GetAsync(active.Session.SessionId, AbortToken))!.Generation.Should().Be(1);
+        (await sessions.IsActiveAsync(active.Session.SessionId, AbortToken)).Should().BeTrue();
+        hook.RevokedEvents.Should().BeEmpty();
+        hook.ReuseDetectedIds.Should().BeEmpty();
+        hook.RotatedIds.Should().BeEmpty();
+
+        // Invalid revocation metadata throws before parsing.
+        var badMeta = () =>
+            sessions.RevokeByRefreshTokenAsync(
+                "not-a-token",
+                revokedBySubjectId: " bad ",
+                cancellationToken: AbortToken
+            );
+        await badMeta.Should().ThrowAsync<ArgumentException>();
+
+        // 3. Valid active token revokes session + active descendant, fires OnRevokedAsync, returns populated record.
+        var revoked = await sessions.RevokeByRefreshTokenAsync(
+            active.RefreshToken,
+            SessionRevocationReason.UserSignOut,
+            revocationDetail: "browser_logout",
+            revokedBySubjectId: "rt-revoke-user",
+            cancellationToken: AbortToken
+        );
+
+        revoked.Should().NotBeNull();
+        revoked!.SessionId.Should().Be(active.Session.SessionId);
+        revoked.Generation.Should().Be(1);
+        revoked.IsRevoked.Should().BeTrue();
+        revoked.RevokedAt.Should().NotBeNull();
+        revoked.RevocationReason.Should().Be(SessionRevocationReason.UserSignOut);
+        revoked.RevocationDetail.Should().Be("browser_logout");
+        revoked.RevokedBySubjectId.Should().Be("rt-revoke-user");
+        (await sessions.IsActiveAsync(active.Session.SessionId, AbortToken)).Should().BeFalse();
+        (await sessions.IsActiveAsync(activeChild.Session.SessionId, AbortToken)).Should().BeFalse();
+        hook.RevokedEvents.Should()
+            .Equal((active.Session.SessionId, SessionRevocationReason.UserSignOut, (string?)"browser_logout"));
+        hook.ReuseDetectedIds.Should().BeEmpty();
+        hook.RotatedIds.Should().BeEmpty();
+
+        // 4. Presenting the already-revoked token again returns null without re-firing hooks.
+        (await sessions.RevokeByRefreshTokenAsync(active.RefreshToken, cancellationToken: AbortToken))
+            .Should()
+            .BeNull();
+        hook.RevokedEvents.Should().ContainSingle();
+
+        // 5. Pepper rotation + older valid generation revokes cleanly without triggering reuse detection.
+        var rotatedSession = await sessions.IssueAsync(
+            new SessionIssueRequest { Subject = _MakeSubject("rt-rotate-logout", "t1", later) },
+            AbortToken
+        );
+        var gen1Token = rotatedSession.RefreshToken;
+
+        monitor.Set(
+            new SessionOptions
+            {
+                ActiveKeyId = "v2",
+                Pepper = rotatedPepper,
+                PreviousPeppers = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["v1"] = _ActiveSessionPepper,
+                },
+                StandardIdleLifetime = TimeSpan.FromMinutes(10),
+                StandardAbsoluteLifetime = TimeSpan.FromMinutes(30),
+                GraceWindow = TimeSpan.Zero,
+            }
+        );
+
+        var refreshed = await sessions.RefreshAsync(new SessionRefreshRequest { RefreshToken = gen1Token }, AbortToken);
+        refreshed.Succeeded.Should().BeTrue();
+        hook.RevokedEvents.Clear();
+        hook.ReuseDetectedIds.Clear();
+
+        var revokedWithOldGen = await sessions.RevokeByRefreshTokenAsync(
+            gen1Token,
+            SessionRevocationReason.UserSignOut,
+            revocationDetail: "stale_tab_logout",
+            cancellationToken: AbortToken
+        );
+
+        revokedWithOldGen.Should().NotBeNull();
+        revokedWithOldGen!.SessionId.Should().Be(rotatedSession.Session.SessionId);
+        revokedWithOldGen.Generation.Should().Be(2);
+        revokedWithOldGen.RevocationReason.Should().Be(SessionRevocationReason.UserSignOut);
+        revokedWithOldGen.RevocationDetail.Should().Be("stale_tab_logout");
+        hook.ReuseDetectedIds.Should().BeEmpty();
+        hook.RevokedEvents.Should()
+            .Equal(
+                (rotatedSession.Session.SessionId, SessionRevocationReason.UserSignOut, (string?)"stale_tab_logout")
+            );
+    }
+
+    [Fact]
+    public async Task should_issue_access_token_when_time_provider_leads_store_clock_and_clamp_remaining_lifetime()
+    {
+        var leadingClock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var host = await CreateHostAsync(
+            configureSessions: s =>
+            {
+                s.StandardIdleLifetime = TimeSpan.FromHours(12);
+                s.StandardAbsoluteLifetime = TimeSpan.FromDays(1);
+            },
+            clock: leadingClock
+        );
+        await using var scope = host.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issuer = scope.ServiceProvider.GetRequiredService<IAccessTokenIssuer>();
+        var now = leadingClock.GetUtcNow();
+        var subject = _MakeSubject("skew-user", "t1", now);
+
+        // 1. Standard 1-day session issued via ISessionManager succeeds when TimeProvider is +3 days ahead of DB clock.
+        var issued = await sessions.IssueAsync(
+            new SessionIssueRequest { Subject = subject, LifetimeClass = SessionLifetimeClass.Standard },
+            AbortToken
+        );
+        issued.AccessToken.IssuedAt.Should().Be(now);
+        issued.AccessToken.ExpiresAt.Should().BeOnOrBefore(now.AddDays(1));
+        issued.AccessToken.ExpiresAt.Should().BeAfter(now);
+
+        // 2. Direct IAccessTokenIssuer.IssueAsync on a unit-issued short-lived session clamps exp <= now + remaining.
+        UnitOfWorkSessionIssued unitIssued = null!;
+        await _RunAsync(host, async unit =>
+        {
+            unitIssued = await unit.Sessions.IssueAsync(
+                new SessionIssueRequest
+                {
+                    Subject = subject,
+                    CustomIdleLifetime = TimeSpan.FromMinutes(5),
+                    CustomAbsoluteLifetime = TimeSpan.FromMinutes(5),
+                },
+                AbortToken
+            );
+        });
+
+        var directToken = await issuer.IssueAsync(
+            new AccessTokenIssueRequest { Session = unitIssued.Session, Subject = subject },
+            AbortToken
+        );
+        directToken.IssuedAt.Should().Be(now);
+        directToken.ExpiresAt.Should().BeOnOrBefore(now.AddMinutes(5));
+        directToken.ExpiresAt.Should().BeAfter(now.AddMinutes(4));
+
+        // 3. Refresh and StepUp also produce valid access tokens under leading TimeProvider.
+        var refreshed = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+            AbortToken
+        );
+        refreshed.Succeeded.Should().BeTrue();
+        refreshed.AccessToken!.ExpiresAt.Should().BeAfter(now);
+        refreshed.AccessToken.ExpiresAt.Should().BeOnOrBefore(now.AddDays(1));
+
+        var steppedUp = await sessions.StepUpAsync(
+            new SessionStepUpRequest
+            {
+                SessionId = issued.Session.SessionId,
+                Proofs =
+                [
+                    new AuthenticationMethodProof
+                    {
+                        Method = AuthenticationMethodNames.Totp,
+                        AssuranceLevel = AssuranceLevel.Aal1,
+                        ProvedAt = now,
+                    },
+                ],
+            },
+            AbortToken
+        );
+        steppedUp.Should().NotBeNull();
+        steppedUp!.AccessToken!.ExpiresAt.Should().BeAfter(now);
+
+        // 4. Shortening AbsoluteExpiresAt via `with` on a store-returned session is still refused.
+        var shortenedCall = () =>
+            issuer.IssueAsync(
+                new AccessTokenIssueRequest
+                {
+                    Session = issued.Session with { AbsoluteExpiresAt = issued.Session.CreatedAt.AddSeconds(-1) },
+                    Subject = subject,
+                },
+                AbortToken
+            );
+        await shortenedCall.Should().ThrowAsync<InvalidOperationException>();
+
+        // 5. Advancing TimeProvider past the session's lifetime refuses minting from the stale snapshot.
+        leadingClock.Advance(TimeSpan.FromDays(2));
+        var staleCall = () =>
+            issuer.IssueAsync(new AccessTokenIssueRequest { Session = issued.Session, Subject = subject }, AbortToken);
+        await staleCall.Should().ThrowAsync<InvalidOperationException>();
+
+        // 6. Genuinely expiring the session on the store clock also refuses minting after re-reading via GetAsync.
+        await host.AdvanceAsync(TimeSpan.FromDays(2), AbortToken);
+        var expiredFromStore = await sessions.GetAsync(issued.Session.SessionId, AbortToken);
+        expiredFromStore.Should().NotBeNull();
+        var expiredCall = () =>
+            issuer.IssueAsync(
+                new AccessTokenIssueRequest { Session = expiredFromStore!, Subject = subject },
+                AbortToken
+            );
+        await expiredCall.Should().ThrowAsync<InvalidOperationException>();
     }
 
     [Fact]

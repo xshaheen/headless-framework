@@ -496,13 +496,28 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
         });
     }
 
-    [Fact]
-    public async Task should_win_when_bulk_revocation_runs_after_idle_deadline_while_unit_rotation_is_uncommitted()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_revoke_session_whose_uncommitted_rotation_crosses_idle_deadline_without_waiting(
+        bool commit
+    )
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var hookEvents = new List<Guid>();
         await using var provider = _CreateProvider(services =>
-            services.Replace(ServiceDescriptor.Singleton<TimeProvider>(clock))
-        );
+        {
+            services.Replace(ServiceDescriptor.Singleton<TimeProvider>(clock));
+            services.AddSingleton<ISessionLifecycleHook>(
+                new DelegateLifecycleHook(
+                    (sessionId, _, _) =>
+                    {
+                        hookEvents.Add(sessionId);
+                        return Task.CompletedTask;
+                    }
+                )
+            );
+        });
         await using var scope = provider.CreateAsyncScope();
         var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
         var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
@@ -517,7 +532,7 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
         );
         var sessionId = issued.Session.SessionId;
 
-        // Advance near idle expiry and rotate inside an open unit (uncommitted).
+        // Rotate near idle expiry inside an open unit, then pass the committed idle deadline.
         clock.Advance(TimeSpan.FromMinutes(9));
         await using var unit = await factory.BeginAsync(AbortToken);
         var rotated = await unit.Sessions.RefreshAsync(
@@ -525,23 +540,622 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
             cancellationToken: AbortToken
         );
         rotated.Succeeded.Should().BeTrue();
-
-        // Advance past the original committed idle deadline before outside bulk revocation runs.
         clock.Advance(TimeSpan.FromMinutes(2));
-        _ = await sessions.RevokeAllForSubjectAsync(
+
+        // The in-memory store does not wait for the unit: the uncommitted rotation keeps the session live, so the
+        // revoke applies at once and the rotation's commit no longer lands on the revoked row.
+        var revoked = await sessions.RevokeAllForSubjectAsync(
             "idle-race-user",
             reason: SessionRevocationReason.SecurityStampChanged,
             revocationDetail: "password_change",
             cancellationToken: AbortToken
         );
+        revoked.Should().ContainSingle().Which.SessionId.Should().Be(sessionId);
+        hookEvents.Should().Equal(sessionId);
 
-        // Committing the rotation must NOT resurrect the revoked session.
-        await unit.CompleteAsync(AbortToken);
+        if (commit)
+        {
+            await unit.CompleteAsync(AbortToken);
+        }
+        else
+        {
+            await unit.RollbackAsync();
+        }
 
-        (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeFalse();
+        // After a rollback the session had in fact expired; the in-memory store revokes it anyway (documented).
         var stored = await sessions.GetAsync(sessionId, AbortToken);
         stored!.IsRevoked.Should().BeTrue();
+        stored.Generation.Should().Be(1);
         stored.RevocationReason.Should().Be(SessionRevocationReason.SecurityStampChanged);
+        (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_count_a_failed_units_rotation_when_revoking()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        await using var provider = _CreateProvider(services =>
+            services.Replace(ServiceDescriptor.Singleton<TimeProvider>(clock))
+        );
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+
+        var issued = await sessions.IssueAsync(
+            _MakeSession("rolled-back-race-user") with
+            {
+                CustomIdleLifetime = TimeSpan.FromMinutes(10),
+                CustomAbsoluteLifetime = TimeSpan.FromHours(1),
+            },
+            AbortToken
+        );
+
+        clock.Advance(TimeSpan.FromMinutes(9));
+        await using (var unit = await factory.BeginAsync(AbortToken))
+        {
+            (
+                await unit.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+                    cancellationToken: AbortToken
+                )
+            )
+                .Succeeded.Should()
+                .BeTrue();
+            await unit.RollbackAsync();
+        }
+
+        clock.Advance(TimeSpan.FromMinutes(2));
+
+        (
+            await sessions.RevokeAllForSubjectAsync(
+                "rolled-back-race-user",
+                reason: SessionRevocationReason.AdminRevoked,
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .BeEmpty();
+        (await sessions.RevokeByRefreshTokenAsync(issued.RefreshToken, cancellationToken: AbortToken))
+            .Should()
+            .BeNull();
+        (await sessions.GetAsync(issued.Session.SessionId, AbortToken))!.RevokedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_judge_a_committed_rotation_on_its_own_idle_deadline()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        await using var provider = _CreateProvider(services =>
+            services.Replace(ServiceDescriptor.Singleton<TimeProvider>(clock))
+        );
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+
+        var issued = await sessions.IssueAsync(
+            _MakeSession("committed-rotation-user") with
+            {
+                CustomIdleLifetime = TimeSpan.FromMinutes(10),
+                CustomAbsoluteLifetime = TimeSpan.FromHours(1),
+            },
+            AbortToken
+        );
+
+        clock.Advance(TimeSpan.FromMinutes(5));
+        await _RunAsync(provider, async unit =>
+        {
+            var refreshed = await unit.Sessions.RefreshAsync(
+                new SessionRefreshRequest
+                {
+                    RefreshToken = issued.RefreshToken,
+                    CustomIdleLifetime = TimeSpan.FromMinutes(10),
+                },
+                cancellationToken: AbortToken
+            );
+            refreshed.Succeeded.Should().BeTrue();
+        });
+
+        // Past the rotated idle deadline, the committed unit no longer keeps the session live.
+        clock.Advance(TimeSpan.FromMinutes(11));
+        (
+            await sessions.RevokeAllForSubjectAsync(
+                "committed-rotation-user",
+                reason: SessionRevocationReason.AdminRevoked,
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .BeEmpty();
+        (await sessions.GetAsync(issued.Session.SessionId, AbortToken))!.RevokedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_revoke_logout_and_impersonated_child_whose_uncommitted_rotation_crosses_idle_deadline()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        await using var provider = _CreateProvider(services =>
+            services.Replace(ServiceDescriptor.Singleton<TimeProvider>(clock))
+        );
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var impersonation = scope.ServiceProvider.GetRequiredService<IImpersonationManager>();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+
+        // 1. RevokeByRefreshTokenAsync while an uncommitted refresh of the same session crosses the idle deadline.
+        var user = await sessions.IssueAsync(
+            _MakeSession("logout-race-user") with
+            {
+                CustomIdleLifetime = TimeSpan.FromMinutes(10),
+                CustomAbsoluteLifetime = TimeSpan.FromHours(1),
+            },
+            AbortToken
+        );
+        clock.Advance(TimeSpan.FromMinutes(9));
+        await using (var unit = await factory.BeginAsync(AbortToken))
+        {
+            (
+                await unit.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = user.RefreshToken },
+                    cancellationToken: AbortToken
+                )
+            )
+                .Succeeded.Should()
+                .BeTrue();
+
+            clock.Advance(TimeSpan.FromMinutes(2));
+            var loggedOut = await sessions.RevokeByRefreshTokenAsync(
+                user.RefreshToken,
+                SessionRevocationReason.UserSignOut,
+                cancellationToken: AbortToken
+            );
+            loggedOut.Should().NotBeNull();
+            loggedOut!.SessionId.Should().Be(user.Session.SessionId);
+
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        (await sessions.IsActiveAsync(user.Session.SessionId, AbortToken)).Should().BeFalse();
+
+        // 2. Bulk revoke of an impersonated target while the parent admin's uncommitted refresh crosses the idle deadline.
+        var admin = await sessions.IssueAsync(
+            _MakeSession("parent-race-admin") with
+            {
+                CustomIdleLifetime = TimeSpan.FromMinutes(10),
+                CustomAbsoluteLifetime = TimeSpan.FromHours(1),
+            },
+            AbortToken
+        );
+        var imp = (
+            await impersonation.StartAsync(
+                new ImpersonationStartRequest
+                {
+                    ImpersonatorSessionId = admin.Session.SessionId,
+                    TargetSubject = new VerifiedSubject { SubjectId = "child-race-target", Proofs = [] },
+                    Reason = "Support",
+                    Duration = TimeSpan.FromMinutes(30),
+                },
+                AbortToken
+            )
+        ).Session!;
+
+        clock.Advance(TimeSpan.FromMinutes(9));
+        await using (var unit = await factory.BeginAsync(AbortToken))
+        {
+            (
+                await unit.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = admin.RefreshToken },
+                    cancellationToken: AbortToken
+                )
+            )
+                .Succeeded.Should()
+                .BeTrue();
+
+            clock.Advance(TimeSpan.FromMinutes(2));
+            (
+                await sessions.RevokeAllForSubjectAsync(
+                    "child-race-target",
+                    reason: SessionRevocationReason.AdminRevoked,
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .ContainSingle()
+                .Which.SessionId.Should()
+                .Be(imp.Session.SessionId);
+
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        (await sessions.IsActiveAsync(imp.Session.SessionId, AbortToken)).Should().BeFalse();
+        (await sessions.IsActiveAsync(admin.Session.SessionId, AbortToken)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_rebase_staged_rows_before_judging_expiry_in_enlisted_bulk_revoke()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        await using var provider = _CreateProvider(services =>
+            services.Replace(ServiceDescriptor.Singleton<TimeProvider>(clock))
+        );
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+
+        var issued = await sessions.IssueAsync(
+            _MakeSession("rebase-bulk-user") with
+            {
+                CustomIdleLifetime = TimeSpan.FromMinutes(10),
+                CustomAbsoluteLifetime = TimeSpan.FromHours(1),
+            },
+            AbortToken
+        );
+        var sessionId = issued.Session.SessionId;
+
+        await using var unit = await factory.BeginAsync(AbortToken);
+        // Stage a scope update so the session enters this unit's staged copy with the original idle deadline.
+        (
+            await unit.Sessions.UpdateScopeAsync(
+                new SessionScopeUpdateRequest
+                {
+                    SessionId = sessionId,
+                    MetadataUpdates = new Dictionary<string, string>(StringComparer.Ordinal) { ["k"] = "v" },
+                },
+                AbortToken
+            )
+        )
+            .Should()
+            .NotBeNull();
+
+        // Another caller refreshes the session and time passes the original idle deadline.
+        clock.Advance(TimeSpan.FromMinutes(5));
+        (await sessions.RefreshAsync(new SessionRefreshRequest { RefreshToken = issued.RefreshToken }, AbortToken))
+            .Succeeded.Should()
+            .BeTrue();
+        clock.Advance(TimeSpan.FromMinutes(7));
+
+        // Enlisted bulk revoke must rebase against committed rows, see the refreshed idle deadline, and revoke it.
+        var revoked = await unit.Sessions.RevokeAllForSubjectAsync(
+            "rebase-bulk-user",
+            reason: SessionRevocationReason.AdminRevoked,
+            cancellationToken: AbortToken
+        );
+        revoked.Should().ContainSingle().Which.SessionId.Should().Be(sessionId);
+
+        await unit.CompleteAsync(AbortToken);
+        (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_self_deadlock_when_early_unit_callbacks_or_hooks_revoke_pending_rotations()
+    {
+        // 1. OnFailed registered before RefreshAsync -> rollback must not hang.
+        await using (var provider = _CreateProvider())
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+            var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+            var issued = await sessions.IssueAsync(_MakeSession("cb-failed-user"), AbortToken);
+            IReadOnlyList<SessionRecord>? callbackRevoked = null;
+
+            await using var unit = await factory.BeginAsync(AbortToken);
+            unit.OnFailed(async _ =>
+            {
+                callbackRevoked = await sessions.RevokeAllForSubjectAsync(
+                    "cb-failed-user",
+                    reason: SessionRevocationReason.AdminRevoked,
+                    cancellationToken: AbortToken
+                );
+            });
+            (
+                await unit.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+                    cancellationToken: AbortToken
+                )
+            )
+                .Succeeded.Should()
+                .BeTrue();
+
+            await unit.RollbackAsync();
+
+            callbackRevoked.Should().ContainSingle().Which.SessionId.Should().Be(issued.Session.SessionId);
+            (await sessions.IsActiveAsync(issued.Session.SessionId, AbortToken)).Should().BeFalse();
+        }
+
+        // 2. OnCompleted registered before RefreshAsync -> commit settles staged writes and revokes without hanging.
+        await using (var provider = _CreateProvider())
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+            var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+            var issued = await sessions.IssueAsync(_MakeSession("cb-completed-user"), AbortToken);
+            IReadOnlyList<SessionRecord>? callbackRevoked = null;
+
+            await using var unit = await factory.BeginAsync(AbortToken);
+            unit.OnCompleted(async () =>
+            {
+                callbackRevoked = await sessions.RevokeAllForSubjectAsync(
+                    "cb-completed-user",
+                    reason: SessionRevocationReason.AdminRevoked,
+                    cancellationToken: AbortToken
+                );
+            });
+            (
+                await unit.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+                    cancellationToken: AbortToken
+                )
+            )
+                .Succeeded.Should()
+                .BeTrue();
+
+            await unit.CompleteAsync(AbortToken);
+
+            callbackRevoked.Should().ContainSingle().Which.SessionId.Should().Be(issued.Session.SessionId);
+            (await sessions.IsActiveAsync(issued.Session.SessionId, AbortToken)).Should().BeFalse();
+        }
+
+        // 3. OnIssuedAsync hook revoking other sessions when one unit issues a session and refreshes another.
+        IServiceProvider? hookProvider = null;
+        await using (
+            var provider = _CreateProvider(services =>
+                services.AddSingleton<ISessionLifecycleHook>(
+                    new DelegateIssuedHook(
+                        async (session, ct) =>
+                        {
+                            await using var hookScope = hookProvider!.CreateAsyncScope();
+                            var mgr = hookScope.ServiceProvider.GetRequiredService<ISessionManager>();
+                            await mgr.RevokeAllForSubjectAsync(
+                                session.SubjectId,
+                                reason: SessionRevocationReason.AdminRevoked,
+                                exceptSessionId: session.SessionId,
+                                cancellationToken: ct
+                            );
+                        }
+                    )
+                )
+            )
+        )
+        {
+            hookProvider = provider;
+            await using var scope = provider.CreateAsyncScope();
+            var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+            var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+
+            var first = await sessions.IssueAsync(_MakeSession("hook-cb-user"), AbortToken);
+            UnitOfWorkSessionIssued second = null!;
+
+            await factory.RunAsync(
+                async (unit, ct) =>
+                {
+                    second = await unit.Sessions.IssueAsync(_MakeSession("hook-cb-user"), ct);
+                    var refreshed = await unit.Sessions.RefreshAsync(
+                        new SessionRefreshRequest { RefreshToken = first.RefreshToken },
+                        cancellationToken: ct
+                    );
+                    refreshed.Succeeded.Should().BeTrue();
+                },
+                AbortToken
+            );
+
+            (await sessions.IsActiveAsync(first.Session.SessionId, AbortToken)).Should().BeFalse();
+            (await sessions.IsActiveAsync(second.Session.SessionId, AbortToken)).Should().BeTrue();
+        }
+    }
+
+    [Fact]
+    public async Task should_not_wait_when_revocations_race_uncommitted_rotations_in_other_units()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+
+        // 1. Two devices each refresh their own session, the committed idle deadline passes, then each revokes the other.
+        await using (
+            var provider = _CreateProvider(services =>
+                services.Replace(ServiceDescriptor.Singleton<TimeProvider>(clock))
+            )
+        )
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+            var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+            var lifetime = _MakeSession("two-device-user") with
+            {
+                CustomIdleLifetime = TimeSpan.FromMinutes(10),
+                CustomAbsoluteLifetime = TimeSpan.FromHours(1),
+            };
+            var s1 = await sessions.IssueAsync(lifetime, AbortToken);
+            var s2 = await sessions.IssueAsync(lifetime, AbortToken);
+
+            clock.Advance(TimeSpan.FromMinutes(9));
+            await using var unitA = await factory.BeginAsync(AbortToken);
+            await using var unitB = await factory.BeginAsync(AbortToken);
+            (
+                await unitA.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = s1.RefreshToken },
+                    cancellationToken: AbortToken
+                )
+            )
+                .Succeeded.Should()
+                .BeTrue();
+            (
+                await unitB.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = s2.RefreshToken },
+                    cancellationToken: AbortToken
+                )
+            )
+                .Succeeded.Should()
+                .BeTrue();
+            clock.Advance(TimeSpan.FromMinutes(2));
+
+            var revokedByA = await unitA.Sessions.RevokeAllForSubjectAsync(
+                "two-device-user",
+                reason: SessionRevocationReason.UserSignOut,
+                exceptSessionId: s1.Session.SessionId,
+                cancellationToken: AbortToken
+            );
+            var revokedByB = await unitB.Sessions.RevokeAllForSubjectAsync(
+                "two-device-user",
+                reason: SessionRevocationReason.UserSignOut,
+                exceptSessionId: s2.Session.SessionId,
+                cancellationToken: AbortToken
+            );
+            revokedByA.Should().ContainSingle().Which.SessionId.Should().Be(s2.Session.SessionId);
+            revokedByB.Should().ContainSingle().Which.SessionId.Should().Be(s1.Session.SessionId);
+
+            await unitA.CompleteAsync(AbortToken);
+            await unitB.CompleteAsync(AbortToken);
+            (await sessions.IsActiveAsync(s1.Session.SessionId, AbortToken)).Should().BeFalse();
+            (await sessions.IsActiveAsync(s2.Session.SessionId, AbortToken)).Should().BeFalse();
+        }
+
+        // 2. Unit A holds X's rotation and waits on Y's, held by unit B, which then signs X out.
+        await using (var provider = _CreateProvider())
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+            var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+            var x = await sessions.IssueAsync(_MakeSession("lock-and-logout-user"), AbortToken);
+            var y = await sessions.IssueAsync(_MakeSession("lock-and-logout-user"), AbortToken);
+
+            await using var unitA = await factory.BeginAsync(AbortToken);
+            await using var unitB = await factory.BeginAsync(AbortToken);
+            (
+                await unitA.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = x.RefreshToken },
+                    cancellationToken: AbortToken
+                )
+            )
+                .Succeeded.Should()
+                .BeTrue();
+            (
+                await unitB.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = y.RefreshToken },
+                    cancellationToken: AbortToken
+                )
+            )
+                .Succeeded.Should()
+                .BeTrue();
+
+            var rotateAy = unitA.Sessions.RefreshAsync(
+                new SessionRefreshRequest { RefreshToken = y.RefreshToken },
+                cancellationToken: AbortToken
+            );
+            rotateAy.IsCompleted.Should().BeFalse();
+
+            (
+                await unitB.Sessions.RevokeByRefreshTokenAsync(
+                    x.RefreshToken,
+                    SessionRevocationReason.UserSignOut,
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .NotBeNull();
+            await unitB.CompleteAsync(AbortToken);
+
+            _ = await rotateAy;
+            await unitA.CompleteAsync(AbortToken);
+            (await sessions.IsActiveAsync(x.Session.SessionId, AbortToken)).Should().BeFalse();
+        }
+
+        // 3. A completed unit's early callback signs out other devices while another unit has a refresh in flight.
+        await using (var provider = _CreateProvider())
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+            var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+            var x = await sessions.IssueAsync(_MakeSession("callback-race-user"), AbortToken);
+            var y = await sessions.IssueAsync(_MakeSession("callback-race-user"), AbortToken);
+            IReadOnlyList<SessionRecord>? callbackRevoked = null;
+
+            await using var unitA = await factory.BeginAsync(AbortToken);
+            await using var unitB = await factory.BeginAsync(AbortToken);
+            unitA.OnCompleted(async () =>
+            {
+                callbackRevoked = await sessions.RevokeAllForSubjectAsync(
+                    "callback-race-user",
+                    reason: SessionRevocationReason.UserSignOut,
+                    exceptSessionId: x.Session.SessionId,
+                    cancellationToken: AbortToken
+                );
+            });
+            (
+                await unitA.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = x.RefreshToken },
+                    cancellationToken: AbortToken
+                )
+            )
+                .Succeeded.Should()
+                .BeTrue();
+            (
+                await unitB.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = y.RefreshToken },
+                    cancellationToken: AbortToken
+                )
+            )
+                .Succeeded.Should()
+                .BeTrue();
+
+            await unitA.CompleteAsync(AbortToken);
+            callbackRevoked.Should().ContainSingle().Which.SessionId.Should().Be(y.Session.SessionId);
+
+            await unitB.CompleteAsync(AbortToken);
+            (await sessions.IsActiveAsync(x.Session.SessionId, AbortToken)).Should().BeTrue();
+            (await sessions.IsActiveAsync(y.Session.SessionId, AbortToken)).Should().BeFalse();
+        }
+    }
+
+    [Fact]
+    public async Task should_revoke_impersonated_child_from_early_completion_callback_of_unit_that_issued_and_refreshed()
+    {
+        await using var provider = _CreateProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var impersonation = scope.ServiceProvider.GetRequiredService<IImpersonationManager>();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+
+        var admin = await sessions.IssueAsync(_MakeSession("callback-admin"), AbortToken);
+        var child = await impersonation.StartAsync(
+            new ImpersonationStartRequest
+            {
+                ImpersonatorSessionId = admin.Session.SessionId,
+                TargetSubject = new VerifiedSubject { SubjectId = "callback-child-target", Proofs = [] },
+                Reason = "Support",
+                Duration = TimeSpan.FromMinutes(30),
+                AllowRefresh = true,
+            },
+            AbortToken
+        );
+        IReadOnlyList<SessionRecord>? callbackRevoked = null;
+
+        await using (var unit = await factory.BeginAsync(AbortToken))
+        {
+            unit.OnCompleted(async () =>
+            {
+                callbackRevoked = await sessions.RevokeAllForSubjectAsync(
+                    "callback-admin",
+                    reason: SessionRevocationReason.AdminRevoked,
+                    cancellationToken: AbortToken
+                );
+            });
+            _ = await unit.Sessions.IssueAsync(_MakeSession("callback-other-user"), AbortToken);
+            (
+                await unit.Sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = child.Session!.RefreshToken },
+                    cancellationToken: AbortToken
+                )
+            )
+                .Succeeded.Should()
+                .BeTrue();
+
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        callbackRevoked
+            .Should()
+            .Contain(s => s.SessionId == admin.Session.SessionId)
+            .And.Contain(s => s.SessionId == child.Session!.Session.SessionId);
+        (await sessions.IsActiveAsync(admin.Session.SessionId, AbortToken)).Should().BeFalse();
+        (await sessions.IsActiveAsync(child.Session!.Session.SessionId, AbortToken)).Should().BeFalse();
     }
 
     [Fact]
@@ -645,6 +1259,13 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
             string? detail,
             CancellationToken cancellationToken
         ) => onRevoked(sessionId, reason, detail);
+    }
+
+    private sealed class DelegateIssuedHook(Func<SessionRecord, CancellationToken, Task> onIssued)
+        : ISessionLifecycleHook
+    {
+        public Task OnIssuedAsync(SessionRecord session, CancellationToken cancellationToken) =>
+            onIssued(session, cancellationToken);
     }
 
     private Task _RunAsync(IServiceProvider provider, Func<IUnitOfWork, Task> operation) =>

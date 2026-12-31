@@ -429,6 +429,56 @@ internal sealed class SessionManager(
         return revoked;
     }
 
+    public async Task<SessionRecord?> RevokeByRefreshTokenAsync(
+        string refreshToken,
+        SessionRevocationReason reason = SessionRevocationReason.UserSignOut,
+        string? revocationDetail = null,
+        string? revokedBySubjectId = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        SessionRequests.ValidateRevocationMetadata(revocationDetail, revokedBySubjectId);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!RefreshTokenProtector.TryParse(refreshToken, out var parsed))
+        {
+            return null;
+        }
+
+        var existing = await _store.GetAsync(parsed.SessionId, cancellationToken).ConfigureAwait(false);
+
+        if (existing is null)
+        {
+            return null;
+        }
+
+        var keyRing = SessionRequests.CreateKeyRing(_optionsMonitor.CurrentValue);
+
+        if (!SessionRequests.VerifyRefreshTokenForRevocation(keyRing, existing, in parsed))
+        {
+            return null;
+        }
+
+        var revoked = await _store
+            .RevokeActiveAsync(parsed.SessionId, reason, revocationDetail, revokedBySubjectId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (revoked is not null)
+        {
+            await SessionRequests
+                .NotifyLifecycleHooksAsync(
+                    _lifecycleHooks,
+                    _logger,
+                    nameof(ISessionLifecycleHook.OnRevokedAsync),
+                    revoked.SessionId,
+                    hook => hook.OnRevokedAsync(revoked.SessionId, reason, revocationDetail, cancellationToken)
+                )
+                .ConfigureAwait(false);
+        }
+
+        return revoked;
+    }
+
     public async Task<IReadOnlyList<SessionRecord>> RevokeAllForSubjectAsync(
         string subjectId,
         string? tenantId = null,

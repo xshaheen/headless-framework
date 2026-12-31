@@ -114,6 +114,28 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>
         }
     }
 
+    /// <summary>
+    /// Runs every staged change of this unit again on the latest committed rows, so commits from other writers show
+    /// through before a multi-row read or mutation.
+    /// </summary>
+    public void RebaseAll()
+    {
+        if (_own.Count == 0)
+        {
+            return;
+        }
+
+        _own.Clear();
+
+        foreach (var (changedId, change) in _changes)
+        {
+            if (change(Find(changedId)) is { } next)
+            {
+                _own[changedId] = next;
+            }
+        }
+    }
+
     private ValueTask _CommitAsync()
     {
         lock (_gate)
