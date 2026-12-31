@@ -43,6 +43,13 @@ public class MediumMessage
     /// </summary>
     public bool ParksKey { get; set; }
 
+    /// <summary>
+    /// Whether the write that ends this received row releases its <see cref="SequenceKey"/> even though the row
+    /// <see cref="ParksKey"/>. Set for a request whose caller gave up before it ran: nobody waits for its answer, so there
+    /// is nothing for an operator to replay. It belongs to the attempt in progress and is never persisted.
+    /// </summary>
+    public bool ReleasesKey { get; set; }
+
     public required MessageLane Lane { get; set; }
 
     /// <summary>

@@ -52,6 +52,7 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         IDelayedMessageClaimStorage,
         IGracefulLeaseReleaseStorage,
         ICircuitRetryDeferralStorage,
+        IKeyParkingStorage,
         IDeliveryCoordinationResolver,
         ICoordinatedMessageStore,
         IMessageRevocationStorage,
@@ -63,6 +64,7 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
     private readonly IDelayedMessageClaimStorage _delayedClaims = _Require<IDelayedMessageClaimStorage>(inner);
     private readonly IGracefulLeaseReleaseStorage _leaseRelease = _Require<IGracefulLeaseReleaseStorage>(inner);
     private readonly ICircuitRetryDeferralStorage _retryDeferral = _Require<ICircuitRetryDeferralStorage>(inner);
+    private readonly IKeyParkingStorage _keyParking = _Require<IKeyParkingStorage>(inner);
     private readonly IDeliveryCoordinationResolver _coordination = _Require<IDeliveryCoordinationResolver>(inner);
     private readonly ICoordinatedMessageStore _coordinatedStore = _Require<ICoordinatedMessageStore>(inner);
     private readonly IMessageRevocationStorage _revocation = _Require<IMessageRevocationStorage>(inner);
@@ -616,8 +618,6 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         );
     }
 
-    public bool SupportsKeyParking => Inner.SupportsKeyParking;
-
     public ValueTask<bool> ParkReceivedMessageAsync(
         MediumMessage message,
         TimeSpan recheck,
@@ -626,7 +626,7 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
     {
         return _RunAsync(
             StorageOperation.ParkReceivedMessage,
-            () => Inner.ParkReceivedMessageAsync(message, recheck, cancellationToken),
+            () => _keyParking.ParkReceivedMessageAsync(message, recheck, cancellationToken),
             cancellationToken
         );
     }

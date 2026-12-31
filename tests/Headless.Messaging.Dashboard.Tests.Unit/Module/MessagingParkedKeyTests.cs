@@ -178,6 +178,39 @@ public sealed class MessagingParkedKeyTests : TestBase
     }
 
     [Fact]
+    public async Task should_offer_only_discard_on_a_replay_that_lost_its_consumer()
+    {
+        // given: a replay of a parked message that a host without its consumer put aside
+        await using var app = await MessagingCommandHost.StartAsync(_time, _log, AbortToken);
+        var storage = app.Services.GetRequiredService<IDataStorage>();
+        var (failed, waiting) = await MessagingCommandHost.InboxParkedAsync(storage, "order-1", AbortToken);
+        using var client = MessagingCommandHost.Client(app);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+        using var reExecute = await _RunAsync(client, MessagingCommands.ReExecuteId, failed, cookie);
+        reExecute.StatusCode.Should().Be(HttpStatusCode.OK);
+        var replay = (await storage.GetReceivedMessagesOfNeedRetryAsync(failed.Lane, null, AbortToken)).Single(row =>
+            row.InboxKey is { Generation: > 0 }
+        );
+        (await storage.DeferReceivedInboxOrphanAsync(replay, AbortToken)).Should().BeTrue();
+
+        // when
+        var listed = await _GetAsync(client, _Parked, cookie);
+        using var again = await _RunAsync(client, MessagingCommands.ReExecuteId, replay, cookie);
+        using var discard = await _RunAsync(client, MessagingCommands.DiscardId, replay, cookie);
+
+        // then: the refusal names the way out, and that way works
+        listed.GetProperty("items")[0].GetProperty("id").GetString().Should().Be(_ReceivedId(replay));
+        again.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await MessagingCommandHost.ReadAsync(again, AbortToken))
+            .GetProperty("detail")
+            .GetString()
+            .Should()
+            .Be(MessagingCommands.ReplayLostConsumer);
+        discard.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await storage.GetSequenceBlockAsync(waiting, AbortToken)).Should().BeNull();
+    }
+
+    [Fact]
     public async Task should_not_let_a_viewer_discard()
     {
         // given

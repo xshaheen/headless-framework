@@ -60,6 +60,7 @@ internal sealed class MessagingCommands(
     internal const string Gone = "Gone";
     internal const string OtherNode = "Served by another node";
     internal const string StillProcessing = "Still processing";
+    internal const string ReplayLostConsumer = "Its consumer is gone — discard it";
     internal const string ReleaseFirst = "Release first";
     internal const string HeldReleaseFirst = "Held — release first";
     internal const string AlreadyHeld = "Already held";
@@ -1215,7 +1216,8 @@ internal sealed class MessagingCommands(
 
         if (!_IsTerminal(view))
         {
-            return (StillProcessing, discard, purge ?? StillProcessing, StillProcessing, view.IsHeld ? null : NotHeld);
+            var unfinished = view.HoldsParkedKey ? ReplayLostConsumer : StillProcessing;
+            return (unfinished, discard, purge ?? unfinished, unfinished, view.IsHeld ? null : NotHeld);
         }
 
         return view.IsHeld

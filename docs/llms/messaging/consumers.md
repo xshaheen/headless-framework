@@ -211,7 +211,7 @@ Deployment settings are keyed by consumer identity. An identity that no register
 | Call | Effect |
 | --- | --- |
 | `Concurrency(byte n)` | Handlers running at once for the identity. On a batch consumer it counts batches, not messages. `0` is rejected |
-| `Sequential(bool enabled = true, KeyFailure onTerminalFailure = KeyFailure.Release)` | One message per routing affinity key at a time; see [Sequential consumers](ordering.md#sequential-consumers). `KeyFailure.Park` holds a key after one of its messages fails for good; see [Park a key after a failure](ordering.md#park-a-key-after-a-failure) |
+| `Sequential(bool enabled = true, KeyFailure? onTerminalFailure = null)` | One message per routing affinity key at a time; see [Sequential consumers](ordering.md#sequential-consumers). `KeyFailure.Park` holds a key after one of its messages fails for good; see [Park a key after a failure](ordering.md#park-a-key-after-a-failure). Omitted, it keeps what an earlier `Tune` set, `Release` by default |
 | `RateLimit(ConsumerRateLimit)` | Throttles handler starts; see [Consumer Rate Limit](ordering.md#consumer-rate-limit) |
 | `InboxRetention(TimeSpan)` | Terminal inbox generations kept this long, positive whole seconds. Default 30 days |
 | `CircuitBreaker(Action<ConsumerCircuitBreakerOptions>)` | See [Circuit Breaker](retries.md#circuit-breaker) |

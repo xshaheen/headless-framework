@@ -575,43 +575,6 @@ public interface IDataStorage
         ValueTask.FromResult<SequenceBlock?>(null);
 
     /// <summary>
-    /// Gets whether this provider can park a sequential consumer's key: keep the key of an inbox row admitted with
-    /// <see cref="MediumMessage.ParksKey"/> when it fails for good, and release it only through
-    /// <see cref="IInboxOperationsApi"/>.
-    /// </summary>
-    /// <remarks>
-    /// The default is <see langword="false"/>, and startup then refuses a consumer tuned with
-    /// <see cref="KeyFailure.Park"/>, so a provider that does not implement parking can never release a key silently.
-    /// </remarks>
-    bool SupportsKeyParking => false;
-
-    /// <summary>
-    /// Puts a received row off for <paramref name="recheck"/> when its key is parked, so retry pickup stops claiming a
-    /// row that cannot run until an operator acts.
-    /// </summary>
-    /// <remarks>
-    /// The store decides under the same lock a release of the key takes: when the key was released meanwhile, the row
-    /// keeps the due time it has, and a release that comes later makes every waiting row of the key due again. So a row
-    /// is never put off past its release. A leased or terminal row is left alone.
-    /// </remarks>
-    /// <param name="message">The waiting row, keyed by its <see cref="MediumMessage.StorageId"/>.</param>
-    /// <param name="recheck">How long from the store's current time until retry pickup may take the row again.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>
-    /// <see langword="true"/> when the row was put off; <see langword="false"/> when its key is not parked, or the row is
-    /// leased, terminal, or missing.
-    /// </returns>
-    /// <exception cref="NotSupportedException">The storage provider cannot park a key.</exception>
-    ValueTask<bool> ParkReceivedMessageAsync(
-        MediumMessage message,
-        TimeSpan recheck,
-        CancellationToken cancellationToken
-    ) =>
-        throw new NotSupportedException(
-            $"Messaging storage provider '{GetType().FullName}' does not support parking a sequential consumer's key."
-        );
-
-    /// <summary>
     /// Writes a pre-attempt lease on a received message, granting the row's lease to this node so
     /// the persisted retry processor excludes it while a consume attempt is active.
     /// </summary>
@@ -1079,6 +1042,10 @@ public interface IDataStorage
     /// <summary>
     /// Deletes a single received message row by its storage id.
     /// </summary>
+    /// <remarks>
+    /// A row that parks its key, or the unfinished replay of one, is left in place and not counted: deleting it would
+    /// release the key without an operator's decision.
+    /// </remarks>
     /// <param name="id">The internal storage row identifier.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The number of rows deleted (0 or 1).</returns>
@@ -1087,6 +1054,10 @@ public interface IDataStorage
     /// <summary>
     /// Deletes multiple received message rows by their storage ids in a single operation.
     /// </summary>
+    /// <remarks>
+    /// Rows that park their key, and unfinished replays of such rows, are left in place and not counted, as in
+    /// <see cref="DeleteReceivedMessageAsync"/>.
+    /// </remarks>
     /// <param name="ids">The internal storage row identifiers to delete.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The number of rows deleted.</returns>

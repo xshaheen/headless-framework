@@ -10,8 +10,11 @@ namespace Headless.Messaging.Persistence;
 /// How long until the blocking row is next due for retry pickup on the store's clock, or <see cref="TimeSpan.Zero"/>
 /// when it is queued, running, already due, or parks the key.
 /// </param>
-/// <param name="IsParked">
-/// Whether the blocking row failed for good and parks its key, so nothing but an operator's replay or discard ends the
-/// wait.
-/// </param>
-public readonly record struct SequenceBlock(TimeSpan Wait, bool IsParked = false);
+public readonly record struct SequenceBlock(TimeSpan Wait)
+{
+    /// <summary>
+    /// Gets whether the blocking row failed for good and parks its key, so nothing but an operator's replay or discard
+    /// ends the wait.
+    /// </summary>
+    public bool IsParked { get; init; }
+}

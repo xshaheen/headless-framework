@@ -28,6 +28,7 @@ internal sealed partial class RelationalDataStorage
         IDelayedMessageClaimStorage,
         IGracefulLeaseReleaseStorage,
         ICircuitRetryDeferralStorage,
+        IKeyParkingStorage,
         ITransactionalInboxStorage,
         IInboxOperationsApi,
         IScheduledDeliveryOperationsApi,

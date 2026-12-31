@@ -1017,6 +1017,8 @@ internal sealed class SubscribeExecutor(
     {
         logger.RequestExpiredBeforeAttempt(message.StorageId);
 
+        // Its caller is gone, so holding the later messages of its key until an operator acts would help nobody.
+        message.ReleasesKey = true;
         var expired = new RequestExpiredException(RequestEnvelope.GetDeadline(message.Origin.Headers));
         await _SetFailedState(
                 message,

@@ -1572,6 +1572,11 @@ internal sealed class Dispatcher
         {
             // Without a deferral the claim is released, and the retry pickup claims the row again on its next poll.
             await attempt.AbandonAsync().ConfigureAwait(false);
+            if (isParked)
+            {
+                await _ParkAsync(message).ConfigureAwait(false);
+            }
+
             return true;
         }
 
@@ -1609,10 +1614,15 @@ internal sealed class Dispatcher
     /// </summary>
     private async ValueTask _ParkAsync(MediumMessage message)
     {
+        if (_storage is not IKeyParkingStorage parking)
+        {
+            return;
+        }
+
         try
         {
             // Refused when the key was released since the block was read: the message then runs at its put-back time.
-            _ = await _storage
+            _ = await parking
                 .ParkReceivedMessageAsync(message, _ParkedKeyRecheck, CancellationToken.None)
                 .ConfigureAwait(false);
         }

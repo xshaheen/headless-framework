@@ -534,11 +534,12 @@ internal sealed partial class InMemoryDataStorage
                 .. _ParkedKeyHolders()
                     .GroupBy(static holder => holder.InboxKey!.ConsumerIdentity, StringComparer.Ordinal)
                     .OrderBy(static keys => keys.Key, StringComparer.Ordinal)
-                    .Select(keys => new ParkedKeyBacklog(
-                        keys.Key,
-                        keys.LongCount(),
-                        keys.Sum(holder => _UnfinishedRowsOfKey(holder).LongCount())
-                    )),
+                    .Select(keys => new ParkedKeyBacklog
+                    {
+                        ConsumerIdentity = keys.Key,
+                        Keys = keys.LongCount(),
+                        Messages = keys.Sum(holder => _UnfinishedRowsOfKey(holder).LongCount()),
+                    }),
             ];
         }
     }

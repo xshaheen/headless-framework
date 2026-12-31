@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Security.Claims;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 
@@ -29,10 +30,9 @@ public abstract partial class DataStorageTestsBase
         await _EndSequencedAttemptAsync(storage, failed, StatusName.Failed, retryDelay: null);
 
         // then: both later rows wait for the operator, and the other key runs
-        storage.SupportsKeyParking.Should().BeTrue();
         (await storage.GetSequenceBlockAsync(second, AbortToken))
             .Should()
-            .Be(new SequenceBlock(TimeSpan.Zero, IsParked: true));
+            .Be(new SequenceBlock(TimeSpan.Zero) { IsParked = true });
         (await storage.GetSequenceBlockAsync(third, AbortToken))!.Value.IsParked.Should().BeTrue();
         (await storage.GetSequenceBlockAsync(otherKey, AbortToken)).Should().BeNull();
 
@@ -71,7 +71,7 @@ public abstract partial class DataStorageTestsBase
             block.Should().BeNull();
         }
 
-        (await storage.ParkReceivedMessageAsync(later, _ParkedKeyRecheck, AbortToken)).Should().BeFalse();
+        (await storage.Parking().ParkReceivedMessageAsync(later, _ParkedKeyRecheck, AbortToken)).Should().BeFalse();
     }
 
     [Fact]
@@ -88,8 +88,8 @@ public abstract partial class DataStorageTestsBase
         (await storage.DeferReceivedDispatchAsync(free, TimeSpan.Zero, AbortToken)).Should().BeTrue();
 
         // when
-        var putOff = await storage.ParkReceivedMessageAsync(parked, _ParkedKeyRecheck, AbortToken);
-        var freePutOff = await storage.ParkReceivedMessageAsync(free, _ParkedKeyRecheck, AbortToken);
+        var putOff = await storage.Parking().ParkReceivedMessageAsync(parked, _ParkedKeyRecheck, AbortToken);
+        var freePutOff = await storage.Parking().ParkReceivedMessageAsync(free, _ParkedKeyRecheck, AbortToken);
 
         // then: only the row of the parked key left the pickup
         putOff.Should().BeTrue();
@@ -112,7 +112,7 @@ public abstract partial class DataStorageTestsBase
         (await storage.LeaseReceiveAsync(waiting, TimeSpan.FromMinutes(1), AbortToken)).Should().BeTrue();
 
         // when
-        var putOff = await storage.ParkReceivedMessageAsync(waiting, _ParkedKeyRecheck, AbortToken);
+        var putOff = await storage.Parking().ParkReceivedMessageAsync(waiting, _ParkedKeyRecheck, AbortToken);
 
         // then
         putOff.Should().BeFalse();
@@ -147,6 +147,114 @@ public abstract partial class DataStorageTestsBase
             .Items.Single(generation => generation.StorageId == failed.StorageId)
             .EffectiveExpiresAt.Should()
             .BeNull();
+    }
+
+    [Fact]
+    public async Task should_release_the_key_of_a_failed_row_whose_attempt_gives_it_up()
+    {
+        // given: a row that parks its key, and a later row of the key
+        var storage = GetStorage();
+        var consumer = _SequenceConsumer();
+        var expired = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true);
+        var later = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true);
+
+        // when: its attempt ends it the way an expired request ends
+        expired.ReleasesKey = true;
+        await _EndSequencedAttemptAsync(storage, expired, StatusName.Failed, retryDelay: null);
+
+        // then: nothing waits for an operator, and the row's retention runs
+        (await storage.GetSequenceBlockAsync(later, AbortToken)).Should().BeNull();
+        (await _ReadParkedKeysAsync(storage, consumer)).TotalItems.Should().Be(0);
+        (await _ReadGenerationAsync(storage, expired.StorageId)).EffectiveExpiresAt.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_leave_a_leased_row_and_a_row_about_to_fall_due_alone_when_a_key_is_released()
+    {
+        // given: behind a parked key, one row put off for a day, one an attempt holds, and one that falls due by itself
+        var storage = GetStorage();
+        var consumer = _SequenceConsumer();
+        var (failed, putOff, leased) = await _ParkKeyAsync(storage, consumer);
+        var fresh = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true);
+        (await storage.LeaseReceiveAsync(leased, TimeSpan.FromMinutes(1), AbortToken)).Should().BeTrue();
+
+        // when
+        await storage.GetInboxOperationsApi().DiscardAsync(_ResolveRequest(failed), AbortToken);
+
+        // then: only the row that nothing else would have woken is due now
+        var claimed = (await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken))
+            .Select(static message => message.StorageId)
+            .ToList();
+        claimed.Should().Contain(putOff.StorageId).And.NotContain([leased.StorageId, fresh.StorageId]);
+    }
+
+    [Fact]
+    public async Task should_refuse_a_parked_key_read_and_a_discard_without_an_authenticated_operator()
+    {
+        // given
+        var storage = GetStorage();
+        var consumer = _SequenceConsumer();
+        var (failed, second, _) = await _ParkKeyAsync(storage, consumer);
+        var operations = storage.GetInboxOperationsApi();
+        var nobody = new OperatorAuthorizationContext(new ClaimsPrincipal(new ClaimsIdentity()));
+
+        // when
+        var read = async () => await operations.QueryParkedKeysAsync(new ParkedKeyQuery(), nobody, AbortToken);
+        var discard = async () =>
+            await operations.DiscardAsync(_ResolveRequest(failed) with { Authorization = nobody }, AbortToken);
+
+        // then
+        await read.Should().ThrowAsync<UnauthorizedAccessException>();
+        await discard.Should().ThrowAsync<UnauthorizedAccessException>();
+        (await storage.GetSequenceBlockAsync(second, AbortToken))!.Value.IsParked.Should().BeTrue();
+    }
+
+    /// <summary>
+    /// Verifies that a release of a key and a put-off behind it take the key's lock, so whichever comes first, no row stays
+    /// put off after the release. An admission that has not committed holds the lock while both start.
+    /// </summary>
+    protected async Task VerifyKeyReleaseSerializesWithParkingAsync(
+        Func<CancellationToken, Task> waitForSequenceLockWaitersAsync
+    )
+    {
+        var (storage, _) = CreateSchedulingTestStorage(TimeProvider);
+        var relational = storage.Should().BeOfType<RelationalDataStorage>().Subject;
+        var consumer = _SequenceConsumer();
+        var (failed, second, third) = await _ParkKeyAsync(storage, consumer);
+        var inserted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var commit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        relational.OnAfterKeyedAdmissionInsertForTest = async ct =>
+        {
+            inserted.TrySetResult();
+            await commit.Task.WaitAsync(ct).ConfigureAwait(false);
+        };
+
+        try
+        {
+            // given
+            var admission = _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true);
+            await inserted.Task.Bounded();
+            relational.OnAfterKeyedAdmissionInsertForTest = null;
+
+            // when
+            var discard = storage.GetInboxOperationsApi().DiscardAsync(_ResolveRequest(failed), AbortToken).AsTask();
+            var putOff = storage.Parking().ParkReceivedMessageAsync(second, _ParkedKeyRecheck, AbortToken).AsTask();
+            await waitForSequenceLockWaitersAsync(AbortToken);
+
+            // then: both wait for the lock, and both rows are due once they are through
+            discard.IsCompleted.Should().BeFalse();
+            putOff.IsCompleted.Should().BeFalse();
+            commit.TrySetResult();
+            await admission;
+            (await discard).Outcome.Should().Be(InboxOperationOutcome.Applied);
+            await putOff;
+            (await _ClaimAllAsync(storage, second.StorageId, third.StorageId)).Should().HaveCount(2);
+        }
+        finally
+        {
+            relational.OnAfterKeyedAdmissionInsertForTest = null;
+            commit.TrySetResult();
+        }
     }
 
     /// <summary>
@@ -284,7 +392,7 @@ public abstract partial class DataStorageTestsBase
         for (var i = 0; i < 3; i++)
         {
             var row = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true);
-            (await storage.ParkReceivedMessageAsync(row, _ParkedKeyRecheck, AbortToken)).Should().BeTrue();
+            (await storage.Parking().ParkReceivedMessageAsync(row, _ParkedKeyRecheck, AbortToken)).Should().BeTrue();
             waiting.Add(row.StorageId);
         }
 
@@ -467,6 +575,27 @@ public abstract partial class DataStorageTestsBase
     }
 
     [Fact]
+    public async Task should_park_a_key_for_every_tenant_that_uses_it_and_name_the_tenant_of_the_failed_message()
+    {
+        // given: two tenants publish under one routing affinity key, which is all the stored key is made of
+        var storage = GetStorage();
+        var consumer = _SequenceConsumer();
+        var failed = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true, tenantId: "tenant-a");
+        var other = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true, tenantId: "tenant-b");
+
+        // when
+        await _EndSequencedAttemptAsync(storage, failed, StatusName.Failed, retryDelay: null);
+
+        // then
+        (await storage.GetSequenceBlockAsync(other, AbortToken))!.Value.IsParked.Should().BeTrue();
+        (await _ReadParkedKeysAsync(storage, consumer))
+            .Items.Should()
+            .ContainSingle()
+            .Which.TenantId.Should()
+            .Be("tenant-a");
+    }
+
+    [Fact]
     public async Task should_mark_only_the_row_that_parks_a_key_in_the_message_list()
     {
         // given: a parked key with two rows waiting, and a row that failed for good without parking its key
@@ -508,7 +637,7 @@ public abstract partial class DataStorageTestsBase
         parked
             .Where(entry => new[] { consumer, releasing }.Contains(entry.ConsumerIdentity, StringComparer.Ordinal))
             .Should()
-            .Equal(new ParkedKeyBacklog(consumer, 2, 3));
+            .Equal(_Parked(consumer, keys: 2, messages: 3));
 
         // when: an operator releases one key
         await storage.GetInboxOperationsApi().DiscardAsync(_ResolveRequest(first), AbortToken);
@@ -517,8 +646,16 @@ public abstract partial class DataStorageTestsBase
         (await monitoring.GetBacklogAsync(AbortToken))
             .ParkedKeys.Single(entry => string.Equals(entry.ConsumerIdentity, consumer, StringComparison.Ordinal))
             .Should()
-            .Be(new ParkedKeyBacklog(consumer, 1, 1));
+            .Be(_Parked(consumer, keys: 1, messages: 1));
     }
+
+    private static ParkedKeyBacklog _Parked(string consumer, long keys, long messages) =>
+        new()
+        {
+            ConsumerIdentity = consumer,
+            Keys = keys,
+            Messages = messages,
+        };
 
     /// <summary>Parks key A of <paramref name="consumer"/> with two rows waiting, both put off for a day.</summary>
     private static async Task<(MediumMessage Failed, MediumMessage Second, MediumMessage Third)> _ParkKeyAsync(
@@ -530,8 +667,8 @@ public abstract partial class DataStorageTestsBase
         var second = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true);
         var third = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA, parksKey: true);
         await _EndSequencedAttemptAsync(storage, failed, StatusName.Failed, retryDelay: null);
-        (await storage.ParkReceivedMessageAsync(second, _ParkedKeyRecheck, AbortToken)).Should().BeTrue();
-        (await storage.ParkReceivedMessageAsync(third, _ParkedKeyRecheck, AbortToken)).Should().BeTrue();
+        (await storage.Parking().ParkReceivedMessageAsync(second, _ParkedKeyRecheck, AbortToken)).Should().BeTrue();
+        (await storage.Parking().ParkReceivedMessageAsync(third, _ParkedKeyRecheck, AbortToken)).Should().BeTrue();
 
         return (failed, second, third);
     }
@@ -608,4 +745,12 @@ public abstract partial class DataStorageTestsBase
                 _Operator("operator-a"),
                 AbortToken
             );
+}
+
+file static class KeyParkingStorageExtensions
+{
+    extension(IDataStorage storage)
+    {
+        public IKeyParkingStorage Parking() => storage.Should().BeAssignableTo<IKeyParkingStorage>().Subject;
+    }
 }

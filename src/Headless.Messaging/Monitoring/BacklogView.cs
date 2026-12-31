@@ -47,7 +47,14 @@ public sealed class BacklogView
 }
 
 /// <summary>How many keys of one sequential consumer are parked, and how many messages wait behind them.</summary>
-/// <param name="ConsumerIdentity">The consumer whose keys are parked.</param>
-/// <param name="Keys">The number of parked keys.</param>
-/// <param name="Messages">The number of unfinished messages waiting behind those keys.</param>
-public sealed record ParkedKeyBacklog(string ConsumerIdentity, long Keys, long Messages);
+public sealed record ParkedKeyBacklog
+{
+    /// <summary>Gets the consumer whose keys are parked.</summary>
+    public required string ConsumerIdentity { get; init; }
+
+    /// <summary>Gets the number of parked keys.</summary>
+    public required long Keys { get; init; }
+
+    /// <summary>Gets the number of unfinished messages waiting behind those keys.</summary>
+    public required long Messages { get; init; }
+}

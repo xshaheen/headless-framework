@@ -106,6 +106,53 @@ public sealed class SequentialKeyParkingTests : TestBase
         _OrderOfKeyA().Should().Equal("a-1#1", "a-2#1", "a-3#1");
     }
 
+    [Fact]
+    public async Task should_park_the_key_of_a_message_that_expired_while_it_waited()
+    {
+        // given: a parked key with a message behind it that must be delivered within a minute
+        var probe = _FailFirstAttemptsOf("a-1", failures: int.MaxValue);
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, _Parking);
+        await _EnqueueAsync(host, "a-1", key: "a");
+        await host.WithinBoundAsync(probe.WhenExhaustedAsync(1), AbortToken);
+        await host.EnqueueAsync(
+            "a-2",
+            new QueueOptions { RoutingAffinityKey = "a", DeliverWithin = TimeSpan.FromMinutes(1) },
+            AbortToken
+        );
+        await host.WaitForCallsAsync(StorageOperation.ParkReceivedMessage, 1, AbortToken);
+        await host.RunForAsync(TimeSpan.FromMinutes(2), AbortToken);
+
+        // when
+        var first = (await _ReadParkedKeysAsync(host)).Should().ContainSingle().Subject;
+        await _Inbox(host).DiscardAsync(await _ResolveRequestAsync(host), AbortToken);
+        await host.RunRetryPickupsUntilAsync(probe.WhenExhaustedAsync(2), polls: 300, AbortToken);
+
+        // then: it never ran, and it now holds the key
+        _OrderOfKeyA().Should().Equal("a-1#1");
+        var second = (await _ReadParkedKeysAsync(host)).Should().ContainSingle().Subject;
+        second.StorageId.Should().NotBe(first.StorageId);
+        second.ParkedMessages.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_run_the_waiting_messages_past_the_failed_one_when_the_consumer_stops_being_sequential()
+    {
+        // given: a key parked on a host that then stops
+        var probe = _FailFirstAttemptsOf("a-1", failures: int.MaxValue);
+        var stopped = await PipelineHosts.StartAsync(probe, AbortToken, _Parking);
+        await _ParkKeyBehindFirstMessageAsync(stopped, probe);
+        await stopped.ShutDownAsync(AbortToken);
+
+        // when: its successor runs the consumer without an order, past the day a waiting message is put off for
+        await using var unordered = await PipelineHosts.RestartAsync(stopped, probe, AbortToken);
+        await unordered.RunForAsync(TimeSpan.FromDays(1), AbortToken);
+        await unordered.RunRetryPickupsUntilAsync(probe.WhenCompletedAsync("a-3", 1), polls: 300, AbortToken);
+
+        // then: the failed message is still listed until an operator resolves it
+        probe.Attempts("a-1").Should().Be(1);
+        (await _ReadParkedKeysAsync(unordered)).Should().ContainSingle().Which.ParkedMessages.Should().Be(0);
+    }
+
     private static void _Parking(MessagingSetupBuilder setup)
     {
         setup.DefaultFailurePolicy(static policy => policy.FailOn<InvalidOperationException>());

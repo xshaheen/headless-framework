@@ -1,9 +1,9 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { DashboardApiError } from '@headless/dashboard-sdk/data'
 import { restoreRealTimers } from '@headless/dashboard-sdk/testing/timers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ParkedKey } from '../src/views/parked.tsx'
-import { consumer, described, message, now, open, user } from './fake-server.ts'
+import { consumer, described, message, now, open, twoNodes, user } from './fake-server.ts'
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -146,6 +146,39 @@ describe('messaging parked keys', () => {
 
     expect(await screen.findByRole('row', { name: /OrderPlaced/ })).toBeTruthy()
     expect(reads(view).at(-1)?.query).toMatchObject({ page: '1' })
+  })
+
+  it('shows a key that parks while the view is open', async () => {
+    let items: ParkedKey[] = []
+    open(
+      { extra: (request) => (request.path === 'messaging/received/parked' ? listOf(items) : undefined) },
+      { path: 'parked' },
+    )
+    expect(await screen.findByText('No parked keys')).toBeTruthy()
+
+    items = [parkedKey()]
+    await act(() => vi.advanceTimersByTimeAsync(15_000))
+
+    expect(await screen.findByRole('row', { name: /OrderPlaced/ })).toBeTruthy()
+  })
+
+  it('follows the selected remote node, and says so when its updates stop', async () => {
+    const view = open({ nodes: twoNodes, parked: listOf([parkedKey()]) }, { path: 'parked?node=node-b' })
+    await screen.findByRole('row', { name: /OrderPlaced/ })
+    expect(reads(view).at(-1)?.query).toMatchObject({ node: 'node-b' })
+    expect(view.stream.topics()).toContain('messaging.received@node-b')
+
+    act(() => view.stream.push('node.stale', { module: 'messaging', node: 'node-b', stale: true }))
+
+    expect(await screen.findByText('Stale. Live updates stopped, so these keys may be out of date.')).toBeTruthy()
+  })
+
+  it('says a replay lost its consumer instead of calling it failed', async () => {
+    open({ parked: listOf([parkedKey({ status: 'Scheduled', failedAt: null })]) }, { path: 'parked' })
+
+    const row = await screen.findByRole('row', { name: /OrderPlaced/ })
+    expect(within(row).getByText('Replay lost its consumer')).toBeTruthy()
+    expect(within(row).queryByText('Failed')).toBeNull()
   })
 
   it('disables both actions for a viewer', async () => {

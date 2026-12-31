@@ -52,6 +52,7 @@ public sealed class RequestDeadlineTests : TestBase
         host.StateWrites().Should().ContainSingle().Which.Should().Be((StatusName.Failed, (RetryDelay?)null));
         host.Exhausted.Should().ContainSingle().Which.Reason.Should().Be(MessageTerminalReason.DeliveryDeadlineExpired);
         host.Replies.Sent.Should().BeEmpty();
+        message.ReleasesKey.Should().BeTrue("nobody waits for the answer, so its key must not wait for an operator");
     }
 
     [Fact]
@@ -73,6 +74,7 @@ public sealed class RequestDeadlineTests : TestBase
         host.StateWrites().Should().ContainSingle().Which.Should().Be((StatusName.Failed, (RetryDelay?)null));
         host.Exhausted.Should().ContainSingle().Which.Reason.Should().Be(MessageTerminalReason.DeliveryDeadlineExpired);
         host.Replies.Sent.Should().BeEmpty();
+        message.ReleasesKey.Should().BeTrue();
     }
 
     [Fact]

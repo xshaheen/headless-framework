@@ -239,10 +239,16 @@ public abstract partial class DataStorageTestsBase
         IDataStorage storage,
         string consumerIdentity,
         string? sequenceKey,
-        bool parksKey = false
+        bool parksKey = false,
+        string? tenantId = null
     )
     {
         var origin = CreateMessage(messageName: "orders.sequenced");
+        if (tenantId is not null)
+        {
+            origin.Headers[Headers.TenantId] = tenantId;
+        }
+
         var admitted = await storage.AdmitReceivedMessageAsync(
             origin.Name,
             consumerIdentity,

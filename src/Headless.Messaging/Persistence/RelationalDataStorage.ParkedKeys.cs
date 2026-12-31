@@ -185,54 +185,90 @@ internal sealed partial class RelationalDataStorage
             return;
         }
 
-        // A row due within the dispatch grace is left alone: it may be a fresh row still queued in some host, and it
-        // falls due on its own as soon. The rows a batch wakes no longer match, so each batch takes the next ones.
-        var place = $"COALESCE({_t.SequencePosition},{_t.SequenceNo})";
-        var sql = _dialect.Render(
+        var keyOfReleased =
+            $"{_t.Version} = @Version AND {_t.ConsumerIdentity} = @ConsumerIdentity AND {_t.SequenceKey} = @SequenceKey AND {_t.SequenceKey} IS NOT NULL";
+
+        // The key's rows are walked once in admission order, a bounded range at a time, so a wake stays linear however long
+        // the backlog is. A replayed row is admitted after the place it takes over, so no row behind the released one has a
+        // lower admission number than the released one's place, and the walk starts there.
+        var rangeEndSql = _dialect.Render(
             new SqlClockedStatement(
                 $"""
-                UPDATE {_receivedTable} SET {_t.NextRetryAt}={SqlDialectTokens.Now},{_t.StampChange}
-                WHERE {_t.Id} IN (
-                    SELECT {_t.Id} FROM {_receivedTable}
-                    WHERE {_t.Version} = @Version AND {_t.ConsumerIdentity} = @ConsumerIdentity
-                      AND {_t.SequenceKey} = @SequenceKey AND {_t.SequenceKey} IS NOT NULL
-                      AND {place} > @SequencePlace AND {_terminalGuard} AND NOT {_t.LeaseLive}
-                      AND {_t.NextRetryAt} > {_dialect.ShiftByDuration(SqlDialectTokens.Now, "Grace")}
-                    ORDER BY {_t.Id}
+                SELECT MAX(r.{_t.SequenceNo}) FROM (
+                    SELECT {_t.SequenceNo} FROM {_receivedTable}
+                    WHERE {keyOfReleased} AND {_t.SequenceNo} > @After
+                    ORDER BY {_t.SequenceNo}
                     {_dialect.Limit("Limit")}
-                );
+                ) r;
                 """
             )
         );
 
-        var batchSize = WakeBatchSizeForTest;
-        int woken;
-        do
+        // A row due within the dispatch grace is left alone: it may be a fresh row still queued in some host, and it
+        // falls due on its own as soon.
+        var wakeSql = _dialect.Render(
+            new SqlClockedStatement(
+                $"""
+                UPDATE {_receivedTable} SET {_t.NextRetryAt}={SqlDialectTokens.Now},{_t.StampChange}
+                WHERE {keyOfReleased} AND {_t.SequenceNo} > @After AND {_t.SequenceNo} <= @Through
+                  AND COALESCE({_t.SequencePosition},{_t.SequenceNo}) > @SequencePlace AND {_terminalGuard} AND NOT {_t.LeaseLive}
+                  AND {_t.NextRetryAt} > {_dialect.ShiftByDuration(SqlDialectTokens.Now, "Grace")};
+                """
+            )
+        );
+
+        void bindKey(DbCommand command, long after)
         {
-            woken = await RelationalCommand
-                .ExecuteNonQueryAsync(
+            _dialect.AddParameter(command, "Version", SqlColumnType.Text(_VersionMaxLength), released.Version);
+            _dialect.AddParameter(command, "ConsumerIdentity", _IdentityType, released.ConsumerIdentity);
+            _dialect.AddParameter(command, "SequenceKey", _SequenceKeyType, released.SequenceKey);
+            _dialect.AddParameter(command, "After", SqlColumnType.Int64, after);
+        }
+
+        var after = released.SequencePlace;
+        while (true)
+        {
+            var from = after;
+            var rangeEnd = await RelationalCommand
+                .ExecuteScalarAsync(
                     connection,
                     transaction,
-                    sql,
+                    rangeEndSql,
                     CommandTimeoutSeconds,
                     command =>
                     {
-                        _dialect.AddParameter(
-                            command,
-                            "Version",
-                            SqlColumnType.Text(_VersionMaxLength),
-                            released.Version
-                        );
-                        _dialect.AddParameter(command, "ConsumerIdentity", _IdentityType, released.ConsumerIdentity);
-                        _dialect.AddParameter(command, "SequenceKey", _SequenceKeyType, released.SequenceKey);
-                        _dialect.AddParameter(command, "SequencePlace", SqlColumnType.Int64, released.SequencePlace);
-                        _dialect.AddDuration(command, "Grace", Options.RetryPolicy.InitialDispatchGrace);
-                        _dialect.AddParameter(command, "Limit", SqlColumnType.Int32, batchSize);
+                        bindKey(command, from);
+                        _dialect.AddParameter(command, "Limit", SqlColumnType.Int32, WakeBatchSizeForTest);
                     },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-        } while (woken == batchSize);
+
+            if (rangeEnd is null or DBNull)
+            {
+                return;
+            }
+
+            var through = Convert.ToInt64(rangeEnd, System.Globalization.CultureInfo.InvariantCulture);
+            await RelationalCommand
+                .ExecuteNonQueryAsync(
+                    connection,
+                    transaction,
+                    wakeSql,
+                    CommandTimeoutSeconds,
+                    command =>
+                    {
+                        bindKey(command, from);
+                        _dialect.AddParameter(command, "Through", SqlColumnType.Int64, through);
+                        _dialect.AddParameter(command, "SequencePlace", SqlColumnType.Int64, released.SequencePlace);
+                        _dialect.AddDuration(command, "Grace", Options.RetryPolicy.InitialDispatchGrace);
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            after = through;
+        }
     }
 }
 

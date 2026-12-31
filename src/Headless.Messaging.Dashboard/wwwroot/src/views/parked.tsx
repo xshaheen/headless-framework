@@ -17,6 +17,7 @@ import { CancelIcon, HoldIcon, RetryIcon, type IconComponent } from '@headless/d
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery } from '@headless/dashboard-sdk/query'
 import { Link, useSearchParams } from '@headless/dashboard-sdk/router'
+import { useTopics } from '@headless/dashboard-sdk/stream'
 import { DataTable } from '@headless/dashboard-sdk/table'
 import { useEffect } from 'react'
 import { nodeQuery, useMessagingCommands, type MessageCommandName } from '../messages.ts'
@@ -72,11 +73,14 @@ export default function ParkedView() {
   const consumer = params.get('consumer') ?? ''
   const consumers = useConsumers()
   const commands = useMessagingCommands()
+  useTopics(node ? [`messaging.received@${node}`] : [])
   useNodeReset()
   const page = Math.max(Number.parseInt(params.get('page') ?? '1', 10) || 1, 1)
   const parked = useQuery({
     queryKey: ['messaging', 'parked', node, consumer, page],
     staleTime: 0,
+    // No event announces a key that parks or is released on another host, so an open view asks again.
+    refetchInterval: 15_000,
     refetchOnMount: 'always',
     queryFn: () =>
       api.request<ParkedKeyList>({

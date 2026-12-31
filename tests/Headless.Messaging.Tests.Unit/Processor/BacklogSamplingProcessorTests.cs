@@ -162,8 +162,8 @@ public sealed class BacklogSamplingProcessorTests : TestBase
         monitoring
             .GetBacklogAsync(Arg.Any<CancellationToken>())
             .Returns(
-                _ => _ParkedBacklog(new ParkedKeyBacklog("orders", 2, 3), new ParkedKeyBacklog("payments", 1, 4)),
-                _ => _ParkedBacklog(new ParkedKeyBacklog("payments", 1, 5)),
+                _ => _ParkedBacklog(_Parked("orders", keys: 2, messages: 3), _Parked("payments", keys: 1, messages: 4)),
+                _ => _ParkedBacklog(_Parked("payments", keys: 1, messages: 5)),
                 _ => throw new InvalidOperationException("storage unreachable")
             );
         using var sampler = _CreateSampler(monitoring, MessagingMetrics.Create(factory));
@@ -305,6 +305,14 @@ public sealed class BacklogSamplingProcessorTests : TestBase
             }
         );
     }
+
+    private static ParkedKeyBacklog _Parked(string consumer, long keys, long messages) =>
+        new()
+        {
+            ConsumerIdentity = consumer,
+            Keys = keys,
+            Messages = messages,
+        };
 
     private static ValueTask<BacklogView> _ParkedBacklog(params ParkedKeyBacklog[] parked) =>
         ValueTask.FromResult(

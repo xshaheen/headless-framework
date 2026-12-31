@@ -212,20 +212,32 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
     /// <para>
     /// With <see cref="KeyFailure.Park"/>, a message that fails for good keeps its key: later messages of the key wait
     /// in the store, with no time limit, until an operator replays or discards the failed one. Startup fails when the
-    /// storage cannot park (<see cref="Persistence.IDataStorage.SupportsKeyParking"/>) or the consumer is not sequential.
+    /// storage cannot park (<see cref="Persistence.IKeyParkingStorage"/>) or the consumer is not sequential.
     /// </para>
     /// </remarks>
     /// <param name="enabled">
     /// <see langword="false"/> turns off sequencing an earlier <c>Tune</c> call turned on, and parking with it.
     /// </param>
-    /// <param name="onTerminalFailure">What happens to a key once one of its messages fails for good.</param>
+    /// <param name="onTerminalFailure">
+    /// What happens to a key once one of its messages fails for good. <see langword="null"/> keeps what an earlier
+    /// <c>Tune</c> call set, which is <see cref="KeyFailure.Release"/> when none did.
+    /// </param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">
     /// <paramref name="onTerminalFailure"/> is not a defined value.
     /// </exception>
-    public ConsumerTuningBuilder Sequential(bool enabled = true, KeyFailure onTerminalFailure = KeyFailure.Release)
+    public ConsumerTuningBuilder Sequential(bool enabled = true, KeyFailure? onTerminalFailure = null)
     {
-        _keyFailure = Argument.IsInEnum(onTerminalFailure);
+        if (onTerminalFailure is { } keyFailure)
+        {
+            _keyFailure = Argument.IsInEnum(keyFailure, paramName: nameof(onTerminalFailure));
+        }
+        else if (!enabled)
+        {
+            // An earlier call on this builder may have asked to park, which a consumer that is not sequential cannot.
+            _keyFailure = null;
+        }
+
         _sequential = enabled;
         return this;
     }

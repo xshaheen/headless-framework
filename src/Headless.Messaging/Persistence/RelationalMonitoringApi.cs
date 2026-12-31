@@ -152,7 +152,8 @@ internal sealed class RelationalMonitoringApi(
 
     /// <summary>
     /// Returns the pending rows of both tables and the age of the oldest of each, in one statement read on the
-    /// database clock. See <see cref="BacklogView"/> for which rows count.
+    /// database clock, after a separate statement reads the parked keys. See <see cref="BacklogView"/> for which rows
+    /// count.
     /// </summary>
     public async ValueTask<BacklogView> GetBacklogAsync(CancellationToken cancellationToken = default)
     {
@@ -196,7 +197,14 @@ internal sealed class RelationalMonitoringApi(
                     var parked = new List<ParkedKeyBacklog>();
                     while (await reader.ReadAsync(ct).ConfigureAwait(false))
                     {
-                        parked.Add(new ParkedKeyBacklog(reader.GetString(0), _Int64(reader, 1), _Int64(reader, 2)));
+                        parked.Add(
+                            new ParkedKeyBacklog
+                            {
+                                ConsumerIdentity = reader.GetString(0),
+                                Keys = _Int64(reader, 1),
+                                Messages = _Int64(reader, 2),
+                            }
+                        );
                     }
 
                     return parked;

@@ -26,6 +26,7 @@ internal sealed partial class InMemoryDataStorage(
         IDelayedMessageClaimStorage,
         IGracefulLeaseReleaseStorage,
         ICircuitRetryDeferralStorage,
+        IKeyParkingStorage,
         IDeliveryCoordinationResolver,
         ICoordinatedMessageStore
 {
@@ -598,11 +599,15 @@ internal sealed partial class InMemoryDataStorage(
                 var terminalAt = timeProvider.GetUtcNow();
                 current.TerminalAt = terminalAt;
                 // A row that parks its key starts its retention when the key is released, so the purge never deletes it.
-                current.EffectiveExpiresAt = current.HoldsParkedKey ? null : terminalAt.Add(current.InboxRetention);
+                current.EffectiveExpiresAt =
+                    current.HoldsParkedKey && !message.ReleasesKey ? null : terminalAt.Add(current.InboxRetention);
             }
 
             // A finished row stops holding its sequential consumer's key in the same write, unless it parks the key.
-            if (MessageTerminalState.IsTerminal(current.StatusName, current.NextRetryAt) && !current.HoldsParkedKey)
+            if (
+                MessageTerminalState.IsTerminal(current.StatusName, current.NextRetryAt)
+                && (!current.HoldsParkedKey || message.ReleasesKey)
+            )
             {
                 current.SequenceKey = null;
             }
@@ -657,8 +662,6 @@ internal sealed partial class InMemoryDataStorage(
             return ValueTask.FromResult(_ReadSequenceBlock(message.StorageId));
         }
     }
-
-    public bool SupportsKeyParking => true;
 
     public ValueTask<bool> ParkReceivedMessageAsync(
         MediumMessage message,
@@ -730,7 +733,7 @@ internal sealed partial class InMemoryDataStorage(
 
         var now = timeProvider.GetUtcNow();
         var wait = earliest.NextRetryAt is { } due && due > now ? due - now : TimeSpan.Zero;
-        return new SequenceBlock(wait, earliest.HoldsParkedKey);
+        return new SequenceBlock(wait) { IsParked = earliest.HoldsParkedKey };
     }
 
     public ValueTask<bool> LeaseReceiveAsync(

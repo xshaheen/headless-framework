@@ -397,7 +397,8 @@ internal sealed partial class RelationalDataStorage
             );
             // A row that parks its key gets no expiry: its retention starts when the key is released, so the purge can
             // never release a key by deleting the row that holds it.
-            var parks = $"{_t.ParksKey} = {_t.True} AND @StatusName = '{nameof(StatusName.Failed)}'";
+            var parks =
+                $"{_t.ParksKey} = {_t.True} AND @ReleasesKey = {_t.False} AND @StatusName = '{nameof(StatusName.Failed)}'";
             set.Add(
                 $"{_t.EffectiveExpiresAt}=CASE WHEN {_t.IsInboxRecord} = {_t.True} AND @IsTerminal = {_t.True} AND NOT ({parks}) THEN {_dialect.ShiftBySeconds(SqlDialectTokens.Now, _t.InboxRetentionSeconds)} ELSE {_t.EffectiveExpiresAt} END"
             );
@@ -533,6 +534,7 @@ internal sealed partial class RelationalDataStorage
         if (_IsReceived(change.Table))
         {
             _dialect.AddParameter(command, "IsTerminal", SqlColumnType.Boolean, change.IsTerminal);
+            _dialect.AddParameter(command, "ReleasesKey", SqlColumnType.Boolean, message.ReleasesKey);
             _dialect.AddParameter(command, "PreEntryFailures", SqlColumnType.Int32, message.PreEntryFailures);
             _dialect.AddParameter(command, "SettleWitness", SqlColumnType.Guid, change.SettleWitness);
             _BindInboxAttempt(command, message.InboxAttemptFence, matchStorageId: false);
@@ -743,8 +745,6 @@ internal sealed partial class RelationalDataStorage
         );
     }
 
-    public bool SupportsKeyParking => true;
-
     public ValueTask<bool> ParkReceivedMessageAsync(
         MediumMessage message,
         TimeSpan recheck,
@@ -856,7 +856,7 @@ internal sealed partial class RelationalDataStorage
                     var dueAt = await _ReadInstantAsync(reader, 0, token).ConfigureAwait(false);
                     var storeNow = await reader.GetFieldValueAsync<DateTimeOffset>(1, token).ConfigureAwait(false);
                     var wait = dueAt is { } due && due > storeNow ? due - storeNow : TimeSpan.Zero;
-                    return new SequenceBlock(wait, IsParked: reader.GetInt32(2) == 1);
+                    return new SequenceBlock(wait) { IsParked = reader.GetInt32(2) == 1 };
                 },
                 cancellationToken
             )

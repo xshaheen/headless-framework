@@ -2096,13 +2096,18 @@ public sealed class DispatcherTests : TestBase
         calls.Should().Equal("defer", "park", "defer", "park");
     }
 
-    [Fact]
-    public async Task should_park_a_claimed_retry_blocked_behind_a_parked_key_after_deferring_its_claim()
+    [Theory]
+    [InlineData(true, "defer-claim")]
+    [InlineData(false, "release-claim")]
+    public async Task should_park_a_claimed_retry_blocked_behind_a_parked_key_after_giving_its_claim_back(
+        bool defersClaims,
+        string givenBack
+    )
     {
         // given
-        var (storage, calls, parked) = _ParkedStorage(putBack: true);
-        ((ICircuitRetryDeferralStorage)storage)
-            .DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>())
+        var (storage, calls, parked) = _ParkedStorage(putBack: true, defersClaims: defersClaims);
+        (storage as ICircuitRetryDeferralStorage)
+            ?.DeferReceivedRetryAsync(Arg.Any<CircuitRetryDeferral>(), Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 calls.Enqueue("defer-claim");
@@ -2130,7 +2135,7 @@ public sealed class DispatcherTests : TestBase
 
         // then: the claim was given back before the park, which refuses a row an attempt holds
         recheck.Should().Be(TimeSpan.FromDays(1));
-        calls.Should().Equal("defer-claim", "park");
+        calls.Should().Equal(givenBack, "park");
         await _executor.DidNotReceiveWithAnyArgs().ExecuteAsync(default!, default!, default, AbortToken);
     }
 
@@ -2138,14 +2143,34 @@ public sealed class DispatcherTests : TestBase
         IDataStorage Storage,
         ConcurrentQueue<string> Calls,
         TaskCompletionSource<TimeSpan> Parked
-    ) _ParkedStorage(bool putBack, Exception? parkFailure = null)
+    ) _ParkedStorage(bool putBack, Exception? parkFailure = null, bool defersClaims = true)
     {
         var calls = new ConcurrentQueue<string>();
         var parked = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var storage = Substitute.For<IDataStorage, ICircuitRetryDeferralStorage, IGracefulLeaseReleaseStorage>();
+        // A store outside this repository cannot implement the internal retry deferral.
+        var storage = (IDataStorage)
+            Substitute.For(
+                defersClaims
+                    ?
+                    [
+                        typeof(IDataStorage),
+                        typeof(IKeyParkingStorage),
+                        typeof(IGracefulLeaseReleaseStorage),
+                        typeof(ICircuitRetryDeferralStorage),
+                    ]
+                    : [typeof(IDataStorage), typeof(IKeyParkingStorage), typeof(IGracefulLeaseReleaseStorage)],
+                []
+            );
+        ((IGracefulLeaseReleaseStorage)storage)
+            .ReleaseReceivedLeaseAsync(Arg.Any<MessageLeaseIdentity>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                calls.Enqueue("release-claim");
+                return new ValueTask<bool>(true);
+            });
         storage
             .GetSequenceBlockAsync(Arg.Any<MediumMessage>(), Arg.Any<CancellationToken>())
-            .Returns(new ValueTask<SequenceBlock?>(new SequenceBlock(TimeSpan.Zero, IsParked: true)));
+            .Returns(new ValueTask<SequenceBlock?>(new SequenceBlock(TimeSpan.Zero) { IsParked = true }));
         storage
             .DeferReceivedDispatchAsync(Arg.Any<MediumMessage>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
             .Returns(_ =>
@@ -2153,7 +2178,7 @@ public sealed class DispatcherTests : TestBase
                 calls.Enqueue("defer");
                 return new ValueTask<bool>(putBack);
             });
-        storage
+        ((IKeyParkingStorage)storage)
             .ParkReceivedMessageAsync(Arg.Any<MediumMessage>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {

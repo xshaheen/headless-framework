@@ -452,13 +452,13 @@ internal sealed class Bootstrapper(
         // Runs before any delivery is admitted, because a store that cannot park would release the key instead.
         if (
             consumers.FirstOrDefault(static x => x.KeyFailure is KeyFailure.Park) is { } parking
-            && serviceProvider.GetService<IDataStorage>() is { SupportsKeyParking: false } storage
+            && serviceProvider.GetService<IDataStorage>() is { } storage and not IKeyParkingStorage
         )
         {
             throw new InvalidOperationException(
                 $"Consumer '{parking.ConsumerIdentity}' parks a key after a failure, but messaging storage provider "
-                    + $"'{storage.GetType().FullName}' does not support it. Use a storage whose SupportsKeyParking is "
-                    + "true, or set the consumer's KeyFailure to Release."
+                    + $"'{storage.GetType().FullName}' does not support it. Use a storage that implements "
+                    + $"{nameof(IKeyParkingStorage)}, or set the consumer's KeyFailure to Release."
             );
         }
 

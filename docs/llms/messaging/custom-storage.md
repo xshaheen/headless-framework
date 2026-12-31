@@ -103,14 +103,15 @@ services.AddMessagingProviderCapabilities(
   - Return a `SequenceBlock` when an earlier row of the same consumer identity and key is not terminal. Set `Wait` to the remaining time until that earliest blocking row is due on the store's own clock (`TimeSpan.Zero` when it is queued, running, or already due). Return `null` when the row has no key or nothing earlier blocks it.
   - Compare keys and identities ordinally, and answer from an indexed read.
   - The default returns `null`, so a store without it orders each key per host only.
-- **`SupportsKeyParking`** says whether the store can [park a key](ordering.md#park-a-key-after-a-failure). The default is `false`, and startup then refuses a consumer tuned with `KeyFailure.Park`. A store that returns `true`:
-  - Persists `MediumMessage.ParksKey` with the admitted row. When such a row fails for good, poison included, keeps its key and gives it no expiry.
+- **`IKeyParkingStorage`** is an optional interface of a store that can [park a key](ordering.md#park-a-key-after-a-failure). Startup refuses a consumer tuned with `KeyFailure.Park` on a store that does not implement it. A store that does:
+  - Persists `MediumMessage.ParksKey` with the admitted row. When such a row fails for good, poison included, keeps its key and gives it no expiry. The exception is a terminal write whose message has `MediumMessage.ReleasesKey` set, which an expired request gets: clear the key and start retention as for a row that does not park.
   - Reports a failed row that keeps its key as a block from `GetSequenceBlockAsync`, with `SequenceBlock.IsParked` set.
-  - Never deletes such a row by retention or by a delete over a filter, and answers its purge with `InboxOperationOutcome.KeyParked`.
+  - Never deletes such a row by retention, by id, or by a delete over a filter, and answers its purge with `InboxOperationOutcome.KeyParked`.
   - Moves the key to the child of a `ForceReprocessAsync` in the same transaction, with the parent's place in the key's order. The child parks the key again if it fails for good.
+  - Guards the child in the same way until it ends: no delete, and a purge answers `KeyParked`. When the child loses its consumer before it ends and no live lease holds it, `QueryParkedKeysAsync`, `BacklogView.ParkedKeys`, and `MessageView.HoldsParkedKey` report it, and `DiscardAsync` ends it as `Failed` and releases the key.
   - Implements `DiscardAsync` and `QueryParkedKeysAsync` of `IInboxOperationsApi`, `BacklogView.ParkedKeys`, and `MessageView.HoldsParkedKey` in `ListMessagesAsync`.
   - Makes the waiting rows of a key due again in the write that takes the key from a failed row: the discard, and the `ForceReprocessAsync` that hands it to the child.
-- **`ParkReceivedMessageAsync(message, recheck, cancellationToken)`** puts a waiting row off for `recheck` on the store's clock, only while its key is parked. Decide and write under the lock a release of the key takes, so no row is put off past its release. Leave a leased or terminal row alone, and return whether the row was put off. The default throws `NotSupportedException`.
+  - Implements `ParkReceivedMessageAsync(message, recheck, cancellationToken)`, which puts a waiting row off for `recheck` on the store's clock, only while its key is parked. Decide and write under the lock a release of the key takes, so no row is put off past its release. Leave a leased or terminal row alone, and return whether the row was put off.
 
 ## Rows waiting for a runtime subscription
 

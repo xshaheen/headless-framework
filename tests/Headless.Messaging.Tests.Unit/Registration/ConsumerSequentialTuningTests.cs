@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.ComponentModel;
 using Headless.Messaging;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
@@ -190,6 +191,70 @@ public sealed class ConsumerSequentialTuningTests : TestBase
         // then
         ledger.Should().HaveCount(2).And.OnlyContain(x => x.Sequential && x.KeyFailure == KeyFailure.Park);
         descriptors.Should().HaveCount(2).And.OnlyContain(x => x.KeyFailure == KeyFailure.Park);
+    }
+
+    [Fact]
+    public void should_keep_parking_when_a_later_tuning_names_no_key_failure()
+    {
+        // given: a module parks its keys, and the host repeats Sequential() for a reason of its own
+        using var provider = _BuildProvider(setup =>
+        {
+            setup.Tune(_Ledger, consumer => consumer.Sequential(onTerminalFailure: KeyFailure.Park));
+            setup.Tune(_Ledger, consumer => consumer.Sequential());
+        });
+
+        // when
+        var ledger = _LedgerConsumers(provider);
+
+        // then
+        ledger.Should().OnlyContain(x => x.Sequential && x.KeyFailure == KeyFailure.Park);
+    }
+
+    [Fact]
+    public void should_turn_parking_off_when_a_later_tuning_turns_sequencing_off()
+    {
+        // given
+        using var provider = _BuildProvider(setup =>
+        {
+            setup.Tune(_Ledger, consumer => consumer.Sequential(onTerminalFailure: KeyFailure.Park));
+            setup.Tune(_Ledger, consumer => consumer.Sequential(enabled: false));
+        });
+
+        // when
+        var ledger = _LedgerConsumers(provider);
+
+        // then
+        ledger.Should().OnlyContain(x => !x.Sequential && x.KeyFailure == KeyFailure.Release);
+    }
+
+    [Fact]
+    public void should_turn_parking_off_when_the_same_tuning_turns_sequencing_off()
+    {
+        // given
+        using var provider = _BuildProvider(setup =>
+            setup.Tune(_Ledger, consumer =>
+                consumer.Sequential(onTerminalFailure: KeyFailure.Park).Sequential(enabled: false)
+            )
+        );
+
+        // when
+        var ledger = _LedgerConsumers(provider);
+
+        // then
+        ledger.Should().OnlyContain(x => !x.Sequential && x.KeyFailure == KeyFailure.Release);
+    }
+
+    [Fact]
+    public void should_refuse_a_key_failure_that_is_not_defined()
+    {
+        // given
+        var act = () =>
+            _BuildProvider(setup =>
+                setup.Tune(_Ledger, consumer => consumer.Sequential(onTerminalFailure: (KeyFailure)42))
+            );
+
+        // then
+        act.Should().Throw<InvalidEnumArgumentException>().WithMessage("*onTerminalFailure*");
     }
 
     [Theory]
