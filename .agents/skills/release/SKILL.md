@@ -19,15 +19,15 @@ Read [Releasing](../../../docs/contributing/releasing.md) first. It owns the wor
 ## Step 1: Choose the commit and version
 
 1. Run `git fetch --tags origin`. `SHA` is `git rev-parse origin/main` unless the owner names another commit, and `PREV` is the newest tag. Tags have no `v` prefix.
-2. Read every check on `SHA`: `gh api repos/xshaheen/headless-framework/commits/$SHA/check-runs --paginate --jq '.check_runs[] | [.name, .status, .conclusion] | @tsv'`. Each must be `success` or `skipped`. Wait for running checks in the background.
-3. Read the public changes in `git diff $PREV..$SHA -- src/`. Before 1.0, a break or a new feature raises the minor version, and anything else raises the patch. A break is anything that can fail a consumer's build or change its behavior without an edit on its side, a storage schema step included. When unsure, treat it as a break. The diff decides, because Release Drafter reads only pull request titles.
+2. Read every check on `SHA`: `gh api repos/xshaheen/headless-framework/commits/$SHA/check-runs --paginate --jq '.check_runs[] | [.name, .status, .conclusion] | @tsv'`. `CI status` must be there with `success`, and every other check must be `success` or `skipped`. Just after a merge the list can be empty or incomplete, so wait for it in the background.
+3. Start from `git diff --stat $PREV..$SHA`, then read the public changes in `src/`. Files outside it ship too: `docs/llms/` is packed into `Headless.Docs`, `Directory.Packages.props` sets the dependency versions, and `Directory.Build.*` and `eng/` shape the packages. Before 1.0, a break or a new feature raises the minor version, and anything else raises the patch. A break is anything that can fail a consumer's build or change its behavior without an edit on its side, a storage schema step included. When unsure, treat it as a break. The diff decides, because Release Drafter reads only pull request titles.
 4. When packaging or time handling changed, run the rehearsal that Releasing describes and wait for it to pass.
 
 **Stop if** a check failed or nothing that ships changed.
 
 ## Step 2: Finish the notes
 
-Release Drafter keeps an unpublished draft. It has no tag yet, so address it by name: `gh release list --json name,isDraft --jq '.[] | select(.isDraft)'`. When there is none, Step 3 creates the release. Copy the body to a local file and rewrite it for a consumer deciding whether to upgrade, in the shape of the previous release (`gh release view $PREV --json body --jq .body`):
+Release Drafter keeps an unpublished draft. `gh` finds a draft by the tag it will create, not by its title: `gh release list --json tagName,isDraft --jq '.[] | select(.isDraft) | .tagName'`. When there is none, Step 3 creates the release. Copy the body (`gh release view <draft tag> --json body --jq .body`) to a local file and rewrite it for a consumer deciding whether to upgrade, in the shape of the previous release (`gh release view $PREV --json body --jq .body`):
 
 - Open with what the release lets a consumer do.
 - List every break first, with who it affects and a **Migration** step. Always list a schema change here, because an app applies it at deploy time and its own migrations never show it.
@@ -38,8 +38,8 @@ Keep the file local until Step 3. Every push to `main` makes Release Drafter rew
 
 ## Step 3: Publish
 
-1. Run `gh variable get PUBLISH_NUGET_ORG`. While it is `false`, the release stops at GitHub Packages. Any other result also publishes to nuget.org, so stop unless the owner asked for that.
-2. State the commit, version, and registry, then publish with the notes and the commit in the same call: `gh release edit "<draft name>" --draft=false --tag $VERSION --title $VERSION --target $SHA --notes-file <file> --latest`. Without a draft, use `gh release create $VERSION --target $SHA --title $VERSION --notes-file <file> --latest`.
+1. Run `gh api repos/xshaheen/headless-framework/actions/variables/PUBLISH_NUGET_ORG --jq .value`. While it is `false`, the release stops at GitHub Packages. Any other result also publishes to nuget.org, so stop unless the owner asked for that.
+2. State the commit, version, and registry, then publish with the notes and the commit in the same call: `gh release edit "<draft tag>" --draft=false --tag $VERSION --title $VERSION --target $SHA --notes-file <file> --latest`. Without a draft, use `gh release create $VERSION --target $SHA --title $VERSION --notes-file <file> --latest`.
 3. Find the run whose `headBranch` is `$VERSION`: `gh run list --workflow ci.yml --event release --commit $SHA --json databaseId,headBranch,status`.
 4. Two gates wait for a reviewer: `R2 Conformance`, then `GitHub Packages`. Run this wait in the background, never in the foreground. It ends when a gate opens, the run completes, or an hour passes:
 
@@ -68,7 +68,7 @@ Keep the file local until Step 3. Every push to `main` makes Release Drafter rew
 Read the failed job's log first.
 
 - **A runner, network, or registry fault before any push**, such as "No space left on device" in a test leg: run `gh run rerun $RUN --failed` once. A second failure is a real one.
-- **A code fault, with nothing pushed:** fix it through a normal pull request, then repeat Step 1 on the new commit. Turn the release back into a draft (`gh release edit $VERSION --draft=true`), delete the remote tag, and publish it on the fixed commit.
+- **A code fault, with nothing pushed:** first turn the release back into a draft (`gh release edit $VERSION --draft=true`) and delete its tag on the remote and locally (`git push origin :refs/tags/$VERSION`, `git tag -d $VERSION`). Only then merge the fix through a normal pull request and repeat from Step 1. While the failed tag exists, Release Drafter starts a second draft and Step 1 compares against the failed version, so both miss its changes.
 - **Any package was pushed, or you cannot tell:** the version is spent. Follow [Immutable publication](../../../docs/contributing/releasing.md#immutable-publication) to reconcile it or release the next version.
 
 ## Report
