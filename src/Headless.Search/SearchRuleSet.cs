@@ -119,9 +119,10 @@ public sealed class SearchRuleSet
     /// <remarks>
     /// A range starts at the character that produced the first matched key character and ends after the one that
     /// produced the last, so it includes the deleted characters and separators between them. It also takes in the
-    /// deleted characters right after the last one, so a slice never cuts a letter from its marks. A match that starts
-    /// or ends inside an expansion covers the whole source character. The search continues after the end of each range,
-    /// so an occurrence that shares a source character with the previous match is not reported.
+    /// deleted characters right after the last one, so a slice keeps every mark in <see cref="Deletions" /> with its
+    /// letter; a mark outside the table is a separator, so one after the last letter stays outside the range. A match
+    /// that starts or ends inside an expansion covers the whole source character. The search continues after the end of
+    /// each range, so an occurrence that shares a source character with the previous match is not reported.
     /// </remarks>
     public IReadOnlyList<SearchMatchRange> FindMatches(string? text, string? term)
     {

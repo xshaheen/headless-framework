@@ -4,8 +4,8 @@ namespace Headless.Search;
 
 /// <summary>
 /// Builds the Arabic search key of a text in .NET, with the same rules as the database function that builds stored
-/// keys, and finds where a term matches in the original text. Use it to highlight matches or to search in memory; let the database normalize query terms, so a stored key
-/// and its query can never come from two implementations.
+/// keys, and finds where a term matches in the original text. Use it to highlight matches or to search in memory; let
+/// the database normalize query terms, so a stored key and its query can never come from two implementations.
 /// </summary>
 public static class ArabicSearchNormalizer
 {
