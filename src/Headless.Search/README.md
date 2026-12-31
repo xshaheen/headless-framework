@@ -4,7 +4,7 @@ Defines script-agnostic character-folding rule sets (`SearchRuleSet`, `SearchRul
 
 ## Why use this package
 
-Provides a single deterministic rule table that compiles to both a fast C# normalizer (for highlighting and in-memory filtering) and database normalization functions without binding to a database.
+Provides a single deterministic rule table that compiles to both a fast C# normalizer (for in-memory filtering and for locating matches in the original text to highlight them) and database normalization functions without binding to a database.
 
 ## Install
 
