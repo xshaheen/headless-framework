@@ -1,7 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Diagnostics.CodeAnalysis;
-using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.Sql;
 using Microsoft.Extensions.Options;
@@ -35,38 +33,11 @@ internal sealed class ChallengeService(
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(request);
-        Argument.IsNotEmpty(request.ChallengeId);
-        PortableField.Required(request.Purpose, ChallengeFieldLimits.PurposeMaxLength, nameof(request.Purpose));
-        PortableField.Optional(request.TenantId, ChallengeFieldLimits.TenantIdMaxLength, nameof(request.TenantId));
-        PortableField.Optional(
-            request.ExpectedTarget,
-            ChallengeFieldLimits.TargetMaxLength,
-            nameof(request.ExpectedTarget)
-        );
-        var subjectStampHash = ChallengeRequests.HashSubjectStamp(request.SubjectStamp, nameof(request.SubjectStamp));
+        var verify = ChallengeRequests.PrepareVerify(request, _optionsMonitor.CurrentValue);
 
-        if (string.IsNullOrWhiteSpace(request.Secret) || request.Secret.Length > ChallengeFieldLimits.SecretMaxLength)
-        {
-            return Task.FromResult(ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.InvalidSecret));
-        }
-
-        var keyRing = ChallengeRequests.CreateKeyRing(_optionsMonitor.CurrentValue);
-        var input = SecretKeyRing.BuildChallengeInput(request.ChallengeId, request.Purpose, request.Secret);
-        var candidateHashes = keyRing.ComputeAllCandidateHmacSha256(input);
-
-        return _store.VerifyAndConsumeAsync(
-            new ChallengeStoreVerifyRequest
-            {
-                ChallengeId = request.ChallengeId,
-                Purpose = request.Purpose,
-                CandidateHashes = candidateHashes,
-                TenantId = request.TenantId,
-                ExpectedTarget = request.ExpectedTarget,
-                SubjectStampHash = subjectStampHash,
-            },
-            cancellationToken
-        );
+        return verify is null
+            ? Task.FromResult(ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.InvalidSecret))
+            : _store.VerifyAndConsumeAsync(verify, cancellationToken);
     }
 
     public Task<ChallengeVerifyResult> VerifyOpaqueTokenAsync(
@@ -94,9 +65,7 @@ internal sealed class ChallengeService(
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(request);
-
-        return _TryParseOpaqueToken(request, out var parsed)
+        return ChallengeRequests.TryParseOpaqueToken(request, out var parsed)
             ? VerifyAsync(parsed, cancellationToken)
             : Task.FromResult(ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.NotFound));
     }
@@ -106,38 +75,11 @@ internal sealed class ChallengeService(
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(request);
-        Argument.IsNotEmpty(request.ChallengeId);
-        PortableField.Required(request.Purpose, ChallengeFieldLimits.PurposeMaxLength, nameof(request.Purpose));
-        PortableField.Optional(request.TenantId, ChallengeFieldLimits.TenantIdMaxLength, nameof(request.TenantId));
-        PortableField.Optional(
-            request.ExpectedTarget,
-            ChallengeFieldLimits.TargetMaxLength,
-            nameof(request.ExpectedTarget)
-        );
-        var subjectStampHash = ChallengeRequests.HashSubjectStamp(request.SubjectStamp, nameof(request.SubjectStamp));
+        var verify = ChallengeRequests.PrepareVerify(request, _optionsMonitor.CurrentValue);
 
-        if (string.IsNullOrWhiteSpace(request.Secret) || request.Secret.Length > ChallengeFieldLimits.SecretMaxLength)
-        {
-            return Task.FromResult(ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.InvalidSecret));
-        }
-
-        var keyRing = ChallengeRequests.CreateKeyRing(_optionsMonitor.CurrentValue);
-        var input = SecretKeyRing.BuildChallengeInput(request.ChallengeId, request.Purpose, request.Secret);
-        var candidateHashes = keyRing.ComputeAllCandidateHmacSha256(input);
-
-        return _store.PeekAsync(
-            new ChallengeStoreVerifyRequest
-            {
-                ChallengeId = request.ChallengeId,
-                Purpose = request.Purpose,
-                CandidateHashes = candidateHashes,
-                TenantId = request.TenantId,
-                ExpectedTarget = request.ExpectedTarget,
-                SubjectStampHash = subjectStampHash,
-            },
-            cancellationToken
-        );
+        return verify is null
+            ? Task.FromResult(ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.InvalidSecret))
+            : _store.PeekAsync(verify, cancellationToken);
     }
 
     public Task<ChallengeVerifyResult> PeekOpaqueTokenAsync(
@@ -165,9 +107,7 @@ internal sealed class ChallengeService(
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(request);
-
-        return _TryParseOpaqueToken(request, out var parsed)
+        return ChallengeRequests.TryParseOpaqueToken(request, out var parsed)
             ? PeekAsync(parsed, cancellationToken)
             : Task.FromResult(ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.NotFound));
     }
@@ -177,37 +117,11 @@ internal sealed class ChallengeService(
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(request);
-        PortableField.Required(request.Purpose, ChallengeFieldLimits.PurposeMaxLength, nameof(request.Purpose));
-        PortableField.Required(request.Target, ChallengeFieldLimits.TargetMaxLength, nameof(request.Target));
-        PortableField.Optional(request.TenantId, ChallengeFieldLimits.TenantIdMaxLength, nameof(request.TenantId));
-        var subjectStampHash = ChallengeRequests.HashSubjectStamp(request.SubjectStamp, nameof(request.SubjectStamp));
+        var verify = ChallengeRequests.PrepareVerifyByTarget(request, _optionsMonitor.CurrentValue);
 
-        if (string.IsNullOrWhiteSpace(request.Secret) || request.Secret.Length > ChallengeFieldLimits.SecretMaxLength)
-        {
-            return Task.FromResult(ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.InvalidSecret));
-        }
-
-        var keyRing = ChallengeRequests.CreateKeyRing(_optionsMonitor.CurrentValue);
-
-        return _store.VerifyAndConsumeByTargetAsync(
-            new ChallengeStoreVerifyByTargetRequest
-            {
-                Purpose = request.Purpose,
-                Target = request.Target,
-                TenantId = request.TenantId,
-                SubjectStampHash = subjectStampHash,
-                ComputeCandidateHashes = (challengeId, keyId) =>
-                {
-                    var input = SecretKeyRing.BuildChallengeInput(challengeId, request.Purpose, request.Secret);
-
-                    return keyRing.TryComputeHmacSha256(keyId, input, out var exact)
-                        ? [exact]
-                        : keyRing.ComputeAllCandidateHmacSha256(input);
-                },
-            },
-            cancellationToken
-        );
+        return verify is null
+            ? Task.FromResult(ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.InvalidSecret))
+            : _store.VerifyAndConsumeByTargetAsync(verify, cancellationToken);
     }
 
     public Task<int> RevokeByTargetAsync(
@@ -234,62 +148,21 @@ internal sealed class ChallengeService(
         return _store.RevokeBySubjectAsync(purpose, subjectId, tenantId, cancellationToken);
     }
 
+    public Task<ChallengePage> ListForSubjectsAsync(
+        ChallengeListQuery query,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ChallengeRequests.ValidateListQuery(query);
+
+        return _store.ListForSubjectsAsync(query, cancellationToken);
+    }
+
     public Task<int> PurgeExpiredAsync(int batchSize = 500, CancellationToken cancellationToken = default)
     {
         Argument.IsPositive(batchSize);
 
         var retention = SqlPortable.Truncate(_optionsMonitor.CurrentValue.ConsumedRetention);
         return _store.PurgeExpiredAsync(retention, batchSize, cancellationToken);
-    }
-
-    private static bool _TryParseOpaqueToken(
-        ChallengeVerifyOpaqueTokenRequest request,
-        [NotNullWhen(true)] out ChallengeVerifyRequest? parsed
-    )
-    {
-        PortableField.Required(request.Purpose, ChallengeFieldLimits.PurposeMaxLength, nameof(request.Purpose));
-        PortableField.Optional(request.TenantId, ChallengeFieldLimits.TenantIdMaxLength, nameof(request.TenantId));
-        PortableField.Optional(
-            request.ExpectedTarget,
-            ChallengeFieldLimits.TargetMaxLength,
-            nameof(request.ExpectedTarget)
-        );
-        PortableField.Optional(
-            request.SubjectStamp,
-            ChallengeFieldLimits.SubjectStampMaxLength,
-            nameof(request.SubjectStamp)
-        );
-
-        parsed = null;
-        var token = request.Token;
-
-        if (string.IsNullOrWhiteSpace(token) || token.Length > ChallengeFieldLimits.SecretMaxLength)
-        {
-            return false;
-        }
-
-        var dotIndex = token.IndexOf('.', StringComparison.Ordinal);
-
-        if (
-            dotIndex <= 0
-            || dotIndex >= token.Length - 1
-            || !Guid.TryParseExact(token.AsSpan(0, dotIndex), "N", out var challengeId)
-            || challengeId == Guid.Empty
-        )
-        {
-            return false;
-        }
-
-        parsed = new ChallengeVerifyRequest
-        {
-            ChallengeId = challengeId,
-            Purpose = request.Purpose,
-            Secret = token[(dotIndex + 1)..],
-            TenantId = request.TenantId,
-            ExpectedTarget = request.ExpectedTarget,
-            SubjectStamp = request.SubjectStamp,
-        };
-
-        return true;
     }
 }

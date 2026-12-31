@@ -36,6 +36,99 @@ public interface IUnitOfWorkChallenges : IUnitOfWorkFeature
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>Verifies and consumes a challenge by its identifier inside <paramref name="unitOfWork" />'s transaction.</summary>
+    /// <remarks>
+    /// <para>
+    /// The consumption is part of the unit: once the unit commits the challenge is spent, and if it rolls back the same
+    /// secret verifies again. Other verifiers of the challenge wait until the unit ends, so verify before slow work.
+    /// </para>
+    /// <para>
+    /// A failed attempt (<see cref="ChallengeVerifyFailureReason.InvalidSecret" /> or
+    /// <see cref="ChallengeVerifyFailureReason.SubjectStampChanged" />) is counted in the unit and, when the unit fails, counted
+    /// again on the store's own connection, so a rollback never refunds a wrong guess. A rehearsal pass is not counted again,
+    /// because the block runs again and counts it itself. Counting is at least once: a process that stops between the
+    /// rollback and the recount loses that attempt, and a unit whose commit is in doubt, or that is retried after a failed
+    /// commit, can count it twice.
+    /// </para>
+    /// </remarks>
+    /// <param name="unitOfWork">The unit whose transaction holds the consumption.</param>
+    /// <param name="request">The challenge and secret to verify.</param>
+    /// <param name="cancellationToken">Token used to cancel the database command.</param>
+    /// <returns>The outcome. A refusal is returned, not thrown, and leaves the unit active.</returns>
+    /// <exception cref="ArgumentException">A field of <paramref name="request" /> is invalid.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit is no longer active, or the configured store cannot write inside it.
+    /// </exception>
+    Task<ChallengeVerifyResult> VerifyAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeVerifyRequest request,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Verifies and consumes a self-describing opaque token inside <paramref name="unitOfWork" />'s transaction, optionally
+    /// checking the subject's current stamp.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The consumption is part of the unit: once the unit commits the challenge is spent, and if it rolls back the same
+    /// secret verifies again. Other verifiers of the challenge wait until the unit ends, so verify before slow work.
+    /// </para>
+    /// <para>
+    /// A failed attempt (<see cref="ChallengeVerifyFailureReason.InvalidSecret" /> or
+    /// <see cref="ChallengeVerifyFailureReason.SubjectStampChanged" />) is counted in the unit and, when the unit fails, counted
+    /// again on the store's own connection, so a rollback never refunds a wrong guess. A rehearsal pass is not counted again,
+    /// because the block runs again and counts it itself. Counting is at least once: a process that stops between the
+    /// rollback and the recount loses that attempt, and a unit whose commit is in doubt, or that is retried after a failed
+    /// commit, can count it twice.
+    /// </para>
+    /// </remarks>
+    /// <param name="unitOfWork">The unit whose transaction holds the consumption.</param>
+    /// <param name="request">The token to verify.</param>
+    /// <param name="cancellationToken">Token used to cancel the database command.</param>
+    /// <returns>The outcome. A malformed token returns <see cref="ChallengeVerifyFailureReason.NotFound" />.</returns>
+    /// <exception cref="ArgumentException">A field of <paramref name="request" /> is invalid.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit is no longer active, or the configured store cannot write inside it.
+    /// </exception>
+    Task<ChallengeVerifyResult> VerifyOpaqueTokenAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeVerifyOpaqueTokenRequest request,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Verifies and consumes the latest active challenge of a purpose and target inside <paramref name="unitOfWork" />'s
+    /// transaction.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The consumption is part of the unit: once the unit commits the challenge is spent, and if it rolls back the same
+    /// secret verifies again. Other verifiers of the challenge wait until the unit ends, so verify before slow work.
+    /// </para>
+    /// <para>
+    /// A failed attempt (<see cref="ChallengeVerifyFailureReason.InvalidSecret" /> or
+    /// <see cref="ChallengeVerifyFailureReason.SubjectStampChanged" />) is counted in the unit and, when the unit fails, counted
+    /// again on the store's own connection, so a rollback never refunds a wrong guess. A rehearsal pass is not counted again,
+    /// because the block runs again and counts it itself. Counting is at least once: a process that stops between the
+    /// rollback and the recount loses that attempt, and a unit whose commit is in doubt, or that is retried after a failed
+    /// commit, can count it twice.
+    /// </para>
+    /// </remarks>
+    /// <param name="unitOfWork">The unit whose transaction holds the consumption.</param>
+    /// <param name="request">The purpose, target, and secret to verify.</param>
+    /// <param name="cancellationToken">Token used to cancel the database commands.</param>
+    /// <returns>The outcome. A refusal is returned, not thrown, and leaves the unit active.</returns>
+    /// <exception cref="ArgumentException">A field of <paramref name="request" /> is invalid.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The unit is no longer active, or the configured store cannot write inside it.
+    /// </exception>
+    Task<ChallengeVerifyResult> VerifyByTargetAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeVerifyByTargetRequest request,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Revokes the active challenges of a purpose and target inside <paramref name="unitOfWork" />'s transaction.</summary>
     /// <param name="unitOfWork">The unit whose transaction holds the write.</param>
     /// <param name="purpose">The challenge purpose.</param>

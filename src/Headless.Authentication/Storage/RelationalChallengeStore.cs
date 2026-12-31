@@ -45,6 +45,8 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
     private readonly string _isExpiredSql;
     private readonly string _findLatestByTargetWithTenantSql;
     private readonly string _findLatestByTargetAllTenantsSql;
+    private readonly string _recordCols;
+    private readonly string _countFailedAttemptSql;
     private readonly string[] _purgeArmSqls;
     private int _purgeArmOffset;
 
@@ -204,7 +206,13 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             $"{c.ChallengeId}, {c.TenantId}, {c.Purpose}, {c.Target}, {c.SubjectId}, "
             + $"{c.Attempts}, {c.MaxAttempts}, {c.CreatedAt}, {c.ExpiresAt}, {c.ConsumedAt}, {c.RevokedAt}, {c.MetadataJson}";
 
+        _recordCols = recordCols;
         _getSql = $"SELECT {recordCols} FROM {_table} WHERE {c.ChallengeId} = @ChallengeId;";
+
+        // No expiry predicate: counting a guess on a challenge that just expired changes nothing it can still do.
+        _countFailedAttemptSql =
+            $"UPDATE {_table} SET {c.Attempts} = {c.Attempts} + 1 "
+            + $"WHERE {c.ChallengeId} = @ChallengeId AND {activePredicate} AND {c.Attempts} < {c.MaxAttempts};";
 
         _peekSql = dialect.Render(
             new SqlClockedStatement(
@@ -480,18 +488,28 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
 
         return _RunAsync(
             "auth.challenge.verify",
-            (connection, transaction, ct) =>
-                _VerifyAndConsumeCoreAsync(
-                    connection,
-                    transaction,
-                    request.ChallengeId,
-                    request.Purpose,
-                    request.TenantId,
-                    request.ExpectedTarget,
-                    request.CandidateHashes,
-                    request.SubjectStampHash,
-                    ct
-                ),
+            async (connection, transaction, ct) =>
+                (await _VerifyByIdAsync(connection, transaction, request, ct).ConfigureAwait(false)).Result,
+            cancellationToken
+        );
+    }
+
+    private Task<ChallengeStoreVerifyOutcome> _VerifyByIdAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        ChallengeStoreVerifyRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        return _VerifyAndConsumeCoreAsync(
+            connection,
+            transaction,
+            request.ChallengeId,
+            request.Purpose,
+            request.TenantId,
+            request.ExpectedTarget,
+            request.CandidateHashes,
+            request.SubjectStampHash,
             cancellationToken
         );
     }
@@ -593,82 +611,94 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
     )
     {
         Argument.IsNotNull(request);
-        var purpose = Argument.IsNotNullOrWhiteSpace(request.Purpose);
-        var target = Argument.IsNotNullOrWhiteSpace(request.Target);
-        var tenantId = request.TenantId;
-        var computeCandidateHashes = Argument.IsNotNull(request.ComputeCandidateHashes);
 
         return _RunAsync(
             "auth.challenge.verify_by_target",
             async (connection, transaction, ct) =>
-            {
-                Guid challengeId;
-                string keyId;
-
-                var findSql = tenantId is not null
-                    ? _findLatestByTargetWithTenantSql
-                    : _findLatestByTargetAllTenantsSql;
-
-                await using (var findCommand = _Command(connection, transaction, findSql))
-                {
-                    _dialect.AddParameter(
-                        findCommand,
-                        "Purpose",
-                        SqlColumnType.KeyText(ChallengeFieldLimits.PurposeMaxLength),
-                        purpose
-                    );
-                    _dialect.AddParameter(
-                        findCommand,
-                        "Target",
-                        SqlColumnType.KeyText(ChallengeFieldLimits.TargetMaxLength),
-                        target
-                    );
-
-                    if (tenantId is not null)
-                    {
-                        _dialect.AddParameter(
-                            findCommand,
-                            "TenantId",
-                            SqlColumnType.KeyText(ChallengeFieldLimits.TenantIdMaxLength),
-                            tenantId
-                        );
-                    }
-
-                    _dialect.AddParameter(findCommand, "Limit", SqlColumnType.Int32, 1);
-
-                    await using var reader = await findCommand.ExecuteReaderAsync(ct).ConfigureAwait(false);
-
-                    if (!await reader.ReadAsync(ct).ConfigureAwait(false))
-                    {
-                        return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.NotFound);
-                    }
-
-                    challengeId = reader.GetGuid(0);
-                    keyId = reader.GetString(1);
-                }
-
-                var candidateHashes = computeCandidateHashes(challengeId, keyId);
-
-                if (candidateHashes.Count == 0)
-                {
-                    return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.InvalidSecret);
-                }
-
-                return await _VerifyAndConsumeCoreAsync(
-                        connection,
-                        transaction,
-                        challengeId,
-                        purpose,
-                        tenantId,
-                        expectedTarget: null,
-                        candidateHashes,
-                        request.SubjectStampHash,
-                        ct
-                    )
-                    .ConfigureAwait(false);
-            },
+                (await _VerifyByTargetAsync(connection, transaction, request, ct).ConfigureAwait(false)).Result,
             cancellationToken
         );
+    }
+
+    private async Task<ChallengeStoreVerifyOutcome> _VerifyByTargetAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        ChallengeStoreVerifyByTargetRequest request,
+        CancellationToken ct
+    )
+    {
+        var purpose = Argument.IsNotNullOrWhiteSpace(request.Purpose);
+        var target = Argument.IsNotNullOrWhiteSpace(request.Target);
+        var tenantId = request.TenantId;
+        var computeCandidateHashes = Argument.IsNotNull(request.ComputeCandidateHashes);
+        Guid challengeId;
+        string keyId;
+
+        var findSql = tenantId is not null ? _findLatestByTargetWithTenantSql : _findLatestByTargetAllTenantsSql;
+
+        await using (var findCommand = _Command(connection, transaction, findSql))
+        {
+            _dialect.AddParameter(
+                findCommand,
+                "Purpose",
+                SqlColumnType.KeyText(ChallengeFieldLimits.PurposeMaxLength),
+                purpose
+            );
+            _dialect.AddParameter(
+                findCommand,
+                "Target",
+                SqlColumnType.KeyText(ChallengeFieldLimits.TargetMaxLength),
+                target
+            );
+
+            if (tenantId is not null)
+            {
+                _dialect.AddParameter(
+                    findCommand,
+                    "TenantId",
+                    SqlColumnType.KeyText(ChallengeFieldLimits.TenantIdMaxLength),
+                    tenantId
+                );
+            }
+
+            _dialect.AddParameter(findCommand, "Limit", SqlColumnType.Int32, 1);
+
+            await using var reader = await findCommand.ExecuteReaderAsync(ct).ConfigureAwait(false);
+
+            if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                return new ChallengeStoreVerifyOutcome
+                {
+                    Result = ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.NotFound),
+                };
+            }
+
+            challengeId = reader.GetGuid(0);
+            keyId = reader.GetString(1);
+        }
+
+        var candidateHashes = computeCandidateHashes(challengeId, keyId);
+
+        if (candidateHashes.Count == 0)
+        {
+            return new ChallengeStoreVerifyOutcome
+            {
+                Result = ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.InvalidSecret),
+            };
+        }
+
+        return await _VerifyAndConsumeCoreAsync(
+                connection,
+                transaction,
+                challengeId,
+                purpose,
+                tenantId,
+                expectedTarget: null,
+                candidateHashes,
+                request.SubjectStampHash,
+                ct
+            )
+            .ConfigureAwait(false);
     }
 
     public Task<ChallengeRecord?> GetAsync(Guid challengeId, CancellationToken cancellationToken)
@@ -800,6 +830,106 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public Task<ChallengePage> ListForSubjectsAsync(ChallengeListQuery query, CancellationToken cancellationToken)
+    {
+        Argument.IsNotNull(query);
+
+        var c = _c;
+        var filters = new List<string>
+        {
+            $"{c.Purpose} = @Purpose",
+            _dialect.InList(c.SubjectId, "SubjectIds", SqlColumnType.KeyText(ChallengeFieldLimits.SubjectIdMaxLength)),
+        };
+
+        if (query.TenantId is not null)
+        {
+            filters.Add($"{c.TenantId} = @TenantId");
+        }
+
+        if (!query.IncludeEnded)
+        {
+            filters.Add(
+                $"{c.ConsumedAt} IS NULL AND {c.RevokedAt} IS NULL AND {c.ExpiresAt} > {SqlDialectTokens.Now} AND {c.Attempts} < {c.MaxAttempts}"
+            );
+        }
+
+        var where = string.Join(" AND ", filters);
+        var countSql = $"SELECT COUNT(*) FROM {_table} WHERE {where};";
+        var pageSql =
+            $"SELECT {_recordCols} FROM {_table} WHERE {where} "
+            + $"ORDER BY {c.CreatedAt} DESC, {c.ChallengeId} DESC {_dialect.Limit("Limit", "Offset")};";
+
+        if (!query.IncludeEnded)
+        {
+            countSql = _dialect.Render(new SqlClockedStatement(countSql));
+            pageSql = _dialect.Render(new SqlClockedStatement(pageSql));
+        }
+
+        var subjectIds = query.SubjectIds as IReadOnlyList<string> ?? [.. query.SubjectIds];
+
+        return _RunReadAsync(
+            "auth.challenge.list_for_subjects",
+            async (connection, ct) =>
+            {
+                int total;
+
+                await using (var countCommand = _Command(connection, transaction: null, countSql))
+                {
+                    _BindListFilter(countCommand, query, subjectIds);
+                    total = Convert.ToInt32(
+                        await countCommand.ExecuteScalarAsync(ct).ConfigureAwait(false),
+                        CultureInfo.InvariantCulture
+                    );
+                }
+
+                var items = new List<ChallengeRecord>();
+
+                if (total > 0 && query.Offset < total)
+                {
+                    await using var pageCommand = _Command(connection, transaction: null, pageSql);
+                    _BindListFilter(pageCommand, query, subjectIds);
+                    _dialect.AddParameter(pageCommand, "Limit", SqlColumnType.Int32, query.Limit);
+                    _dialect.AddParameter(pageCommand, "Offset", SqlColumnType.Int32, query.Offset);
+                    await using var reader = await pageCommand.ExecuteReaderAsync(ct).ConfigureAwait(false);
+
+                    while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                    {
+                        items.Add(await _ReadChallengeAsync(reader, startOrdinal: 0, ct).ConfigureAwait(false));
+                    }
+                }
+
+                return new ChallengePage { Items = items, TotalCount = total };
+            },
+            cancellationToken
+        );
+    }
+
+    private void _BindListFilter(DbCommand command, ChallengeListQuery query, IReadOnlyList<string> subjectIds)
+    {
+        _dialect.AddParameter(
+            command,
+            "Purpose",
+            SqlColumnType.KeyText(ChallengeFieldLimits.PurposeMaxLength),
+            query.Purpose
+        );
+        _dialect.AddListParameter(
+            command,
+            "SubjectIds",
+            SqlColumnType.KeyText(ChallengeFieldLimits.SubjectIdMaxLength),
+            subjectIds
+        );
+
+        if (query.TenantId is not null)
+        {
+            _dialect.AddParameter(
+                command,
+                "TenantId",
+                SqlColumnType.KeyText(ChallengeFieldLimits.TenantIdMaxLength),
+                query.TenantId
+            );
+        }
+    }
+
     public Task<bool> TryAcquireReplayMarkerAsync(
         Guid markerId,
         string purpose,
@@ -889,7 +1019,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         );
     }
 
-    private async Task<ChallengeVerifyResult> _VerifyAndConsumeCoreAsync(
+    private async Task<ChallengeStoreVerifyOutcome> _VerifyAndConsumeCoreAsync(
         DbConnection connection,
         DbTransaction transaction,
         Guid challengeId,
@@ -1013,20 +1143,50 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
             return outcome.Match(
                 (written, _) =>
                     written.Record.ConsumedAt is not null
-                        ? ChallengeVerifyResult.Success(written.Record)
-                        : ChallengeVerifyResult.Failure(
-                            // The statement did not consume the challenge, so a matching secret means the stamp refused it.
-                            ChallengeRequests.MatchesAny(written.SecretHash, candidateHashes)
-                                ? ChallengeVerifyFailureReason.SubjectStampChanged
-                                : ChallengeVerifyFailureReason.InvalidSecret,
-                            remainingAttempts: Math.Max(0, written.Record.MaxAttempts - written.Record.Attempts)
-                        ),
+                        ? new ChallengeStoreVerifyOutcome { Result = ChallengeVerifyResult.Success(written.Record) }
+                        : new ChallengeStoreVerifyOutcome
+                        {
+                            Result = ChallengeVerifyResult.Failure(
+                                // The statement did not consume the challenge, so a matching secret means the stamp refused it.
+                                ChallengeRequests.MatchesAny(written.SecretHash, candidateHashes)
+                                    ? ChallengeVerifyFailureReason.SubjectStampChanged
+                                    : ChallengeVerifyFailureReason.InvalidSecret,
+                                remainingAttempts: Math.Max(0, written.Record.MaxAttempts - written.Record.Attempts)
+                            ),
+                            FailedAttemptChallengeId = written.Record.ChallengeId,
+                        },
                 static _ => throw new UnreachableException()
             );
         }
 
-        var before = outcome.Before;
+        return new ChallengeStoreVerifyOutcome
+        {
+            Result = await _RefusalAsync(
+                    connection,
+                    transaction,
+                    challengeId,
+                    purpose,
+                    tenantId,
+                    expectedTarget,
+                    outcome.Before,
+                    cancellationToken
+                )
+                .ConfigureAwait(false),
+        };
+    }
 
+    /// <summary>Explains why the transition refused the challenge; nothing was counted.</summary>
+    private async Task<ChallengeVerifyResult> _RefusalAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        Guid challengeId,
+        string purpose,
+        string? tenantId,
+        string? expectedTarget,
+        ChallengeBeforeState? before,
+        CancellationToken cancellationToken
+    )
+    {
         if (before is null || !string.Equals(before.Purpose, purpose, StringComparison.Ordinal))
         {
             return ChallengeVerifyResult.Failure(ChallengeVerifyFailureReason.NotFound);
@@ -1162,6 +1322,46 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         var (connection, transaction) = _RequireLive(unitOfWork);
 
         return await _CreateAsync(connection, transaction, request, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<ChallengeStoreVerifyOutcome> VerifyAndConsumeEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeStoreVerifyRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(request);
+        Argument.IsNotNullOrEmpty(request.CandidateHashes);
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _VerifyByIdAsync(connection, transaction, request, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<ChallengeStoreVerifyOutcome> VerifyAndConsumeByTargetEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeStoreVerifyByTargetRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(request);
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _VerifyByTargetAsync(connection, transaction, request, cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task<bool> CountFailedAttemptAsync(Guid challengeId, CancellationToken cancellationToken)
+    {
+        return _RunAsync(
+            "auth.challenge.count_failed_attempt",
+            async (connection, transaction, ct) =>
+            {
+                await using var command = _Command(connection, transaction, _countFailedAttemptSql);
+                _dialect.AddParameter(command, "ChallengeId", SqlColumnType.Guid, challengeId);
+
+                return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) > 0;
+            },
+            cancellationToken
+        );
     }
 
     public async Task<int> RevokeByTargetEnlistedAsync(

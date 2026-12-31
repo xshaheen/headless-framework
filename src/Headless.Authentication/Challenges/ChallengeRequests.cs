@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Buffers.Text;
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 using Headless.Authentication.Internal;
@@ -99,6 +100,167 @@ internal static class ChallengeRequests
         return (create, exposedSecret);
     }
 
+    /// <summary>
+    /// Validates a verify request and computes its candidate digests, or returns <see langword="null"/> for a secret that
+    /// cannot match any challenge, which the caller answers with <see cref="ChallengeVerifyFailureReason.InvalidSecret"/>
+    /// without touching the store.
+    /// </summary>
+    public static ChallengeStoreVerifyRequest? PrepareVerify(ChallengeVerifyRequest request, ChallengeOptions options)
+    {
+        Argument.IsNotNull(request);
+        Argument.IsNotEmpty(request.ChallengeId);
+        PortableField.Required(request.Purpose, ChallengeFieldLimits.PurposeMaxLength, nameof(request.Purpose));
+        PortableField.Optional(request.TenantId, ChallengeFieldLimits.TenantIdMaxLength, nameof(request.TenantId));
+        PortableField.Optional(
+            request.ExpectedTarget,
+            ChallengeFieldLimits.TargetMaxLength,
+            nameof(request.ExpectedTarget)
+        );
+        var subjectStampHash = HashSubjectStamp(request.SubjectStamp, nameof(request.SubjectStamp));
+
+        if (!_IsPlausibleSecret(request.Secret))
+        {
+            return null;
+        }
+
+        var keyRing = CreateKeyRing(options);
+        var input = SecretKeyRing.BuildChallengeInput(request.ChallengeId, request.Purpose, request.Secret);
+
+        return new ChallengeStoreVerifyRequest
+        {
+            ChallengeId = request.ChallengeId,
+            Purpose = request.Purpose,
+            CandidateHashes = keyRing.ComputeAllCandidateHmacSha256(input),
+            TenantId = request.TenantId,
+            ExpectedTarget = request.ExpectedTarget,
+            SubjectStampHash = subjectStampHash,
+        };
+    }
+
+    /// <summary>
+    /// Validates a verify-by-target request, or returns <see langword="null"/> for a secret that cannot match any
+    /// challenge, as <see cref="PrepareVerify"/> does.
+    /// </summary>
+    public static ChallengeStoreVerifyByTargetRequest? PrepareVerifyByTarget(
+        ChallengeVerifyByTargetRequest request,
+        ChallengeOptions options
+    )
+    {
+        Argument.IsNotNull(request);
+        PortableField.Required(request.Purpose, ChallengeFieldLimits.PurposeMaxLength, nameof(request.Purpose));
+        PortableField.Required(request.Target, ChallengeFieldLimits.TargetMaxLength, nameof(request.Target));
+        PortableField.Optional(request.TenantId, ChallengeFieldLimits.TenantIdMaxLength, nameof(request.TenantId));
+        var subjectStampHash = HashSubjectStamp(request.SubjectStamp, nameof(request.SubjectStamp));
+
+        if (!_IsPlausibleSecret(request.Secret))
+        {
+            return null;
+        }
+
+        var keyRing = CreateKeyRing(options);
+
+        return new ChallengeStoreVerifyByTargetRequest
+        {
+            Purpose = request.Purpose,
+            Target = request.Target,
+            TenantId = request.TenantId,
+            SubjectStampHash = subjectStampHash,
+            ComputeCandidateHashes = (challengeId, keyId) =>
+            {
+                var input = SecretKeyRing.BuildChallengeInput(challengeId, request.Purpose, request.Secret);
+
+                return keyRing.TryComputeHmacSha256(keyId, input, out var exact)
+                    ? [exact]
+                    : keyRing.ComputeAllCandidateHmacSha256(input);
+            },
+        };
+    }
+
+    /// <summary>
+    /// Validates an opaque-token request and splits the token into its challenge id and secret. Returns
+    /// <see langword="false"/> for a malformed token, which the caller answers with
+    /// <see cref="ChallengeVerifyFailureReason.NotFound"/>.
+    /// </summary>
+    public static bool TryParseOpaqueToken(
+        ChallengeVerifyOpaqueTokenRequest request,
+        [NotNullWhen(true)] out ChallengeVerifyRequest? parsed
+    )
+    {
+        Argument.IsNotNull(request);
+        PortableField.Required(request.Purpose, ChallengeFieldLimits.PurposeMaxLength, nameof(request.Purpose));
+        PortableField.Optional(request.TenantId, ChallengeFieldLimits.TenantIdMaxLength, nameof(request.TenantId));
+        PortableField.Optional(
+            request.ExpectedTarget,
+            ChallengeFieldLimits.TargetMaxLength,
+            nameof(request.ExpectedTarget)
+        );
+        PortableField.Optional(
+            request.SubjectStamp,
+            ChallengeFieldLimits.SubjectStampMaxLength,
+            nameof(request.SubjectStamp)
+        );
+
+        parsed = null;
+        var token = request.Token;
+
+        if (string.IsNullOrWhiteSpace(token) || token.Length > ChallengeFieldLimits.SecretMaxLength)
+        {
+            return false;
+        }
+
+        var dotIndex = token.IndexOf('.', StringComparison.Ordinal);
+
+        if (
+            dotIndex <= 0
+            || dotIndex >= token.Length - 1
+            || !Guid.TryParseExact(token.AsSpan(0, dotIndex), "N", out var challengeId)
+            || challengeId == Guid.Empty
+        )
+        {
+            return false;
+        }
+
+        parsed = new ChallengeVerifyRequest
+        {
+            ChallengeId = challengeId,
+            Purpose = request.Purpose,
+            Secret = token[(dotIndex + 1)..],
+            TenantId = request.TenantId,
+            ExpectedTarget = request.ExpectedTarget,
+            SubjectStamp = request.SubjectStamp,
+        };
+
+        return true;
+    }
+
+    public static void ValidateListQuery(ChallengeListQuery query)
+    {
+        Argument.IsNotNull(query);
+        PortableField.Required(query.Purpose, ChallengeFieldLimits.PurposeMaxLength, nameof(query.Purpose));
+        PortableField.Optional(query.TenantId, ChallengeFieldLimits.TenantIdMaxLength, nameof(query.TenantId));
+        Argument.IsNotNull(query.SubjectIds, paramName: nameof(query.SubjectIds));
+        Argument.IsTrue(query.SubjectIds.Count > 0, "SubjectIds must name at least one subject.", nameof(query));
+        Argument.IsTrue(
+            query.SubjectIds.Count <= ChallengeFieldLimits.ListSubjectIdsMaxCount,
+            $"SubjectIds can name at most {ChallengeFieldLimits.ListSubjectIdsMaxCount} subjects.",
+            nameof(query)
+        );
+
+        var seen = new HashSet<string>(query.SubjectIds.Count, StringComparer.Ordinal);
+
+        foreach (var subjectId in query.SubjectIds)
+        {
+            PortableField.Required(subjectId, ChallengeFieldLimits.SubjectIdMaxLength, nameof(query.SubjectIds));
+
+            // A repeat is a caller bug that would otherwise pass silently, as the store matches the set.
+            Argument.IsTrue(seen.Add(subjectId), "SubjectIds must not repeat an id.", nameof(query));
+        }
+
+        Argument.IsPositiveOrZero(query.Offset, paramName: nameof(query.Offset));
+        Argument.IsPositive(query.Limit, paramName: nameof(query.Limit));
+        Argument.IsLessThanOrEqualTo(query.Limit, ChallengeFieldLimits.ListLimitMax, paramName: nameof(query.Limit));
+    }
+
     /// <summary>Validates and hashes a subject stamp; <see langword="null"/> stays <see langword="null"/>.</summary>
     /// <remarks>
     /// Stores keep only this hash because ASP.NET Core Identity uses the security stamp as the key of its own one-time
@@ -178,6 +340,9 @@ internal static class ChallengeRequests
         PortableField.Required(subjectId, ChallengeFieldLimits.SubjectIdMaxLength, nameof(subjectId));
         PortableField.Optional(tenantId, ChallengeFieldLimits.TenantIdMaxLength, nameof(tenantId));
     }
+
+    private static bool _IsPlausibleSecret(string? secret) =>
+        !string.IsNullOrWhiteSpace(secret) && secret.Length <= ChallengeFieldLimits.SecretMaxLength;
 
     private static string _GenerateNumericCode(int digits)
     {
