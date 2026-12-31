@@ -70,4 +70,10 @@ internal sealed class MemoryMessage : MediumMessage
     /// </summary>
     public bool GuardsParkedKey =>
         HoldsParkedKey || (ParksKey && SequenceKey is not null && SequencePosition is not null);
+
+    /// <summary>
+    /// Whether the row's parked key needs an operator: the row holds the key, or it is a replay that lost its consumer
+    /// and will not finish on its own.
+    /// </summary>
+    public bool NeedsKeyResolution => HoldsParkedKey || (GuardsParkedKey && IsInboxOrphaned);
 }

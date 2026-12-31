@@ -276,6 +276,7 @@ export function useNodeReset() {
       void client.invalidateQueries({ queryKey: ['messaging', 'counts', event.node] })
       void client.invalidateQueries({ queryKey: ['messaging', 'status-counts', event.node] })
       void client.invalidateQueries({ queryKey: ['messaging', 'scheduled', event.node] })
+      void client.invalidateQueries({ queryKey: ['messaging', 'parked', event.node] })
       void client.invalidateQueries({ queryKey: ['messaging', 'providers', event.node] })
       void client.invalidateQueries({ queryKey: ['messaging', 'consumers', event.node] })
       void client.invalidateQueries({ queryKey: ['messaging', 'contracts', event.node] })
@@ -995,6 +996,7 @@ export const rowCommands: Readonly<
 > = {
   received: [
     { name: 're-execute', variant: 'primary', icon: RetryIcon },
+    { name: 'discard', variant: 'danger', icon: CancelIcon },
     { name: 'hold', icon: HoldIcon },
     { name: 'release', icon: ReleaseIcon },
     { name: 'purge', variant: 'danger', icon: DeleteIcon },
@@ -1007,9 +1009,26 @@ export const rowCommands: Readonly<
   ],
 }
 
-/** Hold and release undo each other, so a row offers the one that applies to it. */
-export function offers(row: Pick<MessageRow, 'isHeld'>, name: MessageCommandName) {
-  return name === 'hold' ? row.isHeld !== true : name === 'release' ? row.isHeld === true : true
+/** What a command changes beyond its own row, stated in its confirmation. */
+export const commandReach: Readonly<Partial<Record<MessageCommandName, string>>> = {
+  discard: 'Later messages of the key will run without this one.',
+}
+
+/**
+ * Hold and release undo each other, so a row offers the one that applies to it. Discard releases a parked key, so
+ * only a row that parks one offers it.
+ */
+export function offers(row: Pick<MessageRow, 'isHeld' | 'parksKey'>, name: MessageCommandName) {
+  switch (name) {
+    case 'hold':
+      return row.isHeld !== true
+    case 'release':
+      return row.isHeld === true
+    case 'discard':
+      return row.parksKey === true
+    default:
+      return true
+  }
 }
 
 /**
@@ -1042,6 +1061,7 @@ export function MessageActions({ kind, row, pending }: { kind: MessageKind; row:
               // The recovery action keeps its label as the row's one primary button; the rest are icons with tooltips.
               appearance={index === 0 ? 'button' : 'icon'}
               recovery={index === 0}
+              reach={commandReach[name]}
               commands={commands.all}
               disabledReason={refusal(command.id)}
               onDone={markDone(pending, versions, name)}
@@ -1153,6 +1173,8 @@ export interface MessagingConsumer {
   concurrency: number
   /** Whether it handles the messages that share a routing affinity key one at a time; missing when it does not. */
   sequential?: boolean
+  /** `park` when a message that fails for good parks its key; missing when the key's next message runs. */
+  keyFailure?: string
   /**
    * How hosts share a sequential consumer: by the transport's key routing, by the broker, by the host that holds the
    * messaging lock, or not at all. Missing when it is not sequential.

@@ -479,6 +479,7 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
             TransportName = received ? null : message.TransportName,
             TenantId = received ? message.InboxKey?.TenantId : null,
             IsHeld = received && message.IsHeld,
+            HoldsParkedKey = received && message.NeedsKeyResolution,
             IncarnationId = message.InboxGeneration?.IncarnationId,
         };
 

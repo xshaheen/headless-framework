@@ -142,6 +142,35 @@ public sealed class SandboxStockCountedConsumer : IConsume<SandboxStockCounted>
     }
 }
 
+/// <summary>A Queue-lane message whose consumer handles the changes of one account in order.</summary>
+/// <param name="AccountId">The account, which the publisher also sends as the routing affinity key.</param>
+/// <param name="Change">The change's place in its account, visible in the message content.</param>
+/// <param name="ShouldFail">Whether the consumer throws.</param>
+public sealed record SandboxAccountChanged(int AccountId, int Change, bool ShouldFail)
+{
+    public static readonly SignalTopic<SandboxAccountChanged> Topic = new(nameof(SandboxAccountChanged));
+}
+
+/// <summary>
+/// Consumes <see cref="SandboxAccountChanged"/>, one change of an account at a time. The host parks an account whose
+/// change fails for good, so its later changes wait for an operator.
+/// </summary>
+[QueueConsumer(SandboxConsumerIds.Accounts)]
+public sealed class SandboxAccountChangedConsumer : IConsume<SandboxAccountChanged>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<SandboxAccountChanged> context, CancellationToken cancellationToken)
+    {
+        return context.Message.ShouldFail
+            ? throw new InvalidOperationException(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Change {context.Message.Change} of account {context.Message.AccountId} was rejected"
+                )
+            )
+            : ValueTask.CompletedTask;
+    }
+}
+
 /// <summary>A Queue-lane message whose consumer the host limits to one delivery every 30 seconds.</summary>
 /// <param name="QuoteId">Sequence number, visible in the message content.</param>
 public sealed record SandboxQuoteRequested(int QuoteId)
@@ -290,4 +319,5 @@ public static class SandboxConsumerIds
     public const string Invoices = "sandbox.invoices";
     public const string Fulfilment = "sandbox.fulfilment";
     public const string Documents = "sandbox.documents";
+    public const string Accounts = "sandbox.accounts";
 }

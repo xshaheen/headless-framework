@@ -40,7 +40,7 @@ internal sealed class MessagingModuleApi(
     internal const int MaxListLimit = 200;
 
     private const int _DefaultListLimit = 50;
-    private const int _MaxScheduledPageSize = 200;
+    private const int _MaxOffsetPageSize = 200;
     private const int _MaxGenerationPageSize = 200;
 
     private readonly MessagingStores _stores = Argument.IsNotNull(stores);
@@ -68,6 +68,7 @@ internal sealed class MessagingModuleApi(
         // Gated by the view permission only: it says whether a claimed body still exists and returns none of it.
         routes.MapGet("/messages/{kind}/{id}" + ClaimCheckStateSuffix, _GetClaimCheckStateAsync);
         routes.MapGet("/received/generations", _ListGenerationsAsync);
+        routes.MapGet("/received/parked", _ListParkedAsync);
         routes.MapGet("/scheduled", _ListScheduledAsync);
         routes.MapGet("/receipts", _ListReceiptsAsync);
         routes.MapGet("/consumers", _Consumers);
@@ -700,7 +701,7 @@ internal sealed class MessagingModuleApi(
                     {
                         MessageName = string.IsNullOrEmpty(name) ? null : name,
                         CurrentPage = Math.Max(page ?? 1, 1) - 1,
-                        PageSize = Math.Clamp(perPage ?? 20, 1, _MaxScheduledPageSize),
+                        PageSize = Math.Clamp(perPage ?? 20, 1, _MaxOffsetPageSize),
                     },
                     new OperatorAuthorizationContext(Reader(context.User)),
                     cancellationToken
@@ -719,6 +720,58 @@ internal sealed class MessagingModuleApi(
                 MessagingDashboardJsonContext.Default.MessagingScheduledList
             );
         }
+    }
+
+    // Only the main store receives, so the read names no store.
+    private async Task<JsonHttpResult<MessagingParkedKeyList>> _ListParkedAsync(
+        HttpContext context,
+        string? consumer,
+        int? page,
+        int? perPage,
+        CancellationToken cancellationToken
+    )
+    {
+        var store = _stores.Primary;
+        MessagingParkedKeyList list;
+
+        try
+        {
+            // A read: it needs an authenticated principal, not a named operator.
+            var result = await store
+                .Storage.GetInboxOperationsApi()
+                .QueryParkedKeysAsync(
+                    new ParkedKeyQuery
+                    {
+                        ConsumerIdentity = string.IsNullOrEmpty(consumer) ? null : consumer,
+                        CurrentPage = Math.Max(page ?? 1, 1) - 1,
+                        PageSize = Math.Clamp(perPage ?? 20, 1, _MaxOffsetPageSize),
+                    },
+                    new OperatorAuthorizationContext(Reader(context.User)),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            list = new MessagingParkedKeyList(
+                store.Name,
+                Supported: true,
+                [
+                    .. result.Items.Select(view =>
+                        MessagingParkedKeyRow.From(
+                            new MessagingObjectId(_stores.NodeName, store.Name, view.StorageId),
+                            view
+                        )
+                    ),
+                ],
+                result.TotalItems,
+                Reason: null
+            );
+        }
+        catch (NotSupportedException exception)
+        {
+            list = new MessagingParkedKeyList(store.Name, Supported: false, [], TotalCount: 0, exception.Message);
+        }
+
+        return TypedResults.Json(list, MessagingDashboardJsonContext.Default.MessagingParkedKeyList);
     }
 
     private async Task<

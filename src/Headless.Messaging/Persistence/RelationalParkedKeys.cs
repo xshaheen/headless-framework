@@ -30,6 +30,15 @@ internal static class RelationalParkedKeys
     }
 
     /// <summary>
+    /// Matches one received row that <see cref="Holders"/> selects. It joins both kinds of row, so it suits a select
+    /// list over rows already found, never a filter that searches for them.
+    /// </summary>
+    public static string IsHolder(MessagingTables t)
+    {
+        return $"({t.IsInboxRecord} = {t.True} AND ({t.HoldsParkedKey} OR ({t.GuardsParkedKey} AND {t.IsInboxOrphaned} = {t.True} AND NOT ({RelationalMessageFilter.Terminal(t)}))))";
+    }
+
+    /// <summary>
     /// Counts the unfinished rows that wait behind the row the outer query names <paramref name="holder"/>, which must
     /// expose the identifier, version, consumer identity, and sequence key.
     /// </summary>

@@ -260,20 +260,57 @@ internal static class MessagingCommandHost
             cancellationToken
         );
 
+    /// <summary>
+    /// A received row that failed for good and parks its key, with one later row of the key waiting behind it.
+    /// </summary>
+    public static async Task<(MediumMessage Failed, MediumMessage Waiting)> InboxParkedAsync(
+        IDataStorage storage,
+        string messageId,
+        CancellationToken cancellationToken
+    )
+    {
+        const string key = "customer-7";
+        var failed = await _InboxFailureAsync(
+            storage,
+            messageId,
+            content: null,
+            retryDelay: null,
+            exceptionInfo: null,
+            cancellationToken,
+            parkedKey: key
+        );
+        var waiting = MessagingRows.Medium(messageId + "-next");
+        waiting.SequenceKey = key;
+        waiting.ParksKey = true;
+        var admitted = await storage.AdmitReceivedMessageAsync(
+            MessagingRows.Name,
+            MessagingRows.Consumer,
+            "v1",
+            waiting,
+            cancellationToken: cancellationToken
+        );
+
+        return (failed, admitted.Message);
+    }
+
     private static async Task<MediumMessage> _InboxFailureAsync(
         IDataStorage storage,
         string messageId,
         string? content,
         RetryDelay? retryDelay,
         string? exceptionInfo,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        string? parkedKey = null
     )
     {
+        var received = MessagingRows.Medium(messageId, content: content);
+        received.SequenceKey = parkedKey;
+        received.ParksKey = parkedKey is not null;
         var admitted = await storage.AdmitReceivedMessageAsync(
             MessagingRows.Name,
             MessagingRows.Consumer,
             "v1",
-            MessagingRows.Medium(messageId, content: content),
+            received,
             cancellationToken: cancellationToken
         );
         var message = admitted.Message;

@@ -234,6 +234,7 @@ describe('messaging roles', () => {
       'Failed',
       'Retrying',
       'Held',
+      'Parked keys',
       'Consumers',
       'Contracts',
       'Nodes',

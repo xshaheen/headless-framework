@@ -99,6 +99,7 @@ export default defineModule({
           state: 'off',
           countKey: 'received.held',
         },
+        { id: 'messaging.nav.received-parked', label: 'Parked keys', route: 'parked', icon: 'runs' },
       ],
     },
     {
@@ -127,6 +128,7 @@ export default defineModule({
     { path: '', lazy: () => import('./views/dashboard.tsx') },
     { path: 'published', lazy: () => import('./views/published.tsx') },
     { path: 'received', lazy: () => import('./views/received.tsx') },
+    { path: 'parked', lazy: () => import('./views/parked.tsx') },
     { path: 'scheduled', lazy: () => import('./views/scheduled.tsx') },
     { path: 'consumers', lazy: () => import('./views/consumers.tsx') },
     { path: 'contracts', lazy: () => import('./views/contracts.tsx') },
@@ -147,6 +149,11 @@ export default defineModule({
       id: 'messaging.go-received-failed',
       label: 'Go to failed received messages',
       run: ({ navigate }) => navigate('received?status=Failed&terminal=true'),
+    },
+    {
+      id: 'messaging.go-received-parked',
+      label: 'Go to parked keys',
+      run: ({ navigate }) => navigate('parked'),
     },
     {
       id: 'messaging.go-published-failed',

@@ -642,7 +642,7 @@ internal sealed class RelationalMonitoringApi(
     {
         // A published row names its transport instead; both kinds read from ordinal 12.
         var directionColumns = received
-            ? $",{_t.ConsumerIdentity},{_t.TenantPresent},{_t.TenantId},{_t.IsHeld},{_t.GenerationIncarnationId}"
+            ? $",{_t.ConsumerIdentity},{_t.TenantPresent},{_t.TenantId},{_t.IsHeld},{_t.GenerationIncarnationId},CASE WHEN {RelationalParkedKeys.IsHolder(_t)} THEN 1 ELSE 0 END"
             : $",{_t.Transport}";
         return $"{_t.Id},{_t.MessageId},{_t.Name},{_t.IntentType},{_t.Retries},{_t.Added},{_t.ExpiresAt},{_t.StatusName},{_t.NextRetryAt},{_lockedUntil},{_t.ChangedAt},{_t.FailureFingerprint}{directionColumns}";
     }
@@ -679,6 +679,7 @@ internal sealed class RelationalMonitoringApi(
             view.IncarnationId = await reader.IsDBNullAsync(16, cancellationToken).ConfigureAwait(false)
                 ? null
                 : reader.GetGuid(16);
+            view.HoldsParkedKey = reader.GetInt32(17) == 1;
         }
         else
         {

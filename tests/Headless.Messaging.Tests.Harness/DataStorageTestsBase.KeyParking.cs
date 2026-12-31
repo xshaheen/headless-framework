@@ -351,6 +351,7 @@ public abstract partial class DataStorageTestsBase
         var replayed = await operations.ForceReprocessAsync(_ResolveRequest(failed), AbortToken);
         var child = await _ClaimAsync(storage, replayed.ChildStorageId!.Value);
         (await _ReadParkedKeysAsync(storage, consumer)).TotalItems.Should().Be(0, "a replay that can run needs no one");
+        (await _ReadKeyHoldersAsync(storage, consumer)).Should().BeEmpty();
         (await storage.DeferReceivedInboxOrphanAsync(child, AbortToken)).Should().BeTrue();
         var request = _ResolveRequest(failed) with
         {
@@ -360,6 +361,7 @@ public abstract partial class DataStorageTestsBase
 
         // when
         var listed = (await _ReadParkedKeysAsync(storage, consumer)).Items.Single();
+        var holders = await _ReadKeyHoldersAsync(storage, consumer);
         var purged = await operations.PurgeAsync(request with { OperationId = Guid.NewGuid() }, AbortToken);
         var deleted = await storage.DeleteReceivedMessageAsync(child.StorageId, AbortToken);
         var stillBlocked = await storage.GetSequenceBlockAsync(second, AbortToken);
@@ -367,6 +369,7 @@ public abstract partial class DataStorageTestsBase
 
         // then
         listed.StorageId.Should().Be(child.StorageId);
+        holders.Should().Equal(child.StorageId);
         listed.Status.Should().Be(StatusName.Scheduled);
         listed.FailedAt.Should().BeNull();
         purged.Outcome.Should().Be(InboxOperationOutcome.KeyParked);
@@ -464,6 +467,26 @@ public abstract partial class DataStorageTestsBase
     }
 
     [Fact]
+    public async Task should_mark_only_the_row_that_parks_a_key_in_the_message_list()
+    {
+        // given: a parked key with two rows waiting, and a row that failed for good without parking its key
+        var storage = GetStorage();
+        var consumer = _SequenceConsumer();
+        var (failed, _, _) = await _ParkKeyAsync(storage, consumer);
+        var ordinary = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyB);
+        await _EndSequencedAttemptAsync(storage, ordinary, StatusName.Failed, retryDelay: null);
+
+        // when
+        var parked = await _ReadKeyHoldersAsync(storage, consumer);
+        await storage.GetInboxOperationsApi().DiscardAsync(_ResolveRequest(failed), AbortToken);
+        var released = await _ReadKeyHoldersAsync(storage, consumer);
+
+        // then
+        parked.Should().Equal(failed.StorageId);
+        released.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_count_parked_keys_and_the_messages_behind_them_in_the_backlog()
     {
         // given: one consumer with two parked keys and three waiting messages, and a key that fails without parking
@@ -511,6 +534,22 @@ public abstract partial class DataStorageTestsBase
         (await storage.ParkReceivedMessageAsync(third, _ParkedKeyRecheck, AbortToken)).Should().BeTrue();
 
         return (failed, second, third);
+    }
+
+    /// <summary>Reads the rows of <paramref name="consumer"/> the message list marks as parking their key.</summary>
+    private static async Task<List<Guid>> _ReadKeyHoldersAsync(IDataStorage storage, string consumer)
+    {
+        var page = await storage
+            .GetMonitoringApi()
+            .ListMessagesAsync(
+                new MessageListQuery { MessageType = MessageType.Subscribe, ConsumerIdentity = consumer },
+                after: null,
+                pageSize: 50,
+                AbortToken
+            );
+        page.Items.Should().NotBeEmpty();
+
+        return [.. page.Items.Where(static row => row.HoldsParkedKey).Select(static row => row.StorageId)];
     }
 
     /// <summary>Claims the due row <paramref name="storageId"/> the way the retry pickup does, which proves it is due.</summary>

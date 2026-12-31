@@ -550,8 +550,7 @@ internal sealed partial class InMemoryDataStorage
     private IEnumerable<MemoryMessage> _ParkedKeyHolders()
     {
         return ReceivedMessages.Values.Where(message =>
-            message.InboxGeneration is not null
-            && (message.HoldsParkedKey || message is { GuardsParkedKey: true, IsInboxOrphaned: true })
+            message.InboxGeneration is not null && message.NeedsKeyResolution
         );
     }
 
@@ -582,14 +581,18 @@ internal sealed partial class InMemoryDataStorage
         var grace = now.SafeAdd(messagingOptions.Value.RetryPolicy.InitialDispatchGrace);
         foreach (var waiting in _UnfinishedRowsOfKey(released))
         {
-            if (
-                waiting.SequencePlace > released.SequencePlace
-                && waiting.NextRetryAt > grace
-                && !_HasLiveLease(waiting, now)
-            )
+            // Readers take only the row's lock, so the due time and its change marker must move together under it.
+            lock (waiting)
             {
-                waiting.NextRetryAt = now;
-                _StampChange(waiting);
+                if (
+                    waiting.SequencePlace > released.SequencePlace
+                    && waiting.NextRetryAt > grace
+                    && !_HasLiveLease(waiting, now)
+                )
+                {
+                    waiting.NextRetryAt = now;
+                    _StampChange(waiting);
+                }
             }
         }
 
