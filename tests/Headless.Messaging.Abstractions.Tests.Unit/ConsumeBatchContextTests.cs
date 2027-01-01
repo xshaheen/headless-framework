@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -85,11 +86,15 @@ public sealed class ConsumeBatchContextTests : TestBase
 
         // when
         var withoutMessage = () => context.Fail(null!, new InvalidOperationException("bad"));
-        var withoutException = () => context.Fail(member, null!);
+        var withoutException = () => context.Fail(member, (Exception)null!);
+        var withoutMessageForError = () => context.Fail(null!, new NotFoundError("order:not_found", "No order."));
+        var withoutError = () => context.Fail(member, (Error)null!);
 
         // then
         withoutMessage.Should().Throw<ArgumentNullException>().WithParameterName("message");
         withoutException.Should().Throw<ArgumentNullException>().WithParameterName("exception");
+        withoutMessageForError.Should().Throw<ArgumentNullException>().WithParameterName("message");
+        withoutError.Should().Throw<ArgumentNullException>().WithParameterName("error");
     }
 
     [Fact]
