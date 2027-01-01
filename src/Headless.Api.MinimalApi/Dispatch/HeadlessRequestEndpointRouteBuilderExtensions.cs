@@ -20,8 +20,13 @@ namespace Headless.Api;
 /// </para>
 /// <para>
 /// GET and DELETE bind the request from the route and the query string. POST, PUT, and PATCH bind it from the JSON body,
-/// unless the pattern names one of its members: then the named members come from the route and a member of a complex type
-/// is the JSON body, as for <c>record RenameOrder(Guid Id, RenameOrderBody Body)</c> on <c>/orders/{id}</c>.
+/// except that a member the route names takes its value from the route: <c>record RenameOrder(Guid Id, string Name)</c> on
+/// <c>/orders/{id}</c> reads <c>{ "name": "..." }</c>. An <c>id</c> in the body is ignored. A request whose members are
+/// all in the route reads no body.
+/// </para>
+/// <para>
+/// A binding attribute on any member, such as <c>[FromQuery]</c> or <c>[FromBody]</c>, turns that off for the request:
+/// ASP.NET Core then binds each member from its own source, as <c>[AsParameters]</c> does.
 /// </para>
 /// </remarks>
 public static partial class HeadlessRequestEndpointRouteBuilderExtensions
@@ -124,8 +129,8 @@ public static partial class HeadlessRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
 
-        var binding = RequestBinding.Of<TRequest>(method, pattern);
-        var endpoint = RequestEndpoint.Find<TRequest>(endpoints.ServiceProvider, binding.ReadsBody);
+        var binding = RequestBinding.Of<TRequest>(method);
+        var endpoint = RequestEndpoint.Find<TRequest>(endpoints.ServiceProvider, binding.ReadsJson);
         var builder = endpoints.MapMethods(pattern, [method], endpoint.Handler);
 
         endpoint.Answer.Attach(builder, endpoint.Handler.Method);

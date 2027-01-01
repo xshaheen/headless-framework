@@ -14,11 +14,11 @@ namespace Headless.Api;
 // after the application for a lambda.
 public static partial class HeadlessRequestEndpointRouteBuilderExtensions
 {
-    internal static Delegate Handle<TRequest, T>(bool readsBody, RequestAnswer.Value<T> answer)
+    internal static Delegate Handle<TRequest, T>(bool readsJson, RequestAnswer.Value<T> answer)
         where TRequest : IBaseRequest
         where T : notnull
     {
-        return readsBody
+        return readsJson
             ? async Task<IResult> (
                 [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
                 HttpContext httpContext,
@@ -35,10 +35,10 @@ public static partial class HeadlessRequestEndpointRouteBuilderExtensions
             ) => answer.Of(await sender.Send(_As<TRequest, T>(request), cancellationToken).ConfigureAwait(false));
     }
 
-    internal static Delegate Handle<TRequest>(bool readsBody, RequestAnswer.NoValue answer)
+    internal static Delegate Handle<TRequest>(bool readsJson, RequestAnswer.NoValue answer)
         where TRequest : IBaseRequest
     {
-        return readsBody
+        return readsJson
             ? async Task<IResult> (
                 [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
                 HttpContext httpContext,

@@ -1,49 +1,52 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using System.Text.Json.Serialization.Metadata;
 using Headless.Mediator;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Http.Json;
 using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.AspNetCore.Routing.Patterns;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
 
 namespace Headless.Api;
 
-/// <summary>Where the values of a mapped request come from: its JSON body, or the route, the query string, and headers.</summary>
+/// <summary>
+/// Where the values of a mapped request come from: for a write, its JSON body with the members the route names taken
+/// from the route; for any other request, each member's own source.
+/// </summary>
 internal sealed class RequestBinding
 {
     private readonly string _method;
-    private readonly string _pattern;
 
-    private RequestBinding(string method, string pattern, bool readsBody)
+    private RequestBinding(string method, bool readsJson)
     {
         _method = method;
-        _pattern = pattern;
-        ReadsBody = readsBody;
+        ReadsJson = readsJson;
     }
 
-    /// <summary>Whether the whole request is the JSON body.</summary>
-    public bool ReadsBody { get; }
+    /// <summary>Whether the request is read as one JSON object, rather than member by member.</summary>
+    public bool ReadsJson { get; }
 
-    public static RequestBinding Of<TRequest>(string method, string pattern)
+    public static RequestBinding Of<TRequest>(string method)
     {
         if (HttpMethods.IsGet(method) || HttpMethods.IsDelete(method))
         {
-            return new(method, pattern, readsBody: false);
+            return new(method, readsJson: false);
         }
 
         var members = _MembersOf(typeof(TRequest));
-        var route = _RouteNames(RoutePatternFactory.Parse(pattern));
 
-        // A request with no members has nothing to read from a body, so its caller sends none.
-        var fromParameters =
-            members.Count == 0 || members.Exists(x => route.Contains(x.Name) || _HasBindingAttribute(x.Sources));
-
-        return new(method, pattern, readsBody: !fromParameters);
+        // A request with no members has nothing to read, and an attribute asks for a source of the member's own.
+        return new(
+            method,
+            readsJson: members.Count > 0 && !members.Exists(static x => _HasBindingAttribute(x.Sources))
+        );
     }
 
     public RouteHandlerBuilder Apply<TRequest>(RouteHandlerBuilder builder)
@@ -57,40 +60,111 @@ internal sealed class RequestBinding
             return builder;
         }
 
-        if (ReadsBody)
+        if (ReadsJson)
         {
             _RejectEmptyValueTypeBody<TRequest>(builder);
         }
 
         // The prefix of a route group is known only when the endpoint is built.
-        builder.Finally(endpoint => _Verify(typeof(TRequest), (RouteEndpointBuilder)endpoint));
+        builder.Finally(endpoint =>
+        {
+            if (ReadsJson)
+            {
+                _TakeMembersFromRoute(typeof(TRequest), (RouteEndpointBuilder)endpoint);
+            }
+            else
+            {
+                _RefuseUnmarkedText(typeof(TRequest), (RouteEndpointBuilder)endpoint);
+            }
+        });
 
         return builder;
     }
 
-    private void _Verify(Type request, RouteEndpointBuilder endpoint)
+    private void _TakeMembersFromRoute(Type request, RouteEndpointBuilder endpoint)
     {
-        var route = _RouteNames(endpoint.RoutePattern);
+        var members = _MembersOf(request);
+        var route = endpoint.RoutePattern.Parameters.Select(static x => x.Name).ToArray();
+        var named = members
+            .Select(x => (Member: x, RouteName: Array.Find(route, name => _IsSame(name, x.Name))))
+            .Where(static x => x.RouteName is not null)
+            .ToList();
 
+        if (named.Count == 0)
+        {
+            // Nothing to move, and the document still learns that the endpoint refuses a missing or null body.
+            endpoint.Metadata.Add(new RouteBoundMembers(request, ReadsBody: true, []));
+
+            return;
+        }
+
+        var options = endpoint.ApplicationServices.GetRequiredService<IOptions<JsonOptions>>().Value.SerializerOptions;
+        var contract = options.GetTypeInfo(request);
+
+        if (contract.Kind is not JsonTypeInfoKind.Object)
+        {
+            throw new InvalidOperationException(
+                $"{_method} '{endpoint.RoutePattern.RawText}' takes {named[0].Member.Name} of '{request}' from the route, "
+                    + "but a custom JSON converter reads the request, so the value has no member to go to. Remove the "
+                    + "converter, or mark each member with its source, such as [FromRoute] and [FromBody]."
+            );
+        }
+
+        var bound = new RouteBoundMembers(
+            request,
+            ReadsBody: named.Count < members.Count,
+            named.ConvertAll(x => new RouteBoundMember(
+                x.RouteName!,
+                x.Member.Name,
+                _PropertyOf(contract, x.Member.Name)
+                    ?? throw new InvalidOperationException(
+                        $"{_method} '{endpoint.RoutePattern.RawText}' takes {x.Member.Name} of '{request}' from the route, "
+                            + "but the JSON contract of the request leaves the member out, so the value would never reach "
+                            + "it. Remove [JsonIgnore] from the member, or the parameter from the route."
+                    )
+            ))
+        );
+
+        endpoint.Metadata.Add(bound);
+
+        if (!bound.ReadsBody)
+        {
+            // Nothing is left for a body, so the endpoint accepts a request without one, and ignores one of any type.
+            foreach (var accepts in endpoint.Metadata.OfType<IAcceptsMetadata>().ToArray())
+            {
+                endpoint.Metadata.Remove(accepts);
+            }
+        }
+
+        endpoint.RequestDelegate = new RouteValueJson(bound, options, endpoint.RequestDelegate!).InvokeAsync;
+    }
+
+    // A source-generated contract keeps no member after trimming, so the JSON name stands in for it. An ignored member
+    // stays in the contract with nothing that reads or writes it.
+    private static JsonPropertyInfo? _PropertyOf(JsonTypeInfo contract, string member) =>
+        contract.Properties.FirstOrDefault(x =>
+            (x.Get is not null || x.Set is not null)
+            && (
+                x.AttributeProvider is MemberInfo declared
+                    ? string.Equals(declared.Name, member, StringComparison.Ordinal)
+                    : _IsSame(x.Name, member)
+            )
+        );
+
+    private void _RefuseUnmarkedText(Type request, RouteEndpointBuilder endpoint)
+    {
         foreach (var member in _MembersOf(request))
         {
-            if (ReadsBody)
-            {
-                if (route.Contains(member.Name))
-                {
-                    throw new InvalidOperationException(
-                        $"{_method} '{endpoint.RoutePattern.RawText}' reads '{request}' from the JSON body, so "
-                            + $"'{{{member.Name}}}' of the route group would never reach {member.Name}. Move the parameter "
-                            + $"from the group into the pattern '{_pattern}', or remove the member."
-                    );
-                }
-            }
-            else if (!route.Contains(member.Name) && !_HasBindingAttribute(member.Sources) && _IsText(member, endpoint))
+            if (
+                !endpoint.RoutePattern.Parameters.Any(x => _IsSame(x.Name, member.Name))
+                && !_HasBindingAttribute(member.Sources)
+                && _IsText(member, endpoint)
+            )
             {
                 throw new InvalidOperationException(
                     $"{_method} '{endpoint.RoutePattern.RawText}' would read {member.Name} of '{request}' from the query "
-                        + "string. Move it into the member that is the JSON body, or mark it with [FromQuery] to keep it "
-                        + "there."
+                        + "string, because another member has a binding attribute. Mark it with [FromQuery] to keep it "
+                        + "there, or move it into the member marked with [FromBody]."
                 );
             }
         }
@@ -109,8 +183,8 @@ internal sealed class RequestBinding
                 .Any(x => x.HasTryParse && string.Equals(x.Name, member.Name, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static HashSet<string> _RouteNames(RoutePattern pattern) =>
-        pattern.Parameters.Select(static x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    private static bool _IsSame(string routeName, string member) =>
+        string.Equals(routeName, member, StringComparison.OrdinalIgnoreCase);
 
     // A record puts the attributes of a positional member on the constructor parameter.
     private static List<Member> _MembersOf(Type request)

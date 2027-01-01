@@ -2,6 +2,8 @@
 
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json.Serialization;
 using FluentValidation;
 using Headless.Api;
 using Headless.Context;
@@ -10,6 +12,7 @@ using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
@@ -19,8 +22,8 @@ using Microsoft.Extensions.Logging;
 namespace Tests.Dispatch;
 
 /// <summary>
-/// Proves where a mapped write takes its values from: the JSON body, or the route with a member as the body, and that a
-/// value a client could not send is refused when the endpoint is built.
+/// Proves where a mapped write takes its values from: the JSON body with the members the route names, or each member's own
+/// source, and that a value a client could not send is refused when the endpoint is built.
 /// </summary>
 public sealed class RequestBindingTests : TestBase
 {
@@ -35,14 +38,12 @@ public sealed class RequestBindingTests : TestBase
     }
 
     [Fact]
-    public async Task should_bind_the_route_value_and_the_body_member_on_every_verb()
+    public async Task should_bind_the_route_value_and_the_rest_from_the_body_on_every_verb()
     {
         // given
         _sender
             .Send(Arg.Any<RenameItem>(), Arg.Any<CancellationToken>())
-            .Returns(call =>
-                (Result<ItemView>)new ItemView(call.Arg<RenameItem>().Id, call.Arg<RenameItem>().Body.Name)
-            );
+            .Returns(call => (Result<ItemView>)new ItemView(call.Arg<RenameItem>().Id, call.Arg<RenameItem>().Name));
         await using var app = await _StartAsync(static app =>
         {
             app.MapPost<RenameItem>("/items/{id}");
@@ -104,7 +105,7 @@ public sealed class RequestBindingTests : TestBase
             .Returns((Result<ItemView>)new ItemView("b1", "x"));
         await using var app = await _StartAsync(static app =>
         {
-#pragma warning disable ASP0018 // False positive: the message binds id through [AsParameters], and the lambda only builds the location.
+#pragma warning disable ASP0018 // False positive: the message binds id from the route, and the lambda only builds the location.
             app.MapPost<RenameItem>("/items/{id}").Created((ItemView x) => $"/items/{x.Id}");
 #pragma warning restore ASP0018
         });
@@ -115,7 +116,7 @@ public sealed class RequestBindingTests : TestBase
         // then
         response.StatusCode.Should().Be(HttpStatusCode.Created);
         response.Headers.Location!.ToString().Should().Be("/items/b1");
-        _ = await _sender.Received(1).Send(new RenameItem("a1", new ItemName("Pen")), Arg.Any<CancellationToken>());
+        _ = await _sender.Received(1).Send(new RenameItem("a1", "Pen"), Arg.Any<CancellationToken>());
     }
 
     [Theory]
@@ -123,30 +124,30 @@ public sealed class RequestBindingTests : TestBase
     [InlineData("")]
     [InlineData("null")]
     [InlineData("{\"name\":")]
-    public async Task should_refuse_an_unusable_body_as_the_body_bound_helper_does(string? json)
+    public async Task should_refuse_an_unusable_body_as_a_request_without_a_route_value_does(string? json)
     {
         // given
         await using var app = await _StartAsync(static app =>
         {
-            app.MapPut<RenameItem>("/parameters/{id}");
+            app.MapPut<RenameItem>("/routed/{id}");
             app.MapPut<ReplaceItem>("/body");
         });
 
         // when
-        using var fromParameters = await _SendAsync(app, HttpMethod.Put, "/parameters/a1", json);
+        using var fromRoute = await _SendAsync(app, HttpMethod.Put, "/routed/a1", json);
         using var fromBody = await _SendAsync(app, HttpMethod.Put, "/body", json);
 
         // then
-        fromParameters.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        fromRoute.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         fromBody.StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        var problem = await _ReadProblemAsync(fromParameters);
+        var problem = await _ReadProblemAsync(fromRoute);
         problem.Title.Should().Be("bad-request");
         problem.Should().Be(await _ReadProblemAsync(fromBody));
         _sender.ReceivedCalls().Should().BeEmpty();
     }
 
     [Fact]
-    public async Task should_answer_415_when_the_body_member_arrives_as_another_content_type()
+    public async Task should_answer_415_when_the_rest_arrives_as_another_content_type()
     {
         // given
         await using var app = await _StartAsync(static app => app.MapPut<RenameItem>("/items/{id}"));
@@ -160,7 +161,7 @@ public sealed class RequestBindingTests : TestBase
     }
 
     [Fact]
-    public async Task should_bind_null_to_a_nullable_body_member_when_no_body_is_sent()
+    public async Task should_bind_null_to_a_nullable_marked_body_when_none_is_sent()
     {
         // given
         await using var app = await _StartAsync(static app => app.MapPost<CloseItem>("/items/{id}/close"));
@@ -227,22 +228,234 @@ public sealed class RequestBindingTests : TestBase
         accepted.StatusCode.Should().Be(HttpStatusCode.NoContent);
     }
 
-    [Fact]
-    public async Task should_refuse_a_body_bound_request_whose_member_the_route_group_names()
+    [Theory]
+    [InlineData("""{"id":"b2","name":"Pen"}""")]
+    [InlineData("""{"name":"Pen","ID":"b2"}""")]
+    [InlineData("""{"\u0069d":"b2","name":"Pen","id":{"nested":[1]}}""")]
+    [InlineData("""{"id":"b2","name":"Pen",}""")]
+    [InlineData("\uFEFF{\"id\":\"b2\",\"name\":\"Pen\"}")]
+    public async Task should_let_the_route_win_over_the_same_member_in_the_body(string json)
     {
         // given
-        await using var app = await _StartAsync(static app =>
-            app.MapGroup("/items/{id}").MapPost<RenameItem>("/rename")
+        await using var app = await _StartAsync(static app => app.MapPut<RenameItem>("/items/{id}"));
+
+        // when
+        using var response = await _SendAsync(app, HttpMethod.Put, "/items/a1", json);
+
+        // then
+        _ = await _sender.Received(1).Send(new RenameItem("a1", "Pen"), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_leave_the_same_name_inside_another_member_alone()
+    {
+        // given
+        await using var app = await _StartAsync(static app => app.MapPut<MoveItem>("/items/{id}"));
+
+        // when
+        using var response = await _SendAsync(
+            app,
+            HttpMethod.Put,
+            "/items/a1",
+            """{"target":{"id":"shelf","name":"x"}}"""
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        _ = await _sender
+            .Received(1)
+            .Send(new MoveItem("a1", new ItemView("shelf", "x")), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("utf-16", 16)]
+    [InlineData("utf-8", 200_000)]
+    public async Task should_read_a_body_in_another_encoding_and_one_larger_than_a_buffer(string charset, int length)
+    {
+        // given
+        await using var app = await _StartAsync(static app => app.MapPut<RenameItem>("/items/{id}"));
+        var name = new string('é', length);
+        using var request = new HttpRequestMessage(HttpMethod.Put, "/items/a1");
+        request.Content = new StringContent(
+            $$"""{"id":"b2","name":"{{name}}"}""",
+            Encoding.GetEncoding(charset),
+            "application/json"
         );
 
         // when
-        var build = () => app.Services.GetRequiredService<EndpointDataSource>().Endpoints;
+        using var response = await app.GetTestClient().SendAsync(request, AbortToken);
 
         // then
-        build
-            .Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage("POST '/items/{id}/rename'*'{Id}' of the route group*");
+        _ = await _sender.Received(1).Send(new RenameItem("a1", name), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("7", "Dark", "true", 7, Shade.Dark, true)]
+    [InlineData("007", "Light", "False", 7, Shade.Light, false)]
+    [InlineData("-7", "Light", "false", -7, Shade.Light, false)]
+    public async Task should_bind_numbers_booleans_and_enums_from_the_route(
+        string count,
+        string shade,
+        string isOn,
+        int expectedCount,
+        Shade expectedShade,
+        bool expectedIsOn
+    )
+    {
+        // given
+        await using var app = await _StartAsync(static app => app.MapPut<TuneItem>("/items/{count}/{shade}/{isOn}"));
+
+        // when
+        using var response = await _SendAsync(
+            app,
+            HttpMethod.Put,
+            $"/items/{count}/{shade}/{isOn}",
+            """{"name":"Pen"}"""
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        _ = await _sender
+            .Received(1)
+            .Send(new TuneItem(expectedCount, expectedShade, expectedIsOn, "Pen"), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("many", "Dark")]
+    [InlineData("1-2", "Dark")]
+    [InlineData("99999999999", "Dark")]
+    [InlineData("7", "1")]
+    [InlineData("7", "Purple")]
+    [InlineData("1,\"name\":\"evil\"", "Dark")]
+    [InlineData("7", "Dark\",\"name\":\"evil")]
+    public async Task should_answer_400_for_a_route_value_the_member_cannot_hold(string count, string shade)
+    {
+        // given
+        await using var app = await _StartAsync(static app => app.MapPut<TuneItem>("/items/{count}/{shade}/{isOn}"));
+        var path = $"/items/{Uri.EscapeDataString(count)}/{Uri.EscapeDataString(shade)}/true";
+
+        // when
+        using var response = await _SendAsync(app, HttpMethod.Put, path, """{"name":"Pen"}""");
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await _ReadProblemAsync(response)).Title.Should().Be("bad-request");
+        _sender.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_keep_quotes_of_a_route_value_inside_a_text_member()
+    {
+        // given
+        await using var app = await _StartAsync(static app => app.MapPut<RenameItem>("/items/{id}"));
+        const string id = "a\",\"name\":\"evil";
+
+        // when
+        using var response = await _SendAsync(
+            app,
+            HttpMethod.Put,
+            $"/items/{Uri.EscapeDataString(id)}",
+            """{"name":"Pen"}"""
+        );
+
+        // then
+        _ = await _sender.Received(1).Send(new RenameItem(id, "Pen"), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData("""{"id":"b2"}""")]
+    [InlineData("""{"name":"Pen","name":"Ink"}""")]
+    [InlineData("""{"name":"Pen"}{"name":"Ink"}""")]
+    [InlineData("""{"name":"Pen" """)]
+    [InlineData("""["Pen"]""")]
+    [InlineData("""null null""")]
+    public async Task should_answer_400_for_a_body_that_is_not_the_rest_of_the_request(string json)
+    {
+        // given
+        await using var app = await _StartAsync(static app => app.MapPut<RenameItem>("/items/{id}"));
+
+        // when
+        using var response = await _SendAsync(app, HttpMethod.Put, "/items/a1", json);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        _sender.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_never_take_the_client_value_when_the_url_leaves_an_optional_parameter_out()
+    {
+        // given
+        await using var app = await _StartAsync(static app => app.MapPut<LabelItem>("/labels/{label?}"));
+
+        // when
+        using var without = await _SendAsync(app, HttpMethod.Put, "/labels", """{"id":"a1","label":"client"}""");
+        using var with = await _SendAsync(app, HttpMethod.Put, "/labels/new", """{"id":"a1","label":"client"}""");
+
+        // then
+        _ = await _sender.Received(1).Send(new LabelItem("a1", Label: null), Arg.Any<CancellationToken>());
+        _ = await _sender.Received(1).Send(new LabelItem("a1", "new"), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_take_members_from_the_prefix_of_a_route_group()
+    {
+        // given one request with a member left for the body, and one without
+        await using var app = await _StartAsync(static app =>
+        {
+            var item = app.MapGroup("/items/{id}");
+            item.MapPost<RenameItem>("/rename");
+            item.MapPost<LabelItem>("/labels/{label}");
+        });
+
+        // when
+        using var renamed = await _SendAsync(app, HttpMethod.Post, "/items/a1/rename", """{"name":"Pen"}""");
+        using var labelled = await _SendAsync(app, HttpMethod.Post, "/items/a1/labels/new", body: null);
+
+        // then
+        labelled.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        _ = await _sender.Received(1).Send(new RenameItem("a1", "Pen"), Arg.Any<CancellationToken>());
+        _ = await _sender.Received(1).Send(new LabelItem("a1", "new"), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_give_filters_the_bound_request()
+    {
+        // given
+        RenameItem? seen = null;
+        await using var app = await _StartAsync(app =>
+            app.MapPut<RenameItem>("/items/{id}")
+                .AddEndpointFilter(
+                    (context, next) =>
+                    {
+                        seen = context.Arguments.OfType<RenameItem>().Single();
+
+                        return next(context);
+                    }
+                )
+        );
+
+        // when
+        using var response = await _SendAsync(app, HttpMethod.Put, "/items/a1", """{"name":"Pen"}""");
+
+        // then
+        seen.Should().Be(new RenameItem("a1", "Pen"));
+    }
+
+    [Fact]
+    public async Task should_refuse_a_route_value_the_json_contract_cannot_take()
+    {
+        // given
+        await using var hidden = await _StartAsync(static app => app.MapPut<HiddenItem>("/items/{id}"));
+        await using var converted = await _StartAsync(static app => app.MapPut<ConvertedItem>("/items/{id}"));
+
+        // when
+        var buildHidden = () => hidden.Services.GetRequiredService<EndpointDataSource>().Endpoints;
+        var buildConverted = () => converted.Services.GetRequiredService<EndpointDataSource>().Endpoints;
+
+        // then
+        buildHidden.Should().Throw<InvalidOperationException>().WithMessage("PUT '/items/{id}'*Id*[JsonIgnore]*");
+        buildConverted.Should().Throw<InvalidOperationException>().WithMessage("PUT '/items/{id}'*converter*");
     }
 
     [Fact]
@@ -250,9 +463,9 @@ public sealed class RequestBindingTests : TestBase
     {
         // given
         await using var price = await _StartAsync(static app => app.MapPut<PriceItem>("/items/{id}"));
-        await using var label = await _StartAsync(static app => app.MapPut<LabelItem>("/items/{id}"));
+        await using var note = await _StartAsync(static app => app.MapPut<NoteItem>("/items/{id}"));
 
-        foreach (var app in new[] { price, label })
+        foreach (var app in new[] { price, note })
         {
             // when
             var build = () => app.Services.GetRequiredService<EndpointDataSource>().Endpoints;
@@ -293,6 +506,11 @@ public sealed class RequestBindingTests : TestBase
             builder.Services.AddUnusedHandler<TagItem, Result>();
             builder.Services.AddUnusedHandler<PriceItem, Result>();
             builder.Services.AddUnusedHandler<LabelItem, Result>();
+            builder.Services.AddUnusedHandler<NoteItem, Result>();
+            builder.Services.AddUnusedHandler<MoveItem, Result>();
+            builder.Services.AddUnusedHandler<TuneItem, Result>();
+            builder.Services.AddUnusedHandler<HiddenItem, Result>();
+            builder.Services.AddUnusedHandler<ConvertedItem, Result>();
         }
         else
         {
@@ -342,23 +560,47 @@ public sealed class RequestBindingTests : TestBase
 
     public sealed record ItemView(string Id, string Name);
 
-    public sealed record ItemName(string Name);
+    public enum Shade
+    {
+        Light = 0,
+        Dark = 1,
+    }
 
     public sealed record ItemNote(string Text);
 
-    private sealed record RenameItem(string Id, ItemName Body) : IRequest<Result<ItemView>>;
+    private sealed record RenameItem(string Id, string Name) : IRequest<Result<ItemView>>;
 
     private sealed record ReplaceItem(string Name) : IRequest<Result<ItemView>>;
 
     private sealed record RevokeItem(string Id) : IRequest;
 
-    private sealed record PriceItem(string Id, decimal Price) : IRequest;
+    private sealed record PriceItem(string Id, decimal Price, [FromQuery] string? Reason) : IRequest;
 
     private sealed record LabelItem(string Id, string? Label) : IRequest;
 
+    private sealed record NoteItem(string Id, string Note, [FromQuery] string? Reason) : IRequest;
+
+    private sealed record MoveItem(string Id, ItemView Target) : IRequest;
+
+    private sealed record TuneItem(int Count, Shade Shade, bool IsOn, string Name) : IRequest;
+
+    private sealed record HiddenItem([property: JsonIgnore] string? Id, string Name) : IRequest;
+
+    [JsonConverter(typeof(ConvertedItemConverter))]
+    private sealed record ConvertedItem(string Id, string Name) : IRequest;
+
+    private sealed class ConvertedItemConverter : JsonConverter<ConvertedItem>
+    {
+        public override ConvertedItem Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
+            throw new NotSupportedException();
+
+        public override void Write(Utf8JsonWriter writer, ConvertedItem value, JsonSerializerOptions options) =>
+            throw new NotSupportedException();
+    }
+
     private sealed record SignOut : IRequest;
 
-    private sealed record CloseItem(string Id, ItemNote? Note) : IRequest;
+    private sealed record CloseItem(string Id, [FromBody] ItemNote? Note) : IRequest;
 
     private sealed record CloseMonth(Month Month) : IRequest;
 

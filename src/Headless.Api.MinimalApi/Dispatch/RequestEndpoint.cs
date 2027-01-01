@@ -11,7 +11,7 @@ namespace Headless.Api;
 internal sealed record RequestEndpoint(Delegate Handler, RequestAnswer Answer)
 {
     /// <summary>Builds the endpoint of a request, typed by what its registered handler returns.</summary>
-    public static RequestEndpoint Find<TRequest>(IServiceProvider services, bool readsBody)
+    public static RequestEndpoint Find<TRequest>(IServiceProvider services, bool readsJson)
         where TRequest : IBaseRequest
     {
         var routes = services.GetService<RequestRoutes>()
@@ -20,18 +20,18 @@ internal sealed record RequestEndpoint(Delegate Handler, RequestAnswer Answer)
                     + "handler. Add the module of its project with services.AddModule<TModule>()."
             );
 
-        return routes.FindOnly(typeof(TRequest)).AcceptResponseType(new Visitor<TRequest>(readsBody));
+        return routes.FindOnly(typeof(TRequest)).AcceptResponseType(new Visitor<TRequest>(readsJson));
     }
 
     // The handler's route knows its response type, so nothing closes a generic method by reflection.
-    private sealed class Visitor<TRequest>(bool readsBody) : IResultTypeVisitor<RequestEndpoint>
+    private sealed class Visitor<TRequest>(bool readsJson) : IResultTypeVisitor<RequestEndpoint>
         where TRequest : IBaseRequest
     {
         public RequestEndpoint VisitNoValue()
         {
             var answer = new RequestAnswer.NoValue(typeof(TRequest));
 
-            return new(HeadlessRequestEndpointRouteBuilderExtensions.Handle<TRequest>(readsBody, answer), answer);
+            return new(HeadlessRequestEndpointRouteBuilderExtensions.Handle<TRequest>(readsJson, answer), answer);
         }
 
         public RequestEndpoint VisitValue<T>()
@@ -39,7 +39,7 @@ internal sealed record RequestEndpoint(Delegate Handler, RequestAnswer Answer)
         {
             var answer = new RequestAnswer.Value<T>(typeof(TRequest));
 
-            return new(HeadlessRequestEndpointRouteBuilderExtensions.Handle<TRequest, T>(readsBody, answer), answer);
+            return new(HeadlessRequestEndpointRouteBuilderExtensions.Handle<TRequest, T>(readsJson, answer), answer);
         }
     }
 }

@@ -1,8 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Serialization.Metadata;
+using Headless.Api;
 using Headless.Primitives.Generator;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
@@ -25,9 +25,6 @@ namespace Headless.OpenApi;
 /// </remarks>
 internal sealed class PrimitiveSchemaTransformer : IOpenApiSchemaTransformer
 {
-    // Every schema node asks, so the interface scan runs once per type.
-    private static readonly ConcurrentDictionary<Type, Type?> _ValueTypes = new();
-
     public Task TransformAsync(
         OpenApiSchema schema,
         OpenApiSchemaTransformerContext context,
@@ -137,7 +134,7 @@ internal sealed class PrimitiveSchemaTransformer : IOpenApiSchemaTransformer
         var minimum = 0;
         var maximum = int.MaxValue;
 
-        for (Type? current = primitiveType; current is not null; current = _DirectValueType(current))
+        for (Type? current = primitiveType; current is not null; current = PrimitiveValueType.DirectOf(current))
         {
             if (
                 Attribute.GetCustomAttribute(current, typeof(PrimitiveLengthAttribute)) is PrimitiveLengthAttribute
@@ -173,45 +170,9 @@ internal sealed class PrimitiveSchemaTransformer : IOpenApiSchemaTransformer
 
     private static bool _TryGetValueType(Type type, [NotNullWhen(true)] out Type? valueType)
     {
-        valueType = _ValueTypes.GetOrAdd(type, _FindValueType);
+        valueType = PrimitiveValueType.Of(type);
 
         return valueType is not null;
-    }
-
-    // A primitive may wrap another primitive (Price : IPrimitive<Amount>); its JSON is the innermost value's.
-    private static Type? _FindValueType(Type type)
-    {
-        var valueType = _DirectValueType(type);
-
-        while (valueType is not null && _DirectValueType(valueType) is { } inner)
-        {
-            valueType = inner;
-        }
-
-        return valueType;
-    }
-
-    [UnconditionalSuppressMessage(
-        "Trimming",
-        "IL2070:Unrecognized reflection pattern",
-        Justification = "A trimmed interface list only hides a primitive, which then keeps the native schema."
-    )]
-    private static Type? _DirectValueType(Type type)
-    {
-        if (!typeof(IPrimitive).IsAssignableFrom(type))
-        {
-            return null;
-        }
-
-        foreach (var contract in type.GetInterfaces())
-        {
-            if (contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(IPrimitive<>))
-            {
-                return contract.GetGenericArguments()[0];
-            }
-        }
-
-        return null;
     }
 
     private static (JsonSchemaType Type, string? Format) _Describe(Type valueType)

@@ -542,7 +542,7 @@ public sealed class OrderEndpoints : IEndpointGroup
 | --- | --- |
 | Values from the route and the query string | `MapGet<GetOrder>("/{id:guid}")`, `MapDelete<CancelOrder>("/{id:guid}")` |
 | Everything in the JSON body | `MapPost<PlaceOrder>("/")`, `MapPut`, `MapPatch` |
-| An id from the route, with a JSON body or none | `MapPut<RenameOrder>("/{id:guid}")`, `MapPost`, `MapPatch`, for a request such as `RenameOrder(Guid Id, RenameOrderBody Body)`: the pattern names `Id`, so `Body` is the JSON body |
+| An id from the route, with a JSON body or none | `MapPut<RenameOrder>("/{id:guid}")`, `MapPost`, `MapPatch`, for one flat request such as `RenameOrder(Guid Id, string Name)`: the route gives `Id`, and the JSON body gives the rest |
 
 - It answers 200 with a `Result<T>` value, or 204. Chain `.Created(...)` for 201, `.Accepted()` for 202.
 - Give every endpoint a permission. Only a test finds one without: see [Test it](#test-it). One that any signed-in user may call takes `.RequireAuthorization().ExemptFromPermissions("<reason>")` instead.
