@@ -102,7 +102,7 @@ public sealed class IncrementalCachingTests : TestBase
             public sealed class Counter;
             public sealed class PlaceHandler(Counter counter) : IRequestHandler<Place>
             {
-                public ValueTask<Result> Handle(Place request, CancellationToken token) => default; // comment
+                public ValueTask<Result> HandleAsync(Place request, CancellationToken token) => default; // comment
             }
             public sealed class PlaceRules : AbstractValidator<Place>;
             public sealed class Permissions : IPermissionDefinitionProvider

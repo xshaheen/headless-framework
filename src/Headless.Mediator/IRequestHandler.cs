@@ -24,5 +24,5 @@ public interface IRequestHandler<in TRequest, TResponse>
     /// <param name="request">The request.</param>
     /// <param name="cancellationToken">The token the sender passed.</param>
     /// <returns>The value, or the reason the request failed.</returns>
-    ValueTask<TResponse> Handle(TRequest request, CancellationToken cancellationToken);
+    ValueTask<TResponse> HandleAsync(TRequest request, CancellationToken cancellationToken);
 }

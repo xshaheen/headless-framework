@@ -495,7 +495,7 @@ public sealed class SchedulePolicyTestModule : IJobsModule
 
     public sealed class PolicyJob : IJob<PolicyArgs>
     {
-        public ValueTask<Result> ExecuteAsync(JobContext<PolicyArgs> context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext<PolicyArgs> context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 }

@@ -443,7 +443,7 @@ public sealed class JobWorkflowEnqueueTests : TestBase
 
     private abstract class NoopJob : Headless.Jobs.IJob
     {
-        public ValueTask<Result> ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 

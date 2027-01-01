@@ -117,23 +117,25 @@ public sealed class MessagingHostManifestTests : TestBase
             .Select(x => (x.GetProperty("consumerType").GetString(), x.GetProperty("handlerMethod").GetString()))
             .Should()
             .Equal(
-                (typeof(DescribedOrdersProjection).FullName, "ConsumeAsync"),
-                (typeof(DescribedOrdersProjection).FullName, "ConsumeAsync")
+                (typeof(DescribedOrdersProjection).FullName, "HandleAsync"),
+                (typeof(DescribedOrdersProjection).FullName, "HandleAsync")
             );
         var shipping = _Consumer(section, _Orders, "queue").GetProperty("messages")[0];
         shipping.GetProperty("consumerType").GetString().Should().Be(typeof(DescribedShipOrderHandler).FullName);
-        shipping.GetProperty("handlerMethod").GetString().Should().Be("ConsumeAsync");
+        shipping.GetProperty("handlerMethod").GetString().Should().Be("HandleAsync");
+        shipping.TryGetProperty("responseType", out _).Should().BeFalse("only a responder answers");
     }
 
     [Fact]
-    public void should_name_respond_async_as_the_handler_method_of_a_responder()
+    public void should_name_the_response_type_of_a_responder()
     {
         using var provider = _BuildProvider(setup => setup.AddModule<QuoteDeskModule>());
 
         var quote = _Consumer(_Describe(provider), _QuoteDesk, "queue").GetProperty("messages")[0];
 
         quote.GetProperty("consumerType").GetString().Should().Be(typeof(DescribedQuoteDesk).FullName);
-        quote.GetProperty("handlerMethod").GetString().Should().Be("RespondAsync");
+        quote.GetProperty("handlerMethod").GetString().Should().Be("HandleAsync");
+        quote.GetProperty("responseType").GetString().Should().Be(typeof(DescribedQuote).FullName);
     }
 
     [Fact]
@@ -498,12 +500,12 @@ public sealed class MessagingHostManifestTests : TestBase
 
     public sealed class DescribedOrdersProjection : IConsume<DescribedOrderPlaced>, IConsume<DescribedOrderCancelled>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<DescribedOrderPlaced> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
 
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<DescribedOrderCancelled> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -511,7 +513,7 @@ public sealed class MessagingHostManifestTests : TestBase
 
     public sealed class DescribedShipOrderHandler : IConsume<DescribedShipOrder>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<DescribedShipOrder> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -552,13 +554,13 @@ public sealed class MessagingHostManifestTests : TestBase
 
     public sealed class DescribedQuoteDesk : IRespond<DescribedQuoteRequest, DescribedQuote>
     {
-        public ValueTask<Result<DescribedQuote>> RespondAsync(
+        public ValueTask<Result<DescribedQuote>> HandleAsync(
             ConsumeContext<DescribedQuoteRequest> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult<Result<DescribedQuote>>(new DescribedQuote(1m));
     }
 
-    /// <summary>One Queue responder, which answers through <c>RespondAsync</c> rather than <c>ConsumeAsync</c>.</summary>
+    /// <summary>One Queue responder, which answers with a <see cref="DescribedQuote"/>.</summary>
     public sealed class QuoteDeskModule : IMessagingModule
     {
         public static void Register(MessagingCatalogBuilder catalog)

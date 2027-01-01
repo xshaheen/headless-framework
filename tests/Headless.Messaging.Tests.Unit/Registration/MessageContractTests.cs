@@ -1227,7 +1227,7 @@ public sealed class MessageContractTests : TestBase
     [BusConsumer("billing.order-placed")]
     public sealed class OrderPlacedBusHandler : IConsume<OrderPlaced>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<OrderPlaced> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -1236,7 +1236,7 @@ public sealed class MessageContractTests : TestBase
     [QueueConsumer("shipping.order-placed")]
     public sealed class OrderPlacedQueueHandler : IConsume<OrderPlaced>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<OrderPlaced> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -1245,7 +1245,7 @@ public sealed class MessageContractTests : TestBase
     [BusConsumer("audit.other-order-placed")]
     public sealed class OtherOrderPlacedBusHandler : IConsume<OtherOrderPlaced>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<OtherOrderPlaced> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

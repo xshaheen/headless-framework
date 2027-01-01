@@ -112,7 +112,7 @@ internal sealed partial class CancellationWorkerModule : IModule;
 [Job(CancellationWorker.FunctionName, FailurePolicy = typeof(NoRetryFailurePolicy))]
 internal sealed class CancellationProcessJob : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         _ = context;
         await Console.Out.WriteLineAsync("USER_CODE".AsMemory(), cancellationToken).ConfigureAwait(false);

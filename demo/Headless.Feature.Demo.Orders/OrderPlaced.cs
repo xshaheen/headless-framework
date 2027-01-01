@@ -19,10 +19,7 @@ public sealed class ProductSales : Entity<Guid>, IMultiTenant, IHasConcurrencySt
 [BusConsumer("orders.count-sales")]
 public sealed class CountSales(ShopDbContext db) : IConsume<OrderPlaced>
 {
-    public async ValueTask<Result> ConsumeAsync(
-        ConsumeContext<OrderPlaced> context,
-        CancellationToken cancellationToken
-    )
+    public async ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         var message = context.Message;
         var sales = await db.ProductSales.FirstOrDefaultAsync(x => x.ProductId == message.ProductId, cancellationToken);

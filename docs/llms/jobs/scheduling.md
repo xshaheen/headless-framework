@@ -28,7 +28,7 @@ public sealed record OrderReminderRequest(string OrderId);
 [Job("orders.send-reminder")]
 public sealed class SendOrderReminderJob : IJob<OrderReminderRequest>
 {
-    public ValueTask<Result> ExecuteAsync(JobContext<OrderReminderRequest> context, CancellationToken ct)
+    public ValueTask<Result> HandleAsync(JobContext<OrderReminderRequest> context, CancellationToken ct)
     {
         // context.Request.OrderId, context.RetryCount, and context.ScheduledFor are available.
         return ValueTask.FromResult(Result.Success);
@@ -72,9 +72,9 @@ var absoluteId = await scheduler.ScheduleAsync(
 - **Absolute instants are `DateTimeOffset`.** `ScheduleAsync`, `ScheduleKeyedAsync`, `ReplaceKeyedAsync`, and timed chain steps take a `DateTimeOffset`. Passing a `DateTime` is a compile error. Convert a wall-clock value with an explicit zone or offset first. A known UTC value can use `new DateTimeOffset(utcDateTime, TimeSpan.Zero)`.
 - **Delays.** `ScheduleAfterAsync` accepts zero. A negative delay throws `ArgumentOutOfRangeException` at once, and a delay that overflows from the store's instant throws `ArgumentOutOfRangeException` before any row is written.
 - **Priority is not a scheduling option.** It comes from `[Job(Priority = ...)]`, and a host changes it with `Tune`.
-- **Arguments** serialize through the host's request JSON options (`ConfigureRequestJsonOptions`) and optional GZip (`UseGZipCompression()`). Decompression is capped at 64 MiB by default (`UseGZipCompression(maxDecompressedBytes)`) for both typed (`ReadJobRequest<T>`, job execution) and raw string (`ReadJobRequestAsString`) reads, throwing `InvalidDataException` when exceeded. An enum in them is stored as a number, or by name when the host sets an [enum naming](../serialization.md#enum-naming), which still reads the numbers stored before it. A job's stored argument is read just before its `ExecuteAsync` runs. A failure to read the row fails that attempt like any exception, and the budget retries it. A stored argument that cannot be deserialized ends the run `Failed` on that attempt ([failures.md](failures.md#how-a-retry-runs)). The handler never runs with a default argument.
+- **Arguments** serialize through the host's request JSON options (`ConfigureRequestJsonOptions`) and optional GZip (`UseGZipCompression()`). Decompression is capped at 64 MiB by default (`UseGZipCompression(maxDecompressedBytes)`) for both typed (`ReadJobRequest<T>`, job execution) and raw string (`ReadJobRequestAsString`) reads, throwing `InvalidDataException` when exceeded. An enum in them is stored as a number, or by name when the host sets an [enum naming](../serialization.md#enum-naming), which still reads the numbers stored before it. A job's stored argument is read just before its `HandleAsync` runs. A failure to read the row fails that attempt like any exception, and the budget retries it. A stored argument that cannot be deserialized ends the run `Failed` on that attempt ([failures.md](failures.md#how-a-retry-runs)). The handler never runs with a default argument.
 
-**Verify:** the returned id resolves to a row through `ITimeJobManager` or the dashboard's run list, and the job's `ExecuteAsync` runs once the row is due. In a test with background services disabled, assert the row exists instead.
+**Verify:** the returned id resolves to a row through `ITimeJobManager` or the dashboard's run list, and the job's `HandleAsync` runs once the row is due. In a test with background services disabled, assert the row exists instead.
 
 ### Due times follow the store clock
 
@@ -335,7 +335,7 @@ public static class OrderWorkflowKeys
 [Job("orders.reserve-stock")]
 public sealed class ReserveStockJob : IJob<ReserveStockArgs>
 {
-    public ValueTask<Result> ExecuteAsync(JobContext<ReserveStockArgs> context, CancellationToken ct)
+    public ValueTask<Result> HandleAsync(JobContext<ReserveStockArgs> context, CancellationToken ct)
     {
         context.SetResult(OrderWorkflowKeys.StockHold, new StockHold($"hold-{context.Request.OrderId}"));
         return ValueTask.FromResult(Result.Success);
@@ -345,7 +345,7 @@ public sealed class ReserveStockJob : IJob<ReserveStockArgs>
 [Job("orders.charge-card")]
 public sealed class ChargeCardJob : IJob<ChargeCardArgs>
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext<ChargeCardArgs> context, CancellationToken ct)
+    public async ValueTask<Result> HandleAsync(JobContext<ChargeCardArgs> context, CancellationToken ct)
     {
         var hold = await context.GetStepResultAsync(OrderWorkflowKeys.StockHold, ct);
         if (!hold.TryGetValue(out var reservation))
@@ -388,7 +388,7 @@ public static class OrderDecisionPaths
 [Job("orders.score-risk")]
 public sealed class ScoreRiskJob : IJob<ScoreRiskArgs>
 {
-    public ValueTask<Result> ExecuteAsync(JobContext<ScoreRiskArgs> context, CancellationToken ct)
+    public ValueTask<Result> HandleAsync(JobContext<ScoreRiskArgs> context, CancellationToken ct)
     {
         context.Decide(OrderDecisionPaths.Approve);
         return ValueTask.FromResult(Result.Success);
@@ -443,7 +443,7 @@ public static class PaymentSignalKeys
 [Job("orders.fulfil-after-payment")]
 public sealed class FulfilAfterPaymentJob : IJob<FulfilOrderArgs>
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext<FulfilOrderArgs> context, CancellationToken ct)
+    public async ValueTask<Result> HandleAsync(JobContext<FulfilOrderArgs> context, CancellationToken ct)
     {
         var signal = await context.GetSignalAsync(PaymentSignalKeys.Captured, ct);
         if (!signal.TryGetValue(out var captured))
@@ -518,7 +518,7 @@ public sealed record RefundPaymentOperationArgs(string OrderId, string ChargeOpe
 [Job("orders.capture-payment")]
 public sealed class CapturePaymentStepJob : IJob<CapturePaymentStepArgs>
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext<CapturePaymentStepArgs> context, CancellationToken ct)
+    public async ValueTask<Result> HandleAsync(JobContext<CapturePaymentStepArgs> context, CancellationToken ct)
     {
         // Register and await the undo BEFORE dispatching the idempotent external effect under the same OperationKey.
         await context.RegisterCompensationAsync(

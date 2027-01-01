@@ -77,7 +77,7 @@ public sealed class QuoteResponder : IRespond<PriceQuoteRequest, PriceQuote>
 {
     public const string Identity = "tests.quote-responder";
 
-    public ValueTask<Result<PriceQuote>> RespondAsync(
+    public ValueTask<Result<PriceQuote>> HandleAsync(
         ConsumeContext<PriceQuoteRequest> context,
         CancellationToken cancellationToken
     )
@@ -362,7 +362,7 @@ internal sealed class ResponderExecutorHost : IAsyncDisposable
         {
             FailurePolicy = failurePolicy ?? MessagingOptions.FrameworkDefaultFailurePolicy,
             Dispatch = dispatch,
-            MethodName = "RespondAsync",
+            MethodName = "HandleAsync",
             Lane = MessageLane.Queue,
             ConsumerType = typeof(QuoteResponder),
             MessageType = typeof(PriceQuoteRequest),
@@ -383,7 +383,7 @@ internal sealed class ResponderExecutorHost : IAsyncDisposable
         {
             FailurePolicy = MessagingOptions.FrameworkDefaultFailurePolicy,
             Dispatch = dispatch,
-            MethodName = "ConsumeAsync",
+            MethodName = "HandleAsync",
             Lane = MessageLane.Queue,
             ConsumerType = typeof(QuoteResponder),
             MessageType = typeof(PriceQuoteRequest),

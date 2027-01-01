@@ -55,33 +55,33 @@ namespace Jobs.SourceGenerator.Tests
             var job = global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<global::Demo.Shapes.AsyncDisposableJob>(serviceProvider);
             await using (global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.ConfigureAwait(job, false))
             {
-                return await ((global::Headless.Jobs.IJob)job).ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
+                return await ((global::Headless.Jobs.IJob)job).HandleAsync(context, cancellationToken).ConfigureAwait(false);
             }
         }
 
         private static async global::System.Threading.Tasks.Task<global::Headless.Primitives.Result> InvokeJob_Demo_Shapes_DisposableJob(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             using var job = global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<global::Demo.Shapes.DisposableJob>(serviceProvider);
-            return await ((global::Headless.Jobs.IJob)job).ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
+            return await ((global::Headless.Jobs.IJob)job).HandleAsync(context, cancellationToken).ConfigureAwait(false);
         }
 
         private static async global::System.Threading.Tasks.Task<global::Headless.Primitives.Result> InvokeJob_Demo_Shapes_ExplicitJob(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var job = global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<global::Demo.Shapes.ExplicitJob>(serviceProvider);
-            return await ((global::Headless.Jobs.IJob)job).ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
+            return await ((global::Headless.Jobs.IJob)job).HandleAsync(context, cancellationToken).ConfigureAwait(false);
         }
 
         private static async global::System.Threading.Tasks.Task<global::Headless.Primitives.Result> InvokeJob_Demo_Shapes_CloseDay(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var job = global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<global::Demo.Shapes.CloseDay>(serviceProvider);
-            return await ((global::Headless.Jobs.IJob)job).ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
+            return await ((global::Headless.Jobs.IJob)job).HandleAsync(context, cancellationToken).ConfigureAwait(false);
         }
 
         private static async global::System.Threading.Tasks.Task<global::Headless.Primitives.Result> InvokeJob_Demo_Shapes_SendInvoice(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var request = await global::Headless.Jobs.JobsRequestProvider.GetRequestAsync<global::Demo.Shapes.InvoiceArgs>(context, cancellationToken).ConfigureAwait(false);
             var job = global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<global::Demo.Shapes.SendInvoice>(serviceProvider);
-            return await ((global::Headless.Jobs.IJob<global::Demo.Shapes.InvoiceArgs>)job).ExecuteAsync(new global::Headless.Jobs.JobContext<global::Demo.Shapes.InvoiceArgs>(context, request), cancellationToken).ConfigureAwait(false);
+            return await ((global::Headless.Jobs.IJob<global::Demo.Shapes.InvoiceArgs>)job).HandleAsync(new global::Headless.Jobs.JobContext<global::Demo.Shapes.InvoiceArgs>(context, request), cancellationToken).ConfigureAwait(false);
         }
     }
 }

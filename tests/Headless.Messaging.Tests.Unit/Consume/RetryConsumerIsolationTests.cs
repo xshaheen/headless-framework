@@ -26,7 +26,7 @@ public sealed class IsolatedPipelineOrderConsumer(PipelineProbe probe, TimeProvi
 {
     public const string Identity = "tests.pipeline.isolated-orders";
 
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<IsolatedPipelineOrder> context,
         CancellationToken cancellationToken
     )

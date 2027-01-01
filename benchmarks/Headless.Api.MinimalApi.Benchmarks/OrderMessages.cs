@@ -36,7 +36,7 @@ internal sealed class StubSender : ISender
 internal sealed class UncalledHandler<TRequest> : IRequestHandler<TRequest, Result<OrderView>>
     where TRequest : IRequest<Result<OrderView>>
 {
-    public ValueTask<Result<OrderView>> Handle(TRequest request, CancellationToken cancellationToken)
+    public ValueTask<Result<OrderView>> HandleAsync(TRequest request, CancellationToken cancellationToken)
     {
         throw new InvalidOperationException("The stub sender answers every request.");
     }

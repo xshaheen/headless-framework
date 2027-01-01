@@ -361,7 +361,7 @@ public sealed class OptionalBusAnnouncementTests : TestBase
 
     private sealed class OptionalAnnouncementConsumer : IConsume<OptionalAnnouncement>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<OptionalAnnouncement> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

@@ -571,7 +571,7 @@ public sealed record PriceChanged(string Sku)
 
 public sealed class PriceCache : IConsume<PriceChanged>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
@@ -589,7 +589,7 @@ public sealed class PriceCacheModule : IMessagingModule
             static (services, context, cancellationToken) =>
                 ActivatorUtilities
                     .CreateInstance<PriceCache>(services)
-                    .ConsumeAsync((ConsumeContext<PriceChanged>)context, cancellationToken)
+                    .HandleAsync((ConsumeContext<PriceChanged>)context, cancellationToken)
         );
     }
 }

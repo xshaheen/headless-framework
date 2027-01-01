@@ -1013,7 +1013,7 @@ public sealed class DecisionTestModule : IJobsModule
 
     public sealed class DecisionStepJob : IJob<DecisionArgs>
     {
-        public ValueTask<Result> ExecuteAsync(JobContext<DecisionArgs> context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext<DecisionArgs> context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 }

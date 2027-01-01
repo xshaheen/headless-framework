@@ -164,11 +164,11 @@ public sealed class ProjectUseTests : TestBase
             }
             public sealed class Generic<T> : IRequestHandler<Order>
             {
-                public ValueTask<Result> Handle(Order request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> HandleAsync(Order request, CancellationToken cancellationToken) => default;
             }
             public sealed class Pages<T> : IRequestHandler<Page<T>, Result<T>> where T : notnull
             {
-                public ValueTask<Result<T>> Handle(Page<T> request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result<T>> HandleAsync(Page<T> request, CancellationToken cancellationToken) => default;
             }
             """;
 
@@ -230,7 +230,7 @@ public sealed class ProjectUseTests : TestBase
             }
             public sealed class OrderHandler : IRequestHandler<Order>
             {
-                public ValueTask<Result> Handle(Order request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> HandleAsync(Order request, CancellationToken cancellationToken) => default;
             }
             [Job("shop.nothing")] public sealed class NotAJob;
             """;

@@ -548,7 +548,7 @@ using Headless.UnitOfWork;  // IUnitOfWorkFactory and the unit.Outbox / unit.Job
 
 public sealed class PlaceOrderHandler(IUnitOfWorkFactory factory, AppDbContext db, TimeProvider time)
 {
-    public async Task<OrderId> Handle(PlaceOrder cmd, CancellationToken ct)
+    public async Task<OrderId> HandleAsync(PlaceOrder cmd, CancellationToken ct)
     {
         var dueAt = time.GetUtcNow().AddMinutes(15);
 

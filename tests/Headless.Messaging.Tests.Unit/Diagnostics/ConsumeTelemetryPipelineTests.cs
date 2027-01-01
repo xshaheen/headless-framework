@@ -302,7 +302,7 @@ public sealed record PipelineTestMessage(string Id)
 [BusConsumer("tests.telemetry-pipeline")]
 public sealed class PipelineTestConsumer : IConsume<PipelineTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<PipelineTestMessage> context,
         CancellationToken cancellationToken
     )

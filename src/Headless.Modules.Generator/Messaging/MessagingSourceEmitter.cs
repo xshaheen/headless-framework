@@ -164,8 +164,8 @@ internal static class MessagingSourceEmitter
 
     /// <summary>
     /// Emits the typed dispatcher of one consumer class: it builds the class through its factory from the delivery's
-    /// scope, runs the <c>IConsumerLifecycle</c> hooks around the delivery, calls <c>ConsumeAsync</c> or
-    /// <c>RespondAsync</c> through the interface that matches the context's message type so explicit implementations work
+    /// scope, runs the <c>IConsumerLifecycle</c> hooks around the delivery, calls
+    /// <c>HandleAsync</c> through the interface that matches the context's message type so explicit implementations work
     /// too, and releases an instance it created.
     /// </summary>
     private static void _WriteDispatcher(SourceCodeBuilder writer, ConsumerRegistrationModel registration)
@@ -182,7 +182,7 @@ internal static class MessagingSourceEmitter
     /// <summary>
     /// Emits the typed batch dispatcher of one consumer class: like the single-message dispatcher, it builds the class
     /// through its factory, runs the <c>IConsumerLifecycle</c> hooks once around the batch, and calls
-    /// <c>ConsumeAsync</c> through the <c>IConsumeBatch&lt;T&gt;</c> that matches the batch's message type.
+    /// <c>HandleAsync</c> through the <c>IConsumeBatch&lt;T&gt;</c> that matches the batch's message type.
     /// </summary>
     private static void _WriteBatchDispatcher(SourceCodeBuilder writer, ConsumerRegistrationModel registration)
     {
@@ -289,7 +289,7 @@ internal static class MessagingSourceEmitter
             writer.AppendLine($"case {_ConsumeContext}<{message}> typed:");
             writer.IncreaseIndentation();
             writer.AppendLine(
-                $"return await (({_Consume}<{message}>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);"
+                $"return await (({_Consume}<{message}>)consumer).HandleAsync(typed, cancellationToken).ConfigureAwait(false);"
             );
             writer.RemoveIndentations();
         }
@@ -301,7 +301,7 @@ internal static class MessagingSourceEmitter
             writer.AppendLine($"case {_ConsumeContext}<{responder.RequestTypeName}> typed:");
             writer.IncreaseIndentation();
             writer.AppendLine(
-                $"return typed.RecordReply<{responder.ResponseTypeName}>(await (({_Respond}<{responder.RequestTypeName}, {responder.ResponseTypeName}>)consumer).RespondAsync(typed, cancellationToken).ConfigureAwait(false));"
+                $"return typed.RecordReply<{responder.ResponseTypeName}>(await (({_Respond}<{responder.RequestTypeName}, {responder.ResponseTypeName}>)consumer).HandleAsync(typed, cancellationToken).ConfigureAwait(false));"
             );
             writer.RemoveIndentations();
         }
@@ -324,7 +324,7 @@ internal static class MessagingSourceEmitter
             writer.AppendLine($"case {_ConsumeBatchContext}<{message}> typed:");
             writer.IncreaseIndentation();
             writer.AppendLine(
-                $"return await (({_ConsumeBatch}<{message}>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);"
+                $"return await (({_ConsumeBatch}<{message}>)consumer).HandleAsync(typed, cancellationToken).ConfigureAwait(false);"
             );
             writer.RemoveIndentations();
         }

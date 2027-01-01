@@ -98,7 +98,7 @@ public sealed class JobTenantLogEnrichmentTests : TestBase
 
     public sealed class TenantLogJob : IJob
     {
-        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 

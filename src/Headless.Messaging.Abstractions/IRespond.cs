@@ -35,7 +35,7 @@ namespace Headless.Messaging;
 /// [QueueConsumer("pricing.get-quote")]
 /// public sealed class GetQuoteResponder(IPricing pricing) : IRespond&lt;GetQuote, Quote&gt;
 /// {
-///     public async ValueTask&lt;Result&lt;Quote&gt;&gt; RespondAsync(
+///     public async ValueTask&lt;Result&lt;Quote&gt;&gt; HandleAsync(
 ///         ConsumeContext&lt;GetQuote&gt; context,
 ///         CancellationToken cancellationToken
 ///     )
@@ -57,5 +57,5 @@ public interface IRespond<TRequest, TResponse>
     /// because work the responder accepted continues after the caller stops waiting.
     /// </param>
     /// <returns>The response to send to the requester, or the error that reaches it instead.</returns>
-    ValueTask<Result<TResponse>> RespondAsync(ConsumeContext<TRequest> context, CancellationToken cancellationToken);
+    ValueTask<Result<TResponse>> HandleAsync(ConsumeContext<TRequest> context, CancellationToken cancellationToken);
 }

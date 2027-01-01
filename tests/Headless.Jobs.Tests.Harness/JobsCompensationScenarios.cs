@@ -1721,13 +1721,13 @@ public sealed class CompensationTestModule : IJobsModule
 
     public sealed class CompStepJob : IJob<CompStepArgs>
     {
-        public ValueTask<Result> ExecuteAsync(JobContext<CompStepArgs> context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext<CompStepArgs> context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 
     public sealed class CompUndoJob : IJob<CompUndoArgs>
     {
-        public ValueTask<Result> ExecuteAsync(JobContext<CompUndoArgs> context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext<CompUndoArgs> context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 }

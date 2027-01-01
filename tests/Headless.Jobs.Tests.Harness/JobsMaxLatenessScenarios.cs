@@ -498,7 +498,7 @@ public sealed class MaxLatenessTestModule : IJobsModule
 
     public sealed class LatenessJob : IJob<LatenessArgs>
     {
-        public ValueTask<Result> ExecuteAsync(JobContext<LatenessArgs> context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext<LatenessArgs> context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 }

@@ -137,7 +137,7 @@ public sealed class RequestDispatchEndToEndTests : TestBase
 
     public sealed class FindWidgetHandler : IRequestHandler<FindWidget, Result<WidgetView>>
     {
-        public ValueTask<Result<WidgetView>> Handle(FindWidget request, CancellationToken cancellationToken)
+        public ValueTask<Result<WidgetView>> HandleAsync(FindWidget request, CancellationToken cancellationToken)
         {
             return ValueTask.FromResult<Result<WidgetView>>(
                 request.Id switch
@@ -152,7 +152,7 @@ public sealed class RequestDispatchEndToEndTests : TestBase
 
     public sealed class CreateWidgetHandler(WidgetCalls calls) : IRequestHandler<CreateWidget, Result<WidgetView>>
     {
-        public ValueTask<Result<WidgetView>> Handle(CreateWidget request, CancellationToken cancellationToken)
+        public ValueTask<Result<WidgetView>> HandleAsync(CreateWidget request, CancellationToken cancellationToken)
         {
             calls.Count++;
 

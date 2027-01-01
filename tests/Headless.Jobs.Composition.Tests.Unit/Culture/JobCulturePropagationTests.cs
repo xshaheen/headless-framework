@@ -935,7 +935,7 @@ public sealed class JobCulturePropagationTests : TestBase
 
     private sealed class WiredCultureJob(Action<JobContext> onExecute) : IJob
     {
-        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
         {
             onExecute(context);
             return ValueTask.FromResult(Result.Success);
@@ -955,7 +955,7 @@ public sealed class JobCulturePropagationTests : TestBase
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = static (sp, ctx, ct) =>
-                            ActivatorUtilities.CreateInstance<WiredCultureJob>(sp).ExecuteAsync(ctx, ct).AsTask(),
+                            ActivatorUtilities.CreateInstance<WiredCultureJob>(sp).HandleAsync(ctx, ct).AsTask(),
                         MaxConcurrency = 0,
                         JobType = typeof(WiredCultureJob),
                     },

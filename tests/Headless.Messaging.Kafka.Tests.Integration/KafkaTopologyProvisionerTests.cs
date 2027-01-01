@@ -372,7 +372,7 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
     {
         public TaskCompletionSource Received { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
         {
             Received.TrySetResult();
 

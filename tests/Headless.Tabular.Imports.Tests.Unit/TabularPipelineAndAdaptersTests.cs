@@ -198,7 +198,7 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         // Run the job directly to prove the job executes ExecuteConfirmAsync cleanly.
         var job = ActivatorUtilities.CreateInstance<TabularImportConfirmJob>(sp);
         (
-            await job.ExecuteAsync(
+            await job.HandleAsync(
                 new JobContext<TabularImportConfirmArgs>(
                     new JobContext { FunctionName = "tabular.import-confirm" },
                     new TabularImportConfirmArgs(staged.TenantId, staged.ImportId)
@@ -1841,7 +1841,7 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         {
             var job = ActivatorUtilities.CreateInstance<TabularImportConfirmJob>(sp);
             (
-                await job.ExecuteAsync(
+                await job.HandleAsync(
                     new JobContext<TabularImportConfirmArgs>(
                         new JobContext { FunctionName = "tabular.import-confirm" },
                         new TabularImportConfirmArgs(string.Empty, jobStaged.ImportId)
@@ -1853,7 +1853,7 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
 
             var consumer = ActivatorUtilities.CreateInstance<TabularImportConfirmConsumer>(sp);
             (
-                await consumer.ConsumeAsync(
+                await consumer.HandleAsync(
                     new ConsumeContext<TabularImportConfirmArgs>
                     {
                         Message = new TabularImportConfirmArgs(string.Empty, outboxStaged.ImportId),
@@ -2390,7 +2390,7 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         // Execute through TabularImportConfirmJob to prove background job execution flows ambient context and hooks.
         var job = ActivatorUtilities.CreateInstance<TabularImportConfirmJob>(sp);
         (
-            await job.ExecuteAsync(
+            await job.HandleAsync(
                 new JobContext<TabularImportConfirmArgs>(
                     new JobContext { FunctionName = "tabular.import-confirm" },
                     new TabularImportConfirmArgs(staged.TenantId, staged.ImportId)
@@ -2826,7 +2826,7 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         // Executing the fresh confirm job completes the import cleanly.
         var job = ActivatorUtilities.CreateInstance<TabularImportConfirmJob>(sp);
         (
-            await job.ExecuteAsync(
+            await job.HandleAsync(
                 new JobContext<TabularImportConfirmArgs>(
                     new JobContext { FunctionName = "tabular.import-confirm" },
                     new TabularImportConfirmArgs(staged.TenantId, staged.ImportId)

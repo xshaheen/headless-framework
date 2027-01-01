@@ -33,7 +33,7 @@ public sealed class ValuesController(IBus publisher) : Controller
 [BusConsumer("dashboard-auth.person")]
 public sealed class PersonConsumer(ILogger<PersonConsumer> logger) : IConsume<ValuesController.Person>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<ValuesController.Person> context,
         CancellationToken cancellationToken
     )

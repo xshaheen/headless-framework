@@ -30,7 +30,7 @@ internal static class HostTestProjects
     public static string Handler(string request, string name = "Handler", string accessibility = "public") => $$"""
         {{accessibility}} sealed class {{name}} : IRequestHandler<{{request}}>
         {
-            public ValueTask<Result> Handle({{request}} request, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> HandleAsync({{request}} request, CancellationToken cancellationToken) => default;
         }
         """;
 

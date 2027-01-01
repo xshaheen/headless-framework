@@ -276,7 +276,7 @@ public sealed class ReportConsumer(ReportProbe probe) : IConsume<Report>
 {
     public const string Identity = "tests.claim-check.reports";
 
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<Report> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<Report> context, CancellationToken cancellationToken)
     {
         probe.Record(context.Message);
         return ValueTask.FromResult(Result.Success);
@@ -294,7 +294,7 @@ public sealed class ReportModule : IMessagingModule
             static (services, context, cancellationToken) =>
                 ActivatorUtilities
                     .CreateInstance<ReportConsumer>(services)
-                    .ConsumeAsync((ConsumeContext<Report>)context, cancellationToken)
+                    .HandleAsync((ConsumeContext<Report>)context, cancellationToken)
         );
     }
 }

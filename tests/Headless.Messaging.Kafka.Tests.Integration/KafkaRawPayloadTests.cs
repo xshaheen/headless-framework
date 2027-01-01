@@ -204,7 +204,7 @@ public sealed class KafkaRawPayloadTests(KafkaFixture fixture) : TestBase
             reached.Should().BeTrue($"{count} handler run(s) should happen within 30 s; saw {Runs.Count}");
         }
 
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<RawRun> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<RawRun> context, CancellationToken cancellationToken)
         {
             Runs.Enqueue(
                 new ObservedRun(

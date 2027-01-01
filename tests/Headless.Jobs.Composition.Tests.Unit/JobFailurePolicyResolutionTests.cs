@@ -544,19 +544,19 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
 
     public sealed class DeclaredJob : IJob
     {
-        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 
     public sealed class UndeclaredJob : IJob
     {
-        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 
     public sealed class NightlyJob : IJob
     {
-        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 

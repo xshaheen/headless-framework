@@ -247,7 +247,7 @@ public sealed class NatsTopologyProvisionerTests(NatsFixture fixture) : TestBase
     {
         public TaskCompletionSource Received { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
         {
             Received.TrySetResult();
 

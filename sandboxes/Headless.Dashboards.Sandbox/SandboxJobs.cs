@@ -20,10 +20,7 @@ public sealed record ProgressJobArgs(int Steps, int StepDelayMs, int? FailAtStep
 [Job(SandboxJobIds.Progress)]
 public sealed class ProgressJob : IJob<ProgressJobArgs>
 {
-    public async ValueTask<Result> ExecuteAsync(
-        JobContext<ProgressJobArgs> context,
-        CancellationToken cancellationToken
-    )
+    public async ValueTask<Result> HandleAsync(JobContext<ProgressJobArgs> context, CancellationToken cancellationToken)
     {
         var args = context.Request;
         for (var step = 1; step <= args.Steps; step++)
@@ -75,7 +72,7 @@ public sealed record ReportExportArgs(
 [Job(SandboxJobIds.ReportExport)]
 public sealed class ReportExportJob : IJob<ReportExportArgs>
 {
-    public ValueTask<Result> ExecuteAsync(JobContext<ReportExportArgs> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(JobContext<ReportExportArgs> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
@@ -83,7 +80,7 @@ public sealed class ReportExportJob : IJob<ReportExportArgs>
 [Job(SandboxJobIds.Quiet)]
 public sealed class QuietJob : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
 
@@ -95,7 +92,7 @@ public sealed class QuietJob : IJob
 [Job(SandboxJobIds.AlwaysFails)]
 public sealed class AlwaysFailsJob : IJob
 {
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         throw new InvalidOperationException("Sandbox job failed on purpose.");
     }
@@ -108,7 +105,7 @@ public sealed class AlwaysFailsJob : IJob
 [Job(SandboxJobIds.TimesOut)]
 public sealed class TimesOutJob : IJob
 {
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         throw new TimeoutException("The warehouse API did not answer within 30 seconds.");
     }
@@ -127,7 +124,7 @@ public sealed class HungTimeoutFailurePolicy : FailurePolicy
 [Job(SandboxJobIds.HungTimeout, TimeoutSeconds = 2, FailurePolicy = typeof(HungTimeoutFailurePolicy))]
 public sealed class HungTimeoutJob : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         // Deliberately ignores cancellationToken to demonstrate uncooperative handler abandonment; bounded at 10 s so
         // the sandbox process does not retain tasks indefinitely.
@@ -148,7 +145,7 @@ public sealed record OrderSyncArgs(int OrderId);
 [Job(SandboxJobIds.OrderSync)]
 public sealed class OrderSyncJob : IJob<OrderSyncArgs>
 {
-    public ValueTask<Result> ExecuteAsync(JobContext<OrderSyncArgs> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(JobContext<OrderSyncArgs> context, CancellationToken cancellationToken)
     {
         throw new InvalidOperationException(
             string.Create(
@@ -168,7 +165,7 @@ public sealed record ChainStepArgs(string Step, bool Fails);
 [Job(SandboxJobIds.ChainStep)]
 public sealed class ChainStepJob : IJob<ChainStepArgs>
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext<ChainStepArgs> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext<ChainStepArgs> context, CancellationToken cancellationToken)
     {
         await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
 
@@ -188,7 +185,7 @@ public sealed class ChainStepJob : IJob<ChainStepArgs>
 [Job(SandboxJobIds.OverlapFails)]
 public sealed class OverlapFailsJob : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         await Task.Delay(TimeSpan.FromSeconds(15), cancellationToken);
 
@@ -203,7 +200,7 @@ public sealed class OverlapFailsJob : IJob
 [Job(SandboxJobIds.NightlyReport, Cron = "0 0 3 * * *")]
 public sealed class NightlyReportJob : IJob
 {
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
@@ -216,7 +213,7 @@ public sealed class StubbornJob : IJob
 {
     private const int _Steps = 300;
 
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         for (var step = 1; step <= _Steps; step++)
         {
@@ -243,7 +240,7 @@ public sealed record TraceCheckoutArgs(int OrderId);
 [Job(SandboxJobIds.TraceCheckout)]
 public sealed class TraceCheckoutJob(IBus bus) : IJob<TraceCheckoutArgs>
 {
-    public async ValueTask<Result> ExecuteAsync(
+    public async ValueTask<Result> HandleAsync(
         JobContext<TraceCheckoutArgs> context,
         CancellationToken cancellationToken
     )
@@ -269,7 +266,7 @@ public sealed record TraceFollowUpArgs(int OrderId);
 [Job(SandboxJobIds.TraceFollowUp)]
 public sealed class TraceFollowUpJob : IJob<TraceFollowUpArgs>
 {
-    public ValueTask<Result> ExecuteAsync(JobContext<TraceFollowUpArgs> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(JobContext<TraceFollowUpArgs> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
@@ -292,7 +289,7 @@ public sealed record WorkflowRiskDeciderArgs(int OrderId, bool Approve);
 [Job(SandboxJobIds.WorkflowRiskDecider)]
 public sealed class WorkflowRiskDeciderJob : IJob<WorkflowRiskDeciderArgs>
 {
-    public ValueTask<Result> ExecuteAsync(
+    public ValueTask<Result> HandleAsync(
         JobContext<WorkflowRiskDeciderArgs> context,
         CancellationToken cancellationToken
     )
@@ -310,10 +307,7 @@ public sealed record WorkflowQuoteStepArgs(int OrderId);
 [Job(SandboxJobIds.WorkflowQuoteStep)]
 public sealed class WorkflowQuoteStepJob : IJob<WorkflowQuoteStepArgs>
 {
-    public ValueTask<Result> ExecuteAsync(
-        JobContext<WorkflowQuoteStepArgs> context,
-        CancellationToken cancellationToken
-    )
+    public ValueTask<Result> HandleAsync(JobContext<WorkflowQuoteStepArgs> context, CancellationToken cancellationToken)
     {
         context.SetResult(
             SandboxWorkflowKeys.Quote,
@@ -331,7 +325,7 @@ public sealed record WorkflowChargeStepArgs(int OrderId);
 [Job(SandboxJobIds.WorkflowChargeStep)]
 public sealed class WorkflowChargeStepJob : IJob<WorkflowChargeStepArgs>
 {
-    public async ValueTask<Result> ExecuteAsync(
+    public async ValueTask<Result> HandleAsync(
         JobContext<WorkflowChargeStepArgs> context,
         CancellationToken cancellationToken
     )
@@ -390,7 +384,7 @@ public sealed record WorkflowReleaseStockArgs(int OrderId);
 [Job(SandboxJobIds.WorkflowReserveStock)]
 public sealed class WorkflowReserveStockJob : IJob<WorkflowReserveStockArgs>
 {
-    public ValueTask<Result> ExecuteAsync(
+    public ValueTask<Result> HandleAsync(
         JobContext<WorkflowReserveStockArgs> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);
@@ -400,7 +394,7 @@ public sealed class WorkflowReserveStockJob : IJob<WorkflowReserveStockArgs>
 [Job(SandboxJobIds.WorkflowReleaseStock)]
 public sealed class WorkflowReleaseStockJob : IJob<WorkflowReleaseStockArgs>
 {
-    public ValueTask<Result> ExecuteAsync(
+    public ValueTask<Result> HandleAsync(
         JobContext<WorkflowReleaseStockArgs> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);
@@ -420,7 +414,7 @@ public sealed record WorkflowRefundPaymentArgs(int OrderId, bool ShouldFail);
 [Job(SandboxJobIds.WorkflowCapturePayment)]
 public sealed class WorkflowCapturePaymentJob : IJob<WorkflowCapturePaymentArgs>
 {
-    public async ValueTask<Result> ExecuteAsync(
+    public async ValueTask<Result> HandleAsync(
         JobContext<WorkflowCapturePaymentArgs> context,
         CancellationToken cancellationToken
     )
@@ -439,7 +433,7 @@ public sealed class WorkflowCapturePaymentJob : IJob<WorkflowCapturePaymentArgs>
 [Job(SandboxJobIds.WorkflowRefundPayment)]
 public sealed class WorkflowRefundPaymentJob : IJob<WorkflowRefundPaymentArgs>
 {
-    public ValueTask<Result> ExecuteAsync(
+    public ValueTask<Result> HandleAsync(
         JobContext<WorkflowRefundPaymentArgs> context,
         CancellationToken cancellationToken
     )
@@ -461,7 +455,7 @@ public sealed record WorkflowShipOrderFailsArgs(int OrderId);
 [Job(SandboxJobIds.WorkflowShipOrderFails)]
 public sealed class WorkflowShipOrderFailsJob : IJob<WorkflowShipOrderFailsArgs>
 {
-    public ValueTask<Result> ExecuteAsync(
+    public ValueTask<Result> HandleAsync(
         JobContext<WorkflowShipOrderFailsArgs> context,
         CancellationToken cancellationToken
     )
@@ -479,7 +473,7 @@ public sealed record WorkflowPostPaymentStepArgs(int OrderId);
 [Job(SandboxJobIds.WorkflowPostPaymentStep)]
 public sealed class WorkflowPostPaymentStepJob : IJob<WorkflowPostPaymentStepArgs>
 {
-    public async ValueTask<Result> ExecuteAsync(
+    public async ValueTask<Result> HandleAsync(
         JobContext<WorkflowPostPaymentStepArgs> context,
         CancellationToken cancellationToken
     )
@@ -505,7 +499,7 @@ public sealed record WorkflowRetryOnceArgs(int OrderId);
 [Job(SandboxJobIds.WorkflowRetryOnce)]
 public sealed class WorkflowRetryOnceJob : IJob<WorkflowRetryOnceArgs>
 {
-    public async ValueTask<Result> ExecuteAsync(
+    public async ValueTask<Result> HandleAsync(
         JobContext<WorkflowRetryOnceArgs> context,
         CancellationToken cancellationToken
     )

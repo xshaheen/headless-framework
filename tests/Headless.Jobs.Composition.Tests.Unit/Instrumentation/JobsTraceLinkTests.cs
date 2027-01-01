@@ -335,7 +335,7 @@ public sealed class JobsTraceLinkTests : TestBase
         /// <summary>What each run saw; the collection runs one test at a time, so a test clears it first.</summary>
         public static ConcurrentQueue<(string? CausationTraceId, ActivityTraceId OwnTraceId)> Observed { get; } = new();
 
-        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 

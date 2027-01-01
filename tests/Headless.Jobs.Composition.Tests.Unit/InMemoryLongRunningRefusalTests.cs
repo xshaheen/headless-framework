@@ -132,7 +132,7 @@ public sealed class InMemoryLongRunningRefusalTests : TestBase
 
     private sealed class GatedLongRunningJob : IJob
     {
-        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 }

@@ -265,7 +265,7 @@ internal sealed class BatchConsumeProbe
 
 internal sealed class SizedBatchOrderConsumer(BatchConsumeProbe probe) : IConsumeBatch<SizedBatchOrder>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeBatchContext<SizedBatchOrder> context,
         CancellationToken cancellationToken
     )
@@ -278,7 +278,7 @@ internal sealed class SizedBatchOrderConsumer(BatchConsumeProbe probe) : IConsum
 
 internal sealed class TimedBatchOrderConsumer(BatchConsumeProbe probe) : IConsumeBatch<TimedBatchOrder>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeBatchContext<TimedBatchOrder> context,
         CancellationToken cancellationToken
     )
@@ -306,14 +306,14 @@ internal sealed class BatchConsumeConformanceModule : IMessagingModule
             static (services, context, cancellationToken) =>
                 ActivatorUtilities
                     .CreateInstance<SizedBatchOrderConsumer>(services)
-                    .ConsumeAsync((ConsumeBatchContext<SizedBatchOrder>)context, cancellationToken)
+                    .HandleAsync((ConsumeBatchContext<SizedBatchOrder>)context, cancellationToken)
         );
         catalog.AddQueueBatchConsumer<TimedBatchOrderConsumer, TimedBatchOrder>(
             TimeIdentity,
             static (services, context, cancellationToken) =>
                 ActivatorUtilities
                     .CreateInstance<TimedBatchOrderConsumer>(services)
-                    .ConsumeAsync((ConsumeBatchContext<TimedBatchOrder>)context, cancellationToken)
+                    .HandleAsync((ConsumeBatchContext<TimedBatchOrder>)context, cancellationToken)
         );
     }
 }

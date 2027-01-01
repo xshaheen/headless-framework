@@ -93,7 +93,7 @@ public sealed class RequestReplyCapabilityTests : TestBase
         metadata.Lane.Should().Be(MessageLane.Queue);
         descriptor.ResponseType.Should().Be<Quote>();
         descriptor.IsResponder.Should().BeTrue();
-        descriptor.MethodName.Should().Be(nameof(IRespond<,>.RespondAsync));
+        descriptor.MethodName.Should().Be(nameof(IRespond<,>.HandleAsync));
     }
 
     [Fact]
@@ -232,7 +232,7 @@ public sealed class RequestReplyCapabilityTests : TestBase
 
     private sealed class GetQuoteResponder : IRespond<GetQuote, Quote>
     {
-        public ValueTask<Result<Quote>> RespondAsync(
+        public ValueTask<Result<Quote>> HandleAsync(
             ConsumeContext<GetQuote> context,
             CancellationToken cancellationToken
         )

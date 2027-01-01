@@ -116,7 +116,7 @@ public sealed record ContextTestMessage(string Value);
 
 public sealed class ConsumerContextTestConsumer : IConsume<ContextTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<ContextTestMessage> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);

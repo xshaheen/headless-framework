@@ -119,7 +119,7 @@ public sealed class ConsumerModule<TConsumer> : IMessagingModule
                 await lifecycle.OnStartingAsync(cancellationToken);
                 try
                 {
-                    return await ((IConsume<TMessage>)consumer).ConsumeAsync(
+                    return await ((IConsume<TMessage>)consumer).HandleAsync(
                         (ConsumeContext<TMessage>)context,
                         cancellationToken
                     );
@@ -139,7 +139,7 @@ public sealed class ConsumerModule<TConsumer> : IMessagingModule
                 }
             }
 
-            return await ((IConsume<TMessage>)consumer).ConsumeAsync(
+            return await ((IConsume<TMessage>)consumer).HandleAsync(
                 (ConsumeContext<TMessage>)context,
                 cancellationToken
             );

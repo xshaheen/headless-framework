@@ -33,7 +33,7 @@ internal sealed class DistributedLockReleasedConsumer(
     /// <param name="context">The consume context carrying the <see cref="DistributedLockReleased"/> message.</param>
     /// <param name="cancellationToken">Token cancelled on application shutdown.</param>
     /// <returns>A completed (or cancelled) <see cref="ValueTask"/>.</returns>
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<DistributedLockReleased> context,
         CancellationToken cancellationToken
     )

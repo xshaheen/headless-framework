@@ -136,7 +136,7 @@ public sealed record ConnectivityProbeMessage;
 
 public sealed class ConnectivityProbeConsumer : IConsume<ConnectivityProbeMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<ConnectivityProbeMessage> context,
         CancellationToken cancellationToken
     )

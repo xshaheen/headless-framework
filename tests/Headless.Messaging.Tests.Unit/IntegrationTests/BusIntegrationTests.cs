@@ -401,10 +401,7 @@ public sealed class DirectTestConsumer : IConsume<DirectTestMessage>
         }
     }
 
-    public ValueTask<Result> ConsumeAsync(
-        ConsumeContext<DirectTestMessage> context,
-        CancellationToken cancellationToken
-    )
+    public ValueTask<Result> HandleAsync(ConsumeContext<DirectTestMessage> context, CancellationToken cancellationToken)
     {
         _ReceivedMessages.Enqueue(context.Message);
 
@@ -497,10 +494,7 @@ public sealed class DirectAnalyticsConsumer : IConsume<DirectTestMessage>
         _messageReceivedTcs = new TaskCompletionSource<bool>();
     }
 
-    public ValueTask<Result> ConsumeAsync(
-        ConsumeContext<DirectTestMessage> context,
-        CancellationToken cancellationToken
-    )
+    public ValueTask<Result> HandleAsync(ConsumeContext<DirectTestMessage> context, CancellationToken cancellationToken)
     {
         lock (_Lock)
         {
@@ -546,10 +540,7 @@ public sealed class DirectTestConsumerWithHeaders : IConsume<DirectTestMessage>
         _contextReceivedTcs = new TaskCompletionSource<bool>();
     }
 
-    public ValueTask<Result> ConsumeAsync(
-        ConsumeContext<DirectTestMessage> context,
-        CancellationToken cancellationToken
-    )
+    public ValueTask<Result> HandleAsync(ConsumeContext<DirectTestMessage> context, CancellationToken cancellationToken)
     {
         _ReceivedContexts.Enqueue(context);
         _contextReceivedTcs.TrySetResult(true);

@@ -453,7 +453,7 @@ public sealed class MessagingHealthCheckTests : TestBase
     {
         public const string Identity = "payments";
 
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<PaymentReceived> context,
             CancellationToken cancellationToken
         )

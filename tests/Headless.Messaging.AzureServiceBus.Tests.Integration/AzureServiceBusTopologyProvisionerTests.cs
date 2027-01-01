@@ -239,10 +239,10 @@ public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmula
 
     public sealed class OrderConsumer : IConsume<Order>, IConsume<Shipment>
     {
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(ConsumeContext<Order> context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
 
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<Shipment> context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(ConsumeContext<Shipment> context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 }

@@ -119,7 +119,7 @@ public static class TransportStartupRejectionConformance
 
     private sealed class EveryInstanceProbeConsumer : IConsume<StartupProbe>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<StartupProbe> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

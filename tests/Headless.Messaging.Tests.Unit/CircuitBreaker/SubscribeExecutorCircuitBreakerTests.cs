@@ -576,7 +576,7 @@ public sealed record CbTestMessage(string Id)
 [BusConsumer("tests.circuit-breaker")]
 public sealed class CbTestConsumer : IConsume<CbTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<CbTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<CbTestMessage> context, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult(Result.Success);
     }

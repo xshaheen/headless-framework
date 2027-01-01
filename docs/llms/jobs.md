@@ -119,7 +119,7 @@ builder.Services.AddHeadlessJobs(options =>
 [Job("maintenance.cleanup", Cron = "0 */5 * * * *", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class CleanupJob(ILogger<CleanupJob> logger) : IJob
 {
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken ct)
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken ct)
     {
         logger.LogInformation("Running cleanup");
         return ValueTask.FromResult(Result.Success);
@@ -130,7 +130,7 @@ public sealed class CleanupJob(ILogger<CleanupJob> logger) : IJob
 [Job("orders.process")]
 public sealed class ProcessOrderJob(IOrderService orders) : IJob<OrderRequest>
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext<OrderRequest> context, CancellationToken ct)
+    public async ValueTask<Result> HandleAsync(JobContext<OrderRequest> context, CancellationToken ct)
     {
         await orders.ProcessAsync(context.Request, ct);
 

@@ -18,13 +18,13 @@ public sealed partial class JobSectionTests
             "using System.Threading; using System.Threading.Tasks; using Headless.Jobs; using Headless.Primitives; ";
         const string first =
             usings
-            + "[Job(\"stable.contract\", ContractVersion = \"schema-v2\")] public sealed class OldName : IJob { public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default; }";
+            + "[Job(\"stable.contract\", ContractVersion = \"schema-v2\")] public sealed class OldName : IJob { public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => default; }";
         const string renamed =
             usings
-            + "[Job(\"stable.contract\", ContractVersion = \"schema-v2\")] public sealed class NewName : IJob { public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default; }";
+            + "[Job(\"stable.contract\", ContractVersion = \"schema-v2\")] public sealed class NewName : IJob { public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => default; }";
         const string other =
             usings
-            + "[Job(\"other.contract\", ContractVersion = \"v3\")] public sealed class Other : IJob { public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default; }";
+            + "[Job(\"other.contract\", ContractVersion = \"v3\")] public sealed class Other : IJob { public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => default; }";
         var referenceA = JobGeneratorTestHelper.EmitReference(
             "ContractReferenceA",
             "public sealed class ReferenceA { }",
@@ -120,14 +120,14 @@ public sealed partial class JobSectionTests
             )]
             public sealed class CreateInvoiceJob : IJob<CreateInvoice>
             {
-                public ValueTask<Result> ExecuteAsync(JobContext<CreateInvoice> context, CancellationToken cancellationToken) =>
+                public ValueTask<Result> HandleAsync(JobContext<CreateInvoice> context, CancellationToken cancellationToken) =>
                     ValueTask.FromResult(Result.Success);
             }
 
             [Job("invoice.cleanup")]
             public sealed class CleanupJob : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """,
             out var compilationDiagnostics
@@ -168,9 +168,9 @@ public sealed partial class JobSectionTests
             [Job("billing.ambiguous")]
             public sealed class Ambiguous : IJob, IJob<First>, IJob<Second>
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
-                public ValueTask<Result> ExecuteAsync(JobContext<First> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
-                public ValueTask<Result> ExecuteAsync(JobContext<Second> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext<First> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext<Second> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """
         );
@@ -197,14 +197,14 @@ public sealed partial class JobSectionTests
                 [Job("billing.send-invoice")]
                 public sealed class SendInvoice : IJob<InvoiceArgs>
                 {
-                    public ValueTask<Result> ExecuteAsync(JobContext<InvoiceArgs> context, CancellationToken cancellationToken) =>
+                    public ValueTask<Result> HandleAsync(JobContext<InvoiceArgs> context, CancellationToken cancellationToken) =>
                         ValueTask.FromResult(Result.Success);
                 }
 
                 [Job("billing.resend-invoice")]
                 public sealed class ResendInvoice : IJob<InvoiceArgs>
                 {
-                    public ValueTask<Result> ExecuteAsync(JobContext<InvoiceArgs> context, CancellationToken cancellationToken) =>
+                    public ValueTask<Result> HandleAsync(JobContext<InvoiceArgs> context, CancellationToken cancellationToken) =>
                         ValueTask.FromResult(Result.Success);
                 }
                 """,
@@ -273,7 +273,7 @@ public sealed partial class JobSectionTests
             [Job(null!)]
             public sealed class CloseDay : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """
         );
@@ -389,7 +389,7 @@ public sealed partial class JobSectionTests
             [Job("billing.close-day")]
             {{declaration}}
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """
         );
@@ -407,7 +407,7 @@ public sealed partial class JobSectionTests
                 [Job("billing.close-day")]
                 public sealed class CloseDay : IJob
                 {
-                    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
             }
             """
@@ -454,7 +454,7 @@ public sealed partial class JobSectionTests
                 public ValueTask InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken) => next(cancellationToken);
             }
 
-            [Job("test.known")] public sealed class KnownJob : IJob { public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success); }
+            [Job("test.known")] public sealed class KnownJob : IJob { public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success); }
             """,
             out _
         );
@@ -656,7 +656,7 @@ public sealed partial class JobSectionTests
             [JobExecuteMiddleware<ExecuteMiddleware>]
             public sealed class Create : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             [JobExecuteMiddleware<ExecuteMiddleware>]
@@ -666,7 +666,7 @@ public sealed partial class JobSectionTests
             [JobExecuteMiddleware<ExecuteMiddleware>(Function = "invoice.create")]
             public sealed class ExplicitLocalTarget : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """,
             out var compilationDiagnostics
@@ -720,7 +720,7 @@ public sealed partial class JobSectionTests
             [Job("producer.run")]
             public sealed class ProducerJob : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """,
             out var producerDiagnostics
@@ -774,7 +774,7 @@ public sealed partial class JobSectionTests
             [Job("local.run")]
             public sealed class LocalJob : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """,
             out var compilationDiagnostics
@@ -804,7 +804,7 @@ public sealed partial class JobSectionTests
             [JobExecuteMiddleware<PrivateJob.PrivateMiddleware>]
             public sealed class PrivateJob : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 
                 private sealed class PrivateMiddleware : IJobExecuteMiddleware
                 {
@@ -849,7 +849,7 @@ public sealed partial class JobSectionTests
             [JobExecuteMiddleware<GenericMiddleware<FileLocalArg>>]
             public sealed class PrivateGenericJob : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 
                 private sealed class PrivateArg;
             }
@@ -884,7 +884,7 @@ public sealed partial class JobSectionTests
                 [Job("jobs.first")]
                 public sealed class C : IJob
                 {
-                    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
             }
 
@@ -893,7 +893,7 @@ public sealed partial class JobSectionTests
                 [Job("jobs.second")]
                 public sealed class B_C : IJob
                 {
-                    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
             }
             """,
@@ -1043,7 +1043,7 @@ public sealed partial class JobSectionTests
             [Job("shop.close")]
             public sealed class CloseShop : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext c, CancellationToken t) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext c, CancellationToken t) => ValueTask.FromResult(Result.Success);
             }
             """,
             out var compilation
@@ -1097,7 +1097,7 @@ public sealed partial class JobSectionTests
             [Job("shop.close")]
             public sealed class CloseShop : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext c, CancellationToken t) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext c, CancellationToken t) => ValueTask.FromResult(Result.Success);
             }
             """,
             out var compilation,
@@ -1130,7 +1130,7 @@ public sealed partial class JobSectionTests
             [Job("shop.close")]
             public sealed class CloseShop : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext c, CancellationToken t) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext c, CancellationToken t) => ValueTask.FromResult(Result.Success);
             }
 
             public static class Setup
@@ -1174,7 +1174,7 @@ public sealed partial class JobSectionTests
             [Job("shop.close")]
             public sealed class CloseShop : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext c, CancellationToken t) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext c, CancellationToken t) => ValueTask.FromResult(Result.Success);
             }
             """,
             out var compilation
@@ -1208,7 +1208,7 @@ public sealed partial class JobSectionTests
             [Job("shop.close")]
             public sealed class CloseShop : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext c, CancellationToken t) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext c, CancellationToken t) => ValueTask.FromResult(Result.Success);
             }
             """,
             out var diagnostics
@@ -1255,7 +1255,7 @@ public sealed partial class JobSectionTests
             [Job("shop.dynamic-dup")]
             public sealed class DynamicDupJob : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """,
             out var diagnostics
@@ -1279,17 +1279,17 @@ public sealed partial class JobSectionTests
 
     [Theory]
     [InlineData(
-        "file sealed record SyncArgs; [Job(\"shop.sync\")] public sealed class SyncJob : IJob<SyncArgs> { ValueTask<Result> IJob<SyncArgs>.ExecuteAsync(JobContext<SyncArgs> c, CancellationToken t) => default; }",
+        "file sealed record SyncArgs; [Job(\"shop.sync\")] public sealed class SyncJob : IJob<SyncArgs> { ValueTask<Result> IJob<SyncArgs>.HandleAsync(JobContext<SyncArgs> c, CancellationToken t) => default; }",
         "SyncArgs",
         true
     )]
     [InlineData(
-        "[Job(\"shop.sync\")] public sealed class SyncJob : IJob<SyncJob.PrivateArgs> { private sealed record PrivateArgs; ValueTask<Result> IJob<PrivateArgs>.ExecuteAsync(JobContext<PrivateArgs> c, CancellationToken t) => default; }",
+        "[Job(\"shop.sync\")] public sealed class SyncJob : IJob<SyncJob.PrivateArgs> { private sealed record PrivateArgs; ValueTask<Result> IJob<PrivateArgs>.HandleAsync(JobContext<PrivateArgs> c, CancellationToken t) => default; }",
         "PrivateArgs",
         false
     )]
     [InlineData(
-        "[Job(\"shop.sync\")] public sealed class SyncJob : IJob<System.Collections.Generic.List<SyncJob.PrivateArgs>> { private sealed record PrivateArgs; ValueTask<Result> IJob<System.Collections.Generic.List<PrivateArgs>>.ExecuteAsync(JobContext<System.Collections.Generic.List<PrivateArgs>> c, CancellationToken t) => default; }",
+        "[Job(\"shop.sync\")] public sealed class SyncJob : IJob<System.Collections.Generic.List<SyncJob.PrivateArgs>> { private sealed record PrivateArgs; ValueTask<Result> IJob<System.Collections.Generic.List<PrivateArgs>>.HandleAsync(JobContext<System.Collections.Generic.List<PrivateArgs>> c, CancellationToken t) => default; }",
         "PrivateArgs",
         false
     )]
@@ -1339,7 +1339,7 @@ public sealed partial class JobSectionTests
             {
                 protected internal sealed record SecretArgs(int Id);
 
-                ValueTask<Result> IJob<SecretArgs>.ExecuteAsync(JobContext<SecretArgs> c, CancellationToken t) => ValueTask.FromResult(Result.Success);
+                ValueTask<Result> IJob<SecretArgs>.HandleAsync(JobContext<SecretArgs> c, CancellationToken t) => ValueTask.FromResult(Result.Success);
             }
             """,
             out var sharedDiagnostics,
@@ -1393,7 +1393,7 @@ public sealed partial class JobSectionTests
         [Job({{SymbolDisplay.FormatLiteral(identity, quote: true)}}{{extra}})]
         public sealed class {{className}} : IJob
         {
-            public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+            public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 

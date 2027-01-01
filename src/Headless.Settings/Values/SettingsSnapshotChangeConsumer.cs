@@ -32,7 +32,7 @@ internal sealed class SettingsSnapshotChangeConsumer(
     /// <summary>The consumer identity that <c>Tune</c> refers to.</summary>
     public const string Identity = "headless.settings.snapshot";
 
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<SettingChangedMessage> context,
         CancellationToken cancellationToken
     )

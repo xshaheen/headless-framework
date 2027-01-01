@@ -487,12 +487,12 @@ public sealed class ConsumerFailurePolicyResolutionTests : TestBase
 
     public sealed class LedgerProjection : IConsume<InvoiceIssued>, IConsume<OrderShipped>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<InvoiceIssued> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
 
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<OrderShipped> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

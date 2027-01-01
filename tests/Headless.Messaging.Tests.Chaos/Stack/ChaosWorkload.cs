@@ -88,7 +88,7 @@ public sealed class HostBehavior(string name, int seed)
 public sealed class ChaosWorkConsumer(MessageLedger ledger, HostBehavior host, WorkEffects? effects = null)
     : IConsume<ChaosWork>
 {
-    public async ValueTask<Result> ConsumeAsync(ConsumeContext<ChaosWork> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(ConsumeContext<ChaosWork> context, CancellationToken cancellationToken)
     {
         var key = context.Message.Key;
         var attempt = ledger.RecordStarted(key, host.Name);
@@ -131,7 +131,7 @@ public sealed class ChaosWorkConsumer(MessageLedger ledger, HostBehavior host, W
 /// <summary>Answers a <see cref="ChaosRequest"/> with one <see cref="ChaosReply"/> per handler run.</summary>
 public sealed class ChaosRequestConsumer(MessageLedger ledger, HostBehavior host, IQueue queue) : IConsume<ChaosRequest>
 {
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<ChaosRequest> context,
         CancellationToken cancellationToken
     )
@@ -157,7 +157,7 @@ public sealed class ChaosRequestConsumer(MessageLedger ledger, HostBehavior host
 /// <summary>Counts the replies that reach the caller's side.</summary>
 public sealed class ChaosReplyConsumer(MessageLedger ledger) : IConsume<ChaosReply>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<ChaosReply> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<ChaosReply> context, CancellationToken cancellationToken)
     {
         ledger.RecordReply(context.Message.Key);
         return ValueTask.FromResult(Result.Success);

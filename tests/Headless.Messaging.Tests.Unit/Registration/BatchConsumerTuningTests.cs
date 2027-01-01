@@ -721,12 +721,12 @@ public sealed record BatchQuote(decimal Price);
 /// <summary>A batch consumer of two messages under one identity.</summary>
 public sealed class ShipmentBatchLedger : IConsumeBatch<BatchOrderPlaced>, IConsumeBatch<BatchOrderShipped>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeBatchContext<BatchOrderPlaced> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeBatchContext<BatchOrderShipped> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);
@@ -735,12 +735,12 @@ public sealed class ShipmentBatchLedger : IConsumeBatch<BatchOrderPlaced>, ICons
 /// <summary>Handles one message in batches and another one at a time, which one identity cannot do.</summary>
 public sealed class MixedOrderLedger : IConsumeBatch<BatchOrderPlaced>, IConsume<BatchOrderShipped>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeBatchContext<BatchOrderPlaced> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<BatchOrderShipped> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);
@@ -749,12 +749,12 @@ public sealed class MixedOrderLedger : IConsumeBatch<BatchOrderPlaced>, IConsume
 /// <summary>Answers quote requests and handles orders in batches under one identity.</summary>
 public sealed class QuoteBatchDesk : IConsumeBatch<BatchOrderPlaced>, IRespond<BatchQuoteRequest, BatchQuote>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeBatchContext<BatchOrderPlaced> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);
 
-    public ValueTask<Result<BatchQuote>> RespondAsync(
+    public ValueTask<Result<BatchQuote>> HandleAsync(
         ConsumeContext<BatchQuoteRequest> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult<Result<BatchQuote>>(new BatchQuote(1));
@@ -763,7 +763,7 @@ public sealed class QuoteBatchDesk : IConsumeBatch<BatchOrderPlaced>, IRespond<B
 /// <summary>A single-message consumer of the message <see cref="OrderBatchProjection"/> handles in batches.</summary>
 public sealed class BatchOrderAuditor : IConsume<BatchOrderPlaced>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<BatchOrderPlaced> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);

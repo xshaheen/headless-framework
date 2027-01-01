@@ -7,7 +7,7 @@ namespace Headless.Jobs.Dashboard.Jwt.Demo;
 [Job(DemoJobIdentities.OrderProcessing)]
 public sealed class OrderProcessingJob : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         await Task.Delay(Random.Shared.Next(50, 200), cancellationToken);
 
@@ -18,7 +18,7 @@ public sealed class OrderProcessingJob : IJob
 [Job(DemoJobIdentities.DataSync)]
 public sealed class DataSyncJob : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         // ~25% failure rate — simulates sync timeout
         if (Random.Shared.Next(4) == 0)
@@ -39,7 +39,7 @@ public sealed class DataSyncJob : IJob
 [Job(DemoJobIdentities.ReportGeneration)]
 public sealed class ReportGenerationJob : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         await Task.Delay(Random.Shared.Next(100, 500), cancellationToken);
 
@@ -50,7 +50,7 @@ public sealed class ReportGenerationJob : IJob
 [Job(DemoJobIdentities.PaymentReconciliation)]
 public sealed class PaymentReconciliationJob : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         // ~20% failure rate — simulates reconciliation issues
         if (Random.Shared.Next(5) == 0)
@@ -77,7 +77,7 @@ public sealed class PaymentReconciliationJob : IJob
 [Job(DemoJobIdentities.CleanupExpiredSessions)]
 public sealed class CleanupExpiredSessionsJob : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         await Task.Delay(Random.Shared.Next(30, 100), cancellationToken);
 
@@ -88,7 +88,7 @@ public sealed class CleanupExpiredSessionsJob : IJob
 [Job(DemoJobIdentities.HealthCheck)]
 public sealed class HealthCheckJob : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         // ~10% failure rate
         if (Random.Shared.Next(10) == 0)

@@ -371,7 +371,7 @@ public sealed class ForwardingSequentialStateTests : TestBase
 
     public sealed class LedgerConsumer : IConsume<LedgerPosted>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<LedgerPosted> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -379,7 +379,7 @@ public sealed class ForwardingSequentialStateTests : TestBase
 
     public sealed class LedgerAuditConsumer : IConsume<LedgerPosted>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<LedgerPosted> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

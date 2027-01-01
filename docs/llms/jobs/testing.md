@@ -180,7 +180,7 @@ public static class DecisionHarnessExample
 
 ## Unit-test a handler
 
-Construct the job and a `JobContext` directly, and call `ExecuteAsync`. A typed job takes a `JobContext<TArgs>` built from a base context and the argument:
+Construct the job and a `JobContext` directly, and call `HandleAsync`. A typed job takes a `JobContext<TArgs>` built from a base context and the argument:
 
 ```csharp
 using Headless.Jobs;
@@ -189,7 +189,7 @@ using Headless.Primitives;
 [Job("orders.process")]
 public sealed class ProcessOrderJob(IOrderService orders) : IJob<OrderRequest>
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext<OrderRequest> context, CancellationToken ct)
+    public async ValueTask<Result> HandleAsync(JobContext<OrderRequest> context, CancellationToken ct)
     {
         await orders.ProcessAsync(context.Request, ct);
 
@@ -207,7 +207,7 @@ public static class ProcessOrderJobTest
             new OrderRequest("order-1")
         );
 
-        await job.ExecuteAsync(context, ct);
+        await job.HandleAsync(context, ct);
         // Assert on the IOrderService fake.
     }
 }

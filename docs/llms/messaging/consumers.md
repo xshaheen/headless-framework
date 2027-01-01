@@ -24,14 +24,14 @@ using Headless.Hosting;
 [BusConsumer("orders.projection")]
 public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
 [QueueConsumer("orders.fulfil-order")]
 public sealed class FulfilOrder : IConsume<FulfilOrderCommand>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<FulfilOrderCommand> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(ConsumeContext<FulfilOrderCommand> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
@@ -111,7 +111,7 @@ public static class PaymentWorkflowSignals
 [BusConsumer("orders.relay-payment-signal", FailurePolicy = typeof(SignalRelayFailurePolicy))]
 public sealed class PaymentSettledRelayConsumer(IJobScheduler jobs) : IConsume<PaymentSettledEvent>
 {
-    public async ValueTask<Result> ConsumeAsync(ConsumeContext<PaymentSettledEvent> context, CancellationToken ct)
+    public async ValueTask<Result> HandleAsync(ConsumeContext<PaymentSettledEvent> context, CancellationToken ct)
     {
         var payload = new PaymentSignalPayload(context.Message.ProviderRef, context.Message.Amount);
         var outcome = await jobs.SignalAsync(
@@ -344,7 +344,7 @@ public sealed class StockLevelProjection(AppDbContext db) : IConsumeBatch<StockC
 {
     public const string Identity = "inventory.stock-levels";
 
-    public async ValueTask<Result> ConsumeAsync(ConsumeBatchContext<StockChanged> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(ConsumeBatchContext<StockChanged> context, CancellationToken cancellationToken)
     {
         foreach (var message in context.Messages)
         {
@@ -442,7 +442,7 @@ No consume context is ambient while a batch runs, because no single message caus
 [QueueConsumer("orders.invoice-batch")]
 public sealed class InvoiceBatch : IConsumeBatch<OrderPlaced>
 {
-    public async ValueTask<Result> ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         var unit = context.GetRequiredUnitOfWork();
 
@@ -496,7 +496,7 @@ A competing Bus subscription gives one copy per consumer identity, shared by eve
 [BusConsumer("pricing.price-cache", EveryInstance = true)]
 public sealed class PriceCache(IPriceCacheStore store) : IConsume<PriceChanged>, IOnSubscriptionEstablished
 {
-    public async ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
     {
         await store.EvictAsync(context.Message.Sku, cancellationToken);
 

@@ -177,7 +177,7 @@ public sealed class ExpiringQuoteDesk : IRespond<ExpiringQuoteRequest, ExpiringQ
 
     public int Attempts => Volatile.Read(ref _attempts);
 
-    public async ValueTask<Result<ExpiringQuote>> RespondAsync(
+    public async ValueTask<Result<ExpiringQuote>> HandleAsync(
         ConsumeContext<ExpiringQuoteRequest> context,
         CancellationToken cancellationToken
     )
@@ -230,7 +230,7 @@ internal sealed class ExpiringQuoteModule : IMessagingModule
                 var typed = (ConsumeContext<ExpiringQuoteRequest>)context;
                 var reply = await services
                     .GetRequiredService<ExpiringQuoteDesk>()
-                    .RespondAsync(typed, cancellationToken)
+                    .HandleAsync(typed, cancellationToken)
                     .ConfigureAwait(false);
                 return typed.RecordReply(reply);
             }

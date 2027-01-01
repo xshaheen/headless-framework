@@ -88,7 +88,7 @@ public sealed class MethodMatcherCacheInboxTests : TestBase
     [BusConsumer(_ConsumerIdentity)]
     private sealed class BusInboxConsumer : IConsume<SelectorTestMessage>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<SelectorTestMessage> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -97,7 +97,7 @@ public sealed class MethodMatcherCacheInboxTests : TestBase
     [QueueConsumer(_ConsumerIdentity)]
     private sealed class QueueInboxConsumer : IConsume<SelectorTestMessage>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<SelectorTestMessage> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

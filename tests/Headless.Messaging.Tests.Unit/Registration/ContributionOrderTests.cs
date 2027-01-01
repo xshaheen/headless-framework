@@ -209,7 +209,7 @@ public sealed class ContributionOrderTests : TestBase
     [BusConsumer(_BeforeIdentity)]
     public sealed class ContributedBusHandler : IConsume<ContributedBusMessage>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<ContributedBusMessage> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -218,7 +218,7 @@ public sealed class ContributionOrderTests : TestBase
     [BusConsumer(_BeforeIdentity)]
     public sealed class OtherContributedBusHandler : IConsume<ContributedBusMessage>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<ContributedBusMessage> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -227,7 +227,7 @@ public sealed class ContributionOrderTests : TestBase
     [QueueConsumer(_AfterIdentity)]
     public sealed class ContributedQueueHandler : IConsume<ContributedQueueMessage>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<ContributedQueueMessage> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

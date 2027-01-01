@@ -76,7 +76,7 @@ Azure Service Bus, Amazon SQS, and Redis Streams retry a lost broker inside thei
           "name": "orders.placed",
           "contractVersion": "1",
           "consumerType": "MyApp.Orders.OrderPlacedConsumer",
-          "handlerMethod": "ConsumeAsync"
+          "handlerMethod": "HandleAsync"
         }
       ],
       "concurrency": 8,
@@ -98,7 +98,7 @@ Azure Service Bus, Amazon SQS, and Redis Streams retry a lost broker inside thei
           "name": "inventory.stock-changed",
           "contractVersion": "1",
           "consumerType": "MyApp.Inventory.StockLevelProjection",
-          "handlerMethod": "ConsumeAsync"
+          "handlerMethod": "HandleAsync"
         }
       ],
       "concurrency": 2,
@@ -128,7 +128,7 @@ Azure Service Bus, Amazon SQS, and Redis Streams retry a lost broker inside thei
 }
 ```
 
-- **One entry per identity and lane**, ordered by identity, then lane. An identity that owns a Queue message and consumes Bus messages has an entry on each lane. `messages` lists every message the entry consumes, with its contract version, the handling class in `consumerType`, and the method in `handlerMethod`: `ConsumeAsync` for `IConsume<T>` and `IConsumeBatch<T>`, `RespondAsync` for `IRespond<TRequest, TResponse>`.
+- **One entry per identity and lane**, ordered by identity, then lane. An identity that owns a Queue message and consumes Bus messages has an entry on each lane. `messages` lists every message the entry consumes, with its contract version, the handling class in `consumerType`, and the method in `handlerMethod`, which is always `HandleAsync`. A message that an `IRespond<TRequest, TResponse>` answers also has `responseType`, the type of its answer.
 - **`delivery`** is `competing` or `every-instance`. **`runState`** is `runs-here` when this host starts clients for the entry, and `registered-not-run-here` when its `ConsumeOnly` filter leaves the entry out. An every-instance consumer always runs here.
 - **`transport`** appears only on a consumer bound to a [named transport](transports.md#named-transports), with its name.
 - **`consumeOnly`** appears only on a competing consumer of a host that calls `ConsumeOnly`: `listed` or `not-listed`.

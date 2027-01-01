@@ -31,7 +31,7 @@ public sealed class GatedConsumer : IConsume<GatedEvent>
         _gate.TrySetResult();
     }
 
-    public async ValueTask<Result> ConsumeAsync(ConsumeContext<GatedEvent> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(ConsumeContext<GatedEvent> context, CancellationToken cancellationToken)
     {
         _started.TrySetResult();
         await _gate.Task.WaitAsync(cancellationToken);
@@ -54,7 +54,7 @@ public sealed class GatedModule : IMessagingModule
             static (services, context, cancellationToken) =>
                 ActivatorUtilities
                     .GetServiceOrCreateInstance<GatedConsumer>(services)
-                    .ConsumeAsync((ConsumeContext<GatedEvent>)context, cancellationToken)
+                    .HandleAsync((ConsumeContext<GatedEvent>)context, cancellationToken)
         );
     }
 }

@@ -251,7 +251,7 @@ public sealed partial class OutboxBridgeIntegrationTests
         DeadlineEvidence evidence
     ) : IConsume<OrderShipped>
     {
-        public async ValueTask<Result> ConsumeAsync(
+        public async ValueTask<Result> HandleAsync(
             ConsumeContext<OrderShipped> context,
             CancellationToken cancellationToken
         )
@@ -293,7 +293,7 @@ public sealed partial class OutboxBridgeIntegrationTests
 
     private sealed class DeadlineJob : Headless.Jobs.IJob
     {
-        public ValueTask<Result> ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 

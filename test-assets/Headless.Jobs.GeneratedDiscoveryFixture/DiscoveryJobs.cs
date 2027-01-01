@@ -45,7 +45,7 @@ public sealed class DiscoveryJobs(DiscoveryProbe probe) : IJob<DiscoveryRequest>
 {
     public const string FunctionName = "tests.discovery.generated";
 
-    public ValueTask<Result> ExecuteAsync(JobContext<DiscoveryRequest> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(JobContext<DiscoveryRequest> context, CancellationToken cancellationToken)
     {
         probe.RecordExecution(context.Request);
         return ValueTask.FromResult(Result.Success);
@@ -57,7 +57,7 @@ public sealed class DiscoveryCloseDay(DiscoveryProbe probe) : IJob, IDisposable
 {
     public const string FunctionName = "tests.discovery.close-day";
 
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         probe.RecordExecution(this);
         return ValueTask.FromResult(Result.Success);

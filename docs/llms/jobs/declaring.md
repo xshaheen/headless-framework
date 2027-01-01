@@ -9,7 +9,7 @@ packages:
 
 ## Declaring a job
 
-A job is a class that implements `IJob` or `IJob<TArgs>` and carries `[Job(identity)]`. `ExecuteAsync` receives a `JobContext` (or `JobContext<TArgs>`, whose `Request` holds the deserialized argument) and the cancellation token, and returns `ValueTask<Result>`: `Result.Success`, or the error that ended the work. [Failures](failures.md#return-an-error) says what each error does to the run.
+A job is a class that implements `IJob` or `IJob<TArgs>` and carries `[Job(identity)]`. `HandleAsync` receives a `JobContext` (or `JobContext<TArgs>`, whose `Request` holds the deserialized argument) and the cancellation token, and returns `ValueTask<Result>`: `Result.Success`, or the error that ended the work. [Failures](failures.md#return-an-error) says what each error does to the run.
 
 ```csharp
 using Headless.Jobs;
@@ -34,7 +34,7 @@ public sealed class OrdersFailurePolicy : FailurePolicy
 )]
 public sealed class DailyReportJob(IReportService reports) : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         await reports.BuildDailyAsync(cancellationToken);
 
@@ -46,7 +46,7 @@ public sealed class DailyReportJob(IReportService reports) : IJob
 [Job("orders.process", FailurePolicy = typeof(OrdersFailurePolicy))]
 public sealed class ProcessOrderJob(IOrderService orders) : IJob<ProcessOrderArgs>
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext<ProcessOrderArgs> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext<ProcessOrderArgs> context, CancellationToken cancellationToken)
     {
         await orders.ProcessAsync(context.Request.OrderId, cancellationToken);
 
@@ -202,7 +202,7 @@ Declare it with stage-specific generic attributes. An assembly-level attribute a
 [JobExecuteMiddleware<InvoiceExecutionMiddleware>]
 public sealed class CreateInvoiceJob : IJob<InvoiceRequest>
 {
-    public ValueTask<Result> ExecuteAsync(JobContext<InvoiceRequest> context, CancellationToken ct) => ValueTask.FromResult(Result.Success);
+    public ValueTask<Result> HandleAsync(JobContext<InvoiceRequest> context, CancellationToken ct) => ValueTask.FromResult(Result.Success);
 }
 ```
 

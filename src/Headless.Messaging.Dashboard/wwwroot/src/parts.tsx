@@ -1168,8 +1168,17 @@ export interface MessagingConsumer {
   runState: 'runs-here' | 'registered-not-run-here'
   /** Whether the host's consume-only list names the consumer; missing when the host has no such list. */
   consumeOnly?: 'listed' | 'not-listed'
-  /** Each message it consumes, with the type that implements it and the method that handles it, when the host says. */
-  messages: { name: string; contractVersion: string; consumerType?: string | null; handlerMethod?: string | null }[]
+  /**
+   * Each message it consumes, with the type that implements it and the method that handles it, when the host says.
+   * `responseType` is what a responder answers with; missing when the consumer answers nothing.
+   */
+  messages: {
+    name: string
+    contractVersion: string
+    consumerType?: string | null
+    handlerMethod?: string | null
+    responseType?: string
+  }[]
   concurrency: number
   /** Whether it handles the messages that share a routing affinity key one at a time; missing when it does not. */
   sequential?: boolean

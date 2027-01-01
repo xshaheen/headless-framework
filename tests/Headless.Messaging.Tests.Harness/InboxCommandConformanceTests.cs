@@ -573,7 +573,7 @@ public abstract class InboxCommandConformanceTests : TestBase
     public sealed class InboxCommandConsumer(IServiceProvider services, CommandState state)
         : IConsume<InboxCommandMessage>
     {
-        public async ValueTask<Result> ConsumeAsync(
+        public async ValueTask<Result> HandleAsync(
             ConsumeContext<InboxCommandMessage> context,
             CancellationToken cancellationToken
         )
@@ -589,7 +589,7 @@ public abstract class InboxCommandConformanceTests : TestBase
     public sealed class InboxCommandNoticeConsumer(IServiceProvider services, CommandState state)
         : IConsume<InboxCommandNotice>
     {
-        public async ValueTask<Result> ConsumeAsync(
+        public async ValueTask<Result> HandleAsync(
             ConsumeContext<InboxCommandNotice> context,
             CancellationToken cancellationToken
         )

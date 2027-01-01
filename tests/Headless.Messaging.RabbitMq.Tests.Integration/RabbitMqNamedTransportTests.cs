@@ -171,7 +171,7 @@ public sealed class InternalOrderProjection(BridgeProbe probe) : IConsume<Partne
 {
     public const string Identity = "bridge.internal-projection";
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<PartnerOrderShipped> context,
         CancellationToken cancellationToken
     )
@@ -185,7 +185,7 @@ public sealed class PartnerOrderSync(BridgeProbe probe) : IConsume<PartnerOrderS
 {
     public const string Identity = "bridge.partner-sync";
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<PartnerOrderShipped> context,
         CancellationToken cancellationToken
     )
@@ -218,5 +218,5 @@ public sealed class BridgeModule : IMessagingModule
         static (services, context, cancellationToken) =>
             ActivatorUtilities
                 .CreateInstance<TConsumer>(services)
-                .ConsumeAsync((ConsumeContext<PartnerOrderShipped>)context, cancellationToken);
+                .HandleAsync((ConsumeContext<PartnerOrderShipped>)context, cancellationToken);
 }

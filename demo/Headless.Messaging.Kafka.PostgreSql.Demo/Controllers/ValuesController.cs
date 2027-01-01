@@ -225,7 +225,7 @@ public record KafkaPing(DateTime Value)
 [QueueConsumer("kafka-postgresql.message")]
 public sealed class KafkaMessageConsumer : IConsume<KafkaMessage>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<KafkaMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<KafkaMessage> context, CancellationToken cancellationToken)
     {
         Console.WriteLine($"Subscriber output message: {context.Message.Value.ToString(CultureInfo.InvariantCulture)}");
         return ValueTask.FromResult(Result.Success);
@@ -235,7 +235,7 @@ public sealed class KafkaMessageConsumer : IConsume<KafkaMessage>
 [QueueConsumer("kafka-postgresql.ping")]
 public sealed class KafkaPingConsumer : IConsume<KafkaPing>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<KafkaPing> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<KafkaPing> context, CancellationToken cancellationToken)
     {
         Console.WriteLine($"Subscriber output ping: {context.Message.Value.ToString(CultureInfo.InvariantCulture)}");
         return ValueTask.FromResult(Result.Success);

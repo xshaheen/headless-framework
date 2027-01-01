@@ -111,7 +111,7 @@ public sealed class ConsumerDispatchTests : TestBase
 
     public sealed class StockProjection(Log log) : IConsume<Stocked>
     {
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<Stocked> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<Stocked> context, CancellationToken cancellationToken)
         {
             log.Messages.Add(context.Message.Sku);
             log.Consumers.Add(this);

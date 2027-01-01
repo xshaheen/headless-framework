@@ -505,7 +505,7 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
 
 public sealed class CallbackOrderShippedConsumer : IConsume<CallbackOrderShipped>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<CallbackOrderShipped> context,
         CancellationToken cancellationToken
     )

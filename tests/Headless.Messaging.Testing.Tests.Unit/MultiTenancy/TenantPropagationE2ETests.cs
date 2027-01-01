@@ -26,7 +26,7 @@ public sealed record TenantOrderEvent(string OrderId)
 public sealed class TenantCapturingConsumer(ICurrentTenant currentTenant, TenantCapture capture)
     : IConsume<TenantOrderEvent>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<TenantOrderEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<TenantOrderEvent> context, CancellationToken cancellationToken)
     {
         capture.Record(context.Message.OrderId, context.TenantId, currentTenant.Id);
         return ValueTask.FromResult(Result.Success);
@@ -45,7 +45,7 @@ public sealed record TenantOrderUpstream(string OrderId)
 /// </summary>
 public sealed class ChainedRepublishConsumer(IBus publisher) : IConsume<TenantOrderUpstream>
 {
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<TenantOrderUpstream> context,
         CancellationToken cancellationToken
     )
@@ -66,7 +66,7 @@ public sealed class FlakyTenantConsumer(ICurrentTenant currentTenant, TenantCapt
 {
     private readonly ConcurrentDictionary<string, int> _attempts = new(StringComparer.Ordinal);
 
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<TenantOrderEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<TenantOrderEvent> context, CancellationToken cancellationToken)
     {
         var attempt = _attempts.AddOrUpdate(context.Message.OrderId, 1, (_, prev) => prev + 1);
         capture.Record(context.Message.OrderId, context.TenantId, currentTenant.Id);

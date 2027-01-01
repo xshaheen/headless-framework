@@ -597,7 +597,7 @@ public sealed class CancellationExecutorTestConsumer : IConsume<CancellationExec
 {
     public const string Identity = "tests.subscribe-executor";
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<CancellationExecutorTestMessage> context,
         CancellationToken cancellationToken
     )

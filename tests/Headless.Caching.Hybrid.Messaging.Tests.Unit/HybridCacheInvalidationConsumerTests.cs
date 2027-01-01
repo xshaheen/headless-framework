@@ -25,7 +25,7 @@ public sealed class HybridCacheInvalidationConsumerTests : TestBase
         var message = new CacheInvalidationMessage { InstanceId = "node-a", Key = "key" };
 
         // when
-        (await consumer.ConsumeAsync(_CreateContext(message), AbortToken)).ThrowIfFailed();
+        (await consumer.HandleAsync(_CreateContext(message), AbortToken)).ThrowIfFailed();
 
         // then
         await first.Received(1).OnInvalidationAsync(message, AbortToken);

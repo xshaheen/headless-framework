@@ -269,7 +269,7 @@ public sealed class TransportProbe
 
 public sealed class InternalShipmentProjection(TransportProbe probe) : IConsume<OrderShipped>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken)
     {
         probe.Record(probe.Internal, context.Message.OrderId);
         return ValueTask.FromResult(Result.Success);
@@ -278,7 +278,7 @@ public sealed class InternalShipmentProjection(TransportProbe probe) : IConsume<
 
 public sealed class PartnerShipmentSync(TransportProbe probe) : IConsume<OrderShipped>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken)
     {
         probe.Record(probe.Partner, context.Message.OrderId);
         return ValueTask.FromResult(Result.Success);
@@ -308,5 +308,5 @@ public sealed class OrdersModule : IMessagingModule
         static (services, context, cancellationToken) =>
             ActivatorUtilities
                 .CreateInstance<TConsumer>(services)
-                .ConsumeAsync((ConsumeContext<OrderShipped>)context, cancellationToken);
+                .HandleAsync((ConsumeContext<OrderShipped>)context, cancellationToken);
 }

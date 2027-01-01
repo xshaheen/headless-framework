@@ -361,7 +361,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
 [BusConsumer("tests.settings.changed-watcher", EveryInstance = true)]
 public sealed class AppSettingChangedConsumer : IConsume<SettingChangedMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<SettingChangedMessage> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);

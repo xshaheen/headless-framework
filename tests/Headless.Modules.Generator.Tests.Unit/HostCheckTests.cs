@@ -41,7 +41,7 @@ public sealed class HostCheckTests : TestBase
             [Job("{{identity}}")]
             public sealed class {{name}} : IJob{{argumentList}}
             {
-                public ValueTask<Result> ExecuteAsync(JobContext{{argumentList}} context, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> HandleAsync(JobContext{{argumentList}} context, CancellationToken cancellationToken) => default;
             }
             """;
     }
@@ -50,7 +50,7 @@ public sealed class HostCheckTests : TestBase
         [{{lane}}Consumer("{{identity}}")]
         public sealed class {{name}} : IConsume<{{message}}>
         {
-            public ValueTask<Result> ConsumeAsync(ConsumeContext<{{message}}> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+            public ValueTask<Result> HandleAsync(ConsumeContext<{{message}}> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 
@@ -58,14 +58,14 @@ public sealed class HostCheckTests : TestBase
         [QueueConsumer("{{identity}}")]
         public sealed class {{name}} : IRespond<{{request}}, Quote>
         {
-            public ValueTask<Result<Quote>> RespondAsync(ConsumeContext<{{request}}> context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result<Quote>> HandleAsync(ConsumeContext<{{request}}> context, CancellationToken cancellationToken) => default;
         }
         """;
 
     private static string _Answer(string name, string response) => $$"""
         public sealed class {{name}} : IRequestHandler<Total, Result<{{response}}>>
         {
-            public ValueTask<Result<{{response}}>> Handle(Total request, CancellationToken cancellationToken) => default;
+            public ValueTask<Result<{{response}}>> HandleAsync(Total request, CancellationToken cancellationToken) => default;
         }
         """;
 
@@ -331,7 +331,7 @@ public sealed class HostCheckTests : TestBase
             public static class Sender { public static ValueTask<Result> Go(ISender sender) => sender.Send(new Place(1)); }
             public sealed class Left<T> : IRequestHandler<Place>
             {
-                public ValueTask<Result> Handle(Place request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> HandleAsync(Place request, CancellationToken cancellationToken) => default;
             }
             """;
         const string sent = "HA022: The request 'Shop.Contracts.Place' is sent by 'Shop.One'";

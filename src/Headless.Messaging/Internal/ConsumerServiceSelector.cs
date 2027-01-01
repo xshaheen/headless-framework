@@ -75,7 +75,6 @@ internal sealed class ConsumerServiceSelector(IServiceProvider serviceProvider) 
             var descriptor = new ConsumerExecutorDescriptor
             {
                 ConsumerType = consumer.ConsumerType,
-                MethodName = consumer.IsResponder ? nameof(IRespond<,>.RespondAsync) : nameof(IConsume<>.ConsumeAsync),
                 MessageType = consumer.MessageType,
                 MessageBinding = consumer.MessageBinding,
                 MessageName = consumer.MessageName,

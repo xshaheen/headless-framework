@@ -23,7 +23,7 @@ public sealed class HostCachingTests : TestBase
         public sealed record Ping : IRequest;
         public sealed class PingHandler : IRequestHandler<Ping>
         {
-            public ValueTask<Result> Handle(Ping request, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> HandleAsync(Ping request, CancellationToken cancellationToken) => default;
         }
         """;
 

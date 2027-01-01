@@ -30,7 +30,7 @@ public sealed class LedgerFailurePolicy : FailurePolicy
 [Job("billing.sync-invoice", FailurePolicy = typeof(LedgerFailurePolicy))]
 public sealed class SyncInvoiceJob : IJob<SyncInvoiceArgs>
 {
-    public ValueTask<Result> ExecuteAsync(JobContext<SyncInvoiceArgs> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(JobContext<SyncInvoiceArgs> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 ```
@@ -79,7 +79,7 @@ using Headless.Reliability;
 [Job("maintenance.purge-drafts", Cron = "0 0 * * * *", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class PurgeDraftsJob : IJob
 {
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -132,7 +132,7 @@ Catch an exception inside the job when it should end the run at once or count as
 [Job("orders.process")]
 public sealed class ProcessOrderJob(ILogger<ProcessOrderJob> logger) : IJob<OrderRequest>
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext<OrderRequest> context, CancellationToken ct)
+    public async ValueTask<Result> HandleAsync(JobContext<OrderRequest> context, CancellationToken ct)
     {
         try
         {
@@ -172,7 +172,7 @@ public sealed record CloseOrderArgs(Guid OrderId);
 [Job("orders.close")]
 public sealed class CloseOrderJob(ISender sender) : IJob<CloseOrderArgs>
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext<CloseOrderArgs> context, CancellationToken ct) =>
+    public async ValueTask<Result> HandleAsync(JobContext<CloseOrderArgs> context, CancellationToken ct) =>
         await sender.Send(new CloseOrder(context.Request.OrderId), ct);
 }
 ```
@@ -199,7 +199,7 @@ Throw `TerminateExecutionException` to stop a run at once without spending retry
 ```csharp
 using Headless.Jobs;
 
-// Called from a job's ExecuteAsync.
+// Called from a job's HandleAsync.
 private static void StopIfUnrecoverable(bool configurationValid, bool permanentFailure)
 {
     if (!configurationValid)

@@ -415,7 +415,7 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
 
         public TaskCompletionSource Established { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
         {
             Received.TrySetResult();
 

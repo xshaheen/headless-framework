@@ -18,7 +18,7 @@ public sealed class PlaceOrderValidator : AbstractValidator<PlaceOrder>
 public sealed class PlaceOrderHandler(ShopDbContext db, IUnitOfWorkFactory unitOfWork, ISettingManager settings)
     : IRequestHandler<PlaceOrder, Result<OrderView>>
 {
-    public async ValueTask<Result<OrderView>> Handle(PlaceOrder request, CancellationToken cancellationToken)
+    public async ValueTask<Result<OrderView>> HandleAsync(PlaceOrder request, CancellationToken cancellationToken)
     {
         var limit = await settings.GetAsync(OrderSettings.MaxQuantity, cancellationToken);
 

@@ -189,7 +189,7 @@ public class ValuesController(IBus producer, IUnitOfWorkFactory unitOfWork) : Co
 [BusConsumer("rabbitmq-sqlserver.person")]
 public sealed class PersonConsumer : IConsume<Person>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<Person> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<Person> context, CancellationToken cancellationToken)
     {
         Console.WriteLine(
             string.Create(

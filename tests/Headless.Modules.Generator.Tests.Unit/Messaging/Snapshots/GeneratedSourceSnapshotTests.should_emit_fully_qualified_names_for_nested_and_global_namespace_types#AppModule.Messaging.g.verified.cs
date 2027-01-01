@@ -42,9 +42,9 @@ namespace Messaging.SourceGenerator.Tests
             switch (context)
             {
                 case global::Headless.Messaging.ConsumeContext<global::Billing.Payload> typed:
-                    return await ((global::Headless.Messaging.IConsume<global::Billing.Payload>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
+                    return await ((global::Headless.Messaging.IConsume<global::Billing.Payload>)consumer).HandleAsync(typed, cancellationToken).ConfigureAwait(false);
                 case global::Headless.Messaging.ConsumeContext<global::GlobalMessage> typed:
-                    return await ((global::Headless.Messaging.IConsume<global::GlobalMessage>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
+                    return await ((global::Headless.Messaging.IConsume<global::GlobalMessage>)consumer).HandleAsync(typed, cancellationToken).ConfigureAwait(false);
                 default:
                     throw new global::System.InvalidOperationException("Consumer Billing.Handlers.Nested does not consume " + context.MessageType.FullName + ".");
             }

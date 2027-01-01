@@ -54,9 +54,9 @@ public sealed class GeneratedSourceSnapshotTests : TestBase
 
             public sealed class OrderHandler : IRequestHandler<GetOrder, Result<string>>, IRequestHandler<CancelOrder>
             {
-                public ValueTask<Result<string>> Handle(GetOrder request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result<string>> HandleAsync(GetOrder request, CancellationToken cancellationToken) => default;
 
-                public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> HandleAsync(CancelOrder request, CancellationToken cancellationToken) => default;
             }
             """,
             out var diagnostics
@@ -187,7 +187,7 @@ public sealed class GeneratedSourceSnapshotTests : TestBase
 
             public sealed class CancelOrderHandler(Orders orders) : IRequestHandler<CancelOrder>
             {
-                public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> HandleAsync(CancelOrder request, CancellationToken cancellationToken) => default;
             }
 
             public sealed record OrderPaid(int Id);
@@ -195,13 +195,13 @@ public sealed class GeneratedSourceSnapshotTests : TestBase
             [BusConsumer("orders.payment")]
             public sealed class PaymentConsumer : IConsume<OrderPaid>
             {
-                public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPaid> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(ConsumeContext<OrderPaid> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             [Job("orders.close")]
             public sealed class CloseOrders : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             public sealed class OrderEndpoints : IEndpointGroup

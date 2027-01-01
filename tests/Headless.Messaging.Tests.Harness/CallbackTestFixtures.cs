@@ -18,7 +18,7 @@ public sealed class MessageCollector<TMessage> : IConsume<TMessage>
     public IReadOnlyCollection<TMessage> ReceivedMessages =>
         _receivedContexts.Select(context => context.Message).ToArray();
 
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken)
     {
         lock (_lock)
         {
@@ -166,7 +166,7 @@ public sealed class CallbackRequestConsumer : IConsume<CallbackRequestMessage>
     private bool _attempted;
     private TaskCompletionSource<bool> _attemptTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<CallbackRequestMessage> context,
         CancellationToken cancellationToken
     )
@@ -243,7 +243,7 @@ public sealed class CallbackRequestConsumer : IConsume<CallbackRequestMessage>
 
 public sealed class CallbackQueueRequestConsumer : IConsume<CallbackQueueRequestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<CallbackQueueRequestMessage> context,
         CancellationToken cancellationToken
     )
@@ -316,7 +316,7 @@ public sealed class CallbackFailureRequestConsumer : IConsume<CallbackFailureReq
     private bool _attempted;
     private TaskCompletionSource<bool> _attemptTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<CallbackFailureRequestMessage> context,
         CancellationToken cancellationToken
     )
@@ -374,7 +374,7 @@ public sealed class CallbackFailureRequestConsumer : IConsume<CallbackFailureReq
 
 public sealed class FanOutConsumerA : IConsume<FanOutRequestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<FanOutRequestMessage> context,
         CancellationToken cancellationToken
     )
@@ -386,7 +386,7 @@ public sealed class FanOutConsumerA : IConsume<FanOutRequestMessage>
 
 public sealed class FanOutConsumerB : IConsume<FanOutRequestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<FanOutRequestMessage> context,
         CancellationToken cancellationToken
     )
@@ -398,7 +398,7 @@ public sealed class FanOutConsumerB : IConsume<FanOutRequestMessage>
 
 public sealed class IsolationKeepConsumer : IConsume<IsolationRequestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<IsolationRequestMessage> context,
         CancellationToken cancellationToken
     )
@@ -410,7 +410,7 @@ public sealed class IsolationKeepConsumer : IConsume<IsolationRequestMessage>
 
 public sealed class IsolationRewriteConsumer : IConsume<IsolationRequestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<IsolationRequestMessage> context,
         CancellationToken cancellationToken
     )
@@ -423,7 +423,7 @@ public sealed class IsolationRewriteConsumer : IConsume<IsolationRequestMessage>
 
 public sealed class ChainRequestConsumer : IConsume<ChainRequestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<ChainRequestMessage> context,
         CancellationToken cancellationToken
     )
@@ -436,7 +436,7 @@ public sealed class ChainRequestConsumer : IConsume<ChainRequestMessage>
 
 public sealed class ChainIntermediateConsumer : IConsume<ChainIntermediateResponse>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<ChainIntermediateResponse> context,
         CancellationToken cancellationToken
     )

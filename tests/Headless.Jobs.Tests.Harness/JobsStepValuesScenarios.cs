@@ -1875,9 +1875,7 @@ public sealed class StepValuesTestModule : IJobsModule
 
     public sealed class StepValuesJob : IJob<StepValuesArgs>
     {
-        public ValueTask<Result> ExecuteAsync(
-            JobContext<StepValuesArgs> context,
-            CancellationToken cancellationToken
-        ) => ValueTask.FromResult(Result.Success);
+        public ValueTask<Result> HandleAsync(JobContext<StepValuesArgs> context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

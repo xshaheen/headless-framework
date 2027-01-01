@@ -106,7 +106,7 @@ public sealed class RequestDeadlineTests : TestBase
         host.Clock.Advance(TimeSpan.FromSeconds(6));
         var busConsumer = new ConsumerExecutorDescriptor
         {
-            MethodName = "ConsumeAsync",
+            MethodName = "HandleAsync",
             Lane = MessageLane.Bus,
             ConsumerType = typeof(QuoteResponder),
             MessageType = typeof(PriceQuoteRequest),

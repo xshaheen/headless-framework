@@ -301,7 +301,7 @@ public sealed class AwsTopologyProvisionerTests(LocalStackTestFixture fixture) :
 
     public sealed class PaidConsumer(Recorder recorder) : IConsume<Paid>
     {
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<Paid> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<Paid> context, CancellationToken cancellationToken)
         {
             recorder.Bus.TrySetResult();
             return ValueTask.FromResult(Result.Success);
@@ -310,7 +310,7 @@ public sealed class AwsTopologyProvisionerTests(LocalStackTestFixture fixture) :
 
     public sealed class OrderConsumer(Recorder recorder) : IConsume<Order>
     {
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
         {
             recorder.Queue.TrySetResult();
             return ValueTask.FromResult(Result.Success);

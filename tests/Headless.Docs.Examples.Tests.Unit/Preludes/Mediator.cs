@@ -22,7 +22,7 @@ namespace DocsPrelude
 
     public sealed class CreateOrderHandler : IRequestHandler<CreateOrder, Result<CreateOrderResponse>>
     {
-        public ValueTask<Result<CreateOrderResponse>> Handle(
+        public ValueTask<Result<CreateOrderResponse>> HandleAsync(
             CreateOrder request,
             CancellationToken cancellationToken
         ) => default;
@@ -34,6 +34,6 @@ namespace DocsPrelude
 
     public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
     {
-        public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) => default;
+        public ValueTask<Result> HandleAsync(CancelOrder request, CancellationToken cancellationToken) => default;
     }
 }

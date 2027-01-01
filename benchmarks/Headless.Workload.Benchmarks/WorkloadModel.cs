@@ -54,7 +54,7 @@ public sealed class CompletionTracker
 [QueueConsumer("workload.order-placed")]
 public sealed class OrderPlacedConsumer(CompletionTracker tracker) : IConsume<OrderPlaced>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         tracker.Complete(context.Message.OrderId);
 
@@ -65,7 +65,7 @@ public sealed class OrderPlacedConsumer(CompletionTracker tracker) : IConsume<Or
 [Job("workload.process-order", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class ProcessOrderJob(CompletionTracker tracker) : IJob<ProcessOrder>
 {
-    public ValueTask<Result> ExecuteAsync(JobContext<ProcessOrder> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(JobContext<ProcessOrder> context, CancellationToken cancellationToken)
     {
         tracker.Complete(context.Request.OrderId);
 

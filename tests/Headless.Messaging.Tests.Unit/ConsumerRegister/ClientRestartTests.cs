@@ -511,7 +511,7 @@ public sealed class ClientRestartTests : TestBase
     {
         public const string Identity = "tests.restart.hook";
 
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<PipelineRefund> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

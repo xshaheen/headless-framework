@@ -126,12 +126,12 @@ public sealed record BatchOrderPlaced(string OrderId)
 /// <summary>A batch consumer that also implements the single-message contract, so a module can redeclare it as one.</summary>
 public sealed class OrderBatchProjection : IConsumeBatch<BatchOrderPlaced>, IConsume<BatchOrderPlaced>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeBatchContext<BatchOrderPlaced> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<BatchOrderPlaced> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);

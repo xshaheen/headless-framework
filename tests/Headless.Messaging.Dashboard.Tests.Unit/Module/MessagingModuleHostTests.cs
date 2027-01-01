@@ -334,7 +334,7 @@ public sealed class MessagingModuleHostTests : TestBase
             AbortToken
         );
         failed.ExceptionInfo =
-            "TimeoutException: The consumer did not acknowledge within 30 s.\n   at Billing.ChargeConsumer.ConsumeAsync()";
+            "TimeoutException: The consumer did not acknowledge within 30 s.\n   at Billing.ChargeConsumer.HandleAsync()";
         (await storage.ChangeReceiveStateAsync(failed, StatusName.Failed, cancellationToken: AbortToken))
             .Should()
             .BeTrue();
@@ -429,15 +429,15 @@ public sealed class MessagingModuleHostTests : TestBase
     }
 
     [Theory]
-    [InlineData("TimeoutException: timed out\n   at Consumer.ConsumeAsync()", "TimeoutException: timed out")]
+    [InlineData("TimeoutException: timed out\n   at Consumer.HandleAsync()", "TimeoutException: timed out")]
     [InlineData("### AggregateException:\nIOException: disk full\n###", "IOException: disk full")]
     [InlineData("\n  InvalidOperationException: late  \n", "InvalidOperationException: late")]
     [InlineData(
-        "SubscriberExecutionFailedException: timed out\n   at Consumer.ConsumeAsync()\nTimeoutException: timed out\n   at Consumer.ConsumeAsync()",
+        "SubscriberExecutionFailedException: timed out\n   at Consumer.HandleAsync()\nTimeoutException: timed out\n   at Consumer.HandleAsync()",
         "TimeoutException: timed out"
     )]
     [InlineData(
-        "SubscriberExecutionFailedException: first line\nsecond line of the same message\n   at Consumer.ConsumeAsync()",
+        "SubscriberExecutionFailedException: first line\nsecond line of the same message\n   at Consumer.HandleAsync()",
         "SubscriberExecutionFailedException: first line"
     )]
     public void should_read_the_line_that_names_a_stored_failure(string stored, string expected)

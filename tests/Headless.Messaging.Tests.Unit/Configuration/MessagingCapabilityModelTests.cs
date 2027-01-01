@@ -715,7 +715,7 @@ public sealed class MessagingCapabilityModelTests : TestBase
     [BusConsumer("orders-projection")]
     private sealed class SharedConsumer : IConsume<SharedContract>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<SharedContract> context,
             CancellationToken cancellationToken
         )

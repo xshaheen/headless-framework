@@ -19,7 +19,7 @@ public sealed record CoordinatedOrderPlaced(string Id)
 
 public sealed class CoordinatedOrderPlacedConsumer : IConsume<CoordinatedOrderPlaced>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<CoordinatedOrderPlaced> context,
         CancellationToken cancellationToken
     )
@@ -35,7 +35,7 @@ public sealed record StandaloneOrderPlaced(string Id)
 
 public sealed class StandaloneOrderPlacedConsumer : IConsume<StandaloneOrderPlaced>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<StandaloneOrderPlaced> context,
         CancellationToken cancellationToken
     )

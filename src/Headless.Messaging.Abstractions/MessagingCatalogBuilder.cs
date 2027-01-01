@@ -210,7 +210,7 @@ public sealed class MessagingCatalogBuilder
     /// <typeparam name="TResponse">The response type the class answers <typeparamref name="TRequest"/> with.</typeparam>
     /// <param name="identity">The consumer identity from the attribute.</param>
     /// <param name="dispatch">
-    /// The generated dispatch of the responder class, which records the value <c>RespondAsync</c> returned on the
+    /// The generated dispatch of the responder class, which records the value <c>HandleAsync</c> returned on the
     /// delivery's context.
     /// </param>
     /// <param name="failurePolicy">
@@ -391,8 +391,8 @@ public sealed class MessagingCatalogBuilder
 /// Runs one attribute-declared consumer for one delivery. The build generates one per consumer class, and leaves it to
 /// Messaging for a class that has nothing around its call:
 /// it builds the class from the delivery's service scope, switches on the message type of <paramref name="context"/>, and
-/// calls the matching <see cref="IConsume{TMessage}.ConsumeAsync"/> with the typed context. For a request the class
-/// answers, it calls <see cref="IRespond{TRequest, TResponse}.RespondAsync"/> instead and records the returned value on
+/// calls the matching <see cref="IConsume{TMessage}.HandleAsync"/> with the typed context. For a request the class
+/// answers, it calls <see cref="IRespond{TRequest, TResponse}.HandleAsync"/> instead and records the returned value on
 /// <paramref name="context"/> as the reply.
 /// </summary>
 /// <param name="services">The service provider of the delivery's scope.</param>
@@ -410,7 +410,7 @@ public delegate ValueTask<Result> MessageConsumerDispatch(
 /// Runs one attribute-declared batch consumer for one batch. The build generates one per consumer class
 /// that implements <see cref="IConsumeBatch{TMessage}"/>: it builds the class from the batch's service scope, switches on
 /// the message type of <paramref name="context"/>, and calls the matching
-/// <see cref="IConsumeBatch{TMessage}.ConsumeAsync"/> with the typed batch context.
+/// <see cref="IConsumeBatch{TMessage}.HandleAsync"/> with the typed batch context.
 /// </summary>
 /// <param name="services">The service provider of the batch's scope.</param>
 /// <param name="context">The typed <see cref="ConsumeBatchContext{TMessage}"/> of the batch.</param>

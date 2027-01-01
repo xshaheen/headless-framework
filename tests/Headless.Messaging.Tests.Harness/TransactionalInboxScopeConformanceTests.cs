@@ -488,7 +488,7 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
     public sealed class InboxScopeConsumer(InboxScopeDbContext db, AttemptScope scope, ExecutionState state)
         : IConsume<InboxScopeMessage>
     {
-        public async ValueTask<Result> ConsumeAsync(
+        public async ValueTask<Result> HandleAsync(
             ConsumeContext<InboxScopeMessage> context,
             CancellationToken cancellationToken
         )

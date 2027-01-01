@@ -228,7 +228,7 @@ internal sealed class KeySequencingProbe
 
 internal sealed class KeySequencedOrderConsumer(KeySequencingProbe probe) : IConsume<KeySequencedOrder>
 {
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<KeySequencedOrder> context,
         CancellationToken cancellationToken
     )
@@ -263,7 +263,7 @@ internal sealed class KeySequencingConformanceModule : IMessagingModule
             static (services, context, cancellationToken) =>
                 ActivatorUtilities
                     .CreateInstance<KeySequencedOrderConsumer>(services)
-                    .ConsumeAsync((ConsumeContext<KeySequencedOrder>)context, cancellationToken)
+                    .HandleAsync((ConsumeContext<KeySequencedOrder>)context, cancellationToken)
         );
     }
 }

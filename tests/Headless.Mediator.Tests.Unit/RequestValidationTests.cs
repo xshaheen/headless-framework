@@ -256,7 +256,7 @@ public sealed class RequestValidationTests : TestBase
 
     internal sealed class TestRequestHandler(HandlerCalls calls) : IRequestHandler<TestRequest>
     {
-        public ValueTask<Result> Handle(TestRequest request, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(TestRequest request, CancellationToken cancellationToken)
         {
             calls.Count++;
 
@@ -266,7 +266,7 @@ public sealed class RequestValidationTests : TestBase
 
     internal sealed class SecretRequestHandler : IRequestHandler<SecretRequest, Result<string>>
     {
-        public ValueTask<Result<string>> Handle(SecretRequest request, CancellationToken cancellationToken) =>
+        public ValueTask<Result<string>> HandleAsync(SecretRequest request, CancellationToken cancellationToken) =>
             ValueTask.FromResult<Result<string>>(request.ProductId);
     }
 

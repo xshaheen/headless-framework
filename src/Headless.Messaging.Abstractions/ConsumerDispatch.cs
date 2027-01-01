@@ -8,7 +8,7 @@ namespace Headless.Messaging;
 
 /// <summary>
 /// The <see cref="MessageConsumerDispatch"/> of every consumer class that has one constructor and nothing around its
-/// <see cref="IConsume{TMessage}.ConsumeAsync"/> call: no lifecycle hooks and nothing to release. The build generates a
+/// <see cref="IConsume{TMessage}.HandleAsync"/> call: no lifecycle hooks and nothing to release. The build generates a
 /// dispatch for any other class.
 /// </summary>
 /// <typeparam name="TConsumer">The consumer class.</typeparam>
@@ -41,6 +41,6 @@ internal static class ConsumerDispatch<
             );
         }
 
-        return await consumer.ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
+        return await consumer.HandleAsync(typed, cancellationToken).ConfigureAwait(false);
     }
 }

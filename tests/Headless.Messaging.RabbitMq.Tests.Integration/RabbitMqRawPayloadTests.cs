@@ -277,7 +277,7 @@ public sealed class RabbitMqRawPayloadTests(RabbitMqFixture fixture) : TestBase
 
         public ConcurrentQueue<RawRunReceipt> Received { get; } = new();
 
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<RawRun> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<RawRun> context, CancellationToken cancellationToken)
         {
             Received.Enqueue(
                 new RawRunReceipt(

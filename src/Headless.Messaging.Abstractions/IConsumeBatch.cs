@@ -29,7 +29,7 @@ namespace Headless.Messaging;
 /// <code>
 /// public sealed class OrderProjection(AppDb db) : IConsumeBatch&lt;OrderPlaced&gt;
 /// {
-///     public async ValueTask&lt;Result&gt; ConsumeAsync(
+///     public async ValueTask&lt;Result&gt; HandleAsync(
 ///         ConsumeBatchContext&lt;OrderPlaced&gt; context,
 ///         CancellationToken cancellationToken
 ///     )
@@ -63,5 +63,5 @@ public interface IConsumeBatch<TMessage>
     /// <see cref="Result.Success"/> to commit the batch. A returned error rolls the whole batch back, as a throw
     /// does: every message in it is charged the attempt and runs again, at the end alone.
     /// </returns>
-    ValueTask<Result> ConsumeAsync(ConsumeBatchContext<TMessage> context, CancellationToken cancellationToken);
+    ValueTask<Result> HandleAsync(ConsumeBatchContext<TMessage> context, CancellationToken cancellationToken);
 }

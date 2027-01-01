@@ -325,7 +325,7 @@ public sealed class TransportConnectivityTests : TestBase
     [BusConsumer("tests.transport-connectivity.probe")]
     private sealed class ConnectivityProbeConsumer : IConsume<ConnectivityProbe>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<ConnectivityProbe> context,
             CancellationToken cancellationToken
         )

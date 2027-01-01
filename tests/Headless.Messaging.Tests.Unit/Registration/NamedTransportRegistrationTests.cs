@@ -439,7 +439,7 @@ public sealed class NamedTransportRegistrationTests : TestBase
 
     public sealed class NamedTransportInternalProjection : IConsume<NamedTransportOrderShipped>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<NamedTransportOrderShipped> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -447,7 +447,7 @@ public sealed class NamedTransportRegistrationTests : TestBase
 
     public sealed class NamedTransportPartnerSync : IConsume<NamedTransportOrderShipped>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<NamedTransportOrderShipped> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -455,7 +455,7 @@ public sealed class NamedTransportRegistrationTests : TestBase
 
     public sealed class NamedTransportQuoteDesk : IRespond<NamedTransportGetQuote, NamedTransportQuote>
     {
-        public ValueTask<Result<NamedTransportQuote>> RespondAsync(
+        public ValueTask<Result<NamedTransportQuote>> HandleAsync(
             ConsumeContext<NamedTransportGetQuote> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult<Result<NamedTransportQuote>>(new NamedTransportQuote(1));

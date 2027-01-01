@@ -123,7 +123,7 @@ public sealed class MediatorMetricsTests : TestBase
 
     internal sealed class ActHandler : IRequestHandler<Act>
     {
-        public ValueTask<Result> Handle(Act request, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(Act request, CancellationToken cancellationToken) =>
             ValueTask.FromResult(request.Run());
     }
 }

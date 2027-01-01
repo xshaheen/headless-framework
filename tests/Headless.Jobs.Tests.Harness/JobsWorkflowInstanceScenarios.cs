@@ -815,7 +815,7 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
 
     public sealed class StepJob : IJob<WorkflowStepArgs>
     {
-        public ValueTask<Result> ExecuteAsync(
+        public ValueTask<Result> HandleAsync(
             JobContext<WorkflowStepArgs> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -823,7 +823,7 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
 
     public sealed class FailingStepJob : IJob<WorkflowFailingStepArgs>
     {
-        public ValueTask<Result> ExecuteAsync(
+        public ValueTask<Result> HandleAsync(
             JobContext<WorkflowFailingStepArgs> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -831,7 +831,7 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
 
     public sealed class HeldStepJob : IJob<WorkflowHeldStepArgs>
     {
-        public ValueTask<Result> ExecuteAsync(
+        public ValueTask<Result> HandleAsync(
             JobContext<WorkflowHeldStepArgs> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -839,7 +839,7 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
 
     public sealed class StubbornStepJob : IJob<WorkflowStubbornStepArgs>
     {
-        public ValueTask<Result> ExecuteAsync(
+        public ValueTask<Result> HandleAsync(
             JobContext<WorkflowStubbornStepArgs> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -847,7 +847,7 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
 
     public sealed class JoinJob : IJob<WorkflowJoinArgs>
     {
-        public ValueTask<Result> ExecuteAsync(
+        public ValueTask<Result> HandleAsync(
             JobContext<WorkflowJoinArgs> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -855,7 +855,7 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
 
     public sealed class UnrelatedJob : IJob
     {
-        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 }

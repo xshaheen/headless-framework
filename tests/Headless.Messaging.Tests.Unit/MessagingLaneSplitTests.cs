@@ -599,7 +599,7 @@ public sealed class MessagingLaneSplitTests : TestBase
     [BusConsumer("tests.lane-split.bus")]
     private sealed class TestBusConsumer : IConsume<TestMessage>
     {
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
         {
             return ValueTask.FromResult(Result.Success);
         }
@@ -608,7 +608,7 @@ public sealed class MessagingLaneSplitTests : TestBase
     [QueueConsumer("tests.lane-split.queue")]
     private sealed class TestQueueConsumer : IConsume<TestMessage>
     {
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
         {
             return ValueTask.FromResult(Result.Success);
         }

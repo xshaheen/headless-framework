@@ -15,7 +15,7 @@ internal sealed class SinglePoolJob : IJob<SinglePoolJobArgs>
 {
     public const string Function = "tests.single-pool";
 
-    public ValueTask<Result> ExecuteAsync(JobContext<SinglePoolJobArgs> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(JobContext<SinglePoolJobArgs> context, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult(Result.Success);
     }

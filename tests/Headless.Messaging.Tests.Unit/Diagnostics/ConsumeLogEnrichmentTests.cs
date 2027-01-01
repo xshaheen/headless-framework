@@ -338,7 +338,7 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
     private sealed class BusProbeConsumer(ConsumeRecorder recorder, ILogger<BusProbeConsumer> logger)
         : IConsume<BusProbe>
     {
-        public async ValueTask<Result> ConsumeAsync(
+        public async ValueTask<Result> HandleAsync(
             ConsumeContext<BusProbe> context,
             CancellationToken cancellationToken
         )
@@ -353,7 +353,7 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
     private sealed class QueueProbeConsumer(ConsumeRecorder recorder, ILogger<QueueProbeConsumer> logger)
         : IConsume<QueueProbe>
     {
-        public async ValueTask<Result> ConsumeAsync(
+        public async ValueTask<Result> HandleAsync(
             ConsumeContext<QueueProbe> context,
             CancellationToken cancellationToken
         )

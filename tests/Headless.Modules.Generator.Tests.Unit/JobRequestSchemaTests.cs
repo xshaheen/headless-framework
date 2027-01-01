@@ -303,7 +303,7 @@ public sealed class JobRequestSchemaTests : TestBase
                 [Job("app.run")]
                 public sealed class Run : IJob<Request>
                 {
-                    public ValueTask<Result> ExecuteAsync(JobContext<Request> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                    public ValueTask<Result> HandleAsync(JobContext<Request> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
             }
             """;

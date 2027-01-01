@@ -58,7 +58,7 @@ internal sealed class NotificationDispatchConsumer(NotificationSendExecutor exec
     /// <summary>The durable consumer identity that <c>Tune</c> refers to.</summary>
     public const string Identity = "headless.notifications.dispatch";
 
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<NotificationDispatchMessage> context,
         CancellationToken cancellationToken
     )
@@ -82,7 +82,7 @@ internal sealed class NotificationDispatchJob(NotificationSendExecutor executor)
     /// <summary>The durable Jobs identity that <c>Tune</c> and configuration refer to.</summary>
     public const string Identity = "headless.notifications.dispatch";
 
-    public async ValueTask<Result> ExecuteAsync(
+    public async ValueTask<Result> HandleAsync(
         JobContext<NotificationDispatchMessage> context,
         CancellationToken cancellationToken
     )

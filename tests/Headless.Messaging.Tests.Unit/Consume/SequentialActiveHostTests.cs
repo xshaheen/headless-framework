@@ -387,7 +387,7 @@ public sealed class SequentialActiveHostTests : TestBase
     {
         public const string Identity = "tests.named.sequential.orders";
 
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<NamedSequentialOrder> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

@@ -1445,7 +1445,7 @@ public sealed class FailingTestSubscriber : IConsume<FailingTestMessage>
     /// </remarks>
     public int FailedAttempts => Volatile.Read(ref _failedAttempts);
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<FailingTestMessage> context,
         CancellationToken cancellationToken
     )

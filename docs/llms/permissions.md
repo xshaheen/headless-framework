@@ -171,7 +171,7 @@ Consume it with an [every-instance consumer](messaging/consumers.md#every-instan
 [BusConsumer("app.reload-role-permissions", EveryInstance = true)]
 public sealed class ReloadRolePermissions(MyPolicyCache cache) : IConsume<PermissionGrantChangedMessage>, IOnSubscriptionEstablished
 {
-    public async ValueTask<Result> ConsumeAsync(ConsumeContext<PermissionGrantChangedMessage> context, CancellationToken ct)
+    public async ValueTask<Result> HandleAsync(ConsumeContext<PermissionGrantChangedMessage> context, CancellationToken ct)
     {
         var message = context.Message;
 

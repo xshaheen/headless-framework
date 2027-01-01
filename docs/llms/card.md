@@ -425,7 +425,7 @@ public sealed class PlaceOrderValidator : AbstractValidator<PlaceOrder>
 public sealed class PlaceOrderHandler(ShopDbContext db, IUnitOfWorkFactory unitOfWork, ISettingManager settings)
     : IRequestHandler<PlaceOrder, Result<OrderView>>
 {
-    public async ValueTask<Result<OrderView>> Handle(PlaceOrder request, CancellationToken cancellationToken)
+    public async ValueTask<Result<OrderView>> HandleAsync(PlaceOrder request, CancellationToken cancellationToken)
     {
         var limit = await settings.GetAsync(OrderSettings.MaxQuantity, cancellationToken);
 
@@ -488,7 +488,7 @@ public sealed record OrderView(Guid Id, string Reference, string ProductId, int 
 public sealed class GetOrderHandler(ShopDbContext db, ICache cache, ICurrentTenant tenant)
     : IRequestHandler<GetOrder, Result<OrderView>>
 {
-    public async ValueTask<Result<OrderView>> Handle(GetOrder request, CancellationToken cancellationToken)
+    public async ValueTask<Result<OrderView>> HandleAsync(GetOrder request, CancellationToken cancellationToken)
     {
         var cached = await cache.GetOrAddAsync(
             OrderCache.View,
@@ -598,10 +598,7 @@ public sealed class ProductSales : Entity<Guid>, IMultiTenant, IHasConcurrencySt
 [BusConsumer("orders.count-sales")]
 public sealed class CountSales(ShopDbContext db) : IConsume<OrderPlaced>
 {
-    public async ValueTask<Result> ConsumeAsync(
-        ConsumeContext<OrderPlaced> context,
-        CancellationToken cancellationToken
-    )
+    public async ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         var message = context.Message;
         var sales = await db.ProductSales.FirstOrDefaultAsync(x => x.ProductId == message.ProductId, cancellationToken);
@@ -644,7 +641,7 @@ public sealed class OrderJobFailurePolicy : FailurePolicy
 public sealed class ConfirmOrder(ShopDbContext db, ICache cache) : IJob<ConfirmOrderArgs>
 {
     // A job can run more than once, so a second run must leave the same result as the first.
-    public async ValueTask<Result> ExecuteAsync(
+    public async ValueTask<Result> HandleAsync(
         JobContext<ConfirmOrderArgs> context,
         CancellationToken cancellationToken
     )

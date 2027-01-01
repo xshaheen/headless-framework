@@ -42,7 +42,7 @@ internal sealed class TabularImportConfirmFailurePolicy : FailurePolicy
 internal sealed class TabularImportConfirmJob(ITabularImportPipeline pipeline, ICurrentTenant currentTenant)
     : IJob<TabularImportConfirmArgs>
 {
-    public async ValueTask<Result> ExecuteAsync(
+    public async ValueTask<Result> HandleAsync(
         JobContext<TabularImportConfirmArgs> context,
         CancellationToken cancellationToken
     )
@@ -67,7 +67,7 @@ internal sealed class TabularImportConfirmJob(ITabularImportPipeline pipeline, I
 )]
 internal sealed class TabularImportSweepJob(ITabularImportSweeper sweeper) : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         await sweeper.SweepExpiredAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
 
@@ -80,7 +80,7 @@ internal sealed class TabularImportSweepJob(ITabularImportSweeper sweeper) : IJo
 internal sealed class TabularImportConfirmConsumer(ITabularImportPipeline pipeline, ICurrentTenant currentTenant)
     : IConsume<TabularImportConfirmArgs>
 {
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<TabularImportConfirmArgs> context,
         CancellationToken cancellationToken
     )

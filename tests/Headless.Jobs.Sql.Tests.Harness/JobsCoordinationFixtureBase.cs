@@ -1894,7 +1894,7 @@ public sealed record CoordinatedFacadeRequest(Guid Id, string Value);
 /// </summary>
 public sealed class CoordinatedJob : IJob
 {
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 

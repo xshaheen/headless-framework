@@ -161,10 +161,7 @@ public sealed class SharedConsumeScopeIntegrationTests : TestBase
     private sealed class ScopedClassConsumer(ScopedExecutionRecorder recorder, ScopedExecutionDependency dependency)
         : IConsume<ScopedMessage>
     {
-        public ValueTask<Result> ConsumeAsync(
-            ConsumeContext<ScopedMessage> context,
-            CancellationToken cancellationToken
-        )
+        public ValueTask<Result> HandleAsync(ConsumeContext<ScopedMessage> context, CancellationToken cancellationToken)
         {
             recorder.RecordClassHandler(dependency.Id);
             return ValueTask.FromResult(Result.Success);

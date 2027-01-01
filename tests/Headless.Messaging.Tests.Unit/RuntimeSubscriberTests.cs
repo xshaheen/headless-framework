@@ -662,7 +662,7 @@ public sealed class RuntimeSubscriberTests : TestBase
     [BusConsumer("compiled.group")]
     private sealed class CompiledBusConsumer : IConsume<RuntimeMessage>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<RuntimeMessage> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -671,7 +671,7 @@ public sealed class RuntimeSubscriberTests : TestBase
     [BusConsumer("other.group")]
     private sealed class AlternateCompiledBusConsumer : IConsume<OtherRuntimeMessage>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<OtherRuntimeMessage> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

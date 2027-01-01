@@ -527,7 +527,7 @@ public sealed class RecordingInfrastructureTests : TestBase
 
     internal sealed class DualLaneBusOrderConsumer : IConsume<BusOrderContract>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<BusOrderContract> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

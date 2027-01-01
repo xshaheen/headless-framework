@@ -100,7 +100,7 @@ internal static class Program
 [Job(Program.FunctionName, FailurePolicy = typeof(NoRetryFailurePolicy))]
 internal sealed class CancellationProcessJob : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         _ = context;
         await Console.Out.WriteLineAsync("USER_CODE", cancellationToken).ConfigureAwait(false);

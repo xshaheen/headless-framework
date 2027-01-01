@@ -735,7 +735,7 @@ public abstract class SimulationRecordingConsumer<TMessage> : IConsume<TMessage>
 {
     private readonly Channel<TMessage> _received = Channel.CreateUnbounded<TMessage>();
 
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken)
     {
         _received.Writer.TryWrite(context.Message);
         return ValueTask.FromResult(Result.Success);

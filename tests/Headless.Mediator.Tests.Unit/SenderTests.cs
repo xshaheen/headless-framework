@@ -334,7 +334,7 @@ public sealed class SenderTests : TestBase
 
     internal sealed class GetGreetingHandler : IRequestHandler<GetGreeting, Result<string>>
     {
-        public ValueTask<Result<string>> Handle(GetGreeting request, CancellationToken cancellationToken) =>
+        public ValueTask<Result<string>> HandleAsync(GetGreeting request, CancellationToken cancellationToken) =>
             ValueTask.FromResult<Result<string>>($"Hello {request.Name}");
     }
 
@@ -342,15 +342,17 @@ public sealed class SenderTests : TestBase
 
     internal sealed class GetLoudGreetingHandler(ISender sender) : IRequestHandler<GetLoudGreeting, Result<string>>
     {
-        public async ValueTask<Result<string>> Handle(GetLoudGreeting request, CancellationToken cancellationToken) =>
-            (await sender.Send(new GetGreeting(request.Name), cancellationToken)).GetValueOrThrow().ToUpperInvariant();
+        public async ValueTask<Result<string>> HandleAsync(
+            GetLoudGreeting request,
+            CancellationToken cancellationToken
+        ) => (await sender.Send(new GetGreeting(request.Name), cancellationToken)).GetValueOrThrow().ToUpperInvariant();
     }
 
     internal sealed record CountLetters(string Text) : IRequest<Result<int>>;
 
     internal sealed class CountLettersHandler : IRequestHandler<CountLetters, Result<int>>
     {
-        public ValueTask<Result<int>> Handle(CountLetters request, CancellationToken cancellationToken) =>
+        public ValueTask<Result<int>> HandleAsync(CountLetters request, CancellationToken cancellationToken) =>
             ValueTask.FromResult<Result<int>>(request.Text.Length);
     }
 
@@ -369,14 +371,14 @@ public sealed class SenderTests : TestBase
             IRequestHandler<Forward>,
             IRequestHandler<ForwardNumber, Result<int>>
     {
-        public ValueTask<Result> Handle(Record request, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(Record request, CancellationToken cancellationToken)
         {
             trace.Add($"handler:{request.Text}");
 
             return ValueTask.FromResult(Result.Success);
         }
 
-        public async ValueTask<Result> Handle(WaitFor request, CancellationToken cancellationToken)
+        public async ValueTask<Result> HandleAsync(WaitFor request, CancellationToken cancellationToken)
         {
             await request.Gate;
             trace.Add("handler:waited");
@@ -384,9 +386,9 @@ public sealed class SenderTests : TestBase
             return Result.Success;
         }
 
-        public ValueTask<Result> Handle(Forward request, CancellationToken cancellationToken) => new(request.Task);
+        public ValueTask<Result> HandleAsync(Forward request, CancellationToken cancellationToken) => new(request.Task);
 
-        public ValueTask<Result<int>> Handle(ForwardNumber request, CancellationToken cancellationToken) =>
+        public ValueTask<Result<int>> HandleAsync(ForwardNumber request, CancellationToken cancellationToken) =>
             new(request.Task);
     }
 
@@ -394,7 +396,7 @@ public sealed class SenderTests : TestBase
 
     internal sealed class GetTokenHandler : IRequestHandler<GetToken, Result<(string Name, CancellationToken Token)>>
     {
-        public ValueTask<Result<(string Name, CancellationToken Token)>> Handle(
+        public ValueTask<Result<(string Name, CancellationToken Token)>> HandleAsync(
             GetToken request,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult<Result<(string Name, CancellationToken Token)>>((request.Name, cancellationToken));
@@ -406,12 +408,12 @@ public sealed class SenderTests : TestBase
         : IRequestHandler<Describe, Result<string>>,
             IRequestHandler<Describe, Result<int>>
     {
-        ValueTask<Result<string>> IRequestHandler<Describe, Result<string>>.Handle(
+        ValueTask<Result<string>> IRequestHandler<Describe, Result<string>>.HandleAsync(
             Describe request,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult<Result<string>>(request.Text);
 
-        ValueTask<Result<int>> IRequestHandler<Describe, Result<int>>.Handle(
+        ValueTask<Result<int>> IRequestHandler<Describe, Result<int>>.HandleAsync(
             Describe request,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult<Result<int>>(request.Text.Length);

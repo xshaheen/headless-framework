@@ -145,7 +145,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
 
     private sealed class RoutingJob : Headless.Jobs.IJob
     {
-        public ValueTask<Result> ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 }

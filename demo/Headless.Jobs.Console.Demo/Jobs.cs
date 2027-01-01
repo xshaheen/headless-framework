@@ -9,7 +9,7 @@ namespace Headless.Jobs.Console.Demo;
 [Job("console-demo.hello-world", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class HelloWorldJob : IJob
 {
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         System.Console.WriteLine($"[Console] Hello from Jobs! Id={context.Id}, ScheduledFor={context.ScheduledFor:O}");

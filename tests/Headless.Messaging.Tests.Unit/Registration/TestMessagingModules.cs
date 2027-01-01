@@ -57,7 +57,7 @@ public sealed class HostControlProbe
 
 public sealed class BillingInvoiceProjection(HostControlProbe probe) : IConsume<InvoiceIssued>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken)
     {
         probe.Record($"billing {context.Message.Number}");
         return ValueTask.FromResult(Result.Success);
@@ -66,7 +66,7 @@ public sealed class BillingInvoiceProjection(HostControlProbe probe) : IConsume<
 
 public sealed class BillingPriceCache(HostControlProbe probe) : IConsume<PriceChanged>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
     {
         probe.Record($"price {context.Message.Sku}");
         return ValueTask.FromResult(Result.Success);
@@ -75,19 +75,19 @@ public sealed class BillingPriceCache(HostControlProbe probe) : IConsume<PriceCh
 
 public sealed class RivalInvoiceProjection : IConsume<InvoiceIssued>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
 public sealed class RivalShipmentProjection : IConsume<OrderShipped>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
 public sealed class OrdersShipmentProjection(HostControlProbe probe) : IConsume<OrderShipped>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken)
     {
         probe.Record($"orders {context.Message.OrderId}");
         return ValueTask.FromResult(Result.Success);
@@ -96,7 +96,7 @@ public sealed class OrdersShipmentProjection(HostControlProbe probe) : IConsume<
 
 public sealed class BillingIssueInvoice : IConsume<IssueInvoiceCommand>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<IssueInvoiceCommand> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);
@@ -104,7 +104,7 @@ public sealed class BillingIssueInvoice : IConsume<IssueInvoiceCommand>
 
 public sealed class OrdersIssueInvoice : IConsume<IssueInvoiceCommand>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<IssueInvoiceCommand> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);
@@ -244,7 +244,7 @@ internal static class TestConsumers
         where TConsumer : class, IConsume<TMessage>
         where TMessage : class =>
         static (services, context, cancellationToken) =>
-            Create<TConsumer>(services).ConsumeAsync((ConsumeContext<TMessage>)context, cancellationToken);
+            Create<TConsumer>(services).HandleAsync((ConsumeContext<TMessage>)context, cancellationToken);
 
     // Mirrors the generated subscription hook: build the consumer the same way its dispatch does and call the hook.
     public static SubscriptionEstablishedDispatch SubscriptionHook<TConsumer>()

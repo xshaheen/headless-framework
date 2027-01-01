@@ -120,7 +120,7 @@ public sealed class HandlerRunLedger
 /// </summary>
 public sealed class BacklogConsumer(HandlerRunLedger ledger) : IConsume<BacklogMessage>
 {
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<BacklogMessage> context,
         CancellationToken cancellationToken
     )
@@ -136,7 +136,7 @@ public sealed class BacklogConsumer(HandlerRunLedger ledger) : IConsume<BacklogM
 /// <summary>Records each attempt, then fails with an exception the retry classification treats as transient.</summary>
 public sealed class TerminalFailureConsumer(HandlerRunLedger ledger) : IConsume<TerminalFailureMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<TerminalFailureMessage> context,
         CancellationToken cancellationToken
     )

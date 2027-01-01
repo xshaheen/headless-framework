@@ -617,7 +617,7 @@ public sealed class ConsumerRegistryTests : TestBase
 
     private sealed class TestConsumer : IConsume<TestMessage>
     {
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
         {
             return ValueTask.FromResult(Result.Success);
         }
@@ -625,7 +625,7 @@ public sealed class ConsumerRegistryTests : TestBase
 
     private sealed class OtherConsumer : IConsume<TestMessage>
     {
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
         {
             return ValueTask.FromResult(Result.Success);
         }
@@ -1079,7 +1079,7 @@ public sealed class ConsumerRegistryTests : TestBase
 
     private sealed class OtherMessageConsumer : IConsume<OtherMessage>
     {
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<OtherMessage> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<OtherMessage> context, CancellationToken cancellationToken)
         {
             return ValueTask.FromResult(Result.Success);
         }

@@ -1088,7 +1088,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
     [BusConsumer("tests.bridge.ship")]
     internal sealed class ShipOrderConsumer(BridgeTestDbContext db, EmissionEvidence evidence) : IConsume<ShipOrder>
     {
-        public async ValueTask<Result> ConsumeAsync(
+        public async ValueTask<Result> HandleAsync(
             ConsumeContext<ShipOrder> context,
             CancellationToken cancellationToken
         )
@@ -1160,7 +1160,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
     internal sealed class TenantOrderCompletedConsumer(ICurrentTenant currentTenant, TenantConsumeEvidence evidence)
         : IConsume<TenantOrderCompleted>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<TenantOrderCompleted> context,
             CancellationToken cancellationToken
         )

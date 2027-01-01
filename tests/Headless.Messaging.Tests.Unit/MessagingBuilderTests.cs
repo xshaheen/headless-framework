@@ -109,7 +109,7 @@ public sealed record TestPaymentMessage(string PaymentId, decimal Amount);
 [BusConsumer("tests.messaging-builder.orders")]
 public sealed class TestOrderConsumer : IConsume<TestOrderMessage>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<TestOrderMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<TestOrderMessage> context, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult(Result.Success);
     }
@@ -117,7 +117,7 @@ public sealed class TestOrderConsumer : IConsume<TestOrderMessage>
 
 public sealed class AnotherOrderConsumer : IConsume<TestOrderMessage>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<TestOrderMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<TestOrderMessage> context, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult(Result.Success);
     }
@@ -125,7 +125,7 @@ public sealed class AnotherOrderConsumer : IConsume<TestOrderMessage>
 
 public sealed class TestPaymentConsumer : IConsume<TestPaymentMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<TestPaymentMessage> context,
         CancellationToken cancellationToken
     )
@@ -136,12 +136,12 @@ public sealed class TestPaymentConsumer : IConsume<TestPaymentMessage>
 
 public sealed class MultiMessageConsumer : IConsume<TestOrderMessage>, IConsume<TestPaymentMessage>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<TestOrderMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<TestOrderMessage> context, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult(Result.Success);
     }
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<TestPaymentMessage> context,
         CancellationToken cancellationToken
     )

@@ -668,7 +668,7 @@ describe('messaging consumers implementation', () => {
                 name: 'OrderPlaced',
                 contractVersion: '1',
                 consumerType: 'Billing.OrderPlacedConsumer',
-                handlerMethod: 'ConsumeAsync',
+                handlerMethod: 'HandleAsync',
               },
             ],
           },
@@ -681,7 +681,34 @@ describe('messaging consumers implementation', () => {
     expect(within(row).getByText('OrderPlacedConsumer')).toBeTruthy()
     await actor.click(row)
     const panel = screen.getByRole('region', { name: /^Consumer / })
-    expect(within(panel).getByText('Billing.OrderPlacedConsumer.ConsumeAsync')).toBeTruthy()
+    expect(within(panel).getByText('Billing.OrderPlacedConsumer.HandleAsync')).toBeTruthy()
+  })
+
+  it('shows what a responder answers with', async () => {
+    const actor = user()
+    open(
+      {
+        consumers: [
+          {
+            ...consumer,
+            messages: [
+              {
+                name: 'GetQuote',
+                contractVersion: '1',
+                consumerType: 'Pricing.QuoteDesk',
+                handlerMethod: 'HandleAsync',
+                responseType: 'Pricing.Quote',
+              },
+            ],
+          },
+        ],
+      },
+      { path: 'consumers' },
+    )
+
+    await actor.click(await screen.findByRole('row', { name: /Billing\.OrderPlacedConsumer/ }))
+    const panel = screen.getByRole('region', { name: /^Consumer / })
+    expect(within(panel).getByText('Pricing.QuoteDesk.HandleAsync, answers Pricing.Quote')).toBeTruthy()
   })
 })
 

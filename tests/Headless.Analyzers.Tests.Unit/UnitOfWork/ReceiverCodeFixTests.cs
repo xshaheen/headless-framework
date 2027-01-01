@@ -96,7 +96,7 @@ public sealed class ReceiverCodeFixTests : TestBase
 
             public sealed class Consumer(IJobScheduler jobs) : IConsume<OrderPlaced>
             {
-                public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken ct)
+                public async ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> context, CancellationToken ct)
                 {
                     {{proof}}
                     await jobs.EnqueueAsync(new OrderPlaced(1), ct);
@@ -271,7 +271,7 @@ public sealed class ReceiverCodeFixTests : TestBase
 
             public sealed class Consumer(IJobScheduler jobs) : IConsume<OrderPlaced>
             {
-                public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> @event, CancellationToken ct)
+                public async ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> @event, CancellationToken ct)
                 {
                     if (@event.UnitOfWork is null)
                     {
@@ -376,7 +376,7 @@ public sealed class ReceiverCodeFixTests : TestBase
 
             public sealed class Consumer(IJobScheduler jobs) : IConsume<OrderPlaced>
             {
-                public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> @await, CancellationToken ct)
+                public async ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> @await, CancellationToken ct)
                 {
                     if (@await.UnitOfWork is null)
                     {

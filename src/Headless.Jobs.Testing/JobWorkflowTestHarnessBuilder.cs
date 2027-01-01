@@ -197,7 +197,7 @@ public sealed class JobWorkflowTestHarnessBuilder
                         {
                             CronExpression = string.Empty,
                             Priority = priority,
-                            Delegate = (sp, ctx, ct) => sp.GetRequiredService<TJob>().ExecuteAsync(ctx, ct).AsTask(),
+                            Delegate = (sp, ctx, ct) => sp.GetRequiredService<TJob>().HandleAsync(ctx, ct).AsTask(),
                             MaxConcurrency = 0,
                             JobType = typeof(TJob),
                             FailurePolicy = failurePolicy ?? unstatedPolicy,
@@ -253,7 +253,7 @@ public sealed class JobWorkflowTestHarnessBuilder
                                     .ConfigureAwait(false);
                                 var typedContext = new JobContext<TArgs>(ctx, request!);
                                 return await sp.GetRequiredService<TJob>()
-                                    .ExecuteAsync(typedContext, ct)
+                                    .HandleAsync(typedContext, ct)
                                     .ConfigureAwait(false);
                             },
                             MaxConcurrency = 0,

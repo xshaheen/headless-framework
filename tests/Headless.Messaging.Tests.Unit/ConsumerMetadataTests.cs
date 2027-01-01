@@ -203,7 +203,7 @@ public sealed record MetadataTestMessage(string Value);
 
 public sealed class MetadataTestConsumer : IConsume<MetadataTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<MetadataTestMessage> context,
         CancellationToken cancellationToken
     )
@@ -214,7 +214,7 @@ public sealed class MetadataTestConsumer : IConsume<MetadataTestMessage>
 
 public sealed class RefactoredMetadataTestConsumer : IConsume<MetadataTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<MetadataTestMessage> context,
         CancellationToken cancellationToken
     )
