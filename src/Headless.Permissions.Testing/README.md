@@ -4,7 +4,7 @@ Test-only helpers for permissions: doubles that bypass all permission and author
 
 ## Why use this package
 
-Integration tests often need to exercise endpoints without wiring up real grants. This package supplies always-allow replacements for `IPermissionManager` and `IAuthorizationService`, kept out of `Headless.Permissions` so the production surface never ships an authorization bypass. Its endpoint inventory assertion fails a test when an endpoint ships with no permission, no `[AllowAnonymous]`, and no `[ExemptFromPermissions]`. For tests that do exercise real grants, it bulk-seeds a subject's permissions through `IPermissionGrantRepository` (autonomously or inside an `IUnitOfWork`) and evicts any stale cache entries.
+Integration tests often need to exercise endpoints without wiring up real grants. This package supplies always-allow replacements for `IPermissionManager` and `IAuthorizationService`, kept out of `Headless.Permissions` so the production surface never ships an authorization bypass. Its endpoint inventory assertion fails a test when an endpoint ships with no permission, no `AllowAnonymous()`, and no `ExemptFromPermissions(...)`. For tests that do exercise real grants, it bulk-seeds a subject's permissions through `IPermissionGrantRepository` (autonomously or inside an `IUnitOfWork`) and evicts any stale cache entries.
 
 ## Install
 

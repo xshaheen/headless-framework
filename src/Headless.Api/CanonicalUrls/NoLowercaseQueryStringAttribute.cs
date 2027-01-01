@@ -8,7 +8,7 @@ namespace Headless.Api;
 /// parameters instead of redirecting to a lowercase equivalent.
 /// </summary>
 /// <remarks>
-/// Put it on a Minimal API handler, or attach it with <c>.WithMetadata(new NoLowercaseQueryStringAttribute())</c>.
+/// Call <c>.NoLowercaseQueryString()</c> on an endpoint or a route group, or put the attribute on the handler.
 /// Useful for endpoints whose query strings contain case-sensitive tokens (e.g. OAuth state parameters,
 /// signed URLs, or legacy integration identifiers). Path lowercasing is unaffected by this attribute.
 /// The rule reads this marker from endpoint metadata, so it only takes effect when the rule is registered

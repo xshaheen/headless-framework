@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Features;
 using Headless.Permissions;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Builder;
@@ -71,6 +72,82 @@ public static class RouteBuilderExtensions
         // Not RequireAuthorization(permission.Name): a policy name carries the app's PolicyNamePrefix, and an undefined
         // one fails the request with a 500 instead of refusing it.
         return builder.RequireBesidePolicy(new PermissionRequirement(permission));
+    }
+
+    /// <summary>
+    /// Records that the endpoint deliberately needs a signed-in caller but no permission, so the endpoint inventory of
+    /// <c>Headless.Permissions.Testing</c> accepts it. It changes nothing at run time: call it beside
+    /// <c>RequireAuthorization()</c>. See <see cref="ExemptFromPermissionsAttribute"/>.
+    /// </summary>
+    /// <typeparam name="TBuilder">The endpoint or route group builder type.</typeparam>
+    /// <param name="builder">The endpoint or route group builder to configure.</param>
+    /// <param name="reason">Why the endpoint needs no permission, such as "every signed-in user reads their own profile".</param>
+    /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="reason"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="reason"/> is empty or white space.</exception>
+    public static TBuilder ExemptFromPermissions<TBuilder>(this TBuilder builder, string reason)
+        where TBuilder : IEndpointConventionBuilder
+    {
+        Argument.IsNotNull(builder);
+
+        return builder.WithMetadata(new ExemptFromPermissionsAttribute(reason));
+    }
+
+    /// <summary>Makes the endpoint available only while at least one of <paramref name="features"/> is enabled.</summary>
+    /// <inheritdoc cref="RequireFeatures{TBuilder}(TBuilder, bool, Feature{bool}[])"/>
+    public static TBuilder RequireFeatures<TBuilder>(this TBuilder builder, params Feature<bool>[] features)
+        where TBuilder : IEndpointConventionBuilder => builder.RequireFeatures(requiresAll: false, features);
+
+    /// <summary>
+    /// Makes the endpoint available only while <paramref name="features"/> are enabled: all of them when
+    /// <paramref name="requiresAll"/> is <see langword="true"/>, otherwise any one.
+    /// </summary>
+    /// <remarks>
+    /// The app must call <c>AddHeadlessFeatures</c>, which registers the handler that reads the features. The check adds
+    /// no sign-in requirement: with the feature off, an anonymous caller is challenged (401) and a signed-in one is
+    /// refused (403). The app's default and fallback policies stay in force, unlike with
+    /// <c>RequireAuthorization(policy =&gt; policy.RequireFeatures(...))</c>. A call on a route group and one on an endpoint
+    /// inside it both apply.
+    /// </remarks>
+    /// <typeparam name="TBuilder">The endpoint or route group builder type.</typeparam>
+    /// <param name="builder">The endpoint or route group builder to configure.</param>
+    /// <param name="requiresAll">
+    /// <see langword="true"/> to require every feature; <see langword="false"/> to require at least one.
+    /// </param>
+    /// <param name="features">The features, at least one.</param>
+    /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/>, <paramref name="features"/>, or one of its items is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="features"/> is empty.</exception>
+    public static TBuilder RequireFeatures<TBuilder>(
+        this TBuilder builder,
+        bool requiresAll,
+        params Feature<bool>[] features
+    )
+        where TBuilder : IEndpointConventionBuilder
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNullOrEmpty(features);
+        Argument.HasNoNulls(features);
+
+        return builder.WithMetadata(
+            new RequiresFeatureAttribute([.. features.Select(static x => x.Name)]) { IsAnd = requiresAll }
+        );
+    }
+
+    /// <summary>
+    /// Keeps the endpoint reachable while a feature is off, over every feature requirement it declares or inherits from a
+    /// route group. Its other policies still apply. See <see cref="DisableFeatureCheckAttribute"/>.
+    /// </summary>
+    /// <typeparam name="TBuilder">The endpoint or route group builder type.</typeparam>
+    /// <param name="builder">The endpoint or route group builder to configure.</param>
+    /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
+    public static TBuilder DisableFeatureCheck<TBuilder>(this TBuilder builder)
+        where TBuilder : IEndpointConventionBuilder
+    {
+        Argument.IsNotNull(builder);
+
+        return builder.WithMetadata(new DisableFeatureCheckAttribute());
     }
 
     /// <summary>

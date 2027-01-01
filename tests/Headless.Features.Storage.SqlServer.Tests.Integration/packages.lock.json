@@ -668,7 +668,8 @@
         "dependencies": {
           "Headless.Extensions": "[1.0.0, )",
           "Headless.Serializer.Json": "[1.0.0, )",
-          "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
+          "Headless.UnitOfWork.Abstractions": "[1.0.0, )",
+          "Microsoft.AspNetCore.Authorization": "[11.0.1, )"
         }
       },
       "headless.features.storage.sqlserver": {

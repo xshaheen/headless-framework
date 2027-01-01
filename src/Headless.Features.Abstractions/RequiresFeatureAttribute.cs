@@ -11,8 +11,8 @@ namespace Headless.Features;
 /// <para>
 /// On HTTP endpoints the attribute is authorization data: ASP.NET Core's authorization middleware adds a
 /// <see cref="FeatureRequirement"/> to the endpoint's policy, which the handler that <c>AddHeadlessFeatures</c>
-/// registers evaluates. It applies to MVC controllers and actions and to Minimal API handlers and route groups
-/// (<c>.WithMetadata(new RequiresFeatureAttribute(...))</c>). The requirement combines with the endpoint's other
+/// registers evaluates. It applies to MVC controllers and actions and to Minimal API handlers; an
+/// endpoint or a route group calls <c>.RequireFeatures(AppFeatures.Reports)</c> from <c>Headless.Api.MinimalApi</c>. The requirement combines with the endpoint's other
 /// policies, and with the fallback policy when the endpoint declares no <c>[Authorize]</c>. It never requires an
 /// authenticated user, so anonymous callers are gated too; an endpoint marked <c>[AllowAnonymous]</c> skips
 /// authorization entirely, feature requirements included.

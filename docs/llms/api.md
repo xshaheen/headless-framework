@@ -90,7 +90,7 @@ Other packages:
 - Middleware you add after `UseHeadless()` runs inside every step, so the exception handler and the status-code rewriter cover it.
 - Add `UseRequestLocalization()` after `UseHeadless()` and before any middleware that writes localized text itself, such as `UseRateLimiter()` and `UseAuthorization()`. When a `RouteDataRequestCultureProvider` reads the culture from route values, add it after `UseRouting()` instead.
 - Put middleware that must see every request and response before the edge, such as `UseHttpLogging()`, before `UseHeadless()`. It then sees the proxy's address, not the forwarded client's.
-- Requirement gates such as `[RequiresFeature]` and permission policies run in `UseAuthorization()`. A host that calls `UseRouting()` without `UseAuthorization()` skips them silently. ASP.NET Core's own startup check covers only `[Authorize]`.
+- Requirement gates such as `.RequireFeatures(...)` and permission policies run in `UseAuthorization()`. A host that calls `UseRouting()` without `UseAuthorization()` skips them silently. ASP.NET Core's own startup check covers only `[Authorize]`.
 - `UseHeadless()` and `MapHeadlessEndpoints()` are idempotent.
 
 A typical host continues after the edge in this order:
@@ -495,10 +495,10 @@ app.UseRedirectToCanonicalUrl(); // or: UseRedirectToCanonicalUrl(appendTrailing
 
 **Verify:** with an `/orders` route mapped, `GET /Orders/` answers 301 to `/orders`.
 
-Two attributes opt an endpoint out, on the handler or through `.WithMetadata(...)`. Both are read from endpoint metadata, which exists only after routing matched the request:
+Two methods opt an endpoint or a route group out. `[NoTrailingSlash]` and `[NoLowercaseQueryString]` do the same on a handler method. Both are read from endpoint metadata, which exists only after routing matched the request:
 
-- `[NoTrailingSlash]`: stops the rule from appending a trailing slash.
-- `[NoLowercaseQueryString]`: keeps query-string casing for case-sensitive tokens such as OAuth `state` and `code` values or signed URLs.
+- `.NoTrailingSlash()`: stops the rule from appending a trailing slash.
+- `.NoLowercaseQueryString()`: keeps query-string casing for case-sensitive tokens such as OAuth `state` and `code` values or signed URLs.
 
 A request with no routed endpoint is left unchanged. Registered before `UseRouting()`, the rule canonicalizes nothing, rather than redirect past an opt-out it cannot see, and logs `HEADLESS_CANONICAL_URL_ENDPOINT_UNAVAILABLE` once.
 

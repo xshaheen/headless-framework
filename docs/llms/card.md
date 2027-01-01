@@ -544,7 +544,7 @@ public sealed class OrderEndpoints : IEndpointGroup
 | An id from the route, with a JSON body or none | `MapPut<RenameOrder>("/{id:guid}")`, `MapPost`, `MapPatch`, for a request such as `RenameOrder(Guid Id, RenameOrderBody Body)`: the pattern names `Id`, so `Body` is the JSON body |
 
 - It answers 200 with the value of a `Result<T>`, and 204 for an `IRequest`. `MapPost` with a location answers 201.
-- Give every endpoint a permission. Only a test finds one without: see [Test it](#test-it). One that any signed-in user may call takes `.RequireAuthorization().WithMetadata(new ExemptFromPermissionsAttribute("<reason>"))` instead.
+- Give every endpoint a permission. Only a test finds one without: see [Test it](#test-it). One that any signed-in user may call takes `.RequireAuthorization().ExemptFromPermissions("<reason>")` instead.
 - Declare each conflict and not-found code with `ProducesErrorCode`. Validation codes need no declaration.
 
 ### A domain event

@@ -3,6 +3,7 @@
 using System.Text.Json.Nodes;
 using System.Threading.RateLimiting;
 using Headless.Api;
+using Headless.Features;
 using Headless.OpenApi;
 using Headless.Permissions;
 using Headless.Testing.Tests;
@@ -372,20 +373,12 @@ public sealed class AuthorizationPolicyDocumentTests : TestBase
             app =>
             {
                 app.MapGet("/feature-disabled-only", () => TypedResults.Ok("ok"))
-                    .RequireAuthorization(policy =>
-                        policy.AddRequirements(
-                            new Headless.Features.FeatureRequirement(),
-                            new Headless.Features.FeatureCheckDisabledRequirement()
-                        )
-                    );
+                    .RequireFeatures(Feature.FromRuntimeName<bool>("reports"))
+                    .DisableFeatureCheck();
                 app.MapGet("/feature-disabled-with-other", () => TypedResults.Ok("ok"))
-                    .RequireAuthorization(policy =>
-                        policy.AddRequirements(
-                            new Headless.Features.FeatureRequirement(),
-                            new Headless.Features.FeatureCheckDisabledRequirement(),
-                            new CustomGateRequirement()
-                        )
-                    );
+                    .RequireFeatures(Feature.FromRuntimeName<bool>("reports"))
+                    .DisableFeatureCheck()
+                    .RequireAuthorization(policy => policy.AddRequirements(new CustomGateRequirement()));
             },
             "v1",
             AbortToken

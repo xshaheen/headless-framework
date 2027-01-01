@@ -473,7 +473,7 @@ A middleware or filter you write declares its codes through `HttpContractMetadat
 
 ##### Declare an entity tag source
 
-Name the GET that returns the strong `ETag` the write accepts. Either reference an MVC GET action by controller type and `nameof(...)` so renames stay compile-time checked (`[EntityTagSource<TController>(nameof(...))]`, `[EntityTagSource(typeof(TController), nameof(...))]`, or `WithEntityTagSource<TController>(nameof(...))`), or pass its published `operationId` with matching casing (pin the read's id with `WithOperationId` or `[OperationId]` to keep string references stable when routes change). Apply `WithEntityTagSource` or `[EntityTagSource]` from `Headless.Api` to the write, controller, or route group:
+Name the GET that returns the strong `ETag` the write accepts by its published `operationId`, with matching casing. Pin the read's id with `WithOperationId` or `[OperationId]`, so a renamed handler or route does not break the reference. Call `WithEntityTagSource` from `Headless.Api` on the write or its route group:
 
 ```csharp
 app.MapGet("/orders/{id:guid}", ReadOrder).WithOperationId("Orders_Get");
@@ -482,14 +482,7 @@ app.MapPost("/orders/{id:guid}/approval", ApproveOrder)
     .WithEntityTagSource("Orders_Get");
 ```
 
-```csharp
-[HttpPost("{id:guid}/approval")]
-[RequireIfMatch]
-[EntityTagSource<OrdersController>(nameof(OrdersController.GetByIdAsync))]
-public IActionResult Approve(Guid id) => ApproveOrder(id);
-```
-
-OpenAPI resolves a controller-and-action reference against the document's `GET` operations after operation id assignment and deduplication, so it emits the read's published `operationId` whether it came from `{Controller}_{Action}`, `[HttpGet(Name = ...)]`, `[OperationId(...)]`, or deduplication numbering. Always name the concrete routed controller type that serves the GET (not an abstract base controller that declares an inherited method). When one GET action carries several `[HttpGet]` route templates, OpenAPI picks the route matching the write's path template or else the first in path order. When more than one `GET` action method on the same controller matches in the same document (for example, overloaded `GET` methods), document generation throws `InvalidOperationException`; disambiguate with distinct action method names or pin the target read with `[OperationId]` and reference it by string.
+On an MVC action or controller, use `[EntityTagSource("Orders_Get")]`.
 
 An endpoint's or action's own declaration takes precedence over its route group's or controller's. The declaration changes OpenAPI only. The read must emit the tag at runtime, even when its successful response metadata omits the header. If the target does not match a GET in a particular document, such as a surface or version that excludes it, that document omits the extension for the write.
 

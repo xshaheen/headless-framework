@@ -59,7 +59,7 @@ Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect a M
 - Use the hybrid cache ([`UseHybrid`](caching/hybrid.md#headlesscachinghybrid)) in production. Every authorized request reads the grant cache. See [Grant Store and Caching](#grant-store-and-caching).
 - In integration tests that do not test authorization, call `services.AddAlwaysAllowAuthorization()` from `Headless.Permissions.Testing`.
 - To give a test role many real grants, call `services.SeedPermissionGrantsAsync(...)` (or `services.SeedPermissionGrantsAsync(unit, ...)` inside an `IUnitOfWork`) from `Headless.Permissions.Testing`, not raw SQL against the grants table. Never call it in production code, because it skips definition checks and change announcements.
-- To catch an endpoint that ships without a permission name, call `EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(factory.Services, options => options.RequirePermissionName = true)` in one test. Mark an endpoint that any signed-in user may call with `[ExemptFromPermissions("<reason>")]` beside its `[Authorize]`. See [Asserting every endpoint declares a permission](#asserting-every-endpoint-declares-a-permission).
+- To catch an endpoint that ships without a permission name, call `EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(factory.Services, options => options.RequirePermissionName = true)` in one test. Mark an endpoint that any signed-in user may call with `.ExemptFromPermissions("<reason>")` beside its `.RequireAuthorization()`, or `[ExemptFromPermissions("<reason>")]` beside `[Authorize]` on an MVC action. See [Asserting every endpoint declares a permission](#asserting-every-endpoint-declares-a-permission).
 
 ## Core Concepts
 
@@ -914,7 +914,7 @@ The assertion reads every endpoint from the host's `EndpointDataSource`. By defa
 - A policy name the policy provider resolves: a defined permission (`[Authorize("Orders.Edit")]`, `RequireAuthorization("Orders.Edit")`) or a policy registered with `AddPolicy`.
 - A policy object or requirement attached to the endpoint, such as `RequireAuthorization(policy => ...)`. The Headless dashboards attach their access rules this way, so a host that maps a dashboard passes.
 - `[AllowAnonymous]` or `AllowAnonymous()`.
-- `[ExemptFromPermissions("<reason>")]` from `Headless.Permissions`, beside authorization data such as `[Authorize]` or `RequireAuthorization()`.
+- `.ExemptFromPermissions("<reason>")` from `Headless.Api.MinimalApi`, or `[ExemptFromPermissions("<reason>")]` from `Headless.Permissions.Abstractions`, beside authorization data such as `RequireAuthorization()` or `[Authorize]`.
 
 It fails, and lists each failing endpoint's HTTP methods, route pattern, and reason, when an endpoint has no authorization metadata, when its only authorization names no policy (a bare `[Authorize]`, `RequireAuthorization()`, or `[Authorize(Roles = "...")]`), when it carries the exemption without authorization data, or when a policy name it carries resolves to nothing. An unresolved name fails even beside `[AllowAnonymous]`, because ASP.NET Core resolves every named policy first and throws "policy not found" on the first request. It also fails when the host lists no endpoints, because the host was not started.
 
@@ -933,18 +933,18 @@ await EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(
     });
 ```
 
-Mark an endpoint that any signed-in user may call with the exemption, beside its `[Authorize]`. The attribute changes nothing at run time. The endpoint's own authorization still decides each request:
+Mark an endpoint that any signed-in user may call with the exemption, beside its authorization. The exemption changes nothing at run time. The endpoint's own authorization still decides each request:
 
 ```csharp
+// Minimal APIs
+app.MapGet("/me", (ClaimsPrincipal user) => Results.Ok())
+    .RequireAuthorization()
+    .ExemptFromPermissions("Every signed-in user reads their own profile");
+
 // Controllers
 [Authorize]
 [ExemptFromPermissions("Every signed-in user reads their own profile")]
 public IActionResult Me() => Ok();
-
-// Minimal APIs
-app.MapGet("/me", (ClaimsPrincipal user) => Results.Ok())
-    .RequireAuthorization()
-    .WithMetadata(new ExemptFromPermissionsAttribute("Every signed-in user reads their own profile"));
 ```
 
 - **An outer `[AllowAnonymous]`.** ASP.NET Core skips every policy on an endpoint that carries `[AllowAnonymous]` anywhere. The assertion therefore fails an endpoint whose permission, policy, or `[Authorize]` (including bare `[Authorize]` beside `[ExemptFromPermissions]`, `RequireAuthorization()`, or `[Authorize(Roles = "...")]`) is voided by `[AllowAnonymous]` from a farther scope: a route group's `AllowAnonymous()` over an endpoint's `RequireAuthorization("Orders.Edit")` or `RequireAuthorization()`, an `[AllowAnonymous]` controller over an `[Authorize("Orders.Edit")]` or `[Authorize]` action, `MapControllers().AllowAnonymous()` over any action's authorization, or `.AllowAnonymous().RequireAuthorization(...)` on one endpoint. The message reads `[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids policy 'Orders.Edit'`, `voids permission 'Orders.Edit'` for `RequirePermission(OrderPermissions.Edit)`, or `voids [Authorize]` (or `[Authorize(Roles = "...")]`). An `[AllowAnonymous]` on the endpoint or action itself, inside an authorized group, controller, or `MapControllers().RequireAuthorization()`, passes, because it is that endpoint's own decision. Scopes run outermost first: route group, then `MapControllers()` conventions, then the controller with its base classes first, then the action or endpoint. An `[AllowAnonymous]` on a base controller therefore voids a derived controller's `[Authorize("Orders.Edit")]` or `[Authorize]`.

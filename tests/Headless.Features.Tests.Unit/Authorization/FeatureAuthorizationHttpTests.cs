@@ -116,6 +116,38 @@ public sealed class FeatureAuthorizationHttpTests : TestBase
         await _AssertFeatureForbiddenAsync(response);
     }
 
+    [Theory]
+    [InlineData("/minimal/any-method", HttpStatusCode.OK)]
+    [InlineData("/minimal/all-method", HttpStatusCode.Forbidden)]
+    public async Task should_require_any_or_all_features_when_one_of_two_is_enabled(
+        string path,
+        HttpStatusCode expected
+    )
+    {
+        // given
+        await using var app = await _StartAsync(new HostOptions { EnabledFeatures = [_Reports] });
+
+        // when
+        using var response = await _GetAsync(app, path, authenticated: true);
+
+        // then
+        response.StatusCode.Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_reject_an_endpoint_that_requires_no_feature()
+    {
+        // given
+        var builder = Substitute.For<IEndpointConventionBuilder>();
+
+        // when
+        var act = () => builder.RequireFeatures();
+
+        // then
+        act.Should().Throw<ArgumentException>();
+        builder.DidNotReceiveWithAnyArgs().Add(null!);
+    }
+
     [Fact]
     public async Task should_run_a_minimal_api_endpoint_when_its_feature_is_enabled()
     {
@@ -525,10 +557,18 @@ public sealed class FeatureAuthorizationHttpTests : TestBase
         }
 
         // RequireAuthorization with a policy adds no user requirement, but it replaces the fallback policy; the
-        // metadata and attribute shapes below add the feature requirement alone and keep the fallback in force.
+        // RequireFeatures method and the attribute below add the feature requirement alone and keep the fallback in force.
         app.MapGet("/minimal", () => "minimal")
             .RequireAuthorization(policy => policy.RequireFeatures(Feature.FromRuntimeName<bool>(_Reports)));
-        app.MapGet("/minimal/metadata", () => "metadata").WithMetadata(new RequiresFeatureAttribute(_Reports));
+        app.MapGet("/minimal/metadata", () => "metadata").RequireFeatures(Feature.FromRuntimeName<bool>(_Reports));
+        app.MapGet("/minimal/any-method", () => "any")
+            .RequireFeatures(Feature.FromRuntimeName<bool>(_Reports), Feature.FromRuntimeName<bool>(_Exports));
+        app.MapGet("/minimal/all-method", () => "all")
+            .RequireFeatures(
+                requiresAll: true,
+                Feature.FromRuntimeName<bool>(_Reports),
+                Feature.FromRuntimeName<bool>(_Exports)
+            );
         app.MapGet("/minimal/attribute", [RequiresFeature(_Reports)] () => "attribute");
         app.MapGet("/minimal/all", () => "all")
             .RequireAuthorization(policy =>
@@ -546,14 +586,14 @@ public sealed class FeatureAuthorizationHttpTests : TestBase
             .RequireAuthorization(policy => policy.RequireFeatures(Feature.FromRuntimeName<bool>(_Reports)));
         group.MapGet("/gated", () => "gated");
         group.MapGet("/open-attribute", [DisableFeatureCheck] () => "open");
-        group.MapGet("/open-metadata", () => "open").WithMetadata(new DisableFeatureCheckAttribute());
+        group.MapGet("/open-metadata", () => "open").DisableFeatureCheck();
 
         app.MapGet("/locked", () => "locked")
             .RequireAuthorization(policy => policy.AddRequirements(new LockedRequirement()));
 
-        var metadataGroup = app.MapGroup("/metadata-group").WithMetadata(new RequiresFeatureAttribute(_Reports));
+        var metadataGroup = app.MapGroup("/metadata-group").RequireFeatures(Feature.FromRuntimeName<bool>(_Reports));
         metadataGroup.MapGet("/gated", () => "gated");
-        metadataGroup.MapGet("/open", () => "open").WithMetadata(new DisableFeatureCheckAttribute());
+        metadataGroup.MapGet("/open", () => "open").DisableFeatureCheck();
 
         try
         {
