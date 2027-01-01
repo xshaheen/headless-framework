@@ -184,6 +184,26 @@ public sealed class BatchConsumerExecutionTests : TestBase
             .OnlyContain(static row => row.StatusName == StatusName.Failed && row.Retries == 1);
     }
 
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task should_count_a_circuit_failure_for_a_batch_that_returns_unavailable_but_not_rate_limited(
+        bool rateLimited,
+        int expectedFailures
+    )
+    {
+        // given
+        Error error = rateLimited ? Error.RateLimited(_RetryDelay) : Error.Unavailable();
+        _probe.Outcome = _ => error;
+        await using var host = await _StartAsync(maxSize: 3);
+
+        // when
+        await _EnqueueAndRunAsync(host, _Ids(3));
+
+        // then
+        _Circuit(host).ConsecutiveFailures.Should().Be(expectedFailures);
+    }
+
     [Fact]
     public async Task should_complete_the_rest_and_retry_the_failed_rows_when_the_handler_fails_two_of_ten()
     {

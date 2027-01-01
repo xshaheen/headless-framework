@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net.Sockets;
+using Headless.Primitives;
 using Headless.UnitOfWork;
 
 namespace Headless.Messaging;
@@ -18,6 +19,10 @@ public static class CircuitBreakerDefaults
     /// and are appropriate signals to open the circuit. Non-transient exceptions such as deserialization errors or
     /// message validation failures indicate problems with the message itself and should not trip the circuit breaker,
     /// since the dependency is likely healthy.
+    /// <para>
+    /// An <see cref="UnavailableError"/> that a consumer returns or throws counts. A <see cref="RateLimitedError"/> does
+    /// not, because the dependency is up and answered.
+    /// </para>
     /// </remarks>
     /// <param name="exception">The exception to classify.</param>
     /// <returns>
@@ -37,6 +42,10 @@ public static class CircuitBreakerDefaults
             // SqlClient reports none of these through DbException.IsTransient, so the shared relational classifier
             // also reads SQL Server error numbers and PostgreSQL SQLSTATEs.
             _ when RelationalTransientFaults.IsTransient(exception, CancellationToken.None) => true,
+            // The handler's own word that its dependency is down: an UnavailableError it returned or threw, or one from a
+            // command that joined its unit of work and that it left unhandled. A RateLimitedError stays out, because the
+            // dependency answered and the retry already waits as long as it asked.
+            IHasError { Error: UnavailableError } => true,
             TaskCanceledException tce when !tce.CancellationToken.IsCancellationRequested => true,
             _ => false,
         };
