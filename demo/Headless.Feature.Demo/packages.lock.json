@@ -281,6 +281,7 @@
         "type": "Project",
         "dependencies": {
           "Headless.Api": "[1.0.0, )",
+          "Headless.Features.Abstractions": "[1.0.0, )",
           "Headless.Mediator": "[1.0.0, )",
           "Headless.Permissions.Abstractions": "[1.0.0, )"
         }
@@ -490,6 +491,14 @@
           "Headless.Permissions.Abstractions": "[1.0.0, )",
           "Headless.Settings.Abstractions": "[1.0.0, )",
           "Headless.UnitOfWork.EntityFramework": "[1.0.0, )"
+        }
+      },
+      "headless.features.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Extensions": "[1.0.0, )",
+          "Headless.Serializer.Json": "[1.0.0, )",
+          "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
         }
       },
       "headless.fencing": {

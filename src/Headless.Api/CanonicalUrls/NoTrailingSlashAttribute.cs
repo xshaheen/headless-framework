@@ -8,7 +8,7 @@ namespace Headless.Api;
 /// (e.g. <c>/robots.txt</c> vs <c>/robots.txt/</c>).
 /// </summary>
 /// <remarks>
-/// Put it on a Minimal API handler, or attach it with <c>.WithMetadata(new NoTrailingSlashAttribute())</c>.
+/// Call <c>.NoTrailingSlash()</c> on an endpoint or a route group, or put the attribute on the handler.
 /// Lowercasing is unaffected by this attribute, and the attribute alone does not refuse a request that arrives with a
 /// trailing slash. The rule reads this marker from endpoint metadata, so it only takes effect when the rule is
 /// registered after <c>UseRouting()</c> — see <c>UseRedirectToCanonicalUrl()</c>.

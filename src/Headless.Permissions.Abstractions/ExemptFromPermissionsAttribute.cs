@@ -17,8 +17,8 @@ namespace Headless.Permissions;
 /// call.
 /// </para>
 /// <para>
-/// Put it on a controller or action, or add it to a Minimal API endpoint or route group with
-/// <c>.WithMetadata(new ExemptFromPermissionsAttribute("..."))</c>.
+/// Call <c>.ExemptFromPermissions("...")</c> on a Minimal API endpoint or route group, or put the attribute on a handler, a
+/// controller, or an action.
 /// </para>
 /// </remarks>
 /// <param name="reason">Why the endpoint needs no permission, such as "every signed-in user reads their own profile".</param>

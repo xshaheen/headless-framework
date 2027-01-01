@@ -7,7 +7,8 @@ namespace Headless.Features;
 /// <summary>
 /// Marks a method to skip every feature requirement that would otherwise apply to it, such as a
 /// <see cref="RequiresFeatureAttribute"/> on the containing class, a route group, or a route convention.
-/// Apply this to action methods that should be accessible regardless of whether a feature is enabled.
+/// Apply this to methods that should be accessible regardless of whether a feature is enabled, or call
+/// <c>.DisableFeatureCheck()</c> from <c>Headless.Api.MinimalApi</c> on an endpoint or a route group.
 /// </summary>
 /// <remarks>
 /// On HTTP endpoints the attribute is authorization data, like <see cref="RequiresFeatureAttribute"/>: it adds a

@@ -34,9 +34,7 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
         {
             app.MapPut("/orders/{id}", (int id) => id).RequireAuthorization(_Permission);
             app.MapGet("/health", () => "ok").AllowAnonymous();
-            app.MapGet("/me", () => "me")
-                .RequireAuthorization()
-                .WithMetadata(new ExemptFromPermissionsAttribute("own profile"));
+            app.MapGet("/me", () => "me").RequireAuthorization().ExemptFromPermissions("own profile");
             app.MapGet("/admin", () => "admin").RequireAuthorization(_RegisteredPolicy);
             app.MapGet("/inline", () => "inline").RequireAuthorization(policy => policy.RequireRole("ops"));
             app.MapGet("/requirement", () => "requirement").WithMetadata(new OperatorRequirementData());
@@ -75,7 +73,7 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
                 admin.MapGet("/audit", () => "audit");
                 admin.MapPut("/orders", () => "orders").RequireAuthorization(_Permission);
                 admin.MapGet("/public", () => "public").AllowAnonymous();
-                admin.MapGet("/me", () => "me").WithMetadata(new ExemptFromPermissionsAttribute("own profile"));
+                admin.MapGet("/me", () => "me").ExemptFromPermissions("own profile");
                 app.MapGet("/inline", () => "inline").RequireAuthorization(policy => policy.RequireRole("ops"));
                 app.MapGet("/requirement", () => "requirement").WithMetadata(new OperatorRequirementData());
             },
@@ -254,13 +252,11 @@ public sealed class EndpointPermissionAssertionsTests : TestBase
                 "none" => reports,
                 "bare" => reports.RequireAuthorization(),
                 "roles" => reports.WithMetadata(new AuthorizeAttribute { Roles = "ops" }),
-                "exempt-only" => reports.WithMetadata(new ExemptFromPermissionsAttribute("public report")),
+                "exempt-only" => reports.ExemptFromPermissions("public report"),
                 "anonymous-unknown" => reports.AllowAnonymous().RequireAuthorization("Orders.Typo"),
                 "anonymous-group" => reports.RequireAuthorization(_Permission),
                 "anonymous-group-bare" => reports.RequireAuthorization(),
-                "anonymous-group-exempt" => reports
-                    .RequireAuthorization()
-                    .WithMetadata(new ExemptFromPermissionsAttribute("own profile")),
+                "anonymous-group-exempt" => reports.RequireAuthorization().ExemptFromPermissions("own profile"),
                 "anonymous-then-permission" => reports.AllowAnonymous().RequireAuthorization(_Permission),
                 "anonymous-then-bare" => reports.AllowAnonymous().RequireAuthorization(),
                 "anonymous-then-roles" => reports

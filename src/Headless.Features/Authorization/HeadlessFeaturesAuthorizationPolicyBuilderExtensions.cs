@@ -6,16 +6,14 @@ using Headless.Features;
 namespace Microsoft.AspNetCore.Authorization;
 
 /// <summary>
-/// Extension members on <see cref="AuthorizationPolicyBuilder"/> that gate a policy on features, so a Minimal API
-/// endpoint or route group writes <c>.RequireAuthorization(policy =&gt; policy.RequireFeatures(AppFeatures.Reports))</c>, the same
-/// way it requires a permission.
+/// Extension members on <see cref="AuthorizationPolicyBuilder"/> that gate a policy on features:
+/// <c>options.AddPolicy("Reports", policy =&gt; policy.RequireFeatures(AppFeatures.Reports))</c>.
 /// </summary>
 /// <remarks>
 /// A policy built this way adds no authenticated-user requirement, so anonymous callers are gated too. As with any
 /// <c>RequireAuthorization</c> call that takes a policy, though, the app's default and fallback policies no longer apply
-/// to the endpoint. To keep them in force, add the attribute as metadata instead:
-/// <c>.WithMetadata(new RequiresFeatureAttribute("Reports"))</c>, or put <see cref="RequiresFeatureAttribute"/> on the
-/// handler.
+/// to the endpoint. To keep them in force, call <c>.RequireFeatures(AppFeatures.Reports)</c> from
+/// <c>Headless.Api.MinimalApi</c> on the endpoint, or put <see cref="RequiresFeatureAttribute"/> on the handler.
 /// </remarks>
 public static class HeadlessFeaturesAuthorizationPolicyBuilderExtensions
 {
