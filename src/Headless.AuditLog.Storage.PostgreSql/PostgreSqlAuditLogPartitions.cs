@@ -41,9 +41,7 @@ internal sealed class PostgreSqlAuditLogPartitions<TContext>(
         Argument.IsPositive(olderThan);
         _EnsurePartitioned();
 
-        var now = timeProvider.GetUtcNow();
-
-        if (olderThan >= now - DateTimeOffset.MinValue)
+        if (PostgreSqlAuditLogPartitionCommands.DropCutoff(timeProvider.GetUtcNow(), olderThan) is not { } cutoff)
         {
             return 0;
         }
@@ -58,7 +56,7 @@ internal sealed class PostgreSqlAuditLogPartitions<TContext>(
         await using var command = connection.CreateCommand();
         command.CommandTimeout = table.Options.CommandTimeoutSeconds;
         command.CommandText = $"SELECT {function}(@Cutoff);";
-        table.Dialect.AddParameter(command, "Cutoff", SqlColumnType.Timestamp, now - olderThan);
+        table.Dialect.AddParameter(command, "Cutoff", SqlColumnType.Timestamp, cutoff);
 
         return Convert.ToInt32(
             await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
@@ -80,6 +78,21 @@ internal sealed class PostgreSqlAuditLogPartitions<TContext>(
 /// <summary>The partition statements the runtime service and the provisioner share.</summary>
 internal static class PostgreSqlAuditLogPartitionCommands
 {
+    // The drop function checks the minimum retention by the server's clock, and the cutoff comes from the
+    // application's. Without a margin, an application clock a second ahead has a period equal to the minimum refused.
+    private static readonly TimeSpan _ClockSkewMargin = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// Returns the instant a month must have ended by to be dropped, or <see langword="null"/> when the period reaches
+    /// past the first representable instant, so that nothing can be that old.
+    /// </summary>
+    public static DateTimeOffset? DropCutoff(DateTimeOffset now, TimeSpan olderThan)
+    {
+        return olderThan >= now - DateTimeOffset.MinValue - _ClockSkewMargin
+            ? null
+            : now - olderThan - _ClockSkewMargin;
+    }
+
     public static async Task<int> EnsureAsync(
         RelationalAuditLogTable table,
         DateTimeOffset from,
@@ -137,6 +150,22 @@ internal static class PostgreSqlAuditLogPartitionCommands
     }
 }
 #pragma warning restore CA2100
+
+/// <summary>The retention's way to the partitions of raw storage, which the options alone say exist.</summary>
+internal sealed class PostgreSqlAuditLogPartitionsExecutor(
+    IAuditLogPartitions<object> partitions,
+    IOptions<AuditLogStorageOptions> storageOptions
+) : IAuditLogPartitionsExecutor
+{
+    public bool CanBePartitioned => storageOptions.Value.Partitioning is AuditLogPartitioning.Monthly;
+
+    public Task<bool> IsPartitionedAsync(CancellationToken cancellationToken) => Task.FromResult(CanBePartitioned);
+
+    public Task<int> EnsureAsync(CancellationToken cancellationToken) => partitions.EnsureAsync(cancellationToken);
+
+    public Task<int> DropExpiredAsync(TimeSpan olderThan, CancellationToken cancellationToken) =>
+        partitions.DropExpiredAsync(olderThan, cancellationToken);
+}
 
 /// <summary>
 /// Offers the audit log's partitions as a provisioned resource: <c>resources provision</c> creates the current month

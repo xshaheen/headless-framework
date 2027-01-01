@@ -70,7 +70,7 @@
                     "null"
                   ],
                   "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-                  "description": "Gets or sets how long audit log entries are retained before scheduled retention purges them. Defaults to null (opt-in disabled; nothing is deleted until configured). When both this value and MinimumRetention are configured, this value must be greater than or equal to MinimumRetention."
+                  "description": "Gets or sets how long audit log entries are retained before scheduled retention purges them. Defaults to null (opt-in disabled; nothing is deleted until configured). When both this value and MinimumRetention are configured, this value must be greater than or equal to MinimumRetention. On a partitioned table a month is dropped once all of it is older than this value, so an entry may outlive it by up to a month."
                 }
               },
               "additionalProperties": false
@@ -131,7 +131,7 @@
                 },
                 "PartitionMonthsAhead": {
                   "type": "integer",
-                  "description": "How many months after the current one EnsureAsync and resources provision keep a partition for. Default: 3. Range: 0 to 120.",
+                  "description": "How many months after the current one EnsureAsync, every retention run, and the deployment (resources provision, or seed with Entity Framework storage) keep a partition for. Default: 3. Range: 0 to 120.",
                   "default": 3
                 },
                 "Partitioning": {

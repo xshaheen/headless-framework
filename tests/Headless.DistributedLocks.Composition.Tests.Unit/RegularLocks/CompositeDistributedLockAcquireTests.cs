@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.DistributedLocks;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Fakes;
@@ -198,7 +199,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_renew_held_child_at_half_ttl_while_later_acquire_is_pending()
     {
-        var timeProvider = new FakeTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
         await using var first = new CompositeTestLease("A");
         await using var second = new CompositeTestLease("B");
@@ -217,6 +218,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         );
 
         await secondStarted.Task.Bounded();
+        await timeProvider.WhenTimerCreated(TimeSpan.FromSeconds(5)).Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(5));
         await CompositeTestScheduler.DrainUntilAsync(() => first.RenewalCount == 1);
         secondResult.SetResult(second);
@@ -230,7 +232,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_preserve_renewal_cadence_across_multiple_later_child_acquisitions()
     {
-        var timeProvider = new FakeTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
         var leases = new Dictionary<string, CompositeTestLease>(StringComparer.Ordinal)
         {
@@ -271,9 +273,11 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         );
 
         await started["B"].Task.Bounded();
+        await timeProvider.WhenTimerCreated(TimeSpan.FromSeconds(5)).Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(4));
         results["B"].SetResult(leases["B"]);
         await started["C"].Task.Bounded();
+        await timeProvider.WhenTimerCreated(TimeSpan.FromSeconds(1)).Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(4));
         await CompositeTestScheduler.DrainUntilAsync(() => leases["A"].RenewalCount == 1);
         results["C"].SetResult(leases["C"]);
@@ -314,7 +318,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_cancel_and_drain_blocked_renewal_before_deadline_rollback_returns_null()
     {
-        var timeProvider = new FakeTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
         List<string> events = [];
         var renewalStarted = _Tcs();
@@ -336,6 +340,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         );
 
         await secondStarted.Task.Bounded();
+        await timeProvider.WhenTimerCreated(TimeSpan.FromSeconds(5)).Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(5));
         await renewalStarted.Task.Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(5));
@@ -382,7 +387,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_cap_formation_renewal_cadence_at_one_minute()
     {
-        var timeProvider = new FakeTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
         await using var first = new CompositeTestLease("A");
         await using var second = new CompositeTestLease("B");
@@ -401,6 +406,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         );
 
         await secondStarted.Task.Bounded();
+        await timeProvider.WhenTimerCreated(TimeSpan.FromMinutes(1)).Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(59));
         await Task.Yield();
         first.RenewalCount.Should().Be(0);
@@ -497,7 +503,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_abort_and_report_lost_handle_when_mid_flight_renewal_returns_false()
     {
-        var timeProvider = new FakeTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
         List<string> events = [];
         await using var first = new CompositeTestLease("A", events, renewResult: false);
@@ -515,6 +521,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         );
 
         await secondStarted.Task.Bounded();
+        await timeProvider.WhenTimerCreated(TimeSpan.FromSeconds(5)).Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(5));
         var act = async () => await acquireTask.Bounded();
 
@@ -526,7 +533,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_renew_all_held_children_concurrently_and_report_failed_child_before_reverse_rollback()
     {
-        var timeProvider = new FakeTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
         List<string> events = [];
         var renewalsStarted = 0;
@@ -570,6 +577,8 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         );
 
         await thirdStarted.Task.Bounded();
+        // Acquiring B, with A held, already created and dropped a timer of the same length: C's is the second.
+        await timeProvider.WhenTimersCreated(2).Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(5));
         await allRenewalsStarted.Task.Bounded();
         var act = async () => await acquireTask.Bounded();
@@ -583,7 +592,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_preserve_mid_flight_renewal_fault_after_rollback()
     {
-        var timeProvider = new FakeTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
         List<string> events = [];
         var renewalError = new InvalidOperationException("renew failed");
@@ -602,6 +611,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         );
 
         await secondStarted.Task.Bounded();
+        await timeProvider.WhenTimerCreated(TimeSpan.FromSeconds(5)).Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(5));
         var act = async () => await acquireTask.Bounded();
 
@@ -740,7 +750,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
     [Fact]
     public async Task should_complete_formation_when_last_child_lands_while_a_renewal_is_in_flight()
     {
-        var timeProvider = new FakeTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
         var renewalStarted = _Tcs();
         var renewalGate = _Tcs<bool>();
@@ -775,6 +785,7 @@ public sealed class CompositeDistributedLockAcquireTests : TestBase
         // and draining the scheduler before releasing the renewal pins the interleaving deterministically: the
         // coordinator observes a COMPLETED child while a renewal is in flight, which it must not mistake for an
         // interrupted wait.
+        await timeProvider.WhenTimerCreated(TimeSpan.FromMinutes(1)).Bounded();
         timeProvider.Advance(TimeSpan.FromMinutes(1));
         await renewalStarted.Task.Bounded();
         secondResult.SetResult(second);

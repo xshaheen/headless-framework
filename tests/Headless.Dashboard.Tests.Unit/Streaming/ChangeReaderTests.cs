@@ -346,16 +346,14 @@ public sealed class ChangeReaderTests : TestBase
             {
                 if (Interlocked.Increment(ref readCalls) == 1)
                 {
-                    return Task.Run(
-                        () =>
-                            new DashboardChangeBatch
-                            {
-                                Changes = new BlockingChangeList(paused, release),
-                                Cursor = "1",
-                                UnavailableSources = ["store-2"],
-                                HasMore = true,
-                            },
-                        AbortToken
+                    return Task.FromResult(
+                        new DashboardChangeBatch
+                        {
+                            Changes = new BlockingChangeList(paused, release),
+                            Cursor = "1",
+                            UnavailableSources = ["store-2"],
+                            HasMore = true,
+                        }
                     );
                 }
 
@@ -372,10 +370,12 @@ public sealed class ChangeReaderTests : TestBase
             _time,
             NullLogger.Instance
         );
-        await FakeClock.AdvanceUntilAsync(_time, () => paused.Task.IsCompleted, AbortToken);
+        var advancing = _AdvanceOffThisThread(paused.Task);
+        await FakeClock.WithinAsync(paused.Task, AbortToken);
 
         oldReader.Dispose();
         release.TrySetResult();
+        await advancing;
 
         await secondReadReached.Task.WaitAsync(AbortToken);
         await _LoopOf(oldReader).WaitAsync(AbortToken);
@@ -403,9 +403,8 @@ public sealed class ChangeReaderTests : TestBase
                     return Task.FromException<DashboardChangeBatch>(new InvalidOperationException("transient"));
                 }
 
-                return Task.Run(
-                    () => new DashboardChangeBatch { Changes = new BlockingChangeList(paused, release), Cursor = "1" },
-                    AbortToken
+                return Task.FromResult(
+                    new DashboardChangeBatch { Changes = new BlockingChangeList(paused, release), Cursor = "1" }
                 );
             },
         };
@@ -419,7 +418,8 @@ public sealed class ChangeReaderTests : TestBase
             NullLogger.Instance
         );
         await FakeClock.AdvanceUntilAsync(_time, () => publisher.IsStale("diag"), AbortToken);
-        await FakeClock.AdvanceUntilAsync(_time, () => paused.Task.IsCompleted, AbortToken);
+        var advancing = _AdvanceOffThisThread(paused.Task);
+        await FakeClock.WithinAsync(paused.Task, AbortToken);
 
         oldReader.Dispose();
 
@@ -439,6 +439,7 @@ public sealed class ChangeReaderTests : TestBase
         await FakeClock.AdvanceUntilAsync(_time, () => publisher.IsStale("diag"), AbortToken);
 
         release.TrySetResult();
+        await advancing;
         await _LoopOf(oldReader).WaitAsync(AbortToken);
 
         publisher.IsStale("diag").Should().BeTrue();
@@ -511,6 +512,12 @@ public sealed class ChangeReaderTests : TestBase
 
         // Synchronous continuation runs _RunAsync to completion before SetException returns.
         pendingStart.SetException(fault);
+    }
+
+    // The clock runs the reader's loop inline, so a read that blocks the loop would also block a test that advances it.
+    private Task _AdvanceOffThisThread(Task reached)
+    {
+        return Task.Run(() => FakeClock.AdvanceUntilAsync(_time, () => reached.IsCompleted, AbortToken), AbortToken);
     }
 
     private static Task _LoopOf(ChangeReader reader)

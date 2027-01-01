@@ -18,8 +18,10 @@ namespace Headless.AuditLog;
 /// only <c>EXECUTE</c> on them and no DDL rights.
 /// </para>
 /// <para>
-/// A row whose <c>CreatedAt</c> falls in no partition fails its insert, so call <see cref="EnsureAsync"/> from a
-/// scheduled job at least once a month. Call <see cref="DropExpiredAsync"/> from the same job to enforce retention.
+/// A row whose <c>CreatedAt</c> falls in no partition fails its insert. Every run of the framework's retention
+/// (<c>IRetentionRunner.RunAllAsync</c>, which the <c>headless.retention</c> job calls) creates the missing months, and
+/// drops the expired ones when <c>AuditLogRetentionOptions.Window</c> is set. Call this service yourself only when
+/// nothing runs that retention, or when a test moves the clock.
 /// </para>
 /// </remarks>
 public interface IAuditLogPartitions<TContext>
@@ -36,9 +38,13 @@ public interface IAuditLogPartitions<TContext>
     Task<int> EnsureAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Drops every partition whose whole range ended more than <paramref name="olderThan"/> ago. A month that still
-    /// holds one entry inside the retention period stays whole.
+    /// Drops every partition whose whole range ended more than <paramref name="olderThan"/> plus one hour ago. A month
+    /// that still holds one entry inside the retention period stays whole.
     /// </summary>
+    /// <remarks>
+    /// The hour keeps a period equal to the minimum retention safe: the database checks that floor by its own clock, and
+    /// refuses the whole call when the application's clock runs ahead of it by more.
+    /// </remarks>
     /// <param name="olderThan">The retention period, measured back from the registered <see cref="TimeProvider"/>'s current time.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The number of partitions dropped.</returns>

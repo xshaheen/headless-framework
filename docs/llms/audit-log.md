@@ -39,9 +39,9 @@ Inject `IAuditLog<TContext>`, `IAuditLogWriter<TContext>`, and `IReadAuditLog<TC
 - Soft-delete transitions record `entity.soft_deleted` and `entity.restored`, not `entity.updated`.
 - Keep `EntityFilter` and `PropertyFilter` pure and deterministic. Their results are cached per type and per `(Type, propertyName)`.
 - `IpAddress` and `UserAgent` come from the registered `IAuditClientInfoProvider` whenever the writer leaves them `null`. `AddHeadless()` (`Headless.Api.ServiceDefaults`) registers one that reads the current request. A worker host without it records `null` unless `AuditLogWriteRequest` sets the values.
-- Delete audit rows only through `IAuditLogRetention<TContext>.PurgeAsync(olderThan, limit)`, from a scheduled job. To make the table append-only, set `AuditLogStorageOptions.AppendOnly = true` with raw storage, or call the database's `migrationBuilder.AddHeadless...AuditLogAppendOnly(...)` helper with EF storage. Never hand-write the trigger. See [Retention and append-only storage](#retention-and-append-only-storage).
+- Enforce retention by setting `AuditLogRetentionOptions.Window`. To delete rows from your own code, call `IAuditLogRetention<TContext>.PurgeAsync(olderThan, limit)`, never a `DELETE` of your own. Do not write a job that creates or drops the months of a partitioned table: the scheduled retention does both. To make the table append-only, set `AuditLogStorageOptions.AppendOnly = true` with raw storage, or call the database's `migrationBuilder.AddHeadless...AuditLogAppendOnly(...)` helper with EF storage. Never hand-write the trigger. See [Retention and append-only storage](#retention-and-append-only-storage).
 - On PostgreSQL, when the application's login must not be able to delete audit rows by itself, use `PurgeAuthority = AuditLogPurgeAuthority.Owner`. See [Who may purge](#who-may-purge).
-- A partitioned table has no default partition. Call `IAuditLogPartitions<TContext>.EnsureAsync` from a job at least monthly, or audited writes fail once the last partition's month ends. See [Monthly partitions (PostgreSQL)](#monthly-partitions-postgresql).
+- A partitioned table has no default partition. The scheduled retention creates the months ahead, so run it at least monthly (`headless.retention`, or `dotnet MyApp.dll retention run`), or audited writes fail once the last partition's month ends. See [Monthly partitions (PostgreSQL)](#monthly-partitions-postgresql).
 - On SQLite, replace the default composite key `(CreatedAt, Id)` with a key on `Id`, because SQLite cannot generate values for a composite key.
 - Read `OldValues` and `NewValues` values as `JsonElement` after a round trip (`GetDecimal()`, `GetBoolean()`). Keys keep the captured property names, so `NewValues[ChangedFields[0]]` works. Enums are stored by camelCase name (`"active"`). The stored format ignores the host's JSON options. To reproduce the stored text, for example for an integrity hash, serialize with `AuditLogJson.SerializerOptions` (`Headless.AuditLog`).
 - `CaptureErrorStrategy` defaults to `Continue`: a capture failure logs an error and the save proceeds. A failure for one entity skips that entity's row. A failure of the whole capture skips the batch. Configuration errors (`OptionsValidationException`, such as a property marked `Transform` without `SensitiveValueTransformer`) always abort the save regardless of strategy. Set `Throw` to abort the save on any capture failure.
@@ -226,16 +226,16 @@ Every provider truncates string fields to the column limit before it writes, wit
 
 `IAuditLogRetention<TContext>.PurgeAsync(olderThan, limit, ct)` deletes up to `limit` entries whose `CreatedAt` is more than `olderThan` before the registered `TimeProvider`'s now, oldest first, in one transaction, returns the count, emits `headless.audit_log.rows.purged` (`{row}`, tagged with `headless.audit_log.storage`) on the `Headless.AuditLog` meter, and writes a count-only Information log when rows are deleted. A non-positive `olderThan` or `limit` throws `ArgumentOutOfRangeException`. Every storage package registers it.
 
-For scheduled purging without writing a custom job wrapper, configure `AuditLogRetentionOptions` (`Headless:AuditLog:Retention`) through `setup.ConfigureRetention()` (canonical section), `ConfigureRetention(IConfiguration)`, `ConfigureRetention(Action<AuditLogRetentionOptions>)`, or `ConfigureRetention(Action<AuditLogRetentionOptions, IServiceProvider>)`:
+For scheduled retention without writing a custom job wrapper, configure `AuditLogRetentionOptions` (`Headless:AuditLog:Retention`) through `setup.ConfigureRetention()` (canonical section), `ConfigureRetention(IConfiguration)`, `ConfigureRetention(Action<AuditLogRetentionOptions>)`, or `ConfigureRetention(Action<AuditLogRetentionOptions, IServiceProvider>)`:
 
 | `AuditLogRetentionOptions` | Default | Range / Rules |
 | --- | --- | --- |
-| `Window` | `null` (disabled) | Positive, up to `36,500` days. Must be `>= AuditLogStorageOptions.MinimumRetention` when both are set, or startup validation fails. When using PostgreSQL `AuditLogPurgeAuthority.Owner`, add a clock-skew buffer above `MinimumRetention` because the purge cutoff uses `TimeProvider` while the database function checks `pg_catalog.now()`. |
+| `Window` | `null` (disabled) | Positive, up to `36,500` days. Must be `>= AuditLogStorageOptions.MinimumRetention` when both are set, or startup validation fails. When `AuditLogPurgeAuthority.Owner` purges the rows of a table that is not partitioned, add a clock-skew buffer above `MinimumRetention`, because the purge cutoff uses `TimeProvider` while the database function checks `pg_catalog.now()`. A partitioned table needs no buffer: see `DropExpiredAsync` under [Monthly partitions](#monthly-partitions-postgresql). |
 | `BatchSize` | `500` | `1..4_000` |
 | `MaxBatchesPerRun` | `20` | `1..1_000` |
 | `MaxRunDuration` | 30 seconds | `(0, 10m]` |
 
-`AddHeadlessAuditLog` registers the `IRetentionTarget` named `audit_log`. It stays disabled while `Window` is `null` so compliance data is never deleted unless explicitly opted in. When `Window` is configured, `headless.retention` (with `Headless.Jobs`) or `dotnet MyApp.dll retention run --target audit_log` drains expired rows in bounded batches through the primary configured storage's `IAuditLogRetention<TContext>`.
+`AddHeadlessAuditLog` registers the `IRetentionTarget` named `audit_log`. It stays disabled while `Window` is `null` so compliance data is never deleted unless explicitly opted in. When `Window` is configured, `headless.retention` (with `Headless.Jobs`) or `dotnet MyApp.dll retention run --target audit_log` drains expired rows in bounded batches through the primary configured storage's `IAuditLogRetention<TContext>`. On a table [partitioned by month](#monthly-partitions-postgresql) it drops the expired months instead and deletes no single row, so the three batch options do not apply.
 
 An append-only table refuses every change to a written row except that purge:
 
@@ -340,27 +340,47 @@ migrationBuilder.DropHeadlessPostgreSqlAuditLogAppendOnly();
 migrationBuilder.DropHeadlessPostgreSqlAuditLogPartitions();
 ```
 
-`IAuditLogPartitions<TContext>` keeps the partitions at run time. The framework schedules nothing, so call both members from one job of your own, at least once a month:
+The framework keeps the partitions from then on. Your application writes no job for it:
+
+| When | Raw storage | EF storage |
+| --- | --- | --- |
+| Deployment | `resources provision` creates the missing months | the `seed` step creates them, after the migrations |
+| Every [retention run](utilities.md#operational-retention) | the target `audit_log.partitions` creates the missing months | the same |
+| Every retention run with `Window` set | the target `audit_log` drops the expired months | the same |
 
 ```csharp
-public sealed class AuditLogPartitionsJob(IAuditLogPartitions<AppDbContext> partitions)
-{
-    public async Task RunAsync(CancellationToken cancellationToken)
-    {
-        await partitions.EnsureAsync(cancellationToken); // current month through PartitionMonthsAhead
-        await partitions.DropExpiredAsync(TimeSpan.FromDays(730), cancellationToken);
-    }
-}
+setup.ConfigureStorage(options => options.PartitionMonthsAhead = 6);
+setup.ConfigureRetention(options => options.Window = TimeSpan.FromDays(730)); // leave it out to drop nothing
 ```
+
+- **Something must run the retention.** `Headless.Jobs` runs it hourly as `headless.retention`. Without `AddHeadlessJobs`, or with `EnableRetentionJob = false`, run `dotnet MyApp.dll retention run` from an external scheduler at least once a month.
+- **Creating months needs no `Window`.** `audit_log.partitions` is a target of its own and runs first, so a disabled, refused, or failed drop never stops it. It deletes nothing. It is `Disabled` on raw storage that is not partitioned.
+- **EF storage asks the database.** No option tells it whether the migration partitioned the table, so the target is always `Enabled` and each run reads the catalog. It leaves alone, without an error, a table that is not partitioned, does not exist, or was partitioned without `AddHeadlessPostgreSqlAuditLogPartitions(...)`. The row purge still applies to those tables.
+- **`Window` drops whole months.** An entry can outlive the window by up to a month and an hour. A month that holds one day inside the window keeps all its rows.
+- **The `seed` step on EF storage.** `UsePostgreSqlEntityFramework<TContext>()` registers a seeder named `AuditLogPartitions` (`SetupAuditLogPostgreSqlEntityFramework.PartitionsSeederName`). `seed verify` reports it `Current` when every month exists or the table is not partitioned, `Stale` when one is missing, and `Unknown` when the table does not exist. A seeder that writes audited rows names it, so the months exist first:
+
+```csharp
+public IEnumerable<ISeeder> DependsOn(IReadOnlyList<ISeeder> seeders) =>
+    seeders.Where(s => s.Name == SetupAuditLogPostgreSqlEntityFramework.PartitionsSeederName);
+```
+
+**Upgrading an application that keeps the partitions with a job of its own:**
+
+- Grant the login that runs the retention and the `seed` step `EXECUTE` on both partition functions, as under **Least privilege** below. Creation is on by default, so without the grant `audit_log.partitions` fails every run with `42501`, and so does the `seed` step.
+- Delete your job. Set `Window` to the period it passed to `DropExpiredAsync`. Keeping the job is safe too: a second call finds nothing to do.
+- `Window` used to delete rows of a partitioned table one by one. It now drops whole months. Call `PurgeAsync` from your own job when you must delete single rows at the exact period.
+
+`IAuditLogPartitions<TContext>` exposes the same two operations for a test that moves the clock, or a host where nothing runs the retention:
 
 - **Partition horizon health check.** Register `healthChecks.AddPostgreSqlAuditLogPartitions()` (raw storage) or `healthChecks.AddPostgreSqlAuditLogPartitions<TContext>()` (EF storage) to monitor the monthly partition horizon on `pg_inherits` and `pg_class`. It reports `Healthy` when the current month and the configured months ahead exist (with a 24-hour rollover grace window on the first day of a month when the next month is not yet required), `Degraded` when future months are missing or when the current month is missing while a `DEFAULT` partition exists, and `Unhealthy` (or the configured `failureStatus`) when the current month is missing without a `DEFAULT` partition.
 - **EF write-failure critical log.** `UsePostgreSqlEntityFramework<TContext>()` automatically registers a `SaveChangesInterceptor` that emits a `LogLevel.Critical` log entry (`EventName = "AuditWriteFailed"`) whenever `SaveChanges` fails with a `PostgresException` targeting the configured audit table or one of its partitions (for example `23514` from a missing monthly partition or `42501` from the append-only trigger), before the exception propagates.
-- **No default partition.** A row whose `created_at` falls in no partition fails its insert with `23514`. With EF storage that fails the `SaveChanges` that produced it. Keep the horizon at one month or more, and run the job.
-- **Testing with a fake clock.** Set `HeadlessTestServer<TProgram>.InitialTimeProvider` before starting the host. Raw PostgreSQL provisioning creates partitions for that clock. EF migrations create the initial months on PostgreSQL's real clock. After migrating, call `IAuditLogPartitions<TContext>.EnsureAsync` before the first audited save if the fake month is outside that range. On either path, call it again after advancing beyond the provisioned months.
+- **No default partition.** A row whose `created_at` falls in no partition fails its insert with `23514`. With EF storage that fails the `SaveChanges` that produced it. Keep the horizon at one month or more, and run the retention.
+- **Testing with a fake clock.** Set `HeadlessTestServer<TProgram>.InitialTimeProvider` before starting the host. Raw PostgreSQL provisioning creates partitions for that clock. EF migrations create the initial months on PostgreSQL's real clock. After migrating, run the `seed` step or call `IAuditLogPartitions<TContext>.EnsureAsync` before the first audited save if the fake month is outside that range. On either path, call it again after advancing beyond the provisioned months.
 - **`EnsureAsync`** returns how many partitions it created. A second call returns 0. It measures the current month by the registered `TimeProvider`. On an append-only table it also adds the `TRUNCATE` guard to every partition that lacks one.
-- **`DropExpiredAsync(olderThan)`** drops every partition whose whole range ended more than `olderThan` ago and returns the count. A month with one day still inside the period stays. `PurgeAsync` still deletes single rows on a partitioned table.
+- **`DropExpiredAsync(olderThan)`** drops every partition whose whole range ended more than `olderThan` plus one hour ago and returns the count. A month with one day still inside the period stays. The hour absorbs clock skew: the cutoff follows `TimeProvider` and `MinimumRetention` follows the server's clock, so a period equal to `MinimumRetention` is accepted while the application's clock is less than an hour ahead. `PurgeAsync` still deletes single rows on a partitioned table.
 - **Least privilege.** Both members call `SECURITY DEFINER` functions closed to `PUBLIC`: `{schema}.{table}_ensure_partitions(from, months_ahead)` and `{schema}.{table}_drop_partitions(cutoff)`. A login with no DDL rights keeps the partitions once granted `EXECUTE`. `PostgreSqlAuditLogPartitionFunctions.GrantExecuteStatement(role, table, schema)` (`Headless.AuditLog.Storage.PostgreSql`) returns that grant for both functions. Run it as their owner in a migration or a deploy step. The framework runs it for nobody. `MinimumRetention` (or the helper's `minimumRetention:`) puts the same floor under the drop function.
-- **Locks.** Creating or dropping a partition takes an `ACCESS EXCLUSIVE` lock on the table briefly. Both functions set `lock_timeout` to 5 seconds, so a call blocked by a long transaction fails with `55P03` instead of queueing writers. Run the job again.
+- **Locks.** Creating or dropping a partition takes an `ACCESS EXCLUSIVE` lock on the table briefly. Both functions set `lock_timeout` to 5 seconds, so a call blocked by a long transaction fails with `55P03` instead of queueing writers. The next retention run repeats the work. On EF storage, a context with a retrying execution strategy (`EnableRetryOnFailure`) first repeats the call as often as that strategy allows, because Npgsql counts `55P03` as transient.
+- **Backups.** `pg_dump` holds a lock on every table it dumps until it ends, so creating or dropping a month during a backup can fail with `55P03`. The framework adds no retry of its own, because the hourly run repeats the work. Set `JobsRetentionOptions.ScheduleCron` to hours clear of a long backup to avoid the failed runs.
 - **Raw storage.** `resources provision` tops the horizon up on every release, as `EnsureAsync` does. A starting host checks that the current month has a partition and holds the `warmup` readiness check `Unhealthy` until it does. Changing `PartitionMonthsAhead` needs no migration. `EnsureAsync` and `DropExpiredAsync` throw `InvalidOperationException` when `Partitioning` is `None`.
 - **EF storage.** The helper turns the scaffolded `CreateTable` in the same migration into a partitioned table. It keeps the scaffolded primary key, unique constraints, foreign keys, and any columns, defaults, check constraints, and comments you added to `AuditLogEntry`. The scaffolded `CreateIndex` calls then run against it. Call it before `AddHeadlessPostgreSqlAuditLogAppendOnly`, and `DropHeadlessPostgreSqlAuditLogPartitions` in `Down`. The table name must leave room for a `_template` suffix within 63 characters. On PostgreSQL 16, an insert aimed at one partition directly must supply `id`. Inserts through the audit table, which is how the store writes, always get one.
 - **Later migrations.** PostgreSQL cannot partition an existing table. In a migration that does not create the table, the helper installs the functions only, and fails with `55000` (installing nothing) when the table is not partitioned.
@@ -726,7 +746,7 @@ EF Core audit storage on PostgreSQL: everything `Headless.AuditLog.Storage.Entit
 
 ### API and behavior
 
-- `setup.UsePostgreSqlEntityFramework<TContext>()` registers EF storage with a PostgreSQL retention and `IAuditLogPartitions<TContext>`.
+- `setup.UsePostgreSqlEntityFramework<TContext>()` registers EF storage with a PostgreSQL retention, `IAuditLogPartitions<TContext>`, the retention target `audit_log.partitions`, and the seeder `SetupAuditLogPostgreSqlEntityFramework.PartitionsSeederName` (`AuditLogPartitions`).
 - Migration helpers (namespace `Microsoft.EntityFrameworkCore.Migrations`): `AddHeadlessPostgreSqlAuditLogAppendOnly`, `DropHeadlessPostgreSqlAuditLogAppendOnly`, `AddHeadlessPostgreSqlAuditLogPartitions`, and `DropHeadlessPostgreSqlAuditLogPartitions`. See [Retention and append-only storage](#retention-and-append-only-storage) and [Monthly partitions (PostgreSQL)](#monthly-partitions-postgresql).
 - The retention passes the append-only trigger. With `PurgeAuthority.Owner` it calls the `{table}_purge` function instead. `EnableRetryOnFailure` repeats neither a purge nor a partition call that ran past the command timeout.
 - The helpers emit the same SQL as raw PostgreSQL storage. Referencing that package registers nothing. Raw storage is selected only by `UsePostgreSql(...)`.
@@ -876,7 +896,7 @@ Then run `dotnet app.dll resources provision` (or `deploy`) in the deployment. S
 
 - `IAuditLog<TContext>`, `IAuditLogWriter<TContext>`, `IReadAuditLog<TContext>`, `IAuditLogRetention<TContext>`, and `IAuditLogPartitions<TContext>` are singletons.
 - The retention deletes oldest-first on its own connection, after turning on `headless.audit_log_purge` for its transaction. With `PurgeAuthority.Owner` it makes one call to `{table}_purge`.
-- With `Partitioning.Monthly`, `resources provision` also runs the `AuditLogPartitions` resource.
+- With `Partitioning.Monthly`, `resources provision` also runs the `AuditLogPartitions` resource, and the retention target `audit_log.partitions` is enabled.
 - If missing, it registers `TimeProvider.System`, null `ICurrentTenant` and `ICurrentUser` fallbacks, and `ActivityCorrelationIdProvider` as `ICorrelationIdProvider`. `AddHeadless()` replaces the tenant and user fallbacks with the HTTP implementations in either call order.
 
 ---

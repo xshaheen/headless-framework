@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.DistributedLocks;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute.Core;
@@ -327,7 +328,7 @@ public sealed class CompositeSemaphoreAcquireTests : TestBase
     [Fact]
     public async Task should_renew_held_slot_at_half_ttl_while_later_slot_is_pending()
     {
-        var timeProvider = new FakeTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
         await using var first = new CompositeTestLease("a");
         await using var second = new CompositeTestLease("b");
@@ -348,6 +349,7 @@ public sealed class CompositeSemaphoreAcquireTests : TestBase
         );
 
         await secondStarted.Task.Bounded();
+        await timeProvider.WhenTimerCreated(TimeSpan.FromSeconds(5)).Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(5));
         await CompositeTestScheduler.DrainUntilAsync(() => first.RenewalCount == 1);
         secondResult.SetResult(second);

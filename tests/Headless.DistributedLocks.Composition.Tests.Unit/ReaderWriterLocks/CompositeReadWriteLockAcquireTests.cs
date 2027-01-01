@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.DistributedLocks;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Fakes;
@@ -391,7 +392,7 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
         int advanceSeconds
     )
     {
-        var timeProvider = new FakeTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
         var timeUntilExpires = leaseSeconds < 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(leaseSeconds);
         var renewedWith = new ConcurrentQueue<TimeSpan?>();
@@ -421,6 +422,7 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
         );
 
         await secondStarted.Task.Bounded();
+        await timeProvider.WhenTimerCreated(TimeSpan.FromSeconds(advanceSeconds)).Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(advanceSeconds));
         await CompositeTestScheduler.DrainUntilAsync(() => first.RenewalCount == 1);
         secondResult.SetResult(new CompositeTestLease("b"));
@@ -433,7 +435,7 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
     [Fact]
     public async Task should_abort_and_report_lost_handle_when_mid_flight_renewal_returns_false()
     {
-        var timeProvider = new FakeTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var provider = _CreateProvider(timeProvider);
         List<string> events = [];
         var first = new CompositeTestLease("a", events, renewResult: false);
@@ -455,6 +457,7 @@ public sealed class CompositeReadWriteLockAcquireTests : TestBase
         );
 
         await secondStarted.Task.Bounded();
+        await timeProvider.WhenTimerCreated(TimeSpan.FromSeconds(5)).Bounded();
         timeProvider.Advance(TimeSpan.FromSeconds(5));
         var act = async () => await acquireTask.Bounded();
 

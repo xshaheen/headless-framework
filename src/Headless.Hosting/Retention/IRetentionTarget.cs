@@ -44,7 +44,10 @@ public sealed record RetentionTargetResult
             HasMore = false,
         };
 
-    /// <summary>Gets the total number of rows deleted by this pass.</summary>
+    /// <summary>
+    /// Gets the total number of rows deleted by this pass. Rows that went with a dropped partition are not counted:
+    /// see <see cref="DroppedPartitionCount"/>.
+    /// </summary>
     public required int DeletedCount { get; init; }
 
     /// <summary>Gets the number of bounded delete batches executed during this pass.</summary>
@@ -61,4 +64,10 @@ public sealed record RetentionTargetResult
     /// caused their rows to be skipped for retry on a future pass.
     /// </summary>
     public int FailedSideEffects { get; init; }
+
+    /// <summary>
+    /// Gets the number of whole table partitions dropped by this pass, by a target that enforces retention on a
+    /// partitioned table.
+    /// </summary>
+    public int DroppedPartitionCount { get; init; }
 }

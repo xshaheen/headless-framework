@@ -11,6 +11,7 @@ namespace Headless.Hosting;
 internal sealed class RetentionMetrics
 {
     internal const string DeletedName = "headless.retention.deleted";
+    internal const string PartitionsDroppedName = "headless.retention.partitions.dropped";
     internal const string DurationName = "headless.retention.duration";
     internal const string FailuresName = "headless.retention.failures";
 
@@ -21,6 +22,7 @@ internal sealed class RetentionMetrics
     internal const string OutcomeFailed = "failed";
 
     private readonly Counter<long> _deleted;
+    private readonly Counter<long> _partitionsDropped;
     private readonly Histogram<double> _duration;
     private readonly Counter<long> _failures;
 
@@ -38,6 +40,12 @@ internal sealed class RetentionMetrics
             description: "Operational rows deleted by retention passes."
         );
 
+        _partitionsDropped = meter.CreateCounter<long>(
+            PartitionsDroppedName,
+            unit: "{partition}",
+            description: "Whole table partitions dropped by retention passes."
+        );
+
         _duration = meter.CreateHistogram<double>(
             DurationName,
             unit: "ms",
@@ -51,11 +59,16 @@ internal sealed class RetentionMetrics
         );
     }
 
-    public void RecordCompleted(string targetName, int deletedCount, TimeSpan duration)
+    public void RecordCompleted(string targetName, int deletedCount, int droppedPartitionCount, TimeSpan duration)
     {
         if (deletedCount > 0 && _deleted.Enabled)
         {
             _deleted.Add(deletedCount, new KeyValuePair<string, object?>(TagTarget, targetName));
+        }
+
+        if (droppedPartitionCount > 0 && _partitionsDropped.Enabled)
+        {
+            _partitionsDropped.Add(droppedPartitionCount, new KeyValuePair<string, object?>(TagTarget, targetName));
         }
 
         if (_duration.Enabled)

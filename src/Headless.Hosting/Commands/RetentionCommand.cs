@@ -378,6 +378,8 @@ internal sealed class RetentionCommand : IHostCommand
             _ when outcome.FailedSideEffects > 0 =>
                 $"{outcome.FailedSideEffects.ToString(CultureInfo.InvariantCulture)} side-effect cleanup failure(s).",
             _ when outcome.HasMore => "More eligible rows remain for the next pass.",
+            _ when outcome.DroppedPartitionCount > 0 =>
+                $"{outcome.DroppedPartitionCount.ToString(CultureInfo.InvariantCulture)} whole partition(s) dropped.",
             _ => "",
         };
 

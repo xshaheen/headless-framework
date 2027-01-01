@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.AuditLog.PostgreSql.EntityFramework;
+using Headless.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,6 +12,18 @@ namespace Headless.AuditLog;
 /// <summary>Configures Entity Framework audit log storage on PostgreSQL.</summary>
 public static class SetupAuditLogPostgreSqlEntityFramework
 {
+    /// <summary>
+    /// The <see cref="ISeeder.Name" /> of the seeder that creates the missing months of a partitioned audit log in the
+    /// <c>seed</c> step. A seeder that writes audited rows selects it in <see cref="ISeeder.DependsOn" />.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// public IEnumerable&lt;ISeeder&gt; DependsOn(IReadOnlyList&lt;ISeeder&gt; seeders) =>
+    ///     seeders.Where(s => s.Name == SetupAuditLogPostgreSqlEntityFramework.PartitionsSeederName);
+    /// </code>
+    /// </example>
+    public const string PartitionsSeederName = "AuditLogPartitions";
+
     extension(HeadlessAuditLogSetupBuilder setup)
     {
         /// <summary>
@@ -18,7 +31,8 @@ public static class SetupAuditLogPostgreSqlEntityFramework
         /// PostgreSQL. It registers everything <c>UseEntityFramework&lt;TContext&gt;()</c> does, with a retention purge
         /// that passes the append-only trigger (or runs through the owner's function, with
         /// <see cref="AuditLogPurgeAuthority.Owner"/>), and <see cref="IAuditLogPartitions{TContext}"/> for a table
-        /// partitioned by month.
+        /// partitioned by month. Every retention run and the <c>seed</c> step create the missing months of such a table;
+        /// see <see cref="PartitionsSeederName"/>.
         /// </summary>
         /// <typeparam name="TContext">
         /// The <c>DbContext</c> subclass that owns the audit log table. The context must call
@@ -38,7 +52,7 @@ public static class SetupAuditLogPostgreSqlEntityFramework
                 new SetupAuditLogEntityFramework.EntityFrameworkAuditLogOptionsExtension(
                     typeof(TContext),
                     StorageProvider.PostgreSql,
-                    _AddPostgreSqlServices
+                    static (services, _) => _AddPostgreSqlServices<TContext>(services)
                 )
             );
 
@@ -46,16 +60,15 @@ public static class SetupAuditLogPostgreSqlEntityFramework
         }
     }
 
-    private static void _AddPostgreSqlServices(IServiceCollection services, Type dbContextType)
+    private static void _AddPostgreSqlServices<TContext>(IServiceCollection services)
+        where TContext : DbContext
     {
-        services.TryAddSingleton(
-            typeof(IAuditLogRetention<>).MakeGenericType(dbContextType),
-            typeof(PostgreSqlEfAuditLogRetention<>).MakeGenericType(dbContextType)
-        );
-        services.TryAddSingleton(
-            typeof(IAuditLogPartitions<>).MakeGenericType(dbContextType),
-            typeof(PostgreSqlEfAuditLogPartitions<>).MakeGenericType(dbContextType)
-        );
+        services.TryAddSingleton<IAuditLogRetention<TContext>, PostgreSqlEfAuditLogRetention<TContext>>();
+        services.TryAddSingleton<IAuditLogPartitions<TContext>, PostgreSqlEfAuditLogPartitions<TContext>>();
+        services.TryAddSingleton<PostgreSqlEfAuditLogPartitionCatalog<TContext>>();
+        services.TryAddSingleton<IAuditLogPartitionsExecutor, PostgreSqlEfAuditLogPartitionsExecutor<TContext>>();
+        services.AddRetentionTarget<AuditLogPartitionsRetentionTarget>();
+        services.AddSeeder<PostgreSqlEfAuditLogPartitionsSeeder<TContext>>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IInterceptor, PostgreSqlAuditWriteFailureInterceptor>());
     }
 }

@@ -13,9 +13,16 @@ namespace Headless.AuditLog;
 /// Opt-in retention configuration for purging old audit log entries through the framework retention runner.
 /// </summary>
 /// <remarks>
+/// <para>
 /// Configure via <see cref="HeadlessAuditLogSetupBuilder.ConfigureRetention()"/> or its overloads inside
 /// <c>AddHeadlessAuditLog(setup =&gt; …)</c>. Leaving <see cref="Window"/> <see langword="null"/> keeps scheduled
 /// audit-log retention disabled so compliance data is never purged unless explicitly opted in.
+/// </para>
+/// <para>
+/// On a PostgreSQL table partitioned by month, retention drops whole months instead of deleting rows, so
+/// <see cref="BatchSize"/>, <see cref="MaxBatchesPerRun"/>, and <see cref="MaxRunDuration"/> do not apply. The months
+/// ahead are created whatever <see cref="Window"/> is.
+/// </para>
 /// </remarks>
 [ConfigurationSchema(SectionPath)]
 public sealed class AuditLogRetentionOptions
@@ -27,7 +34,8 @@ public sealed class AuditLogRetentionOptions
     /// Gets or sets how long audit log entries are retained before scheduled retention purges them. Defaults to
     /// <see langword="null"/> (opt-in disabled; nothing is deleted until configured). When both this value and
     /// <see cref="AuditLogStorageOptions.MinimumRetention"/> are configured, this value must be greater than or equal
-    /// to <see cref="AuditLogStorageOptions.MinimumRetention"/>.
+    /// to <see cref="AuditLogStorageOptions.MinimumRetention"/>. On a partitioned table a month is dropped once all of
+    /// it is older than this value, so an entry may outlive it by up to a month.
     /// </summary>
     public TimeSpan? Window { get; set; }
 

@@ -166,6 +166,30 @@ public sealed class RunHeadlessRetentionTests : TestBase
         run.ExitCode.Should().Be(HostCommandExitCodes.Usage);
     }
 
+    [Fact]
+    public async Task should_print_the_partitions_a_target_dropped_beside_its_row_count()
+    {
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder => builder.Services.AddRetentionTarget<PartitionDroppingTarget>(),
+            ["retention", "run"],
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().Be(HostCommandExitCodes.Success);
+        run.StandardOutput.Should().Contain("partitioned.store").And.Contain("2 whole partition(s) dropped.");
+    }
+
+    private sealed class PartitionDroppingTarget : IRetentionTarget
+    {
+        public string Name => "partitioned.store";
+        public bool IsEnabled => true;
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(RetentionTargetResult.Empty with { DroppedPartitionCount = 2 });
+    }
+
     private sealed class CallTracker
     {
         public List<string> CalledTargets { get; } = [];

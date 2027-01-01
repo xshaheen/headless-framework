@@ -22,6 +22,7 @@ public sealed class SqlServerEntityFrameworkAuditLogSetupTests : TestBase
         // when
         services.AddHeadlessAuditLog(setup => setup.UseSqlServerEntityFramework<AuditDbContext>());
         await using var provider = services.BuildServiceProvider();
+        var targets = await provider.GetRequiredService<IRetentionRunner>().ListTargetsAsync(AbortToken);
 
         // then - partitioning is PostgreSQL's, so nothing here offers it
         provider
@@ -30,6 +31,7 @@ public sealed class SqlServerEntityFrameworkAuditLogSetupTests : TestBase
             .Name.Should()
             .StartWith("SqlServerEfAuditLogRetention");
         provider.GetService<IAuditLogPartitions<AuditDbContext>>().Should().BeNull();
+        targets.Should().Equal(new RetentionTargetInfo { Name = "audit_log", IsEnabled = false });
         provider.GetRequiredService<IReadAuditLog<AuditDbContext>>().Should().NotBeNull();
     }
 

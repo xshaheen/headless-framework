@@ -9,6 +9,17 @@ namespace Headless.AuditLog.PostgreSql.EntityFramework;
 /// <summary>Calls the database functions the migration helpers installed beside the audit log table.</summary>
 internal static class PostgreSqlEfAuditLogFunctions
 {
+    /// <summary>Returns the schema and name of the table the model maps <see cref="AuditLogEntry"/> to.</summary>
+    public static (string Schema, string Table) TableOf(DbContext context)
+    {
+        var entity = context.Model.FindEntityType(typeof(AuditLogEntry))
+            ?? throw new InvalidOperationException(
+                $"The DbContext `{context.GetType().FullName}` does not map `{nameof(AuditLogEntry)}`. Call `modelBuilder.ConfigureHeadlessAuditLog(this)` in `OnModelCreating`."
+            );
+
+        return (entity.GetSchema() is { Length: > 0 } configured ? configured : "public", entity.GetTableName()!);
+    }
+
     /// <summary>
     /// Calls one of the audit log's database functions, named from the table the model maps
     /// <see cref="AuditLogEntry"/> to, and returns its integer result. The context's execution strategy repeats a
@@ -21,12 +32,8 @@ internal static class PostgreSqlEfAuditLogFunctions
         CancellationToken cancellationToken
     )
     {
-        var entity = context.Model.FindEntityType(typeof(AuditLogEntry))
-            ?? throw new InvalidOperationException(
-                $"The DbContext `{context.GetType().FullName}` does not map `{nameof(AuditLogEntry)}`. Call `modelBuilder.ConfigureHeadlessAuditLog(this)` in `OnModelCreating`."
-            );
-        var schema = entity.GetSchema() is { Length: > 0 } configured ? configured : "public";
-        var function = PostgreSqlAuditLogSql.Qualify(schema, functionName(entity.GetTableName()!));
+        var (schema, table) = TableOf(context);
+        var function = PostgreSqlAuditLogSql.Qualify(schema, functionName(table));
         var placeholders = string.Join(
             ", ",
             arguments.Select(static (_, index) => string.Create(CultureInfo.InvariantCulture, $"{{{index}}}"))

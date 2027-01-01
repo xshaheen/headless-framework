@@ -153,6 +153,39 @@ public sealed class AuditLogRetentionTests : TestBase
         await retention.Received(2).PurgeAsync(TimeSpan.FromDays(180), 250, Arg.Any<CancellationToken>());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_drop_months_instead_of_purging_rows_only_when_partitioned(bool partitioned)
+    {
+        // given
+        var retention = Substitute.For<IAuditLogRetention<object>>();
+        retention.PurgeAsync(default, default, Arg.Any<CancellationToken>()).ReturnsForAnyArgs(3);
+        var partitions = new FakePartitions(partitioned);
+        var services = new ServiceCollection();
+        services.AddHeadlessAuditLog(setup =>
+        {
+            setup.RegisterExtension(
+                new FakeStorageExtension(new AuditLogRetentionExecutor<object>(retention), partitions)
+            );
+            setup.ConfigureRetention(o => o.Window = TimeSpan.FromDays(180));
+        });
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var summary = await provider.GetRequiredService<IRetentionRunner>().RunAllAsync(AbortToken);
+
+        // then
+        summary
+            .Outcomes.Select(o => (o.Name, o.Status, o.DeletedCount, o.DroppedPartitionCount))
+            .Should()
+            .Equal(
+                ("audit_log.partitions", RetentionTargetStatus.Succeeded, 0, 0),
+                ("audit_log", RetentionTargetStatus.Succeeded, partitioned ? 0 : 3, partitioned ? 2 : 0)
+            );
+        partitions.Calls.Should().Equal(partitioned ? ["ensure", "drop 180.00:00:00"] : []);
+    }
+
     [Fact]
     public void should_bind_retention_options_from_canonical_section_and_overloads()
     {
@@ -269,11 +302,43 @@ public sealed class AuditLogRetentionTests : TestBase
         public void AddServices(IServiceCollection services) { }
     }
 
-    private sealed class FakeStorageExtension(IAuditLogRetentionExecutor executor) : IAuditLogStorageOptionsExtension
+    private sealed class FakePartitions(bool partitioned) : IAuditLogPartitionsExecutor
+    {
+        public List<string> Calls { get; } = [];
+
+        public bool CanBePartitioned => true;
+
+        public Task<bool> IsPartitionedAsync(CancellationToken cancellationToken) => Task.FromResult(partitioned);
+
+        public Task<int> EnsureAsync(CancellationToken cancellationToken)
+        {
+            Calls.Add("ensure");
+
+            return Task.FromResult(4);
+        }
+
+        public Task<int> DropExpiredAsync(TimeSpan olderThan, CancellationToken cancellationToken)
+        {
+            Calls.Add($"drop {olderThan}");
+
+            return Task.FromResult(2);
+        }
+    }
+
+    private sealed class FakeStorageExtension(
+        IAuditLogRetentionExecutor executor,
+        IAuditLogPartitionsExecutor? partitions = null
+    ) : IAuditLogStorageOptionsExtension
     {
         public void AddServices(IServiceCollection services)
         {
             services.AddSingleton(executor);
+
+            if (partitions is not null)
+            {
+                services.AddSingleton(partitions);
+                services.AddRetentionTarget<AuditLogPartitionsRetentionTarget>();
+            }
         }
     }
 }
