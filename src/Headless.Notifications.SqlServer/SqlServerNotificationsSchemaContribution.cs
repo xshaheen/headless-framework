@@ -53,6 +53,7 @@ internal static class SqlServerNotificationsSchemaContribution
         var ixRetention = $"IX_{t.TableName}_Retention";
         var ixReference = $"IX_{t.TableName}_Reference";
         var ixTenantInspect = $"IX_{t.TableName}_TenantInspect";
+        var ixStatusInspect = $"IX_{t.TableName}_StatusInspect";
 
         var sql = $"""
             IF OBJECT_ID(N'{sequenceName}', N'SO') IS NULL
@@ -168,6 +169,8 @@ internal static class SqlServerNotificationsSchemaContribution
         // The reference leads, not the tenant, so a query across all tenants can seek too.
         // A tenant's list is otherwise read in date order across every tenant, so a tenant with only old sends would
         // pay for all the newer ones.
+        // The status index lets a count stop at its cap and a list find a rare status without reading the rest. It
+        // carries the tenant so neither has to open the row to filter by it.
         var listIndexesSql = $"""
             IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{ixReference}')
                 CREATE NONCLUSTERED INDEX {dialect.Quote(ixReference)}
@@ -177,6 +180,11 @@ internal static class SqlServerNotificationsSchemaContribution
             IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{ixTenantInspect}')
                 CREATE NONCLUSTERED INDEX {dialect.Quote(ixTenantInspect)}
                     ON {t.Table} ({t.TenantId}, {t.CreatedAt} DESC, {t.Id} DESC);
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{ixStatusInspect}')
+                CREATE NONCLUSTERED INDEX {dialect.Quote(ixStatusInspect)}
+                    ON {t.Table} ({t.SendStatus}, {t.CreatedAt} DESC, {t.Id} DESC)
+                    INCLUDE ({t.TenantId});
             """;
 
         return new SchemaContribution(
@@ -208,7 +216,7 @@ internal static class SqlServerNotificationsSchemaContribution
                 ),
                 new SchemaStep(
                     ListIndexesStepVersion,
-                    "Create the indexes that list sends by reference and by tenant.",
+                    "Create the indexes that list sends by reference, by tenant, and by status.",
                     listIndexesSql
                 ),
             ],

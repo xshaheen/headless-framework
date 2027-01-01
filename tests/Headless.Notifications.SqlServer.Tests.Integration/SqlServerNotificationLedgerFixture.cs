@@ -68,4 +68,18 @@ public sealed class SqlServerNotificationLedgerFixture
 
         (await command.ExecuteNonQueryAsync(cancellationToken)).Should().Be(1);
     }
+
+    public async Task ShiftCreatedAtIntoPastAsync(Guid sendId, TimeSpan by, CancellationToken cancellationToken)
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(
+            $"UPDATE {_Table} SET [CreatedAt] = DATEADD(second, -@seconds, [CreatedAt]) WHERE [Id] = @id;",
+            connection
+        );
+        command.Parameters.Add(new SqlParameter("id", SqlDbType.UniqueIdentifier) { Value = sendId });
+        command.Parameters.Add(new SqlParameter("seconds", SqlDbType.Int) { Value = (int)by.TotalSeconds });
+
+        (await command.ExecuteNonQueryAsync(cancellationToken)).Should().Be(1);
+    }
 }

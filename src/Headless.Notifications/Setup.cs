@@ -4,6 +4,7 @@ using Headless.Checks;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.MultiTenancy;
+using Headless.Notifications.Internal;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -60,6 +61,8 @@ public static class SetupNotifications
                 services.Configure(setup.StorageConfigurator);
             }
 
+            services.AddMetrics();
+            services.TryAddSingleton<NotificationsMetrics>();
             services.TryAddSingleton(TimeProvider.System);
             services.TryAddSingleton<IGuidGenerator>(_ => new SequentialGuidGenerator(SequentialGuidType.Version7));
 

@@ -24,6 +24,7 @@ internal sealed class NotificationSendExecutor(
     ICurrentTenant currentTenant,
     IGuidGenerator guidGenerator,
     IEnumerable<INotificationSendObserver> observers,
+    NotificationsMetrics metrics,
     ILogger<NotificationSendExecutor> logger
 )
 {
@@ -50,6 +51,7 @@ internal sealed class NotificationSendExecutor(
             .ClaimForSendAsync(message.SendId, leaseDuration, holder, cancellationToken)
             .ConfigureAwait(false);
 
+        var claimedAt = Stopwatch.GetTimestamp();
         var channel = claim.Key?.Channel ?? string.Empty;
 
         switch (claim.Status)
@@ -190,7 +192,16 @@ internal sealed class NotificationSendExecutor(
             sendResult = _ThrownBySender(ex.GetType().Name, ex);
         }
 
-        await _SettleAsync(message.SendId, claim, lease, send, sendResult, cancellationToken).ConfigureAwait(false);
+        // Taken before the ledger write, which can wait out a database outage long after the provider answered.
+        var sinceDispatch = claim.SinceDispatch + Stopwatch.GetElapsedTime(claimedAt);
+
+        var recorded = await _SettleAsync(message.SendId, claim, lease, send, sendResult, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (recorded && sendResult.Outcome == NotificationChannelSendOutcome.Sent)
+        {
+            metrics.Sent(send.Key.Channel, sinceDispatch);
+        }
     }
 
     /// <summary>
@@ -347,7 +358,8 @@ internal sealed class NotificationSendExecutor(
         };
     }
 
-    private async ValueTask _SettleAsync(
+    /// <returns>What <see cref="_FinishAsync"/> returns.</returns>
+    private async ValueTask<bool> _SettleAsync(
         Guid sendId,
         NotificationClaimResult claim,
         LeaseWindow lease,
@@ -374,6 +386,8 @@ internal sealed class NotificationSendExecutor(
         {
             throw new NotificationRetryableSendException(sendId, send.Key.Channel, result.FailureKind);
         }
+
+        return recorded;
     }
 
     private static NotificationChannelSendResult _ThrownBySender(string failureKind, Exception exception)
@@ -482,6 +496,8 @@ internal sealed class NotificationSendExecutor(
         CancellationToken cancellationToken
     )
     {
+        metrics.AttemptCompleted(send.Key.Channel, result);
+
         var context = new NotificationAttemptContext
         {
             SendId = sendId,

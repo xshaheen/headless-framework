@@ -33,4 +33,7 @@ public interface INotificationLedgerFixture
 
     /// <summary>Ages a row's <c>updated_at</c> into the past so tests verify idle abandonment sweep without waits.</summary>
     Task ShiftUpdatedAtIntoPastAsync(Guid sendId, TimeSpan by, CancellationToken cancellationToken);
+
+    /// <summary>Ages a row's <c>created_at</c> into the past, as if it had been dispatched that long ago.</summary>
+    Task ShiftCreatedAtIntoPastAsync(Guid sendId, TimeSpan by, CancellationToken cancellationToken);
 }

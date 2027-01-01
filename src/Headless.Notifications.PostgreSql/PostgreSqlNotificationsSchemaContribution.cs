@@ -133,6 +133,8 @@ internal static class PostgreSqlNotificationsSchemaContribution
         // The reference leads, not the tenant, so a query across all tenants can seek too.
         // A tenant's list is otherwise read in date order across every tenant, so a tenant with only old sends would
         // pay for all the newer ones.
+        // The status index lets a count stop at its cap and a list find a rare status without reading the rest. It
+        // carries the tenant so neither has to open the row to filter by it.
         var listIndexesSql = $"""
             CREATE INDEX IF NOT EXISTS {name("IX_NotificationSends_Reference")}
                 ON {t.Table} ({t.ReferenceKind}, {t.ReferenceId}, {t.TenantId}, {t.CreatedAt} DESC, {t.Id} DESC)
@@ -140,6 +142,10 @@ internal static class PostgreSqlNotificationsSchemaContribution
 
             CREATE INDEX IF NOT EXISTS {name("IX_NotificationSends_TenantInspect")}
                 ON {t.Table} ({t.TenantId}, {t.CreatedAt} DESC, {t.Id} DESC);
+
+            CREATE INDEX IF NOT EXISTS {name("IX_NotificationSends_StatusInspect")}
+                ON {t.Table} ({t.SendStatus}, {t.CreatedAt} DESC, {t.Id} DESC)
+                INCLUDE ({t.TenantId});
             """;
 
         return new SchemaContribution(
@@ -171,7 +177,7 @@ internal static class PostgreSqlNotificationsSchemaContribution
                 ),
                 new SchemaStep(
                     ListIndexesStepVersion,
-                    "Create the indexes that list sends by reference and by tenant.",
+                    "Create the indexes that list sends by reference, by tenant, and by status.",
                     listIndexesSql
                 ),
             ],

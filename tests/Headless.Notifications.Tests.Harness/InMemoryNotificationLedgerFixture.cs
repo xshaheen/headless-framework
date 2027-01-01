@@ -46,4 +46,11 @@ public sealed class InMemoryNotificationLedgerFixture : INotificationLedgerFixtu
 
         return Task.CompletedTask;
     }
+
+    public Task ShiftCreatedAtIntoPastAsync(Guid sendId, TimeSpan by, CancellationToken cancellationToken)
+    {
+        Clock.Advance(by);
+
+        return Task.CompletedTask;
+    }
 }

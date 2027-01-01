@@ -262,6 +262,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                     LeaseGeneration = entry.Lease.Generation,
                     AttemptCount = entry.AttemptCount,
                     CurrentSendStatus = entry.SendStatus,
+                    SinceDispatch = now - entry.CreatedAt,
                     Key = entry.Key,
                     Send = entry.ToClaimedSend(),
                 }

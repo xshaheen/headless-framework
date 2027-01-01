@@ -17,6 +17,7 @@ internal sealed class NotificationCallbackProcessor(
     NotificationRequestResolver resolver,
     IServiceScopeFactory scopeFactory,
     IEnumerable<INotificationSendObserver> observers,
+    NotificationsMetrics metrics,
     ILogger<NotificationCallbackProcessor> logger
 ) : INotificationCallbackProcessor
 {
@@ -219,6 +220,7 @@ internal sealed class NotificationCallbackProcessor(
             {
                 anyApplied = true;
                 anyMatched = true;
+                metrics.DeliveryStatusUpdated(verifier.Channel, callbackEvent.DeliveryStatus);
             }
             else if (itemResult.Outcome == NotificationCallbackOutcome.AlreadyAtOrBeyond)
             {

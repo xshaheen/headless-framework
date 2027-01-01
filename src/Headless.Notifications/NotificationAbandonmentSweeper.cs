@@ -16,6 +16,7 @@ internal sealed class NotificationAbandonmentSweeper(
     INotificationLedgerStore store,
     NotificationRequestResolver resolver,
     IEnumerable<INotificationSendObserver> observers,
+    NotificationsMetrics metrics,
     ILogger<NotificationAbandonmentSweeper> logger
 ) : INotificationAbandonmentSweeper
 {
@@ -32,6 +33,8 @@ internal sealed class NotificationAbandonmentSweeper(
         {
             logger.LogSweepEndedRows(result.ExpiredLeasesMarkedUnknown, result.AbandonedPendingMarkedFailed);
         }
+
+        metrics.Swept(result);
 
         foreach (var observer in observers)
         {

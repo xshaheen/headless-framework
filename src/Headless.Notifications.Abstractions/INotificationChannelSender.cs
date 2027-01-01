@@ -62,7 +62,11 @@ public sealed record NotificationChannelSendResult
     /// <summary>Gets the provider-assigned message identifier on <see cref="NotificationChannelSendOutcome.Sent"/>, when available.</summary>
     public string? ProviderMessageId { get; init; }
 
-    /// <summary>Gets the classified failure kind tag when the attempt did not succeed.</summary>
+    /// <summary>
+    /// Gets the classified failure kind when the attempt did not succeed. It is stored in the ledger and tags the
+    /// attempt metric, so pick it from a small fixed set of names and never put an address here. The metric records a
+    /// value that is not a name (letters, digits, and <c>_ . -</c>, starting with a letter) as <c>other</c>.
+    /// </summary>
     public string? FailureKind { get; init; }
 
     /// <summary>
