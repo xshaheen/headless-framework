@@ -270,6 +270,24 @@ The build of the host then checks all projects together: [HA020](diagnostics.md#
 
 One source generator cannot see what another one writes. When a generator writes the request or response type itself, the build can fail with CS0246 in `<Module>.RequestHandlers.g.cs`. Declare that type by hand, or move it to a project that this one references.
 
+### Metrics
+
+The mediator times every send under the `Headless.Mediator` meter (`MediatorDiagnostics.MeterName`). Subscribe with `metrics.AddMediatorInstrumentation()` (namespace `OpenTelemetry.Metrics`), or with `AddMeter` and the constant. `builder.AddHeadless()` with `OpenTelemetry.Enabled` already subscribes to every `Headless.*` meter. Nothing is recorded until something subscribes, and a send then reads no clock.
+
+`headless.mediator.request.duration` is a histogram in seconds. One point covers one `Send`: its validators, its behaviors, and its handler. A request sent from inside another handler records its own point, and its time is also part of the outer one.
+
+| Attribute | Value |
+| --- | --- |
+| `headless.mediator.request` | The full name of the request type. |
+| `headless.mediator.outcome` | `success`, `failure` for a returned error (a failed validation included), `exception` for anything thrown, or `canceled` when the caller's token ended the send. |
+| `error.type` | The error code of a returned or thrown `Error`, or the full type name of any other exception. Absent on `success` and `canceled`. |
+
+No point carries a value of the request or the response, a user, or a tenant. The mediator adds no span: the endpoint, job, or consumer that sends the request already has one. A send that finds no handler throws before anything is timed.
+
+An error code is a metric dimension, so keep codes fixed and put changing values in the error's params.
+
+**Verify:** in a test, record one host with `TelemetryRecorder.ForMeterFactory(provider.GetRequiredService<IMeterFactory>(), MediatorDiagnostics.MeterName)` from `Headless.Testing`, send one request, and read one point from `recorder.Of("headless.mediator.request.duration")`.
+
 ### Design and runtime behavior
 
 - `ISender` and the handlers are scoped. Resolve `ISender` from a scope, not from the root provider.

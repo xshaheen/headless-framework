@@ -18,6 +18,9 @@ internal abstract class RequestRoute(RequestKey key, Type handlerType)
 
     public Type HandlerType { get; } = handlerType;
 
+    /// <summary>The full name of the request type, as a metric carries it. Two requests can share a short name.</summary>
+    public string RequestName => field ??= Key.Request.ToString();
+
     /// <summary>Passes the success type of the response to <paramref name="visitor"/>.</summary>
     public abstract TOut AcceptResponseType<TOut>(IResultTypeVisitor<TOut> visitor);
 }

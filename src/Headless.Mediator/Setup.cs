@@ -167,6 +167,8 @@ public static class SetupMediator
 
                 return new RequestRoutes(provider.GetServices<RequestRoute>());
             });
+            services.AddMetrics();
+            services.TryAddSingleton<MediatorMetrics>();
             services.TryAddScoped<ISender, Sender>();
 
             return services;
