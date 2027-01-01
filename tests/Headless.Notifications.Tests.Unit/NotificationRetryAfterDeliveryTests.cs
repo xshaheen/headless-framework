@@ -40,6 +40,27 @@ public sealed class NotificationRetryAfterDeliveryTests : TestBase
     }
 
     [Fact]
+    public async Task should_try_again_before_the_send_expires_when_the_provider_asks_for_a_longer_wait()
+    {
+        // given
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .ConfigureServices(static services => _AddNotifications(services, static setup => setup.UseJobsDelivery()))
+            .Build();
+        var sender = harness.Services.GetRequiredService<ThrottledOnceSender>();
+        var startedAt = harness.Clock.GetUtcNow();
+        var lifetime = _ProviderWait - TimeSpan.FromSeconds(30);
+
+        // when
+        await _DispatchAsync(harness.Services, expiresAt: startedAt + lifetime);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+        await harness.AdvanceClockAsync(lifetime / 2, cancellationToken: AbortToken);
+
+        // then
+        sender.Attempts.Should().Equal(startedAt, startedAt + (lifetime / 2));
+    }
+
+    [Fact]
     public async Task should_wait_as_long_as_the_provider_asks_when_messaging_delivers()
     {
         // given
@@ -108,7 +129,7 @@ public sealed class NotificationRetryAfterDeliveryTests : TestBase
         });
     }
 
-    private async Task _DispatchAsync(IServiceProvider services)
+    private async Task _DispatchAsync(IServiceProvider services, DateTimeOffset? expiresAt = null)
     {
         await using var scope = services.CreateAsyncScope();
         await scope
@@ -121,6 +142,7 @@ public sealed class NotificationRetryAfterDeliveryTests : TestBase
                     TemplateCode = "order_shipped",
                     Channels = [NotificationChannels.Email],
                     Recipients = [new NotificationRecipient { Kind = "user", Id = "u-1" }],
+                    ExpiresAt = expiresAt,
                 },
                 AbortToken
             );

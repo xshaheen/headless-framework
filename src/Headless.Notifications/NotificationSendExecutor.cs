@@ -388,16 +388,16 @@ internal sealed class NotificationSendExecutor(
                 sendId,
                 send.Key.Channel,
                 result.FailureKind,
-                _LimitRetryAfter(result.RetryAfter, resolver.CurrentOptions.AbandonmentTimeout)
+                _LimitRetryAfter(result.RetryAfter, resolver.CurrentOptions.AbandonmentTimeout, claim.ExpiresIn)
             );
         }
     }
 
-    // The sweep fails a row that stays Retrying for the abandonment timeout, so a provider's wait takes at most half of
-    // it and leaves the other half for the queue to start the attempt.
-    private static TimeSpan? _LimitRetryAfter(TimeSpan? retryAfter, TimeSpan abandonmentTimeout)
+    // The sweep fails a row that stays Retrying for the abandonment timeout or past its expiry, so a provider's wait takes
+    // at most half of whichever comes first and leaves the other half for the queue to start the attempt.
+    private static TimeSpan? _LimitRetryAfter(TimeSpan? retryAfter, TimeSpan abandonmentTimeout, TimeSpan? expiresIn)
     {
-        var limit = abandonmentTimeout / 2;
+        var limit = (expiresIn < abandonmentTimeout ? expiresIn.Value : abandonmentTimeout) / 2;
 
         return retryAfter > limit ? limit : retryAfter;
     }

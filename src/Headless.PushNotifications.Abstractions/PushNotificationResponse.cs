@@ -52,8 +52,9 @@ public sealed record PushNotificationResponse
     public string? FailureCode { get; private init; }
 
     /// <summary>
-    /// Gets how long the provider asked the caller to wait before the next attempt, or <see langword="null"/> when it did
-    /// not say. Only a failed send carries it.
+    /// Gets how long to wait before the next attempt, or <see langword="null"/> when it is not known. Only a failed send
+    /// carries it. It is the wait the push service asked for, or the one its documentation recommends when the response
+    /// names none, as for an APNs server error.
     /// </summary>
     public TimeSpan? RetryAfter { get; private init; }
 
@@ -131,7 +132,7 @@ public sealed record PushNotificationResponse
     /// <param name="failureCode">
     /// The provider's machine-readable error code, read from a typed field and never parsed from text, when it has one.
     /// </param>
-    /// <param name="retryAfter">How long the provider asked the caller to wait before the next attempt, when it said so.</param>
+    /// <param name="retryAfter">How long to wait before the next attempt, when it is known.</param>
     /// <returns>A failed response instance.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="clientIdentifier"/> or <paramref name="failureError"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="clientIdentifier"/> or <paramref name="failureError"/> is empty or white space.</exception>

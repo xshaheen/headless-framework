@@ -477,6 +477,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     AttemptCount = attemptCount + 1,
                     CurrentSendStatus = status,
                     SinceDispatch = now - createdAt,
+                    ExpiresIn = expiresAt - now,
                     Key = key,
                     Send = send,
                 };

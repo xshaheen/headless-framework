@@ -180,7 +180,7 @@ When the database is down, writing the outcome can fail too. The worker tries th
 
 ### A wait the provider asks for
 
-When an email or push provider says how long to wait, the next attempt starts no earlier, under both deliveries. The immediate retry does not run before the wait ends. Two limits apply: 15 minutes, the longest delay of the delivery's failure policy, and half of `AbandonmentTimeout`, so the sweep never fails a send that is still waiting. The SMS contract reports no wait, so an SMS retry uses the policy's own delays.
+When an email or push provider says how long to wait, the next attempt starts no earlier, under both deliveries. The immediate retry does not run before the wait ends. Three limits apply, and the shortest wins: 15 minutes, the longest delay of the delivery's failure policy; half of `AbandonmentTimeout`; and half of the time left before the send's `ExpiresAt`. The last two let the send try again before the sweep fails it. APNs and FCM failures can carry a [default wait](push-notifications.md) when the service names none: an APNs 5xx waits 15 minutes, so give an urgent push an `ExpiresAt` to have it retried sooner. The SMS contract reports no wait, so an SMS retry uses the policy's own delays.
 
 Your own `INotificationChannelSender` reports a wait with `NotificationChannelSendResult.RetryAfter`:
 

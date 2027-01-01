@@ -151,6 +151,12 @@ internal sealed record NotificationClaimResult
     /// </summary>
     public TimeSpan SinceDispatch { get; init; }
 
+    /// <summary>
+    /// How long the send has left before it expires, by the store's own clock, or <see langword="null"/> when it never
+    /// does; set when <see cref="Status"/> is <see cref="NotificationClaimStatus.Claimed"/>.
+    /// </summary>
+    public TimeSpan? ExpiresIn { get; init; }
+
     public NotificationLedgerKey? Key { get; init; }
 
     /// <summary>

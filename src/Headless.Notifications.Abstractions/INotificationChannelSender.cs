@@ -92,7 +92,8 @@ public sealed record NotificationChannelSendResult
     /// <summary>
     /// Gets how long the provider asked to wait before the next attempt, or <see langword="null"/> when it did not say.
     /// Read only on <see cref="NotificationChannelSendOutcome.Retrying"/>: the next attempt starts no earlier, up to the
-    /// longest delay of the delivery's failure policy and half of <c>NotificationsOptions.AbandonmentTimeout</c>.
+    /// longest delay of the delivery's failure policy, half of <c>NotificationsOptions.AbandonmentTimeout</c>, and half of
+    /// the time left before the send expires.
     /// </summary>
     public TimeSpan? RetryAfter { get; init; }
 
