@@ -26,7 +26,7 @@ public sealed class DistributedLockReleasedConsumerTests : TestBase
         var message = new DistributedLockReleased(Faker.Random.AlphaNumeric(10), Faker.Random.AlphaNumeric(10));
 
         // when
-        await consumer.ConsumeAsync(_Context(message), AbortToken);
+        (await consumer.ConsumeAsync(_Context(message), AbortToken)).ThrowIfFailed();
 
         // then
         foreach (var listener in listeners)

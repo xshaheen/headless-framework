@@ -6,6 +6,7 @@ using System.Threading.Channels;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Nats;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -673,7 +674,7 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
 
         private readonly ChangeSignal _arrived = new();
 
-        public ValueTask ConsumeAsync(ConsumeContext<ExternalRun> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<ExternalRun> context, CancellationToken cancellationToken)
         {
             Received.Enqueue(
                 new ExternalRunReceipt(
@@ -685,7 +686,7 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
                 )
             );
             _arrived.Notify();
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
 
         public async Task WaitForCountAsync(int count, TimeSpan timeout, CancellationToken cancellationToken)
@@ -709,7 +710,14 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         public Channel<(string? TenantId, string Body)> Received { get; } =
             Channel.CreateUnbounded<(string? TenantId, string Body)>();
 
-        public ValueTask ConsumeAsync(ConsumeContext<RawJson> context, CancellationToken cancellationToken) =>
-            Received.Writer.WriteAsync((context.TenantId, context.Message.ToString()), cancellationToken);
+        public async ValueTask<Result> ConsumeAsync(
+            ConsumeContext<RawJson> context,
+            CancellationToken cancellationToken
+        )
+        {
+            await Received.Writer.WriteAsync((context.TenantId, context.Message.ToString()), cancellationToken);
+
+            return Result.Success;
+        }
     }
 }

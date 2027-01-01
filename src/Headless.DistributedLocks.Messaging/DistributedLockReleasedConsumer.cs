@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.DistributedLocks;
@@ -32,11 +33,14 @@ internal sealed class DistributedLockReleasedConsumer(
     /// <param name="context">The consume context carrying the <see cref="DistributedLockReleased"/> message.</param>
     /// <param name="cancellationToken">Token cancelled on application shutdown.</param>
     /// <returns>A completed (or cancelled) <see cref="ValueTask"/>.</returns>
-    public ValueTask ConsumeAsync(ConsumeContext<DistributedLockReleased> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<DistributedLockReleased> context,
+        CancellationToken cancellationToken
+    )
     {
         if (cancellationToken.IsCancellationRequested)
         {
-            return ValueTask.FromCanceled(cancellationToken);
+            return ValueTask.FromCanceled<Result>(cancellationToken);
         }
 
         logger.LogProcessingLockReleased(context.MessageId, context.Message.Resource);
@@ -46,6 +50,6 @@ internal sealed class DistributedLockReleasedConsumer(
             listener.OnReleased(context.Message.Resource, context.Message.LeaseId);
         }
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

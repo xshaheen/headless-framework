@@ -8,6 +8,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Simulation;
@@ -734,10 +735,10 @@ public abstract class SimulationRecordingConsumer<TMessage> : IConsume<TMessage>
 {
     private readonly Channel<TMessage> _received = Channel.CreateUnbounded<TMessage>();
 
-    public ValueTask ConsumeAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken)
     {
         _received.Writer.TryWrite(context.Message);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 
     public Task<TMessage> NextAsync(TimeSpan bound, CancellationToken cancellationToken)

@@ -7,6 +7,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Kafka;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -203,7 +204,7 @@ public sealed class KafkaRawPayloadTests(KafkaFixture fixture) : TestBase
             reached.Should().BeTrue($"{count} handler run(s) should happen within 30 s; saw {Runs.Count}");
         }
 
-        public ValueTask ConsumeAsync(ConsumeContext<RawRun> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<RawRun> context, CancellationToken cancellationToken)
         {
             Runs.Enqueue(
                 new ObservedRun(
@@ -215,7 +216,7 @@ public sealed class KafkaRawPayloadTests(KafkaFixture fixture) : TestBase
                 )
             );
             _handled.Notify();
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 

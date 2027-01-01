@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Guarantees;
@@ -232,6 +233,8 @@ internal sealed class ExpiringQuoteModule : IMessagingModule
                     .RespondAsync(typed, cancellationToken)
                     .ConfigureAwait(false);
                 typed.RecordReply(reply);
+
+                return Result.Success;
             }
         );
     }

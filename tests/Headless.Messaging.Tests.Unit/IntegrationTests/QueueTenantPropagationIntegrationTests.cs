@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -192,11 +193,13 @@ public sealed class QueueTenantPropagationIntegrationTests : TestBase
     private sealed class TenantScopeObservingMiddleware(TenantProbeRecorder recorder, ICurrentTenant currentTenant)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             recorder.RecordBeforeScope(currentTenant.Id);
-            await next().ConfigureAwait(false);
+            var outcome = await next().ConfigureAwait(false);
             recorder.RecordAfterScope(currentTenant.Id);
+
+            return outcome;
         }
     }
 
@@ -204,11 +207,14 @@ public sealed class QueueTenantPropagationIntegrationTests : TestBase
     private sealed class TenantProbeConsumer(TenantProbeRecorder recorder, ICurrentTenant currentTenant)
         : IConsume<TenantProbeMessage>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<TenantProbeMessage> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<TenantProbeMessage> context,
+            CancellationToken cancellationToken
+        )
         {
             context.Headers.TryGetValue(Headers.TenantId, out var envelopeTenant);
             recorder.RecordConsumer(envelopeTenant, context.TenantId, currentTenant.Id);
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 }

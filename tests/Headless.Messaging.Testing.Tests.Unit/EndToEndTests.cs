@@ -5,6 +5,7 @@ using System.Reflection;
 using Headless.Messaging;
 using Headless.Messaging.Testing;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -19,9 +20,12 @@ public sealed record OrderCreatedEvent(string OrderId, decimal Amount)
 
 public sealed class OrderCreatedConsumer : IConsume<OrderCreatedEvent>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<OrderCreatedEvent> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -31,9 +35,23 @@ public sealed class FailingConsumer : IConsume<OrderCreatedEvent>
     // The classifier (RetryExceptionClassifier.IsPermanent) now unwraps SubscriberExecutionFailedException
     // and treats InvalidOperationException as permanent — using TimeoutException keeps the failure
     // retryable so the exhaustion budget governs the terminal transition (and OnTerminal fires).
-    public ValueTask ConsumeAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<OrderCreatedEvent> context,
+        CancellationToken cancellationToken
+    )
     {
         throw new TimeoutException("Test failure");
+    }
+}
+
+public sealed class RefusingConsumer : IConsume<OrderCreatedEvent>
+{
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<OrderCreatedEvent> context,
+        CancellationToken cancellationToken
+    )
+    {
+        return ValueTask.FromResult<Result>(Error.Conflict("order:closed", "The order is closed."));
     }
 }
 
@@ -44,10 +62,13 @@ public interface INotificationService
 
 public sealed class NotifyingConsumer(INotificationService notifier) : IConsume<OrderCreatedEvent>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<OrderCreatedEvent> context,
+        CancellationToken cancellationToken
+    )
     {
         notifier.Notify(context.Message.OrderId);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -65,19 +86,25 @@ public sealed class LaneRecorder
 
 public sealed class BusLaneConsumer(LaneRecorder recorder) : IConsume<OrderCreatedEvent>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<OrderCreatedEvent> context,
+        CancellationToken cancellationToken
+    )
     {
         recorder.Record(context.Lane);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class QueueLaneConsumer(LaneRecorder recorder) : IConsume<OrderCreatedEvent>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<OrderCreatedEvent> context,
+        CancellationToken cancellationToken
+    )
     {
         recorder.Record(context.Lane);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -178,6 +205,32 @@ public sealed class EndToEndTests : TestBase
         faulted.Exception.Should().BeOfType<TimeoutException>().Which.Message.Should().Be("Test failure");
 
         harness.Faulted.Should().ContainSingle();
+        harness.Consumed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task a_returned_error_is_observed_as_faulted_once_and_ends_the_message()
+    {
+        // given: the default policy, which retries a throw
+        await using var harness = await _CreateHarnessAsync(
+            (services, setup) =>
+                services.ConfigureMessaging(messaging =>
+                {
+                    messaging.Message(OrderCreatedEvent.Topic, MessageLanes.Bus);
+                    messaging.AddModule<RefusingModule>();
+                })
+        );
+
+        // when
+        await harness.Publisher.PublishAsync(
+            OrderCreatedEvent.Topic,
+            new OrderCreatedEvent("ORD-002", 50m),
+            cancellationToken: AbortToken
+        );
+        await harness.WaitForInboxStatusAsync<OrderCreatedEvent>(StatusName.Failed, cancellationToken: AbortToken);
+
+        // then
+        harness.Faulted.Should().ContainSingle().Which.Exception.Should().BeOfType<ConflictException>();
         harness.Consumed.Should().BeEmpty();
     }
 
@@ -927,10 +980,10 @@ public sealed class EndToEndTests : TestBase
 
     internal sealed class InternalOrderConsumer : IConsume<InternalOrderEvent>
     {
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<InternalOrderEvent> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     internal sealed class InternalOrderModule : IMessagingModule

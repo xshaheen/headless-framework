@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Messaging;
 
 /// <summary>
@@ -25,5 +27,9 @@ public interface IConsumeBatchMiddleware<in TContext>
     /// </summary>
     /// <param name="context">The context of the batch being consumed.</param>
     /// <param name="next">A delegate that invokes the next component in the pipeline. Must be called to continue processing.</param>
-    ValueTask InvokeAsync(TContext context, Func<ValueTask> next);
+    /// <returns>
+    /// The outcome of the batch, normally what <paramref name="next"/> returned. The outermost middleware's outcome decides
+    /// how the batch is settled.
+    /// </returns>
+    ValueTask<Result> InvokeAsync(TContext context, Func<ValueTask<Result>> next);
 }

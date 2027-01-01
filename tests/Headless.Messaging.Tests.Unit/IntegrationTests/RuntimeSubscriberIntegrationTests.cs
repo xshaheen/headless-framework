@@ -5,6 +5,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -68,7 +69,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
                     secondObserved.TrySetResult();
                 }
 
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             },
             new RuntimeSubscriptionOptions
             {
@@ -384,7 +385,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
                     (_, _, _) =>
                     {
                         secondCalled = true;
-                        return ValueTask.CompletedTask;
+                        return ValueTask.FromResult(Result.Success);
                     },
                     new RuntimeSubscriptionOptions
                     {
@@ -426,7 +427,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
 
         await using var holder = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
             SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.gate-holder"),
-            (_, _, _) => ValueTask.CompletedTask,
+            (_, _, _) => ValueTask.FromResult(Result.Success),
             new RuntimeSubscriptionOptions
             {
                 Identity = "runtime.gate-holder",
@@ -449,7 +450,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         var subscribeTask = runtimeSubscriber
             .SubscribeAsync<RuntimeMessage>(
                 SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.cancelled-sub"),
-                (_, _, _) => ValueTask.CompletedTask,
+                (_, _, _) => ValueTask.FromResult(Result.Success),
                 new RuntimeSubscriptionOptions
                 {
                     Identity = "runtime.cancelled-sub",
@@ -491,7 +492,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
 
         await using var gateHolder = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
             SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.detach-gate-holder"),
-            (_, _, _) => ValueTask.CompletedTask,
+            (_, _, _) => ValueTask.FromResult(Result.Success),
             new RuntimeSubscriptionOptions
             {
                 Identity = "runtime.detach-gate-holder",
@@ -501,7 +502,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         );
         var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
             SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.detach-race"),
-            (_, _, _) => ValueTask.CompletedTask,
+            (_, _, _) => ValueTask.FromResult(Result.Success),
             new RuntimeSubscriptionOptions
             {
                 Identity = "runtime.detach-race",
@@ -554,7 +555,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
 
         await using var handle = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
             SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.known"),
-            (_, _, _) => ValueTask.CompletedTask,
+            (_, _, _) => ValueTask.FromResult(Result.Success),
             new RuntimeSubscriptionOptions { Identity = "runtime.known", HandlerId = "runtime.known.handler" },
             AbortToken
         );
@@ -596,7 +597,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
 
         await using var handleB = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
             SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.degraded-holder"),
-            (_, _, _) => ValueTask.CompletedTask,
+            (_, _, _) => ValueTask.FromResult(Result.Success),
             new RuntimeSubscriptionOptions
             {
                 Identity = "runtime.degraded-holder",
@@ -606,7 +607,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         );
         var handleA = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
             SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.cancel-detach"),
-            (_, _, _) => ValueTask.CompletedTask,
+            (_, _, _) => ValueTask.FromResult(Result.Success),
             new RuntimeSubscriptionOptions
             {
                 Identity = "runtime.cancel-detach",
@@ -663,7 +664,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
         // uncancelled while the registration is already removed from the registry.
         await using var gateHolder = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
             SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.ei-gate-holder"),
-            (_, _, _) => ValueTask.CompletedTask,
+            (_, _, _) => ValueTask.FromResult(Result.Success),
             new RuntimeSubscriptionOptions
             {
                 Identity = "runtime.ei-gate-holder",
@@ -817,14 +818,16 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
     private sealed class RecordingConsumeMiddleware(RecordingConsumeMiddlewareProbe probe)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             probe.RecordExecuting();
 
             try
             {
-                await next().ConfigureAwait(false);
+                var outcome = await next().ConfigureAwait(false);
                 probe.RecordExecuted();
+
+                return outcome;
             }
             catch
             {
@@ -875,7 +878,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
 
         public ConcurrentQueue<Guid> ScopedDependencyIds { get; } = [];
 
-        public ValueTask HandleAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<RuntimeMessage> context,
             IServiceProvider services,
             CancellationToken cancellationToken
@@ -885,7 +888,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
             var dependency = services.GetRequiredService<ScopedRuntimeDependency>();
             ScopedDependencyIds.Enqueue(dependency.Id);
             _messageReceived.TrySetResult(context);
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
 
         public async Task<ConsumeContext<RuntimeMessage>> WaitForMessageAsync(CancellationToken cancellationToken)
@@ -902,7 +905,7 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
 
         public ConcurrentQueue<string> ProcessedMessageIds { get; } = [];
 
-        public async ValueTask HandleAsync(
+        public async ValueTask<Result> HandleAsync(
             ConsumeContext<RuntimeMessage> context,
             IServiceProvider services,
             CancellationToken cancellationToken
@@ -913,6 +916,8 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
             await _release.Task.WaitAsync(cancellationToken);
             ProcessedMessageIds.Enqueue(context.Message.Id);
             _completed.TrySetResult();
+
+            return Result.Success;
         }
 
         public async Task WaitUntilStartedAsync(CancellationToken cancellationToken)

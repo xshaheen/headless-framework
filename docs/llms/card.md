@@ -597,7 +597,10 @@ public sealed class ProductSales : Entity<Guid>, IMultiTenant, IHasConcurrencySt
 [BusConsumer("orders.count-sales")]
 public sealed class CountSales(ShopDbContext db) : IConsume<OrderPlaced>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<OrderPlaced> context,
+        CancellationToken cancellationToken
+    )
     {
         var message = context.Message;
         var sales = await db.ProductSales.FirstOrDefaultAsync(x => x.ProductId == message.ProductId, cancellationToken);
@@ -611,6 +614,8 @@ public sealed class CountSales(ShopDbContext db) : IConsume<OrderPlaced>
         // When another message changed or added the row since the read, the save throws, and the retry reads it again.
         sales.Quantity += message.Quantity;
         await db.SaveChangesAsync(cancellationToken);
+
+        return Result.Success;
     }
 }
 ```
@@ -666,8 +671,7 @@ public sealed class ConfirmOrder(ShopDbContext db, ICache cache) : IJob<ConfirmO
 | Consumer | The attempt rolls back, and the message stays stored. | The framework: 2 times at once, then 5 times from 30 seconds up to 15 minutes. `FailurePolicy` on the attribute replaces it. |
 | Job | The attempt fails. | Your `FailurePolicy`. There is no default: a job without one stops the start. |
 
-- A job returns its error, and only an `UnavailableError` or a `RateLimitedError` retries.
-- A consumer throws: call `GetValueOrThrow()` or `ThrowIfFailed()` on a result.
+- A job or a consumer returns its error, and only an `UnavailableError` or a `RateLimitedError` retries.
 - Never write a retry loop in a handler. `NoRetryFailurePolicy` turns the retries off. A job whose host dies still runs again, unless you also set [`OnNodeDeath`](jobs/failures.md#node-death-policy-onnodedeath).
 - To end a thrown error at once, add `.FailOn<ConflictException>()` to the policy.
 

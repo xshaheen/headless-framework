@@ -166,7 +166,7 @@ public sealed partial class OutboxBridgeIntegrationTests
     internal sealed class InboxJobsConsumer(DeadlineEvidence evidence, InboxJobsState state, IUnitOfWorkFactory factory)
         : IConsume<InboxJobsMessage>
     {
-        public async ValueTask ConsumeAsync(
+        public async ValueTask<Result> ConsumeAsync(
             ConsumeContext<InboxJobsMessage> context,
             CancellationToken cancellationToken
         )
@@ -195,6 +195,8 @@ public sealed partial class OutboxBridgeIntegrationTests
             {
                 throw new InboxJobsFailureException();
             }
+
+            return Result.Success;
         }
     }
 }

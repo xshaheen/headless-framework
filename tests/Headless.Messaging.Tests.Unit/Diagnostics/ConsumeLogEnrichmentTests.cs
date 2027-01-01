@@ -6,6 +6,7 @@ using Headless.Logging;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -337,9 +338,14 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
     private sealed class BusProbeConsumer(ConsumeRecorder recorder, ILogger<BusProbeConsumer> logger)
         : IConsume<BusProbe>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<BusProbe> context, CancellationToken cancellationToken)
+        public async ValueTask<Result> ConsumeAsync(
+            ConsumeContext<BusProbe> context,
+            CancellationToken cancellationToken
+        )
         {
-            return recorder.RecordAsync(logger, context.Message.Id, cancellationToken);
+            await recorder.RecordAsync(logger, context.Message.Id, cancellationToken);
+
+            return Result.Success;
         }
     }
 
@@ -347,9 +353,14 @@ public sealed class ConsumeLogEnrichmentTests : TestBase
     private sealed class QueueProbeConsumer(ConsumeRecorder recorder, ILogger<QueueProbeConsumer> logger)
         : IConsume<QueueProbe>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<QueueProbe> context, CancellationToken cancellationToken)
+        public async ValueTask<Result> ConsumeAsync(
+            ConsumeContext<QueueProbe> context,
+            CancellationToken cancellationToken
+        )
         {
-            return recorder.RecordAsync(logger, context.Message.Id, cancellationToken);
+            await recorder.RecordAsync(logger, context.Message.Id, cancellationToken);
+
+            return Result.Success;
         }
     }
 }

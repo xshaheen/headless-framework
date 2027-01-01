@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Primitives;
 using Headless.UnitOfWork;
 
 namespace Headless.Messaging;
@@ -16,7 +17,7 @@ public abstract class ConsumeBatchContext
 {
     private readonly Lock _lock = new();
     private HashSet<ConsumeContext>? _members;
-    private Dictionary<ConsumeContext, Exception>? _failures;
+    private Dictionary<ConsumeContext, ConsumeBatchFailure>? _failures;
     private bool _isSealed;
 
     // Only ConsumeBatchContext<TMessage> derives from this type: the runtime relies on that to reach the typed messages.
@@ -98,11 +99,11 @@ public abstract class ConsumeBatchContext
     }
 
     /// <summary>
-    /// Gets the messages the handler failed, each with the exception it failed with. Read it only after
+    /// Gets the messages the handler failed, each with the reason it failed. Read it only after
     /// <see cref="Seal"/>: until then the handler may still add to it.
     /// </summary>
-    internal IReadOnlyDictionary<ConsumeContext, Exception> Failures =>
-        (IReadOnlyDictionary<ConsumeContext, Exception>?)_failures ?? _NoFailures;
+    internal IReadOnlyDictionary<ConsumeContext, ConsumeBatchFailure> Failures =>
+        (IReadOnlyDictionary<ConsumeContext, ConsumeBatchFailure>?)_failures ?? _NoFailures;
 
     /// <summary>
     /// Ends the handler's turn: once the handler has returned or thrown, a later <c>Fail</c> call throws instead of
@@ -117,10 +118,9 @@ public abstract class ConsumeBatchContext
     }
 
     /// <summary>Records one member as failed; the typed <c>Fail</c> checks the message type.</summary>
-    private protected void FailCore(ConsumeContext message, Exception exception)
+    private protected void FailCore(ConsumeContext message, ConsumeBatchFailure failure)
     {
         Argument.IsNotNull(message);
-        Argument.IsNotNull(exception);
 
         // The handler may fail members from parallel work, and a straggler may race the seal; the lock orders both.
         lock (_lock)
@@ -147,7 +147,7 @@ public abstract class ConsumeBatchContext
 
             _failures ??= [with(ReferenceEqualityComparer.Instance)];
 
-            if (!_failures.TryAdd(message, exception))
+            if (!_failures.TryAdd(message, failure))
             {
                 throw new InvalidOperationException(
                     $"Message '{message.MessageId}' is already failed in this batch; fail each message once."
@@ -156,9 +156,14 @@ public abstract class ConsumeBatchContext
         }
     }
 
-    private static readonly IReadOnlyDictionary<ConsumeContext, Exception> _NoFailures =
-        new Dictionary<ConsumeContext, Exception>();
+    private static readonly IReadOnlyDictionary<ConsumeContext, ConsumeBatchFailure> _NoFailures =
+        new Dictionary<ConsumeContext, ConsumeBatchFailure>();
 }
+
+/// <summary>Why a batch handler failed one message.</summary>
+/// <param name="Exception">The failure as it is classified, stored, and observed.</param>
+/// <param name="Error">The error the handler failed the message with, or <see langword="null"/> for an exception.</param>
+internal readonly record struct ConsumeBatchFailure(Exception Exception, Error? Error);
 
 /// <summary>
 /// Provides the messages of one batch handed to an <see cref="IConsumeBatch{TMessage}"/> consumer, the unit of work they
@@ -167,8 +172,8 @@ public abstract class ConsumeBatchContext
 /// <typeparam name="TMessage">The type of message in the batch.</typeparam>
 /// <remarks>
 /// <para>
-/// A handler that returns normally commits the batch: every message it did not <see cref="Fail"/> is consumed. A handler
-/// that throws rolls the batch back, and every message in it is charged the attempt: the batch retries together while
+/// A handler that returns <see cref="Result.Success"/> commits the batch: every message it did not fail is consumed. A
+/// handler that returns an error or throws rolls the batch back, and every message in it is charged the attempt: the batch retries together while
 /// immediate retries remain, and then each message retries alone.
 /// </para>
 /// <para>
@@ -193,8 +198,27 @@ public sealed class ConsumeBatchContext<TMessage> : ConsumeBatchContext
     private protected override IReadOnlyList<ConsumeContext> MessageContexts => Messages;
 
     /// <summary>
-    /// Marks one message of the batch as failed, so the others commit while this one is retried or ended under the
-    /// consumer's failure policy as if a single-message consumer had thrown <paramref name="exception"/> for it.
+    /// Marks one message of the batch as failed with an error, so the others commit. It fails as if a single-message
+    /// consumer had returned <paramref name="error"/> for it: <see cref="UnavailableError"/> and
+    /// <see cref="RateLimitedError"/> retry by the consumer's failure policy, and any other error is not retried.
+    /// </summary>
+    /// <remarks>
+    /// Writes the handler made for the failed message still commit with the batch, so skip them for a message you fail.
+    /// It is safe to call from parallel work inside the handler.
+    /// </remarks>
+    /// <param name="message">One of the batch's <see cref="Messages"/>, compared by reference.</param>
+    /// <param name="error">Why the message failed.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="message"/> or <paramref name="error"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="message"/> is not one of this batch's <see cref="Messages"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <paramref name="message"/> is already failed, or the handler has already returned or thrown.
+    /// </exception>
+    public void Fail(ConsumeContext<TMessage> message, Error error) =>
+        FailCore(message, new ConsumeBatchFailure(Argument.IsNotNull(error).ToException(), error));
+
+    /// <summary>
+    /// Marks one message of the batch as failed with an exception the handler caught, so the others commit while this one
+    /// is retried or ended under the consumer's failure policy as if a single-message consumer had thrown <paramref name="exception"/> for it.
     /// </summary>
     /// <remarks>
     /// Writes the handler made for the failed message still commit with the batch, so skip them for a message you fail.
@@ -207,5 +231,6 @@ public sealed class ConsumeBatchContext<TMessage> : ConsumeBatchContext
     /// <exception cref="InvalidOperationException">
     /// <paramref name="message"/> is already failed, or the handler has already returned or thrown.
     /// </exception>
-    public void Fail(ConsumeContext<TMessage> message, Exception exception) => FailCore(message, exception);
+    public void Fail(ConsumeContext<TMessage> message, Exception exception) =>
+        FailCore(message, new ConsumeBatchFailure(Argument.IsNotNull(exception), Error: null));
 }

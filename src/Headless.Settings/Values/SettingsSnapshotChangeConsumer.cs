@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Messaging;
+using Headless.Primitives;
 
 namespace Headless.Settings;
 
@@ -31,7 +32,7 @@ internal sealed class SettingsSnapshotChangeConsumer(
     /// <summary>The consumer identity that <c>Tune</c> refers to.</summary>
     public const string Identity = "headless.settings.snapshot";
 
-    public async ValueTask ConsumeAsync(
+    public async ValueTask<Result> ConsumeAsync(
         ConsumeContext<SettingChangedMessage> context,
         CancellationToken cancellationToken
     )
@@ -44,7 +45,7 @@ internal sealed class SettingsSnapshotChangeConsumer(
         // provider placed below Global participates in Global fallback resolution.
         if (!_AffectsGlobalResolution(message.ProviderName))
         {
-            return;
+            return Result.Success;
         }
 
         foreach (var snapshot in snapshots)
@@ -59,6 +60,8 @@ internal sealed class SettingsSnapshotChangeConsumer(
                     .ConfigureAwait(false);
             }
         }
+
+        return Result.Success;
     }
 
     private bool _AffectsGlobalResolution(string providerName)

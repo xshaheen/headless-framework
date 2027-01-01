@@ -8,6 +8,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Transport;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -598,18 +599,18 @@ public sealed class MessagingLaneSplitTests : TestBase
     [BusConsumer("tests.lane-split.bus")]
     private sealed class TestBusConsumer : IConsume<TestMessage>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 
     [QueueConsumer("tests.lane-split.queue")]
     private sealed class TestQueueConsumer : IConsume<TestMessage>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 

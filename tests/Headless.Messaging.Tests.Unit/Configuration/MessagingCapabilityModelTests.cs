@@ -4,6 +4,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -714,9 +715,12 @@ public sealed class MessagingCapabilityModelTests : TestBase
     [BusConsumer("orders-projection")]
     private sealed class SharedConsumer : IConsume<SharedContract>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<SharedContract> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<SharedContract> context,
+            CancellationToken cancellationToken
+        )
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 

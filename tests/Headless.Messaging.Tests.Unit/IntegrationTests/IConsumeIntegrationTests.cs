@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.IntegrationTests;
@@ -88,10 +89,10 @@ public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
 
     public static OrderPlaced? LastProcessed { get; private set; }
 
-    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         LastProcessed = context.Message;
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -102,10 +103,10 @@ public sealed class OrderAnalyticsConsumer : IConsume<OrderPlaced>
 
     public static OrderPlaced? LastProcessed { get; private set; }
 
-    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         LastProcessed = context.Message;
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -114,9 +115,9 @@ public sealed class OrderCancelledConsumer : IConsume<OrderCancelled>
 {
     public static OrderCancelled? LastProcessed { get; private set; }
 
-    public ValueTask ConsumeAsync(ConsumeContext<OrderCancelled> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderCancelled> context, CancellationToken cancellationToken)
     {
         LastProcessed = context.Message;
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

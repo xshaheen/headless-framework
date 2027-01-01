@@ -19,6 +19,7 @@ public sealed class UnitScopeTests : TestBase
         using System.Threading.Tasks;
         using Headless.Jobs;
         using Headless.Messaging;
+        using Headless.Primitives;
         using Headless.Settings;
         using Headless.UnitOfWork;
         using Microsoft.EntityFrameworkCore;
@@ -163,7 +164,7 @@ public sealed class UnitScopeTests : TestBase
             """
             public sealed class Consumer(IBus bus) : IConsume<OrderPlaced>
             {
-                public async ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+                public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
                 {
                     var unit = context.UnitOfWork;
                     if (unit is not null)
@@ -172,6 +173,8 @@ public sealed class UnitScopeTests : TestBase
                     }
 
                     await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(2), cancellationToken);
+
+                    return Result.Success;
                 }
             }
             """
@@ -779,7 +782,7 @@ public sealed class UnitScopeTests : TestBase
 
     [Theory]
     [InlineData("if (context.UnitOfWork is not null) { CALL }", "context.UnitOfWork")]
-    [InlineData("if (context.UnitOfWork is null) return; CALL", "context.UnitOfWork")]
+    [InlineData("if (context.UnitOfWork is null) return Result.Success; CALL", "context.UnitOfWork")]
     [InlineData(
         "await context.GetRequiredUnitOfWork().Outbox.PublishAsync(OrderTopics.Committed, new OrderPlaced(2), ct); CALL",
         "context.GetRequiredUnitOfWork()"
@@ -806,12 +809,14 @@ public sealed class UnitScopeTests : TestBase
     [InlineData("if (context.UnitOfWork is null) { CALL }")]
     [InlineData("GC.KeepAlive(context.UnitOfWork); CALL")]
     // The branch without a unit, before a path that requires one.
-    [InlineData("if (context.UnitOfWork is null) { CALL return; } GC.KeepAlive(context.GetRequiredUnitOfWork());")]
-    [InlineData("if (context.UnitOfWork is null) { CALL } else { GC.KeepAlive(context.GetRequiredUnitOfWork()); }")]
-    [InlineData("if (ct.CanBeCanceled) { CALL return; } GC.KeepAlive(context.GetRequiredUnitOfWork());")]
-    [InlineData("CALL if (ct.CanBeCanceled) return; GC.KeepAlive(context.GetRequiredUnitOfWork());")]
     [InlineData(
-        "try { if (ct.CanBeCanceled) { CALL return; } GC.KeepAlive(context.GetRequiredUnitOfWork()); } finally { GC.KeepAlive(ct); }"
+        "if (context.UnitOfWork is null) { CALL return Result.Success; } GC.KeepAlive(context.GetRequiredUnitOfWork());"
+    )]
+    [InlineData("if (context.UnitOfWork is null) { CALL } else { GC.KeepAlive(context.GetRequiredUnitOfWork()); }")]
+    [InlineData("if (ct.CanBeCanceled) { CALL return Result.Success; } GC.KeepAlive(context.GetRequiredUnitOfWork());")]
+    [InlineData("CALL if (ct.CanBeCanceled) return Result.Success; GC.KeepAlive(context.GetRequiredUnitOfWork());")]
+    [InlineData(
+        "try { if (ct.CanBeCanceled) { CALL return Result.Success; } GC.KeepAlive(context.GetRequiredUnitOfWork()); } finally { GC.KeepAlive(ct); }"
     )]
     [InlineData("if (ct.CanBeCanceled) { GC.KeepAlive(context.GetRequiredUnitOfWork()); } CALL")]
     [InlineData("Func<IUnitOfWork> later = () => context.GetRequiredUnitOfWork(); GC.KeepAlive(later); CALL")]
@@ -910,8 +915,8 @@ public sealed class UnitScopeTests : TestBase
     /// <summary>The two kinds of consumer that can have a unit, as the class header and the method that receives it.</summary>
     private static readonly string[] _Consumers =
     [
-        "Consumer(IBus bus) : IConsume<OrderPlaced> { public async ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken ct)",
-        "Consumer(IBus bus) { public async ValueTask ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken ct)",
+        "Consumer(IBus bus) : IConsume<OrderPlaced> { public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken ct)",
+        "Consumer(IBus bus) { public async ValueTask<Result> ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken ct)",
     ];
 
     private static Task<ImmutableArray<Diagnostic>> _AnalyzeConsumerAsync(
@@ -928,6 +933,8 @@ public sealed class UnitScopeTests : TestBase
                 "await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1));",
                 StringComparison.Ordinal
             )}}
+
+                    return Result.Success;
                 }
             }
             """,

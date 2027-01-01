@@ -85,8 +85,12 @@ internal sealed class RecordingConsumeMiddlewarePipeline(
             var result = await execute().ConfigureAwait(false);
 
             // The rehearsal is rolled back and the consumer runs again, so only the pass that commits is Consumed. A
-            // rehearsal that throws is the attempt's outcome and records Faulted below.
-            if (!RecordingHeaders.IsRehearsal(context.UnitOfWork))
+            // rehearsal that fails is the attempt's outcome and records Faulted below.
+            if (result.Error is { } error)
+            {
+                _RecordUnlessCleared(context, messageInstance, generation, error.ToException());
+            }
+            else if (!RecordingHeaders.IsRehearsal(context.UnitOfWork))
             {
                 _RecordUnlessCleared(context, messageInstance, generation, exception: null);
             }

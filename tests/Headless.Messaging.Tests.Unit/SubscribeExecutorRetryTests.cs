@@ -8,6 +8,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Retry;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -555,6 +556,60 @@ public sealed class SubscribeExecutorRetryTests : TestBase
         await harness.ExecuteAsync(message, _Policy(3, 5));
 
         message.ExpiresAt.Should().Be(clock.GetUtcNow().Add(options.FailedMessageRetention));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_roll_back_and_fail_at_once_when_the_handler_returns_a_business_error(bool transactional)
+    {
+        var committed = false;
+        await using var harness = new SubscribeExecutorHarness(
+            invoke: static _ => _ReturnedAsync(Error.Conflict("order:closed", "The order is closed.")),
+            inboxRunner: transactional ? _CreateInboxRunner(afterHandler: _ => committed = true) : null
+        );
+        var message = transactional ? _CreateTransactionalInboxMessage() : _CreateMediumMessage();
+
+        var result = await harness.ExecuteAsync(message, _Policy(immediate: 3, delayed: 5));
+
+        result.Succeeded.Should().BeFalse();
+        committed.Should().BeFalse("the error must leave the transaction as a failure, or the inbox would commit it");
+        harness.Invocations.Should().Be(1);
+        harness.AssertSingleTerminalWrite();
+        message.Retries.Should().Be(0);
+        message.ExceptionInfo.Should().Contain("The order is closed.");
+        harness.Exhausted.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_retry_a_returned_error_that_can_pass(bool rateLimited)
+    {
+        Error error = rateLimited ? Error.RateLimited(TimeSpan.FromSeconds(5)) : Error.Unavailable();
+        await using var harness = new SubscribeExecutorHarness(invoke: attempt =>
+            attempt == 1 ? _ReturnedAsync(error) : _OkResult
+        );
+        var message = _CreateMediumMessage();
+
+        var result = await harness.ExecuteAsync(message, _Policy(immediate: 1, delayed: 0));
+
+        result.Succeeded.Should().BeTrue();
+        harness.Invocations.Should().Be(2);
+        harness.Exhausted.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_fail_at_once_when_a_fail_rule_matches_a_returned_error_that_can_pass()
+    {
+        var policy = new FailurePolicyBuilder().Immediate(3).FailOn<UnavailableException>().Build();
+        await using var harness = new SubscribeExecutorHarness(invoke: static _ => _ReturnedAsync(Error.Unavailable()));
+
+        var result = await harness.ExecuteAsync(_CreateMediumMessage(), policy);
+
+        result.Succeeded.Should().BeFalse();
+        harness.Invocations.Should().Be(1);
+        harness.AssertSingleTerminalWrite();
     }
 
     [Fact]
@@ -1224,6 +1279,9 @@ public sealed class SubscribeExecutorRetryTests : TestBase
             : null;
         return new SubscribeExecutorHarness(options: options, throwException: throwException, inboxRunner: runner);
     }
+
+    private static Task<ConsumerExecutedResult> _ReturnedAsync(Error error) =>
+        Task.FromResult(new ConsumerExecutedResult(null, null, "id", null, null) { Error = error });
 
     private static MediumMessage _CreateMediumMessage() =>
         new()

@@ -3,6 +3,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Headless.Checks;
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -35,7 +36,11 @@ internal interface IRuntimeConsumerRegistry
 
 internal interface IRuntimeMessageHandlerInvoker
 {
-    ValueTask InvokeAsync(object consumeContext, IServiceProvider services, CancellationToken cancellationToken);
+    ValueTask<Result> InvokeAsync(
+        object consumeContext,
+        IServiceProvider services,
+        CancellationToken cancellationToken
+    );
 }
 
 internal sealed class EmptyRuntimeConsumerRegistry : IRuntimeConsumerRegistry
@@ -467,7 +472,7 @@ internal sealed class RuntimeConsumerRegistry(
         : IRuntimeMessageHandlerInvoker
         where TMessage : class
     {
-        public ValueTask InvokeAsync(
+        public ValueTask<Result> InvokeAsync(
             object consumeContext,
             IServiceProvider services,
             CancellationToken cancellationToken

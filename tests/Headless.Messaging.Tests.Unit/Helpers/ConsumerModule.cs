@@ -2,6 +2,7 @@
 
 using System.Reflection;
 using Headless.Messaging;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Helpers;
@@ -103,7 +104,7 @@ public sealed class ConsumerModule<TConsumer> : IMessagingModule
 
     // Mirrors the generated dispatch: an instance per delivery, the lifecycle hooks around the typed call, and disposal
     // of an instance it created.
-    private static async ValueTask _Dispatch<TMessage>(
+    private static async ValueTask<Result> _Dispatch<TMessage>(
         IServiceProvider services,
         ConsumeContext context,
         CancellationToken cancellationToken
@@ -118,7 +119,7 @@ public sealed class ConsumerModule<TConsumer> : IMessagingModule
                 await lifecycle.OnStartingAsync(cancellationToken);
                 try
                 {
-                    await ((IConsume<TMessage>)consumer).ConsumeAsync(
+                    return await ((IConsume<TMessage>)consumer).ConsumeAsync(
                         (ConsumeContext<TMessage>)context,
                         cancellationToken
                     );
@@ -137,10 +138,11 @@ public sealed class ConsumerModule<TConsumer> : IMessagingModule
 #pragma warning restore ERP022
                 }
             }
-            else
-            {
-                await ((IConsume<TMessage>)consumer).ConsumeAsync((ConsumeContext<TMessage>)context, cancellationToken);
-            }
+
+            return await ((IConsume<TMessage>)consumer).ConsumeAsync(
+                (ConsumeContext<TMessage>)context,
+                cancellationToken
+            );
         }
         finally
         {

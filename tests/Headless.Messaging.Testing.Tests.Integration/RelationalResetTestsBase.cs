@@ -5,6 +5,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Testing;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -30,11 +31,13 @@ public sealed class GatedConsumer : IConsume<GatedEvent>
         _gate.TrySetResult();
     }
 
-    public async ValueTask ConsumeAsync(ConsumeContext<GatedEvent> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<GatedEvent> context, CancellationToken cancellationToken)
     {
         _started.TrySetResult();
         await _gate.Task.WaitAsync(cancellationToken);
         Finished = true;
+
+        return Result.Success;
     }
 }
 

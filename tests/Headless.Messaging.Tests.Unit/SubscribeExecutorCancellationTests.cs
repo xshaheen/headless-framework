@@ -6,6 +6,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.RequestReply;
 using Headless.Messaging.Retry;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -596,11 +597,11 @@ public sealed class CancellationExecutorTestConsumer : IConsume<CancellationExec
 {
     public const string Identity = "tests.subscribe-executor";
 
-    public ValueTask ConsumeAsync(
+    public ValueTask<Result> ConsumeAsync(
         ConsumeContext<CancellationExecutorTestMessage> context,
         CancellationToken cancellationToken
     )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

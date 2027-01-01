@@ -5,6 +5,7 @@ using System.Reflection;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Helpers;
@@ -1215,7 +1216,7 @@ public sealed class MessageContractTests : TestBase
         catalog.AddBusConsumer<OtherOrderPlacedBusHandler, OtherOrderPlaced>(
             "audit.other-order-placed",
             everyInstance: false,
-            static (_, _, _) => ValueTask.CompletedTask
+            static (_, _, _) => ValueTask.FromResult(Result.Success)
         );
     }
 
@@ -1226,22 +1227,28 @@ public sealed class MessageContractTests : TestBase
     [BusConsumer("billing.order-placed")]
     public sealed class OrderPlacedBusHandler : IConsume<OrderPlaced>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<OrderPlaced> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     [QueueConsumer("shipping.order-placed")]
     public sealed class OrderPlacedQueueHandler : IConsume<OrderPlaced>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<OrderPlaced> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     [BusConsumer("audit.other-order-placed")]
     public sealed class OtherOrderPlacedBusHandler : IConsume<OtherOrderPlaced>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<OtherOrderPlaced> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<OtherOrderPlaced> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     private sealed class OrderPlacedPublishMiddleware : IPublishMiddleware<PublishContext<OrderPlaced>>
@@ -1251,12 +1258,14 @@ public sealed class MessageContractTests : TestBase
 
     private sealed class OrderPlacedConsumeMiddleware : IConsumeMiddleware<ConsumeContext<OrderPlaced>>
     {
-        public ValueTask InvokeAsync(ConsumeContext<OrderPlaced> context, Func<ValueTask> next) => next();
+        public ValueTask<Result> InvokeAsync(ConsumeContext<OrderPlaced> context, Func<ValueTask<Result>> next) =>
+            next();
     }
 
     private sealed class OrderPlacedBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext<OrderPlaced>>
     {
-        public ValueTask InvokeAsync(ConsumeBatchContext<OrderPlaced> context, Func<ValueTask> next) => next();
+        public ValueTask<Result> InvokeAsync(ConsumeBatchContext<OrderPlaced> context, Func<ValueTask<Result>> next) =>
+            next();
     }
 
     private sealed class OrderPlacedReceiveMiddleware : IReceiveMiddleware
@@ -1271,11 +1280,11 @@ public sealed class MessageContractTests : TestBase
 
     private sealed class GlobalConsumeMiddleware : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next) => next();
+        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next) => next();
     }
 
     private sealed class GlobalBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext>
     {
-        public ValueTask InvokeAsync(ConsumeBatchContext context, Func<ValueTask> next) => next();
+        public ValueTask<Result> InvokeAsync(ConsumeBatchContext context, Func<ValueTask<Result>> next) => next();
     }
 }

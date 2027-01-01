@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Guarantees;
@@ -242,7 +243,7 @@ public sealed class ConsumeFailurePolicyTests : TestBase
     private sealed class ScopedStateRecordingMiddleware(ScopedState state, ScopedStateLog log)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             log.Record(state);
             return next();

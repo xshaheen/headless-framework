@@ -56,8 +56,12 @@ public sealed class OrderProjection(IOrderReadModel readModel) : IConsume<OrderP
 {
     public const string Identity = "orders.projection";
 
-    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
-        readModel.ApplyAsync(context.Message, cancellationToken);
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    {
+        await readModel.ApplyAsync(context.Message, cancellationToken);
+
+        return Result.Success;
+    }
 }
 
 public static class OrdersMessaging
@@ -124,7 +128,7 @@ Deploy the RabbitMQ topology and the storage tables with `resources provision` b
 - **Make consumers idempotent.** Delivery is at least once. Deduplicate by business key or message ID. In `Development` and `Test`, a consumer on the transactional inbox runs twice for each attempt and only the second run commits, so an effect outside its unit happens twice. Fix the effect, or opt the consumer out with `Tune(identity, c => c.Rehearse(false))`. See [Rehearsal of a consumer](messaging/storage.md#rehearsal-of-a-consumer).
 - **Retry a durable publish that threw with the same message ID.** A `DbException` from `PublishAsync` or `EnqueueAsync` can follow a committed write, so the message may already be stored. Set `MessageId` before the first attempt and reuse it: the outbox stores the retry as a second row, and a class consumer's inbox runs the handler once. See [When a publish throws](messaging/publishing.md#when-a-publish-throws).
 - **A consumer retries by its failure policy, not by `RetryPolicy`.** Without one, a competing consumer retries 2 times at once, then 5 times from 30 seconds capped at 15 minutes. `MessagingOptions.RetryPolicy.RetryStrategy` and `MaxPersistedRetries` govern publishing only. See [Retries](messaging/retries.md#consumer-failure-policy).
-- **Batch high-volume writes with `IConsumeBatch<T>`, and fail one message with `Fail`.** A batch consumer gets up to `maxSize` messages of one type and one tenant per call (`Tune(identity, c => c.Batch(maxSize, maxWait))`, default 100 messages or 1 second). Call `context.Fail(message, exception)` for one bad message: the rest commit. Throwing rolls back the whole batch and re-runs every message, the good ones included. Per-message consume middleware never runs for it; register `IConsumeBatchMiddleware` instead. See [Batch consumers](messaging/consumers.md#batch-consumers).
+- **Batch high-volume writes with `IConsumeBatch<T>`, and fail one message with `Fail`.** A batch consumer gets up to `maxSize` messages of one type and one tenant per call (`Tune(identity, c => c.Batch(maxSize, maxWait))`, default 100 messages or 1 second). Call `context.Fail(message, error)` for one bad message: the rest commit. Returning an error or throwing rolls back the whole batch and re-runs every message, the good ones included. Per-message consume middleware never runs for it; register `IConsumeBatchMiddleware` instead. See [Batch consumers](messaging/consumers.md#batch-consumers).
 - **Order by key with `Sequential()`.** `Tune(identity, c => c.Concurrency(n).Sequential())` runs the messages that share a `RoutingAffinityKey` one at a time in admission order, on every transport. A message that ends `Failed` [releases its key](messaging/ordering.md#retries-and-waiting-messages), and later messages of the key run, unless the consumer [parks the key](messaging/ordering.md#park-a-key-after-a-failure) until an operator acts. Without it, `Concurrency` above 1 or `ConsumerThreadCount` above 1 gives no order. See [Ordering](messaging/ordering.md#sequential-consumers).
 - **Claim large bodies per lane with `ClaimCheck(thresholdBytes)`, not by hand.** Install `Headless.Messaging.ClaimCheck`, call `setup.UseClaimCheck(...)` with a container and a `Retention` longer than the replay window (over 30 days with the defaults), and opt the lane in with `OnBus(b => b.ClaimCheck(n))` or `OnQueue(q => q.ClaimCheck(n))`. Do not upload a blob and publish its URL yourself: the claim check verifies the body, cleans it up, and shows it in the dashboard. See [Claim check](messaging/claim-check.md#headlessmessagingclaimcheck).
 - **Use the messaging abstractions, not a broker client.** Do not consume with `RabbitMQ.Client`, `Confluent.Kafka`, or another raw client. Consume a non-Headless producer's messages through a `RawPayload()` contract; see [Foreign producers](messaging/foreign-producers.md#foreign-producers-and-raw-payloads). An app that also uses NATS directly hands its connection to Headless with `NatsMessagingOptions.UseConnection(...)`.
@@ -164,7 +168,7 @@ Deploy the RabbitMQ topology and the storage tables with `resources provision` b
 | You declare a consumer, a message contract, or a module, consume another service's message, tune a consumer, consume messages in batches (`IConsumeBatch<T>`), use `ConsumeOnly`, every-instance delivery, or a runtime subscription. | [Consumers](messaging/consumers.md) |
 | You declare a topic, choose `CommittedTopic` or `SignalTopic`, choose `Durable` or `Direct`, publish atomically through `unit.Outbox`, delay, schedule, revoke, or expire a message, set headers or correlation, enforce a tenant on publish, or retry a publish that threw. | [Publishing](messaging/publishing.md) |
 | You choose storage, write from a consumer inside the inbox transaction, set the schema, or add an outbox for another database. | [Storage](messaging/storage.md) |
-| You change how a consume or publish failure retries, decide between `Fail` and a throw in a batch consumer, handle `OnTerminal`, configure the circuit breaker, or wire the retry lock. | [Retries and failures](messaging/retries.md) |
+| You change how a consume or publish failure retries, return an error from a consumer, decide between `Fail` and a whole-batch failure in a batch consumer, handle `OnTerminal`, configure the circuit breaker, or wire the retry lock. | [Retries and failures](messaging/retries.md) |
 | You need per-key ordering, need to know what a broker orders, or throttle a consumer. | [Ordering and rate limits](messaging/ordering.md) |
 | You add publish, receive, consume, or batch middleware, or propagate the tenant. | [Middleware](messaging/middleware.md) |
 | A caller must await a typed answer from another service. | [Request/reply](messaging/request-reply.md) |
@@ -200,9 +204,9 @@ dotnet add package Headless.Messaging.Abstractions
 [BusConsumer("orders.projection")]
 public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 ```
@@ -213,11 +217,13 @@ A consumer that publishes a follow-up message publishes it through the attempt's
 [QueueConsumer("orders.fulfillment")]
 public sealed class OrderFulfillmentConsumer : IConsume<OrderPlaced>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         var unit = context.GetRequiredUnitOfWork();
 
         await unit.Outbox.PublishAsync(OrderTopics.Changed, new OrderChanged(context.Message.OrderId), cancellationToken);
+
+        return Result.Success;
     }
 }
 ```
@@ -230,7 +236,7 @@ A library that ships consumers exposes an `Add{Module}` entry point that adds it
 
 - `CommittedTopic<T>` and `SignalTopic<T>` are the two topics, both `Topic<T>`. `CommittedTopic.FromRuntimeName<T>(name)` and `SignalTopic.FromRuntimeName<T>(name)` make one from a name that exists only at run time. See [Topics](messaging/publishing.md#topics).
 - `IConsume<TMessage>` with exactly one of `[BusConsumer(identity)]` (optional `EveryInstance`, `FailurePolicy`) or `[QueueConsumer(identity)]` (optional `FailurePolicy`). `IOnSubscriptionEstablished` is the reconnect hook of an every-instance consumer. See [Consumers](messaging/consumers.md).
-- `IConsumeBatch<TMessage>` receives a `ConsumeBatchContext<TMessage>` per call: `Messages`, `TenantId`, `UnitOfWork`, `GetRequiredUnitOfWork()`, and `Fail(message, exception)`. See [Batch consumers](messaging/consumers.md#batch-consumers).
+- `IConsumeBatch<TMessage>` receives a `ConsumeBatchContext<TMessage>` per call: `Messages`, `TenantId`, `UnitOfWork`, `GetRequiredUnitOfWork()`, and `Fail(message, error)` or `Fail(message, exception)`. See [Batch consumers](messaging/consumers.md#batch-consumers).
 - `ConsumeContext.UnitOfWork` is the unit the inbox transaction enlisted the attempt in, or `null` under a weaker inbox guarantee and for an every-instance consumer. `ConsumeContext.GetRequiredUnitOfWork()` returns it or throws `InvalidOperationException` naming the setting that removed it.
 - `IRespond<TRequest, TResponse>` is the request/reply responder contract on a `[QueueConsumer]`. See [Request/reply](messaging/request-reply.md#responders).
 - `MessageOptions` is the shared base of `PublishOptions`, `QueueOptions`, and `OutboxOptions`: headers, correlation, causation, `Delay` or `ScheduledAt`, `DeliverWithin`, message ID, tenant, and `RoutingAffinityKey`. See [Publishing](messaging/publishing.md#publish-options-and-receipts).
@@ -349,15 +355,15 @@ using Headless.Hosting;
 [BusConsumer("orders.projection")]
 public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 [QueueConsumer("orders.fulfil-order")]
 public sealed class FulfilOrder : IConsume<FulfilOrderCommand>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<FulfilOrderCommand> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<FulfilOrderCommand> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public static class OrderTopics

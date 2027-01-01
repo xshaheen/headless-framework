@@ -1852,19 +1852,21 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
             currentTenant.Id.Should().Be("ambient-tenant");
 
             var consumer = ActivatorUtilities.CreateInstance<TabularImportConfirmConsumer>(sp);
-            await consumer.ConsumeAsync(
-                new ConsumeContext<TabularImportConfirmArgs>
-                {
-                    Message = new TabularImportConfirmArgs(string.Empty, outboxStaged.ImportId),
-                    MessageId = "msg-host-outbox",
-                    CorrelationId = null,
-                    Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
-                    Timestamp = new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero),
-                    MessageName = TabularImportConfirmArgs.QueueName,
-                    Lane = MessageLane.Queue,
-                },
-                AbortToken
-            );
+            (
+                await consumer.ConsumeAsync(
+                    new ConsumeContext<TabularImportConfirmArgs>
+                    {
+                        Message = new TabularImportConfirmArgs(string.Empty, outboxStaged.ImportId),
+                        MessageId = "msg-host-outbox",
+                        CorrelationId = null,
+                        Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
+                        Timestamp = new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero),
+                        MessageName = TabularImportConfirmArgs.QueueName,
+                        Lane = MessageLane.Queue,
+                    },
+                    AbortToken
+                )
+            ).ThrowIfFailed();
             currentTenant.Id.Should().Be("ambient-tenant");
         }
 

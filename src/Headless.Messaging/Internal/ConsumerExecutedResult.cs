@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Messaging.Internal;
 
 internal sealed class ConsumerExecutedResult(
@@ -31,6 +33,12 @@ internal sealed class ConsumerExecutedResult(
     /// <c>PublishOptions.CallbackName</c> on the response publish.
     /// </summary>
     public string? ResponseCallbackName { get; init; } = responseCallbackName;
+
+    /// <summary>
+    /// The error the consumer, or a middleware around it, returned. The caller fails the attempt with it; no callback or
+    /// reply leaves for one.
+    /// </summary>
+    public Error? Error { get; init; }
 
     /// <summary>The value a responder returned for the request's caller.</summary>
     public object? Reply { get; init; }

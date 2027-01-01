@@ -195,7 +195,7 @@ public sealed class GeneratedSourceSnapshotTests : TestBase
             [BusConsumer("orders.payment")]
             public sealed class PaymentConsumer : IConsume<OrderPaid>
             {
-                public ValueTask ConsumeAsync(ConsumeContext<OrderPaid> context, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPaid> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             [Job("orders.close")]

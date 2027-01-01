@@ -3,6 +3,7 @@
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Guarantees;
@@ -510,8 +511,10 @@ public sealed class ClientRestartTests : TestBase
     {
         public const string Identity = "tests.restart.hook";
 
-        public ValueTask ConsumeAsync(ConsumeContext<PipelineRefund> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<PipelineRefund> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
 
         public async ValueTask OnSubscriptionEstablishedAsync(
             SubscriptionEstablishedContext context,
@@ -547,7 +550,7 @@ public sealed class ClientRestartTests : TestBase
                 (context, _, _) =>
                 {
                     received.TrySetResult(context.Message.Id);
-                    return ValueTask.CompletedTask;
+                    return ValueTask.FromResult(Result.Success);
                 },
                 new RuntimeSubscriptionOptions { Identity = _AuditMessage, HandlerId = _AuditMessage },
                 AbortToken

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -115,6 +116,8 @@ public sealed record ContextTestMessage(string Value);
 
 public sealed class ConsumerContextTestConsumer : IConsume<ContextTestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<ContextTestMessage> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<ContextTestMessage> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(Result.Success);
 }

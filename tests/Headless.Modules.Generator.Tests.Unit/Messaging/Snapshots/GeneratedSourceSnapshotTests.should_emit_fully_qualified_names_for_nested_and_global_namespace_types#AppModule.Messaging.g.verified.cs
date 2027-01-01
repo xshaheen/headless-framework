@@ -36,17 +36,15 @@ namespace Messaging.SourceGenerator.Tests
             return registered ?? (Activator_Billing_Handlers_Nested_2 ??= global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateFactory<global::Billing.Handlers.Nested>(global::System.Type.EmptyTypes))(services, null);
         }
 
-        private static async global::System.Threading.Tasks.ValueTask Dispatch_Billing_Handlers_Nested_2(global::System.IServiceProvider services, global::Headless.Messaging.ConsumeContext context, global::System.Threading.CancellationToken cancellationToken)
+        private static async global::System.Threading.Tasks.ValueTask<global::Headless.Primitives.Result> Dispatch_Billing_Handlers_Nested_2(global::System.IServiceProvider services, global::Headless.Messaging.ConsumeContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var consumer = Create_Billing_Handlers_Nested_2(services, out _);
             switch (context)
             {
                 case global::Headless.Messaging.ConsumeContext<global::Billing.Payload> typed:
-                    await ((global::Headless.Messaging.IConsume<global::Billing.Payload>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
-                    return;
+                    return await ((global::Headless.Messaging.IConsume<global::Billing.Payload>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
                 case global::Headless.Messaging.ConsumeContext<global::GlobalMessage> typed:
-                    await ((global::Headless.Messaging.IConsume<global::GlobalMessage>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
-                    return;
+                    return await ((global::Headless.Messaging.IConsume<global::GlobalMessage>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
                 default:
                     throw new global::System.InvalidOperationException("Consumer Billing.Handlers.Nested does not consume " + context.MessageType.FullName + ".");
             }

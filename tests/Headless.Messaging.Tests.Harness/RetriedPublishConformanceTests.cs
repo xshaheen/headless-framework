@@ -4,6 +4,7 @@ using System.Data.Common;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -292,13 +293,13 @@ public abstract class RetriedPublishConformanceTests : TestBase
 
     public sealed class RetriedPublishConsumer(ConsumeState state) : IConsume<RetriedPublishMessage>
     {
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<RetriedPublishMessage> context,
             CancellationToken cancellationToken
         )
         {
             state.RecordRun();
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 }

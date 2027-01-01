@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Hosting;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -170,10 +171,13 @@ public sealed class InternalOrderProjection(BridgeProbe probe) : IConsume<Partne
 {
     public const string Identity = "bridge.internal-projection";
 
-    public ValueTask ConsumeAsync(ConsumeContext<PartnerOrderShipped> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<PartnerOrderShipped> context,
+        CancellationToken cancellationToken
+    )
     {
         probe.Record(probe.Internal, context.Message.OrderId);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -181,10 +185,13 @@ public sealed class PartnerOrderSync(BridgeProbe probe) : IConsume<PartnerOrderS
 {
     public const string Identity = "bridge.partner-sync";
 
-    public ValueTask ConsumeAsync(ConsumeContext<PartnerOrderShipped> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<PartnerOrderShipped> context,
+        CancellationToken cancellationToken
+    )
     {
         probe.Record(probe.Partner, context.Message.OrderId);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

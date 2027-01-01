@@ -1,4 +1,5 @@
 using Headless.Messaging;
+using Headless.Primitives;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -32,7 +33,10 @@ public sealed class ValuesController(IBus publisher) : Controller
 [BusConsumer("dashboard-auth.person")]
 public sealed class PersonConsumer(ILogger<PersonConsumer> logger) : IConsume<ValuesController.Person>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<ValuesController.Person> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<ValuesController.Person> context,
+        CancellationToken cancellationToken
+    )
     {
         if (logger.IsEnabled(LogLevel.Information))
         {
@@ -44,6 +48,6 @@ public sealed class PersonConsumer(ILogger<PersonConsumer> logger) : IConsume<Va
             );
         }
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

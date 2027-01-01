@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -126,31 +127,35 @@ public sealed class MessagingBuilderBatchMiddlewareTests : TestBase
 
     private sealed class LaneBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext>
     {
-        public ValueTask InvokeAsync(ConsumeBatchContext context, Func<ValueTask> next) => next();
+        public ValueTask<Result> InvokeAsync(ConsumeBatchContext context, Func<ValueTask<Result>> next) => next();
     }
 
     private sealed class SecondLaneBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext>
     {
-        public ValueTask InvokeAsync(ConsumeBatchContext context, Func<ValueTask> next) => next();
+        public ValueTask<Result> InvokeAsync(ConsumeBatchContext context, Func<ValueTask<Result>> next) => next();
     }
 
     private sealed class QueueOnlyBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext>
     {
-        public ValueTask InvokeAsync(ConsumeBatchContext context, Func<ValueTask> next) => next();
+        public ValueTask<Result> InvokeAsync(ConsumeBatchContext context, Func<ValueTask<Result>> next) => next();
     }
 
     private sealed class OrderBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext<OrderPlaced>>
     {
-        public ValueTask InvokeAsync(ConsumeBatchContext<OrderPlaced> context, Func<ValueTask> next) => next();
+        public ValueTask<Result> InvokeAsync(ConsumeBatchContext<OrderPlaced> context, Func<ValueTask<Result>> next) =>
+            next();
     }
 
     private sealed class OtherOrderBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext<OtherOrderPlaced>>
     {
-        public ValueTask InvokeAsync(ConsumeBatchContext<OtherOrderPlaced> context, Func<ValueTask> next) => next();
+        public ValueTask<Result> InvokeAsync(
+            ConsumeBatchContext<OtherOrderPlaced> context,
+            Func<ValueTask<Result>> next
+        ) => next();
     }
 
     private sealed class PerMessageMiddleware : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next) => next();
+        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next) => next();
     }
 }

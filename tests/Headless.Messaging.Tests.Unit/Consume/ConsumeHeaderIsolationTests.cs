@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Helpers;
@@ -203,10 +204,13 @@ public sealed class HeaderIsolationConsumer(HeaderIsolationProbe probe) : IConsu
 {
     public const string Identity = "tests.headers.single";
 
-    public ValueTask ConsumeAsync(ConsumeContext<HeaderIsolationOrder> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<HeaderIsolationOrder> context,
+        CancellationToken cancellationToken
+    )
     {
         probe.Handle(context);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -214,13 +218,13 @@ public sealed class HeaderIsolationBatchConsumer(HeaderIsolationProbe probe) : I
 {
     public const string Identity = "tests.headers.batch";
 
-    public ValueTask ConsumeAsync(
+    public ValueTask<Result> ConsumeAsync(
         ConsumeBatchContext<HeaderIsolationOrder> context,
         CancellationToken cancellationToken
     )
     {
         probe.Handle(context.Messages[0]);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -25,9 +26,14 @@ public sealed class IsolatedPipelineOrderConsumer(PipelineProbe probe, TimeProvi
 {
     public const string Identity = "tests.pipeline.isolated-orders";
 
-    public ValueTask ConsumeAsync(ConsumeContext<IsolatedPipelineOrder> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<IsolatedPipelineOrder> context,
+        CancellationToken cancellationToken
+    )
     {
-        return probe.HandleAsync(context.Message.Id, clock.GetUtcNow(), cancellationToken);
+        await probe.HandleAsync(context.Message.Id, clock.GetUtcNow(), cancellationToken);
+
+        return Result.Success;
     }
 }
 

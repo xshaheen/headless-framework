@@ -6,6 +6,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -437,13 +438,15 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
     public sealed class InboxScopeMiddleware(InboxScopeDbContext db, ExecutionState state)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             state.MiddlewareContext = db;
             state.MiddlewareHadTransaction = db.Database.CurrentTransaction is not null;
             var disposeCount = db.DisposeCount;
-            await next();
+            var outcome = await next();
             state.ContextDisposedBeforeHandlerReturned = db.DisposeCount != disposeCount;
+
+            return outcome;
         }
     }
 
@@ -481,7 +484,7 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
     public sealed class InboxScopeConsumer(InboxScopeDbContext db, AttemptScope scope, ExecutionState state)
         : IConsume<InboxScopeMessage>
     {
-        public async ValueTask ConsumeAsync(
+        public async ValueTask<Result> ConsumeAsync(
             ConsumeContext<InboxScopeMessage> context,
             CancellationToken cancellationToken
         )
@@ -513,6 +516,8 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
             {
                 await beforeHandlerReturns(cancellationToken);
             }
+
+            return Result.Success;
         }
     }
 }

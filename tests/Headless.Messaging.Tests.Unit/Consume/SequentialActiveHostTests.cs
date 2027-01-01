@@ -6,6 +6,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -386,10 +387,10 @@ public sealed class SequentialActiveHostTests : TestBase
     {
         public const string Identity = "tests.named.sequential.orders";
 
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<NamedSequentialOrder> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     private sealed class RecordingConsumerClientFactory(

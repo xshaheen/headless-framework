@@ -27,6 +27,13 @@ internal static class RetryExceptionClassifier
     /// </remarks>
     public static bool IsPermanent(Exception exception)
     {
+        // A dependency that is unavailable and a rate limit pass with time, so the failure policy decides. Any other
+        // returned error is an answer, which every attempt would repeat.
+        if (exception is SubscriberExecutionFailedException { ReturnedError: { } error })
+        {
+            return error is not (UnavailableError or RateLimitedError);
+        }
+
         return Unwrap(exception)
             is SubscriberNotFoundException
                 or ArgumentNullException

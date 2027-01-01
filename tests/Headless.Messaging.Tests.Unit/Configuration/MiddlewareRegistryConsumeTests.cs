@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -94,11 +95,12 @@ public sealed class MiddlewareRegistryConsumeTests : TestBase
 
     private sealed class OrderPlacedConsumeMiddleware : IConsumeMiddleware<ConsumeContext<OrderPlaced>>
     {
-        public ValueTask InvokeAsync(ConsumeContext<OrderPlaced> context, Func<ValueTask> next) => next();
+        public ValueTask<Result> InvokeAsync(ConsumeContext<OrderPlaced> context, Func<ValueTask<Result>> next) =>
+            next();
     }
 
     private sealed class GlobalConsumeMiddleware : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next) => next();
+        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next) => next();
     }
 }

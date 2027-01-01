@@ -3,6 +3,7 @@
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Simulation;
 
@@ -26,14 +27,24 @@ public sealed class LedgerConsumer(PipelineProbe probe, TimeProvider clock)
 {
     public const string Identity = "tests.restart.ledger";
 
-    public ValueTask ConsumeAsync(ConsumeContext<PipelineOrder> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<PipelineOrder> context,
+        CancellationToken cancellationToken
+    )
     {
-        return probe.HandleAsync(context.Message.Id, clock.GetUtcNow(), cancellationToken);
+        await probe.HandleAsync(context.Message.Id, clock.GetUtcNow(), cancellationToken);
+
+        return Result.Success;
     }
 
-    public ValueTask ConsumeAsync(ConsumeContext<PipelineRefund> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<PipelineRefund> context,
+        CancellationToken cancellationToken
+    )
     {
-        return probe.HandleAsync(context.Message.Id, clock.GetUtcNow(), cancellationToken);
+        await probe.HandleAsync(context.Message.Id, clock.GetUtcNow(), cancellationToken);
+
+        return Result.Success;
     }
 }
 

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 
 namespace Headless.Messaging.Benchmarks.Support;
 
@@ -19,16 +20,16 @@ internal sealed class NoOpBenchmarkConsumer : IConsume<BenchmarkPayload>
 {
     public const string Identity = "benchmarks.no-op";
 
-    public ValueTask ConsumeAsync(ConsumeContext<BenchmarkPayload> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<BenchmarkPayload> context, CancellationToken cancellationToken)
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 /// <summary>A pass-through consume middleware used to vary the registered middleware count per dispatch.</summary>
 internal sealed class NoOpConsumeMiddleware : IConsumeMiddleware<ConsumeContext>
 {
-    public ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+    public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
     {
         return next();
     }

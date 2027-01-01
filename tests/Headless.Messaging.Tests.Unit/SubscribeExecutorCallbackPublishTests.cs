@@ -4,6 +4,7 @@ using Headless.Context;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -178,7 +179,7 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
         );
     }
 
-    private static ISubscribeInvoker _InvokerReturningCallback(bool inScope)
+    private static ISubscribeInvoker _InvokerReturningCallback(bool inScope, Error? error = null)
     {
         var invoker = Substitute.For<ISubscribeInvoker>();
         var result = new ConsumerExecutedResult(
@@ -187,7 +188,10 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
             Guid.NewGuid().ToString(),
             _CallbackName,
             null
-        );
+        )
+        {
+            Error = error,
+        };
 
         if (inScope)
         {
@@ -338,6 +342,25 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
     }
 
     [Fact]
+    public async Task callback_response_should_not_be_published_when_the_handler_returned_an_error()
+    {
+        // given — a handler that set its response before it returned the error
+        await using var host = _BuildMessagingHost();
+        var executor = _CreateExecutor(
+            host,
+            _InvokerReturningCallback(inScope: false, Error.Conflict("order:closed", "The order is closed.")),
+            new MessagingOptions { MinimumInboxGuarantee = InboxGuarantee.ProcessLocal }
+        );
+
+        // when
+        var result = await executor.ExecuteAsync(_CreateMediumMessage(), host, _CreateDescriptor(), AbortToken);
+
+        // then
+        result.Succeeded.Should().BeFalse();
+        (await _PublishedRowsAsync(host)).Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task non_transactional_tier_callback_response_should_be_written_autonomously_without_a_scope()
     {
         // given — no unit of work is bound on this tier, so the response is an autonomous durable write
@@ -482,8 +505,11 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
 
 public sealed class CallbackOrderShippedConsumer : IConsume<CallbackOrderShipped>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<CallbackOrderShipped> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<CallbackOrderShipped> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

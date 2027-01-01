@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -217,7 +218,7 @@ public sealed class RequestReplyCapabilityTests : TestBase
             catalog.AddTopic(GetQuote.Topic);
 
             catalog.AddQueueResponder<GetQuoteResponder, GetQuote, Quote>(_ResponderIdentity, static (_, _, _) =>
-                ValueTask.CompletedTask
+                ValueTask.FromResult(Result.Success)
             );
         }
     }

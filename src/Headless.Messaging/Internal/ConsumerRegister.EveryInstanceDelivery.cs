@@ -419,9 +419,14 @@ internal sealed partial class ConsumerRegister
 
             // The invoker opens a fresh scope and runs the consume middleware, then the generated dispatch or the
             // runtime handler, exactly as a durable delivery's final attempt would.
-            await _subscribeInvoker
+            var executed = await _subscribeInvoker
                 .InvokeAsync(new ConsumerContext(executor, delivery, runtimeHandler: runtimeHandler), hostShutdownToken)
                 .ConfigureAwait(false);
+
+            if (executed.Error is { } error)
+            {
+                throw SubscriberExecutionFailedException.Returned(error);
+            }
         }
         catch (OperationCanceledException) when (hostShutdownToken.IsCancellationRequested)
         {

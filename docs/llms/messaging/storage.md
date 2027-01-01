@@ -37,7 +37,7 @@ Publish through the attempt's unit, so the outgoing row commits with the inbox r
 [QueueConsumer("orders.fulfillment")]
 public sealed class OrderFulfillmentConsumer : IConsume<OrderPlaced>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         var unit = context.GetRequiredUnitOfWork();
 
@@ -46,6 +46,8 @@ public sealed class OrderFulfillmentConsumer : IConsume<OrderPlaced>
             new OrderChanged(context.Message.OrderId),
             cancellationToken
         );
+
+        return Result.Success;
     }
 }
 ```
@@ -119,7 +121,7 @@ public interface IReserveStock
 [QueueConsumer("stock.reservation")]
 public sealed class StockReservationConsumer(StockDb db, IReserveStock reserveStock) : IConsume<StockRequested>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<StockRequested> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<StockRequested> context, CancellationToken cancellationToken)
     {
         var (itemId, quantity) = context.Message;
 
@@ -130,11 +132,13 @@ public sealed class StockReservationConsumer(StockDb db, IReserveStock reserveSt
                 .GetRequiredUnitOfWork()
                 .Outbox.PublishAsync(StockTopics.Refused, new StockRefused(itemId), cancellationToken);
 
-            return;
+            return Result.Success;
         }
 
         // An error here already fails the attempt and rolls it back, so the result needs no check.
         _ = await reserveStock.ExecuteAsync(itemId, quantity, cancellationToken);
+
+        return Result.Success;
     }
 }
 ```
@@ -176,7 +180,7 @@ using Headless.UnitOfWork;
 [BusConsumer("orders.projection")]
 public sealed class OrderProjectionConsumer : IConsume<OrderPlaced>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         var unitOfWork = context.GetRequiredUnitOfWork();
         var transaction = UnitOfWorkTransactions.RequireTransaction<DbTransaction>(unitOfWork, "order projection");
@@ -195,6 +199,8 @@ public sealed class OrderProjectionConsumer : IConsume<OrderPlaced>
             new OrderChanged(context.Message.OrderId),
             cancellationToken
         );
+
+        return Result.Success;
     }
 }
 ```

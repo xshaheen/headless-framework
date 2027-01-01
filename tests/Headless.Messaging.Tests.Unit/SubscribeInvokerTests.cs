@@ -7,6 +7,7 @@ using System.Text;
 using Headless.Context;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -560,31 +561,40 @@ public sealed class InvokerTestConsumer : IConsume<InvokerTestMessage>
 
     public static CausalContext? LastCausalScope { get; private set; }
 
-    public ValueTask ConsumeAsync(ConsumeContext<InvokerTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<InvokerTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         LastConsumed = context;
         LastCausalScope = CausalScope.Current;
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 [BusConsumer("tests.subscribe-invoker.cancellable")]
 public sealed class CancellableConsumer : IConsume<InvokerTestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<InvokerTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<InvokerTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 [BusConsumer("tests.subscribe-invoker.response-header")]
 public sealed class ResponseHeaderConsumer : IConsume<InvokerTestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<InvokerTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<InvokerTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         context.SetResponseHeader("response-key", "response-value");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -593,66 +603,84 @@ public sealed class FailFirstAttemptHeaderConsumer : IConsume<InvokerTestMessage
 {
     private static readonly ConcurrentDictionary<string, int> _Attempts = new(StringComparer.Ordinal);
 
-    public ValueTask ConsumeAsync(ConsumeContext<InvokerTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<InvokerTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         var attempt = _Attempts.AddOrUpdate(context.Message.Id, 1, static (_, previous) => previous + 1);
         context.SetResponseHeader("x-attempt-" + attempt.ToString(CultureInfo.InvariantCulture), "set");
 
         return attempt == 1
             ? throw new InvalidOperationException("The first attempt fails after setting its header.")
-            : ValueTask.CompletedTask;
+            : ValueTask.FromResult(Result.Success);
     }
 }
 
 [BusConsumer("tests.subscribe-invoker.response-body")]
 public sealed class ResponseBodyConsumer : IConsume<InvokerTestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<InvokerTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<InvokerTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         context.SetResponse(new InvokerResponse("accepted"));
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 [BusConsumer("tests.subscribe-invoker.response-body-header")]
 public sealed class ResponseBodyAndHeaderConsumer : IConsume<InvokerTestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<InvokerTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<InvokerTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         context.SetResponse(new InvokerResponse("accepted"));
         context.SetResponseHeader("response-key", "response-value");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 [BusConsumer("tests.subscribe-invoker.rewrite-callback")]
 public sealed class RewriteCallbackConsumer : IConsume<InvokerTestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<InvokerTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<InvokerTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         context.SetResponseDestination("callbacks.rewritten");
         context.SetResponse(new InvokerResponse("accepted"));
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 [BusConsumer("tests.subscribe-invoker.remove-callback")]
 public sealed class RemoveCallbackConsumer : IConsume<InvokerTestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<InvokerTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<InvokerTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         context.SuppressResponse();
         context.SetResponse(new InvokerResponse("accepted"));
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 [BusConsumer("tests.subscribe-invoker.next-callback")]
 public sealed class NextCallbackConsumer : IConsume<InvokerTestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<InvokerTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<InvokerTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         context.SetResponseCallbackName("chain-final");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

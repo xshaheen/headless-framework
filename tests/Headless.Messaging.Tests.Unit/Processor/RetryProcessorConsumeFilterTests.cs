@@ -6,6 +6,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -334,7 +335,7 @@ public sealed class RetryProcessorConsumeFilterTests : TestBase
             var runtime = provider.GetRequiredService<IRuntimeConsumerRegistry>();
             runtime.Register(
                 InvoiceIssued.Topic,
-                static (_, _, _) => ValueTask.CompletedTask,
+                static (_, _, _) => ValueTask.FromResult(Result.Success),
                 new RuntimeSubscriptionOptions { Identity = identity, HandlerId = identity }
             );
             // The subscriber invalidates the executor cache on attach; registering directly must do the same.

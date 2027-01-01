@@ -50,7 +50,7 @@ public sealed class HostCheckTests : TestBase
         [{{lane}}Consumer("{{identity}}")]
         public sealed class {{name}} : IConsume<{{message}}>
         {
-            public ValueTask ConsumeAsync(ConsumeContext<{{message}}> context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> ConsumeAsync(ConsumeContext<{{message}}> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 

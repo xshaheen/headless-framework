@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -268,19 +269,19 @@ public sealed class TransportProbe
 
 public sealed class InternalShipmentProjection(TransportProbe probe) : IConsume<OrderShipped>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken)
     {
         probe.Record(probe.Internal, context.Message.OrderId);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class PartnerShipmentSync(TransportProbe probe) : IConsume<OrderShipped>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken)
     {
         probe.Record(probe.Partner, context.Message.OrderId);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

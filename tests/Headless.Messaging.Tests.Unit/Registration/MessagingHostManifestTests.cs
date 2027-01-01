@@ -7,6 +7,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -497,23 +498,23 @@ public sealed class MessagingHostManifestTests : TestBase
 
     public sealed class DescribedOrdersProjection : IConsume<DescribedOrderPlaced>, IConsume<DescribedOrderCancelled>
     {
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<DescribedOrderPlaced> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
 
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<DescribedOrderCancelled> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class DescribedShipOrderHandler : IConsume<DescribedShipOrder>
     {
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<DescribedShipOrder> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     /// <summary>One identity that consumes two Bus messages and also owns a Queue message.</summary>
@@ -566,7 +567,7 @@ public sealed class MessagingHostManifestTests : TestBase
 
             catalog.AddQueueResponder<DescribedQuoteDesk, DescribedQuoteRequest, DescribedQuote>(
                 _QuoteDesk,
-                static (_, _, _) => ValueTask.CompletedTask
+                static (_, _, _) => ValueTask.FromResult(Result.Success)
             );
         }
     }

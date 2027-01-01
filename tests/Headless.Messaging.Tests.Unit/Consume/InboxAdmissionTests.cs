@@ -3,6 +3,7 @@
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Guarantees;
@@ -120,14 +121,16 @@ public sealed class InboxAdmissionTests : TestBase
         await using var subscription = await host.GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PipelineOrder>(
                 PipelineOrder.Topic,
-                (context, _, cancellationToken) =>
+                async (context, _, cancellationToken) =>
                 {
                     if (probe.Attempts(context.Message.Id) == 0)
                     {
                         committedBeforeFirstAttempt = host.Broker.Events.Any(e => e.Kind == BrokerEventKind.Committed);
                     }
 
-                    return probe.HandleAsync(context.Message.Id, host.Clock.GetUtcNow(), cancellationToken);
+                    await probe.HandleAsync(context.Message.Id, host.Clock.GetUtcNow(), cancellationToken);
+
+                    return Result.Success;
                 },
                 new RuntimeSubscriptionOptions
                 {

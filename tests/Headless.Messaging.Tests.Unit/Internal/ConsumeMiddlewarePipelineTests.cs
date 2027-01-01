@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -89,6 +90,72 @@ public sealed class ConsumeMiddlewarePipelineTests : TestBase
 
         // then
         recorder.Calls.Should().Equal("dispatcher", "post-success.throw");
+    }
+
+    [Fact]
+    public async Task should_keep_a_returned_error_when_a_middleware_throws_after_it()
+    {
+        // given
+        var error = Error.Conflict("order:closed", "The order is closed.");
+        var recorder = new MiddlewareCallRecorder();
+        var services = _CreateServices(recorder);
+        services.AddScoped<IConsumeMiddleware<ConsumeContext>, PostSuccessThrowingConsumeMiddleware>();
+        var pipeline = _BuildPipeline(services);
+
+        // when
+        var result = await pipeline.ExecuteAsync(
+            _BuildConsumerContext(outcome: error),
+            new MiddlewarePayload("hi"),
+            AbortToken
+        );
+
+        // then: the throw neither hides the error nor turns it into a fault that retries
+        result.Error.Should().BeSameAs(error);
+        recorder.Calls.Should().Equal("post-success.throw");
+    }
+
+    [Fact]
+    public async Task should_run_the_code_after_next_and_report_the_error_the_handler_returned()
+    {
+        // given
+        var error = Error.Conflict("order:closed", "The order is closed.");
+        var recorder = new MiddlewareCallRecorder();
+        var services = _CreateServices(recorder);
+        services.AddScoped<IConsumeMiddleware<ConsumeContext>, RecordingConsumeMiddlewareA>();
+        var pipeline = _BuildPipeline(services);
+
+        // when
+        var result = await pipeline.ExecuteAsync(
+            _BuildConsumerContext(outcome: error),
+            new MiddlewarePayload("hi"),
+            AbortToken
+        );
+
+        // then
+        result.Error.Should().BeSameAs(error);
+        recorder.Calls.Should().Equal("A.before", "A.after");
+    }
+
+    [Fact]
+    public async Task should_act_on_the_outcome_a_middleware_returns_instead_of_the_handlers()
+    {
+        // given: the outer middleware throws after the inner one replaced the error, so the replacement must stand
+        var recorder = new MiddlewareCallRecorder();
+        var services = _CreateServices(recorder);
+        services.AddScoped<IConsumeMiddleware<ConsumeContext>, PostSuccessThrowingConsumeMiddleware>();
+        services.AddScoped<IConsumeMiddleware<ConsumeContext>, ErrorSwallowingConsumeMiddleware>();
+        var pipeline = _BuildPipeline(services);
+
+        // when
+        var result = await pipeline.ExecuteAsync(
+            _BuildConsumerContext(outcome: Error.Conflict("order:closed", "The order is closed.")),
+            new MiddlewarePayload("hi"),
+            AbortToken
+        );
+
+        // then
+        result.Error.Should().BeNull();
+        recorder.Calls.Should().Equal("post-success.throw");
     }
 
     [Fact]
@@ -231,7 +298,7 @@ public sealed class ConsumeMiddlewarePipelineTests : TestBase
         return new ConsumeMiddlewarePipeline(services.BuildServiceProvider(), runtimeRegistry);
     }
 
-    private static ConsumerContext _BuildConsumerContext(bool withBinding = true)
+    private static ConsumerContext _BuildConsumerContext(bool withBinding = true, Error? outcome = null)
     {
         var descriptor = new ConsumerExecutorDescriptor
         {
@@ -239,8 +306,14 @@ public sealed class ConsumeMiddlewarePipelineTests : TestBase
             ConsumerType = typeof(ConsumeMiddlewarePipelineTests),
             MessageType = typeof(MiddlewarePayload),
             MessageBinding = withBinding ? ConsumeMessageBinding.For<MiddlewarePayload>() : null,
-            Dispatch = static (services, _, cancellationToken) =>
-                services.GetRequiredService<RecordingMiddlewareDispatcher>().DispatchAsync(cancellationToken),
+            Dispatch = outcome is null
+                ? static async (services, _, cancellationToken) =>
+                {
+                    await services.GetRequiredService<RecordingMiddlewareDispatcher>().DispatchAsync(cancellationToken);
+
+                    return Result.Success;
+                }
+                : (_, _, _) => ValueTask.FromResult<Result>(outcome),
             MessageName = "test.messageName",
             SubscriptionName = "test-group",
         };
@@ -270,51 +343,67 @@ public sealed class ConsumeMiddlewarePipelineTests : TestBase
 
 internal sealed class RecordingConsumeMiddlewareA(MiddlewareCallRecorder recorder) : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
     {
         recorder.Record("A.before");
-        await next();
+        var outcome = await next();
         recorder.Record("A.after");
+
+        return outcome;
     }
 }
 
 internal sealed class RecordingConsumeMiddlewareB(MiddlewareCallRecorder recorder) : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
     {
         recorder.Record("B.before");
-        await next();
+        var outcome = await next();
         recorder.Record("B.after");
+
+        return outcome;
     }
 }
 
 internal sealed class RecordingConsumeMiddlewareC(MiddlewareCallRecorder recorder) : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
     {
         recorder.Record("C.before");
-        await next();
+        var outcome = await next();
         recorder.Record("C.after");
+
+        return outcome;
     }
 }
 
 internal sealed class PostSuccessThrowingConsumeMiddleware(MiddlewareCallRecorder recorder)
     : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
     {
-        await next();
+        _ = await next();
         recorder.Record("post-success.throw");
         throw new ObjectDisposedException(nameof(PostSuccessThrowingConsumeMiddleware));
+    }
+}
+
+internal sealed class ErrorSwallowingConsumeMiddleware : IConsumeMiddleware<ConsumeContext>
+{
+    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+    {
+        _ = await next();
+
+        return Result.Success;
     }
 }
 
 internal sealed class MatchingOceAfterNextConsumeMiddleware(CancellationTokenSource source)
     : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
     {
-        await next();
+        _ = await next();
         await source.CancelAsync();
         throw new OperationCanceledException(source.Token);
     }
@@ -323,17 +412,19 @@ internal sealed class MatchingOceAfterNextConsumeMiddleware(CancellationTokenSou
 internal sealed class CancelAfterNextConsumeMiddleware(CancellationTokenSource source)
     : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
     {
-        await next();
+        var outcome = await next();
         await source.CancelAsync();
+
+        return outcome;
     }
 }
 
 internal sealed class AggregateBeforeNextConsumeMiddleware(CancellationTokenSource source)
     : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
     {
         await source.CancelAsync();
         throw new AggregateException(
@@ -346,19 +437,21 @@ internal sealed class AggregateBeforeNextConsumeMiddleware(CancellationTokenSour
 internal sealed class SwallowingOuterCancellationConsumeMiddleware(CancellationTokenSource source)
     : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
     {
         await source.CancelAsync();
         context.SetCancellationToken(source.Token);
 
         try
         {
-            await next();
+            return await next();
         }
         catch (OperationCanceledException)
         {
             // The pipeline must re-check context.CancellationToken after this normal return.
         }
+
+        return Result.Success;
     }
 }
 

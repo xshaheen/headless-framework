@@ -7,6 +7,7 @@ using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Retry;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Simulation;
@@ -129,6 +130,58 @@ public sealed class BatchConsumerExecutionTests : TestBase
         failed.NextRetryAt.Should().BeNull();
         _probe.Terminal.Should().ContainSingle().Which.StorageId.Should().Be(failed.StorageId);
         _probe.Calls.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_judge_each_row_by_the_kind_of_the_error_the_handler_failed_it_with()
+    {
+        // given
+        _probe.Outcome = static batch =>
+        {
+            batch.Fail(batch.Messages[0], Error.Conflict("stock:negative", "The stock cannot be negative."));
+            batch.Fail(batch.Messages[1], Error.Unavailable());
+            return Result.Success;
+        };
+        await using var host = await _StartAsync(maxSize: 3);
+
+        // when
+        await _EnqueueAndRunAsync(host, _Ids(3));
+
+        // then: the business error ended its row, the one that can pass waits for its retry, and the rest committed
+        var rows = await _RowsAsync(host);
+        var ended = _Row(rows, "m-1");
+        ended.StatusName.Should().Be(StatusName.Failed);
+        ended.NextRetryAt.Should().BeNull();
+        _Row(rows, "m-2").Should().Match<MessageView>(static row => row.Retries == 1 && row.NextRetryAt != null);
+        _Row(rows, "m-3").StatusName.Should().Be(StatusName.Succeeded);
+        _probe.Terminal.Should().ContainSingle().Which.StorageId.Should().Be(ended.StorageId);
+    }
+
+    [Fact]
+    public async Task should_not_end_rows_on_a_business_error_returned_for_the_batch_but_end_each_row_run_alone()
+    {
+        // given: an error that ends a message, returned on every attempt
+        _probe.Outcome = static _ => Error.Conflict("stock:closed", "The stock is closed.");
+        await using var host = await _StartAsync(maxSize: 3, tune: consumer =>
+            consumer.FailurePolicy(policy => policy.Delayed(2, _RetryDelay, _RetryDelay))
+        );
+        var ids = _Ids(3);
+
+        // when: the batch fails once
+        await _EnqueueAndRunAsync(host, ids);
+
+        // then: no row ended or completed, because the error named no row
+        _probe.Terminal.Should().BeEmpty();
+        (await _RowsAsync(host)).Should().OnlyContain(static row => row.Retries == 1 && row.NextRetryAt != null);
+
+        // when: the retry pickup runs each row again
+        await host.RunRetryPickupsUntilAsync(_probe.WhenTerminalAsync(3), polls: 20, AbortToken);
+
+        // then: each retry ran one row alone, where the error ends it
+        _probe.Calls.Skip(1).Should().HaveCount(3).And.OnlyContain(static call => call.Ids.Count == 1);
+        (await _RowsAsync(host))
+            .Should()
+            .OnlyContain(static row => row.StatusName == StatusName.Failed && row.Retries == 1);
     }
 
     [Fact]
@@ -533,10 +586,15 @@ public sealed class BatchExecutionConsumer(BatchExecutionProbe probe, IServicePr
 {
     public const string Identity = "tests.batch.execution";
 
-    public ValueTask ConsumeAsync(
+    public async ValueTask<Result> ConsumeAsync(
         ConsumeBatchContext<BatchExecutionOrder> context,
         CancellationToken cancellationToken
-    ) => probe.HandleAsync(context, services, cancellationToken);
+    )
+    {
+        await probe.HandleAsync(context, services, cancellationToken);
+
+        return probe.Outcome(context);
+    }
 }
 
 public sealed class BatchExecutionModule : IMessagingModule
@@ -578,6 +636,9 @@ public sealed class BatchExecutionProbe
     /// <summary>What the handler does on each call, given the call's number from one; it succeeds when the test sets nothing.</summary>
     public Func<ConsumeBatchContext<BatchExecutionOrder>, int, CancellationToken, ValueTask> Behavior { get; set; } =
         static (_, _, _) => ValueTask.CompletedTask;
+
+    /// <summary>What the handler answers once <see cref="Behavior"/> returned.</summary>
+    public Func<ConsumeBatchContext<BatchExecutionOrder>, Result> Outcome { get; set; } = static _ => Result.Success;
 
     /// <summary>Gets every handler call, oldest first.</summary>
     public IReadOnlyList<BatchExecutionCall> Calls => [.. _calls];

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -208,27 +209,27 @@ public sealed class ContributionOrderTests : TestBase
     [BusConsumer(_BeforeIdentity)]
     public sealed class ContributedBusHandler : IConsume<ContributedBusMessage>
     {
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<ContributedBusMessage> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     [BusConsumer(_BeforeIdentity)]
     public sealed class OtherContributedBusHandler : IConsume<ContributedBusMessage>
     {
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<ContributedBusMessage> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     [QueueConsumer(_AfterIdentity)]
     public sealed class ContributedQueueHandler : IConsume<ContributedQueueMessage>
     {
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<ContributedQueueMessage> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 }

@@ -7,6 +7,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -259,7 +260,7 @@ public sealed class ConsumerGroupStartupTests : TestBase
         await using var handle = await host.GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PipelineRefund>(
                 SignalTopic.FromRuntimeName<PipelineRefund>(_RuntimeMessage),
-                static (_, _, _) => ValueTask.CompletedTask,
+                static (_, _, _) => ValueTask.FromResult(Result.Success),
                 new RuntimeSubscriptionOptions { Identity = _RuntimeMessage, HandlerId = _RuntimeMessage },
                 AbortToken
             );
@@ -612,8 +613,10 @@ public sealed class ConsumerGroupStartupTests : TestBase
     {
         public const string Identity = "tests.named.alpha-consumer";
 
-        public ValueTask ConsumeAsync(ConsumeContext<AlphaMessage> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<AlphaMessage> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     [QueueConsumer(Identity)]
@@ -621,8 +624,10 @@ public sealed class ConsumerGroupStartupTests : TestBase
     {
         public const string Identity = "tests.named.beta-consumer";
 
-        public ValueTask ConsumeAsync(ConsumeContext<BetaMessage> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<BetaMessage> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     private sealed class TrackingNamedFactory(SimulatedBroker broker, bool failWithBrokerConnectionException)

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -43,6 +44,8 @@ public sealed class SharedConsumeScopeIntegrationTests : TestBase
             {
                 recorder.RecordRuntimeHandler(services.GetRequiredService<ScopedExecutionDependency>().Id);
                 await Task.CompletedTask;
+
+                return Result.Success;
             },
             new RuntimeSubscriptionOptions
             {
@@ -143,10 +146,10 @@ public sealed class SharedConsumeScopeIntegrationTests : TestBase
         ScopedExecutionDependency dependency
     ) : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             recorder.RecordMiddleware(dependency.Id);
-            await next().ConfigureAwait(false);
+            return await next().ConfigureAwait(false);
         }
     }
 
@@ -154,10 +157,13 @@ public sealed class SharedConsumeScopeIntegrationTests : TestBase
     private sealed class ScopedClassConsumer(ScopedExecutionRecorder recorder, ScopedExecutionDependency dependency)
         : IConsume<ScopedMessage>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<ScopedMessage> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<ScopedMessage> context,
+            CancellationToken cancellationToken
+        )
         {
             recorder.RecordClassHandler(dependency.Id);
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 }

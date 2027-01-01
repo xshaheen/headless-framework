@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Registration;
@@ -75,7 +76,7 @@ public sealed class ConsumerHostOwnershipTests : TestBase
             .GetRequiredService<IRuntimeConsumerRegistry>()
             .Register(
                 InvoiceIssued.Topic,
-                static (_, _, _) => ValueTask.CompletedTask,
+                static (_, _, _) => ValueTask.FromResult(Result.Success),
                 new RuntimeSubscriptionOptions { Identity = _RuntimeIdentity, HandlerId = _RuntimeIdentity }
             );
 
@@ -96,7 +97,7 @@ public sealed class ConsumerHostOwnershipTests : TestBase
             .GetRequiredService<IRuntimeConsumerRegistry>()
             .Register(
                 InvoiceIssued.Topic,
-                static (_, _, _) => ValueTask.CompletedTask,
+                static (_, _, _) => ValueTask.FromResult(Result.Success),
                 new RuntimeSubscriptionOptions
                 {
                     Identity = _RuntimeIdentity,

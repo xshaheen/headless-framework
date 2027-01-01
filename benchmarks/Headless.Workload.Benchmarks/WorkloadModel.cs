@@ -54,11 +54,11 @@ public sealed class CompletionTracker
 [QueueConsumer("workload.order-placed")]
 public sealed class OrderPlacedConsumer(CompletionTracker tracker) : IConsume<OrderPlaced>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         tracker.Complete(context.Message.OrderId);
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

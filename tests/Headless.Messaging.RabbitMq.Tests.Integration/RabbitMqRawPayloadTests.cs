@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.RabbitMq;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -276,7 +277,7 @@ public sealed class RabbitMqRawPayloadTests(RabbitMqFixture fixture) : TestBase
 
         public ConcurrentQueue<RawRunReceipt> Received { get; } = new();
 
-        public ValueTask ConsumeAsync(ConsumeContext<RawRun> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<RawRun> context, CancellationToken cancellationToken)
         {
             Received.Enqueue(
                 new RawRunReceipt(
@@ -289,7 +290,7 @@ public sealed class RabbitMqRawPayloadTests(RabbitMqFixture fixture) : TestBase
                 )
             );
             _arrived.Notify();
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
 
         public async Task WaitForCountAsync(int count, TimeSpan timeout, CancellationToken cancellationToken)

@@ -9,6 +9,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Testing;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -367,6 +368,8 @@ public sealed class FeatureChangedMessageContractTests : TestBase
 [BusConsumer("tests.features.changed-watcher", EveryInstance = true)]
 public sealed class AppFeatureChangedConsumer : IConsume<FeatureChangedMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<FeatureChangedMessage> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<FeatureChangedMessage> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(Result.Success);
 }

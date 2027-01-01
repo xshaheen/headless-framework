@@ -7,6 +7,7 @@ using Headless.Messaging.Persistence;
 using Headless.Messaging.Retry;
 using Headless.Messaging.Testing;
 using Headless.Messaging.Testing.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -849,13 +850,15 @@ public sealed class StorageSettlementTests : TestBase
 
         public void Release() => _gate.TrySetResult();
 
-        public async ValueTask ConsumeAsync(
+        public async ValueTask<Result> ConsumeAsync(
             ConsumeContext<OrderCreatedEvent> context,
             CancellationToken cancellationToken
         )
         {
             _started.TrySetResult();
             await _gate.Task.WaitAsync(cancellationToken);
+
+            return Result.Success;
         }
     }
 
@@ -877,8 +880,10 @@ public sealed class StorageSettlementTests : TestBase
 
     private sealed class AuditOrderConsumer : IConsume<OrderCreatedEvent>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<OrderCreatedEvent> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     private sealed class AuditOrderModule : IMessagingModule
@@ -899,8 +904,10 @@ public sealed class StorageSettlementTests : TestBase
 
     private sealed class BillingOrderConsumer : IConsume<OrderCreatedEvent>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<OrderCreatedEvent> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     private sealed class BillingOrderModule : IMessagingModule

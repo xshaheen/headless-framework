@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -20,8 +21,8 @@ public sealed class ConsumerDispatchTests : TestBase
         var consumer = _Declare(lane);
 
         // when
-        await consumer.Dispatch!(provider, _Context(new Stocked("a")), AbortToken);
-        await consumer.Dispatch!(provider, _Context(new Stocked("b")), AbortToken);
+        (await consumer.Dispatch!(provider, _Context(new Stocked("a")), AbortToken)).ThrowIfFailed();
+        (await consumer.Dispatch!(provider, _Context(new Stocked("b")), AbortToken)).ThrowIfFailed();
 
         // then each delivery had an object of its own
         log.Messages.Should().Equal("a", "b");
@@ -42,8 +43,8 @@ public sealed class ConsumerDispatchTests : TestBase
         var consumer = _Declare(MessageLane.Bus);
 
         // when
-        await consumer.Dispatch!(provider, _Context(new Stocked("a")), AbortToken);
-        await consumer.Dispatch!(provider, _Context(new Stocked("b")), AbortToken);
+        (await consumer.Dispatch!(provider, _Context(new Stocked("a")), AbortToken)).ThrowIfFailed();
+        (await consumer.Dispatch!(provider, _Context(new Stocked("b")), AbortToken)).ThrowIfFailed();
 
         // then
         log.Consumers.Should().Equal([provider.GetRequiredService<StockProjection>(), log.Consumers[0]]);
@@ -110,12 +111,12 @@ public sealed class ConsumerDispatchTests : TestBase
 
     public sealed class StockProjection(Log log) : IConsume<Stocked>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<Stocked> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<Stocked> context, CancellationToken cancellationToken)
         {
             log.Messages.Add(context.Message.Sku);
             log.Consumers.Add(this);
 
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 }

@@ -166,7 +166,7 @@ Resolved values are cached in the registered `ICache`, or in the named cache `Fe
 [BusConsumer("app.reload-tenant-features", EveryInstance = true)]
 public sealed class ReloadTenantFeatures(TenantFeatureCache cache) : IConsume<FeatureChangedMessage>, IOnSubscriptionEstablished
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<FeatureChangedMessage> context, CancellationToken ct)
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<FeatureChangedMessage> context, CancellationToken ct)
     {
         var message = context.Message;
 
@@ -183,13 +183,15 @@ public sealed class ReloadTenantFeatures(TenantFeatureCache cache) : IConsume<Fe
 
         if (!concernsThisTenant)
         {
-            return;
+            return Result.Success;
         }
 
         if (message.FeatureNames.Any(cache.Tracks))
         {
             await cache.ReloadAsync(ct);
         }
+
+        return Result.Success;
     }
 
     // Announcements published while this process was not subscribed never arrive. That includes the first

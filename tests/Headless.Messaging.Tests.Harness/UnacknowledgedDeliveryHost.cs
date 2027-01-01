@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Simulation;
 
@@ -145,10 +146,13 @@ internal sealed class UnacknowledgedDeliveryLog
 
 internal sealed class UnacknowledgedDeliveryConsumer(UnacknowledgedDeliveryLog log) : IConsume<UnacknowledgedDelivery>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<UnacknowledgedDelivery> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<UnacknowledgedDelivery> context,
+        CancellationToken cancellationToken
+    )
     {
         log.Record(context.Message.Marker);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

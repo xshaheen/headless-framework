@@ -3,6 +3,7 @@
 using Headless.DistributedLocks;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -108,37 +109,43 @@ public sealed record TestPaymentMessage(string PaymentId, decimal Amount);
 [BusConsumer("tests.messaging-builder.orders")]
 public sealed class TestOrderConsumer : IConsume<TestOrderMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<TestOrderMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<TestOrderMessage> context, CancellationToken cancellationToken)
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class AnotherOrderConsumer : IConsume<TestOrderMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<TestOrderMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<TestOrderMessage> context, CancellationToken cancellationToken)
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class TestPaymentConsumer : IConsume<TestPaymentMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<TestPaymentMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<TestPaymentMessage> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class MultiMessageConsumer : IConsume<TestOrderMessage>, IConsume<TestPaymentMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<TestOrderMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<TestOrderMessage> context, CancellationToken cancellationToken)
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 
-    public ValueTask ConsumeAsync(ConsumeContext<TestPaymentMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<TestPaymentMessage> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

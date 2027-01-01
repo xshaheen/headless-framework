@@ -6,6 +6,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.AzureServiceBus;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Helpers;
@@ -238,10 +239,10 @@ public sealed class AzureServiceBusTopologyProvisionerTests(AzureServiceBusEmula
 
     public sealed class OrderConsumer : IConsume<Order>, IConsume<Shipment>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
 
-        public ValueTask ConsumeAsync(ConsumeContext<Shipment> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<Shipment> context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

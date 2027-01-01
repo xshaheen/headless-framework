@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Messaging.Internal;
@@ -9,7 +10,7 @@ internal sealed class ConsumeBatchMiddlewarePipeline(IServiceProvider provider) 
     private readonly IMiddlewareDescriptorRegistry? _middlewareRegistry =
         provider.GetService<IMiddlewareDescriptorRegistry>();
 
-    public async Task ExecuteAsync(ConsumeBatchExecution execution, CancellationToken cancellationToken)
+    public async Task<Result> ExecuteAsync(ConsumeBatchExecution execution, CancellationToken cancellationToken)
     {
         var descriptor = execution.Descriptor;
         var batch = execution.Batch;
@@ -24,7 +25,7 @@ internal sealed class ConsumeBatchMiddlewarePipeline(IServiceProvider provider) 
                 $"Consumer {descriptor.ConsumerType.FullName ?? descriptor.ConsumerType.Name} does not consume in batches."
             );
 
-        Func<ValueTask> next = () => dispatch(services, batch, cancellationToken);
+        Func<ValueTask<Result>> next = () => dispatch(services, batch, cancellationToken);
         var middleware = _ResolveBatchMiddleware(services, descriptor, binding);
         for (var i = middleware.Count - 1; i >= 0; i--)
         {
@@ -37,7 +38,7 @@ internal sealed class ConsumeBatchMiddlewarePipeline(IServiceProvider provider) 
 
         try
         {
-            await next().ConfigureAwait(false);
+            return await next().ConfigureAwait(false);
         }
         finally
         {
@@ -89,6 +90,7 @@ internal interface IConsumeBatchMiddlewarePipeline
     /// </summary>
     /// <param name="execution">The batch to run.</param>
     /// <param name="cancellationToken">The attempt's consume token.</param>
+    /// <returns>The outcome of the outermost middleware, or of the handler when there is none.</returns>
     /// <exception cref="Exception">Whatever the middleware or the handler threw, unwrapped.</exception>
-    Task ExecuteAsync(ConsumeBatchExecution execution, CancellationToken cancellationToken);
+    Task<Result> ExecuteAsync(ConsumeBatchExecution execution, CancellationToken cancellationToken);
 }

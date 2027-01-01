@@ -6,6 +6,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -360,10 +361,10 @@ public sealed class OptionalBusAnnouncementTests : TestBase
 
     private sealed class OptionalAnnouncementConsumer : IConsume<OptionalAnnouncement>
     {
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<OptionalAnnouncement> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     private sealed class OptionalAnnouncementConsumerModule : IMessagingModule

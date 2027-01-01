@@ -2,6 +2,7 @@
 
 using System.Text.Json.Serialization;
 using Headless.Messaging;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.RequestReply;
@@ -106,19 +107,25 @@ internal sealed class ConformanceQuoteDesk(RequestReplyConformanceProbe probe)
 
 internal sealed class ConformancePlainConsumer(RequestReplyConformanceProbe probe) : IConsume<ConformancePlainRequest>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<ConformancePlainRequest> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<ConformancePlainRequest> context,
+        CancellationToken cancellationToken
+    )
     {
         probe.Record("plain:" + context.Message.Sku, context);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 internal sealed class ConformanceAuditConsumer(RequestReplyConformanceProbe probe) : IConsume<ConformanceAuditMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<ConformanceAuditMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<ConformanceAuditMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         probe.Audits.Enqueue(context.Message.Marker);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -153,6 +160,8 @@ internal sealed class RequestReplyConformanceModule : IMessagingModule
                         .RespondAsync(typed, cancellationToken)
                         .ConfigureAwait(false)
                 );
+
+                return Result.Success;
             }
         );
         catalog.AddQueueConsumer<ConformancePlainConsumer, ConformancePlainRequest>(
@@ -180,5 +189,7 @@ internal sealed class RequestReplyConformanceModule : IMessagingModule
                     (object)ActivatorUtilities.CreateInstance<ConformanceQuoteDesk>(services);
             var typed = (ConsumeContext<TRequest>)context;
             typed.RecordReply(await responder.RespondAsync(typed, cancellationToken).ConfigureAwait(false));
+
+            return Result.Success;
         };
 }

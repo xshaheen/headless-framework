@@ -106,6 +106,30 @@ public sealed class RetryExceptionClassifierTests : TestBase
         RetryExceptionClassifier.IsPermanent(new UnitOfWorkRollbackOnlyException(error)).Should().BeFalse();
     }
 
+    [Fact]
+    public void should_classify_a_returned_error_by_its_kind()
+    {
+        _IsPermanent(Error.NotFound("order:not_found", "The order does not exist.")).Should().BeTrue();
+        _IsPermanent(Error.Conflict("order:closed", "The order is closed.")).Should().BeTrue();
+        _IsPermanent(Error.Unavailable()).Should().BeFalse();
+        _IsPermanent(Error.RateLimited(TimeSpan.FromSeconds(5))).Should().BeFalse();
+
+        static bool _IsPermanent(Error error) =>
+            RetryExceptionClassifier.IsPermanent(SubscriberExecutionFailedException.Returned(error));
+    }
+
+    [Fact]
+    public void should_not_classify_a_thrown_error_as_permanent()
+    {
+        // A throw is a fault whatever it carries: only a returned error states that the answer will not change.
+        var thrown = Error.NotFound("order:not_found", "The order does not exist.").ToException();
+
+        RetryExceptionClassifier
+            .IsPermanent(new SubscriberExecutionFailedException("wrapped", thrown))
+            .Should()
+            .BeFalse();
+    }
+
     private static Exception _CreateException(PermanentExceptionKind kind)
     {
         return kind switch

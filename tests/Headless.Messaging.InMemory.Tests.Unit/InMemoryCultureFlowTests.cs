@@ -6,6 +6,7 @@ using Headless;
 using Headless.Context;
 using Headless.Messaging;
 using Headless.Messaging.InMemory;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -43,7 +44,7 @@ public sealed class InMemoryCultureFlowTests : TestBase
                         LocaleUICulture: null
                     )
                 );
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             },
             new RuntimeSubscriptionOptions { HandlerId = "culture.runtime" },
             AbortToken
@@ -368,7 +369,7 @@ public sealed class CultureFlowProbe
 public sealed class LocalizedBusConsumer(CultureFlowProbe probe, ICurrentLocale currentLocale)
     : IConsume<LocalizedEvent>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<LocalizedEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<LocalizedEvent> context, CancellationToken cancellationToken)
     {
         probe.RecordBus(
             new CultureSnapshot(
@@ -381,13 +382,13 @@ public sealed class LocalizedBusConsumer(CultureFlowProbe probe, ICurrentLocale 
                 currentLocale.UICulture.Name
             )
         );
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class LocalizedEveryInstanceConsumer(CultureFlowProbe probe) : IConsume<LocalizedEvent>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<LocalizedEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<LocalizedEvent> context, CancellationToken cancellationToken)
     {
         probe.RecordEveryInstance(
             new CultureSnapshot(
@@ -400,13 +401,13 @@ public sealed class LocalizedEveryInstanceConsumer(CultureFlowProbe probe) : ICo
                 LocaleUICulture: null
             )
         );
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class LocalizedQueueConsumer(CultureFlowProbe probe) : IConsume<LocalizedCommand>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<LocalizedCommand> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<LocalizedCommand> context, CancellationToken cancellationToken)
     {
         probe.RecordQueue(
             new CultureSnapshot(
@@ -419,7 +420,7 @@ public sealed class LocalizedQueueConsumer(CultureFlowProbe probe) : IConsume<Lo
                 LocaleUICulture: null
             )
         );
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -443,7 +444,10 @@ public sealed class EchoCultureResponder : IRespond<EchoCultureRequest, CultureR
 
 public sealed class FlakyCallbackConsumer(CultureFlowProbe probe) : IConsume<FlakyCallbackTrigger>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<FlakyCallbackTrigger> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<FlakyCallbackTrigger> context,
+        CancellationToken cancellationToken
+    )
     {
         probe.FlakyAttempts.Enqueue(
             new CultureSnapshot(
@@ -463,13 +467,16 @@ public sealed class FlakyCallbackConsumer(CultureFlowProbe probe) : IConsume<Fla
         }
 
         context.SetResponse(new FlakyCallbackReply(context.Message.Key));
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class FlakyCallbackReplyConsumer(CultureFlowProbe probe) : IConsume<FlakyCallbackReply>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<FlakyCallbackReply> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<FlakyCallbackReply> context,
+        CancellationToken cancellationToken
+    )
     {
         probe.RecordCallback(
             new CultureSnapshot(
@@ -482,13 +489,16 @@ public sealed class FlakyCallbackReplyConsumer(CultureFlowProbe probe) : IConsum
                 LocaleUICulture: null
             )
         );
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class BatchCultureConsumer(CultureFlowProbe probe) : IConsumeBatch<BatchCultureItem>
 {
-    public ValueTask ConsumeAsync(ConsumeBatchContext<BatchCultureItem> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeBatchContext<BatchCultureItem> context,
+        CancellationToken cancellationToken
+    )
     {
         probe.BatchSizes.Enqueue(context.Messages.Count);
         foreach (var member in context.Messages)
@@ -496,7 +506,7 @@ public sealed class BatchCultureConsumer(CultureFlowProbe probe) : IConsumeBatch
             probe.RecordBatchItem(new BatchMemberCulture(member.Message.Key, member.Culture, member.UICulture));
         }
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -534,6 +544,8 @@ public sealed class CultureFlowModule : IMessagingModule
                     .RespondAsync((ConsumeContext<EchoCultureRequest>)context, cancellationToken)
                     .ConfigureAwait(false);
                 context.RecordReply(reply);
+
+                return Result.Success;
             }
         );
         catalog.AddBusConsumer<FlakyCallbackConsumer, FlakyCallbackTrigger>(

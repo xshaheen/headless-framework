@@ -5,6 +5,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -881,7 +882,7 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
     /// </summary>
     public sealed class RawInboxBatchConsumer(ExecutionState state) : IConsumeBatch<RawInboxMessage>
     {
-        public async ValueTask ConsumeAsync(
+        public async ValueTask<Result> ConsumeAsync(
             ConsumeBatchContext<RawInboxMessage> context,
             CancellationToken cancellationToken
         )
@@ -931,12 +932,14 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
             {
                 throw new HandlerFailureException();
             }
+
+            return Result.Success;
         }
     }
 
     public sealed class RawInboxConsumer(ExecutionState state) : IConsume<RawInboxMessage>
     {
-        public async ValueTask ConsumeAsync(
+        public async ValueTask<Result> ConsumeAsync(
             ConsumeContext<RawInboxMessage> context,
             CancellationToken cancellationToken
         )
@@ -975,6 +978,8 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
             {
                 throw new HandlerFailureException();
             }
+
+            return Result.Success;
         }
     }
 }

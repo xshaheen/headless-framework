@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests.Internal;
@@ -142,11 +143,11 @@ public sealed class ConsumeMessageBindingTests : TestBase
         var nextCalled = false;
 
         // when
-        await binding.InvokeMiddlewareAsync(middleware, context, () =>
-        {
-            nextCalled = true;
-            return ValueTask.CompletedTask;
-        });
+        (await binding.InvokeMiddlewareAsync(middleware, context, () =>
+            {
+                nextCalled = true;
+                return ValueTask.FromResult(Result.Success);
+            })).ThrowIfFailed();
 
         // then
         middleware.Context.Should().BeSameAs(context);
@@ -169,7 +170,7 @@ public sealed class ConsumeMessageBindingTests : TestBase
     {
         public ConsumeContext<BindingPayload>? Context { get; private set; }
 
-        public ValueTask InvokeAsync(ConsumeContext<BindingPayload> context, Func<ValueTask> next)
+        public ValueTask<Result> InvokeAsync(ConsumeContext<BindingPayload> context, Func<ValueTask<Result>> next)
         {
             Context = context;
             return next();

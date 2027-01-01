@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics.CodeAnalysis;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Messaging;
@@ -23,7 +24,7 @@ internal static class ConsumerDispatch<
     // equivalent factories, and either one is correct.
     private static ObjectFactory<TConsumer>? _create;
 
-    public static async ValueTask RunAsync(
+    public static async ValueTask<Result> RunAsync(
         IServiceProvider services,
         ConsumeContext context,
         CancellationToken cancellationToken
@@ -40,6 +41,6 @@ internal static class ConsumerDispatch<
             );
         }
 
-        await consumer.ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
+        return await consumer.ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
     }
 }

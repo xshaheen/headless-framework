@@ -77,11 +77,8 @@ public sealed class KafkaConsumerClientDeliveryBudgetTests : TestBase
         // Each redelivery sought back to the record; a redelivery that met the failed handler's busy slot seeks again.
         log.Consumer.ReceivedCalls()
             .Count(call =>
-                string.Equals(
-                    call.GetMethodInfo().Name,
-                    nameof(IConsumer<string, byte[]>.Seek),
-                    StringComparison.Ordinal
-                ) && call.GetArguments()[0] is TopicPartitionOffset { Offset.Value: 5 }
+                string.Equals(call.GetMethodInfo().Name, nameof(IConsumer<,>.Seek), StringComparison.Ordinal)
+                && call.GetArguments()[0] is TopicPartitionOffset { Offset.Value: 5 }
             )
             .Should()
             .BeGreaterThanOrEqualTo(2);

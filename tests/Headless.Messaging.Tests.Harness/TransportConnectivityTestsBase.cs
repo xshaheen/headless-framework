@@ -3,6 +3,7 @@
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -135,9 +136,12 @@ public sealed record ConnectivityProbeMessage;
 
 public sealed class ConnectivityProbeConsumer : IConsume<ConnectivityProbeMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<ConnectivityProbeMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<ConnectivityProbeMessage> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

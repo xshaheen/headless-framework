@@ -204,7 +204,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
 
         // when
         descriptor.Dispatch.Should().BeNull();
-        await descriptor.BatchDispatch!(provider, batch, AbortToken);
+        (await descriptor.BatchDispatch!(provider, batch, AbortToken)).ThrowIfFailed();
 
         // then
         provider

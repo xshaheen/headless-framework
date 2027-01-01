@@ -6,6 +6,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Nats;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -296,7 +297,7 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
 
         private readonly ChangeSignal _arrived = new();
 
-        public ValueTask ConsumeAsync(ConsumeContext<RawRun> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<RawRun> context, CancellationToken cancellationToken)
         {
             Received.Enqueue(
                 new RawRunReceipt(
@@ -309,7 +310,7 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
                 )
             );
             _arrived.Notify();
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
 
         public async Task WaitForCountAsync(int count, TimeSpan timeout, CancellationToken cancellationToken)

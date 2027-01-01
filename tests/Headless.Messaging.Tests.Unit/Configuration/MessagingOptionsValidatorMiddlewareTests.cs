@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests.Configuration;
@@ -115,7 +116,7 @@ public sealed class MessagingOptionsValidatorMiddlewareTests : TestBase
 
     private sealed class TypedBusConsumeMiddleware : IConsumeMiddleware<ConsumeContext<OrderPlaced>>
     {
-        public ValueTask InvokeAsync(ConsumeContext<OrderPlaced> context, Func<ValueTask> next)
+        public ValueTask<Result> InvokeAsync(ConsumeContext<OrderPlaced> context, Func<ValueTask<Result>> next)
         {
             return next();
         }
@@ -131,7 +132,7 @@ public sealed class MessagingOptionsValidatorMiddlewareTests : TestBase
 
     private sealed class ObjectBusConsumeMiddleware : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             return next();
         }

@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -400,7 +401,10 @@ public sealed class DirectTestConsumer : IConsume<DirectTestMessage>
         }
     }
 
-    public ValueTask ConsumeAsync(ConsumeContext<DirectTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<DirectTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         _ReceivedMessages.Enqueue(context.Message);
 
@@ -415,7 +419,7 @@ public sealed class DirectTestConsumer : IConsume<DirectTestMessage>
             }
         }
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 
     public static async Task<bool> WaitForMessageAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
@@ -493,7 +497,10 @@ public sealed class DirectAnalyticsConsumer : IConsume<DirectTestMessage>
         _messageReceivedTcs = new TaskCompletionSource<bool>();
     }
 
-    public ValueTask ConsumeAsync(ConsumeContext<DirectTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<DirectTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         lock (_Lock)
         {
@@ -501,7 +508,7 @@ public sealed class DirectAnalyticsConsumer : IConsume<DirectTestMessage>
             _messageReceivedTcs.TrySetResult(true);
         }
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 
     public static async Task<bool> WaitForMessageAsync(TimeSpan timeout, CancellationToken cancellationToken)
@@ -539,11 +546,14 @@ public sealed class DirectTestConsumerWithHeaders : IConsume<DirectTestMessage>
         _contextReceivedTcs = new TaskCompletionSource<bool>();
     }
 
-    public ValueTask ConsumeAsync(ConsumeContext<DirectTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<DirectTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         _ReceivedContexts.Enqueue(context);
         _contextReceivedTcs.TrySetResult(true);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 
     public static async Task<bool> WaitForContextAsync(TimeSpan timeout, CancellationToken cancellationToken = default)

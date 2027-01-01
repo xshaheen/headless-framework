@@ -24,7 +24,9 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
         var sut = new SettingsSnapshotChangeConsumer([theme, limit]);
 
         // when
-        await sut.ConsumeAsync(_Context(SettingValueProviderNames.Global, _Theme, "Other.Setting"), AbortToken);
+        (
+            await sut.ConsumeAsync(_Context(SettingValueProviderNames.Global, _Theme, "Other.Setting"), AbortToken)
+        ).ThrowIfFailed();
 
         // then
         var (reason, names) = theme.Reloads.Should().ContainSingle().Subject;
@@ -41,10 +43,12 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
         var sut = new SettingsSnapshotChangeConsumer([theme]);
 
         // when
-        await sut.ConsumeAsync(
-            _Context(SettingValueProviderNames.Global, _Theme, originHostName: Environment.MachineName),
-            AbortToken
-        );
+        (
+            await sut.ConsumeAsync(
+                _Context(SettingValueProviderNames.Global, _Theme, originHostName: Environment.MachineName),
+                AbortToken
+            )
+        ).ThrowIfFailed();
 
         // then
         theme.Reloads.Should().ContainSingle();
@@ -61,7 +65,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
         var sut = new SettingsSnapshotChangeConsumer([theme]);
 
         // when
-        await sut.ConsumeAsync(_Context(providerName, _Theme), AbortToken);
+        (await sut.ConsumeAsync(_Context(providerName, _Theme), AbortToken)).ThrowIfFailed();
 
         // then
         theme.Reloads.Should().BeEmpty();
@@ -75,7 +79,9 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
         var sut = new SettingsSnapshotChangeConsumer([theme]);
 
         // when
-        await sut.ConsumeAsync(_Context(SettingValueProviderNames.Global, "Other.Setting"), AbortToken);
+        (
+            await sut.ConsumeAsync(_Context(SettingValueProviderNames.Global, "Other.Setting"), AbortToken)
+        ).ThrowIfFailed();
 
         // then
         theme.Reloads.Should().BeEmpty();

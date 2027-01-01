@@ -1,5 +1,6 @@
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -91,7 +92,7 @@ public sealed class RuntimeSubscriberTests : TestBase
             runtimeSubscriber
                 .SubscribeAsync<RuntimeMessage>(
                     SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.message"),
-                    (_, _, _) => ValueTask.CompletedTask,
+                    (_, _, _) => ValueTask.FromResult(Result.Success),
                     cancellationToken: AbortToken
                 )
                 .AsTask();
@@ -409,7 +410,7 @@ public sealed class RuntimeSubscriberTests : TestBase
                 waiting = runtimeSubscriber!
                     .SubscribeAsync<RuntimeMessage>(
                         SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.waiting"),
-                        (_, _, _) => ValueTask.CompletedTask,
+                        (_, _, _) => ValueTask.FromResult(Result.Success),
                         new RuntimeSubscriptionOptions { HandlerId = "runtime.waiting" },
                         waitingCancellation.Token
                     )
@@ -421,7 +422,7 @@ public sealed class RuntimeSubscriberTests : TestBase
             // when
             await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
                 SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.first"),
-                (_, _, _) => ValueTask.CompletedTask,
+                (_, _, _) => ValueTask.FromResult(Result.Success),
                 new RuntimeSubscriptionOptions { HandlerId = "runtime.first" },
                 AbortToken
             );
@@ -493,7 +494,7 @@ public sealed class RuntimeSubscriberTests : TestBase
                 runtimeSubscriber
                     .SubscribeAsync<QueueOnlyRuntimeMessage>(
                         SignalTopic.FromRuntimeName<QueueOnlyRuntimeMessage>(explicitName),
-                        (_, _, _) => ValueTask.CompletedTask,
+                        (_, _, _) => ValueTask.FromResult(Result.Success),
                         options,
                         AbortToken
                     )
@@ -502,7 +503,7 @@ public sealed class RuntimeSubscriberTests : TestBase
                 runtimeSubscriber
                     .SubscribeAsync<RuntimeMessage>(
                         SignalTopic.FromRuntimeName<RuntimeMessage>(explicitName),
-                        (_, _, _) => ValueTask.CompletedTask,
+                        (_, _, _) => ValueTask.FromResult(Result.Success),
                         options,
                         AbortToken
                     )
@@ -546,7 +547,7 @@ public sealed class RuntimeSubscriberTests : TestBase
             runtimeSubscriber
                 .SubscribeAsync<RuntimeMessage>(
                     SignalTopic.FromRuntimeName<RuntimeMessage>("runtime.queue-only-check"),
-                    (_, _, _) => ValueTask.CompletedTask,
+                    (_, _, _) => ValueTask.FromResult(Result.Success),
                     new RuntimeSubscriptionOptions { HandlerId = "runtime.queue-only-check" },
                     AbortToken
                 )
@@ -641,7 +642,7 @@ public sealed class RuntimeSubscriberTests : TestBase
         );
         await using var everyInstanceHandle = await runtimeSubscriber.SubscribeAsync<OtherRuntimeMessage>(
             SignalTopic.FromRuntimeName<OtherRuntimeMessage>("runtime.other"),
-            (_, _, _) => ValueTask.CompletedTask,
+            (_, _, _) => ValueTask.FromResult(Result.Success),
             new RuntimeSubscriptionOptions
             {
                 Identity = "other.group",
@@ -661,17 +662,19 @@ public sealed class RuntimeSubscriberTests : TestBase
     [BusConsumer("compiled.group")]
     private sealed class CompiledBusConsumer : IConsume<RuntimeMessage>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<RuntimeMessage> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<RuntimeMessage> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     [BusConsumer("other.group")]
     private sealed class AlternateCompiledBusConsumer : IConsume<OtherRuntimeMessage>
     {
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<OtherRuntimeMessage> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     private sealed record QueueOnlyRuntimeMessage(string Id);
@@ -711,37 +714,37 @@ public sealed class RuntimeSubscriberTests : TestBase
 
     private sealed class NamedRuntimeHandler
     {
-        public ValueTask HandleAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<RuntimeMessage> context,
             IServiceProvider services,
             CancellationToken cancellationToken
         )
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 
     private sealed class AlternateNamedRuntimeHandler
     {
-        public ValueTask HandleAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<RuntimeMessage> context,
             IServiceProvider services,
             CancellationToken cancellationToken
         )
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 
     private sealed class ConcurrentRuntimeHandler
     {
-        public ValueTask HandleAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<RuntimeMessage> context,
             IServiceProvider services,
             CancellationToken cancellationToken
         )
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 

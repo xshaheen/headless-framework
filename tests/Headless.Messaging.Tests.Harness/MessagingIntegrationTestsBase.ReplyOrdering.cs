@@ -4,6 +4,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -180,6 +181,8 @@ internal sealed class ReplyOrderingModule : IMessagingModule
                     .RespondAsync(typed, cancellationToken)
                     .ConfigureAwait(false);
                 typed.RecordReply(answer);
+
+                return Result.Success;
             }
         );
     }

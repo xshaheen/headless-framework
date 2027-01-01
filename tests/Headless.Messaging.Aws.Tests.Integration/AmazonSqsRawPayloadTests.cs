@@ -8,6 +8,7 @@ using Amazon.SQS.Model;
 using Headless.Messaging;
 using Headless.Messaging.Aws;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -237,11 +238,11 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
             reached.Should().BeTrue("the handler should have run {0} time(s)", count);
         }
 
-        public ValueTask ConsumeAsync(ConsumeContext<RawProbe> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<RawProbe> context, CancellationToken cancellationToken)
         {
             _deliveries.Enqueue(new ProbeDelivery(context.Message.Value, context.MessageId));
             _changed.Notify();
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 

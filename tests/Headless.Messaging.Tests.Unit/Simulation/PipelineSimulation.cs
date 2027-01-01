@@ -7,6 +7,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -27,9 +28,14 @@ public sealed class PipelineOrderConsumer(PipelineProbe probe, TimeProvider cloc
 {
     public const string Identity = "tests.pipeline.orders";
 
-    public ValueTask ConsumeAsync(ConsumeContext<PipelineOrder> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<PipelineOrder> context,
+        CancellationToken cancellationToken
+    )
     {
-        return probe.HandleAsync(context.Message.Id, clock.GetUtcNow(), cancellationToken);
+        await probe.HandleAsync(context.Message.Id, clock.GetUtcNow(), cancellationToken);
+
+        return Result.Success;
     }
 }
 

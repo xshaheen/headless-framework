@@ -3,6 +3,7 @@
 using Headless.Caching;
 using Headless.Messaging;
 using Headless.Messaging.InMemory;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -90,7 +91,7 @@ public sealed class HybridCacheTwoReplicaInvalidationTests : TestBase
             .GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<TopologyProbe>(
                 TopologyProbe.Topic,
-                static (_, _, _) => ValueTask.CompletedTask,
+                static (_, _, _) => ValueTask.FromResult(Result.Success),
                 new RuntimeSubscriptionOptions
                 {
                     HandlerId = "tests.topology-probe",

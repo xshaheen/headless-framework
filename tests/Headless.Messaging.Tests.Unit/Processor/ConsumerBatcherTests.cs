@@ -7,6 +7,7 @@ using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Retry;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -1173,7 +1174,7 @@ public sealed class ConsumerBatcherTests : TestBase
             ConsumerIdentity = _Identity,
             Lane = MessageLane.Queue,
             Concurrency = concurrency,
-            BatchDispatch = static (_, _, _) => ValueTask.CompletedTask,
+            BatchDispatch = static (_, _, _) => ValueTask.FromResult(Result.Success),
             BatchMaxSize = maxSize,
             BatchMaxWait = maxWait ?? TimeSpan.FromSeconds(30),
         };

@@ -1020,9 +1020,14 @@ internal sealed class BatchSubscribeExecutor(
 
         try
         {
-            await _pipeline
+            var outcome = await _pipeline
                 .ExecuteAsync(new ConsumeBatchExecution(descriptor, batch, rows, services), cancellationToken)
                 .ConfigureAwait(false);
+
+            if (outcome.TryGetError(out var error))
+            {
+                throw SubscriberExecutionFailedException.Returned(error);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1041,6 +1046,11 @@ internal sealed class BatchSubscribeExecutor(
                 _telemetry.Masker,
                 _ElapsedMs(startedAt)
             );
+
+            if (exception is SubscriberExecutionFailedException { ReturnedError: not null })
+            {
+                throw;
+            }
 
             throw new SubscriberExecutionFailedException(LogSanitizer.Sanitize(exception.Message), exception);
         }
@@ -1090,11 +1100,16 @@ internal sealed class BatchSubscribeExecutor(
         for (var i = 0; i < invocation.Members.Count; i++)
         {
             var row = invocation.Members[i].Row;
-            if (!failures.TryGetValue(invocation.Contexts[i], out var exception))
+            if (!failures.TryGetValue(invocation.Contexts[i], out var failure))
             {
                 completed.Add(row);
                 continue;
             }
+
+            // Wrapped as an error a single-message consumer returned, so both are classified by the same rule.
+            var exception = failure.Error is { } error
+                ? SubscriberExecutionFailedException.Returned(error)
+                : failure.Exception;
 
             // A Fail during shutdown is no verdict on the row either; it keeps its retry.
             var retryable =

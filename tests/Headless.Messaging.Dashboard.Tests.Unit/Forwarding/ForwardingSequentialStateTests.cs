@@ -6,6 +6,7 @@ using Headless.DistributedLocks;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
@@ -370,14 +371,18 @@ public sealed class ForwardingSequentialStateTests : TestBase
 
     public sealed class LedgerConsumer : IConsume<LedgerPosted>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<LedgerPosted> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<LedgerPosted> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class LedgerAuditConsumer : IConsume<LedgerPosted>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<LedgerPosted> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<LedgerPosted> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     private sealed class LedgerModule : IMessagingModule
@@ -397,12 +402,12 @@ public sealed class ForwardingSequentialStateTests : TestBase
             catalog.AddTopic(LedgerPosted.Topic);
 
             catalog.AddBusConsumer<LedgerConsumer, LedgerPosted>(Sequential, everyInstance: false, static (_, _, _) =>
-                ValueTask.CompletedTask
+                ValueTask.FromResult(Result.Success)
             );
             catalog.AddBusConsumer<LedgerAuditConsumer, LedgerPosted>(
                 Concurrent,
                 everyInstance: false,
-                static (_, _, _) => ValueTask.CompletedTask
+                static (_, _, _) => ValueTask.FromResult(Result.Success)
             );
         }
     }

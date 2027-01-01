@@ -1,4 +1,5 @@
 using Headless.Messaging;
+using Headless.Primitives;
 
 namespace Demo;
 
@@ -9,7 +10,10 @@ namespace Demo;
 [BusConsumer("dashboard-jwt.orders")]
 public sealed class OrderCreatedConsumer(ILogger<OrderCreatedConsumer> logger) : IConsume<OrderCreated>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<OrderCreated> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<OrderCreated> context,
+        CancellationToken cancellationToken
+    )
     {
         if (logger.IsEnabled(LogLevel.Information))
         {
@@ -22,13 +26,18 @@ public sealed class OrderCreatedConsumer(ILogger<OrderCreatedConsumer> logger) :
         }
 
         await Task.Delay(Random.Shared.Next(30, 150), cancellationToken);
+
+        return Result.Success;
     }
 }
 
 [BusConsumer("dashboard-jwt.notifications")]
 public sealed class OrderNotificationConsumer(ILogger<OrderNotificationConsumer> logger) : IConsume<OrderCreated>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<OrderCreated> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<OrderCreated> context,
+        CancellationToken cancellationToken
+    )
     {
         // ~25% failure rate — simulates notification gateway flakiness
         if (Random.Shared.Next(4) == 0)
@@ -52,13 +61,18 @@ public sealed class OrderNotificationConsumer(ILogger<OrderNotificationConsumer>
         }
 
         await Task.Delay(Random.Shared.Next(50, 200), cancellationToken);
+
+        return Result.Success;
     }
 }
 
 [BusConsumer("dashboard-jwt.payments")]
 public sealed class PaymentProcessedConsumer(ILogger<PaymentProcessedConsumer> logger) : IConsume<PaymentProcessed>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<PaymentProcessed> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<PaymentProcessed> context,
+        CancellationToken cancellationToken
+    )
     {
         // ~20% failure rate — simulates payment reconciliation issues
         if (Random.Shared.Next(5) == 0)
@@ -93,13 +107,18 @@ public sealed class PaymentProcessedConsumer(ILogger<PaymentProcessedConsumer> l
         }
 
         await Task.Delay(Random.Shared.Next(100, 400), cancellationToken);
+
+        return Result.Success;
     }
 }
 
 [BusConsumer("dashboard-jwt.users")]
 public sealed class UserRegisteredConsumer(ILogger<UserRegisteredConsumer> logger) : IConsume<UserRegistered>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<UserRegistered> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<UserRegistered> context,
+        CancellationToken cancellationToken
+    )
     {
         if (logger.IsEnabled(LogLevel.Information))
         {
@@ -112,13 +131,18 @@ public sealed class UserRegisteredConsumer(ILogger<UserRegisteredConsumer> logge
 
         // Simulate slow email rendering
         await Task.Delay(Random.Shared.Next(200, 600), cancellationToken);
+
+        return Result.Success;
     }
 }
 
 [BusConsumer("dashboard-jwt.inventory")]
 public sealed class InventoryUpdatedConsumer(ILogger<InventoryUpdatedConsumer> logger) : IConsume<InventoryUpdated>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<InventoryUpdated> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<InventoryUpdated> context,
+        CancellationToken cancellationToken
+    )
     {
         if (logger.IsEnabled(LogLevel.Information))
         {
@@ -131,5 +155,7 @@ public sealed class InventoryUpdatedConsumer(ILogger<InventoryUpdatedConsumer> l
         }
 
         await Task.Delay(Random.Shared.Next(20, 80), cancellationToken);
+
+        return Result.Success;
     }
 }

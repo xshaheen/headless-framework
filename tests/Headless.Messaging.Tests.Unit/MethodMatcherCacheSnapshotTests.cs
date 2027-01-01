@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -128,9 +129,9 @@ public sealed class MethodMatcherCacheSnapshotTests : TestBase
     [BusConsumer(_ConsumerIdentity)]
     private sealed class SnapshotConsumer : IConsume<SelectorTestMessage>
     {
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<SelectorTestMessage> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 }

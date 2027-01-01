@@ -6,6 +6,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Testing;
 using Headless.Messaging.Testing.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -418,7 +419,7 @@ public sealed class RecordingInfrastructureTests : TestBase
         var innerBatch = Substitute.For<IConsumeBatchMiddlewarePipeline>();
         innerBatch
             .ExecuteAsync(Arg.Any<ConsumeBatchExecution>(), Arg.Any<CancellationToken>())
-            .Returns(_ => Task.FromException(timeoutException));
+            .Returns(_ => Task.FromException<Result>(timeoutException));
         var batchPipeline = new RecordingConsumeBatchMiddlewarePipeline(innerBatch, batchStore);
         var row = _MakeMediumMessage("batch-1", "batch.msg");
         var descriptor = new ConsumerExecutorDescriptor
@@ -526,8 +527,10 @@ public sealed class RecordingInfrastructureTests : TestBase
 
     internal sealed class DualLaneBusOrderConsumer : IConsume<BusOrderContract>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<BusOrderContract> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<BusOrderContract> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     // ─── helpers ─────────────────────────────────────────────────────────────
