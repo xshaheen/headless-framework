@@ -388,9 +388,9 @@ public sealed class WireBodies
 /// <summary>Records each delivery before the pipeline reads it.</summary>
 public sealed class WireBodyRecorder(WireBodies bodies) : IReceiveMiddleware
 {
-    public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+    public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
     {
         bodies.Record(context);
-        return next();
+        return next(cancellationToken);
     }
 }

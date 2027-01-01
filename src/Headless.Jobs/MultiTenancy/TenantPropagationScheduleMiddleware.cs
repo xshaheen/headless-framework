@@ -26,10 +26,10 @@ public sealed class TenantPropagationScheduleMiddleware(
     private readonly JobsTenancyOptions _options = Argument.IsNotNull(options).Value;
 
     /// <inheritdoc/>
-    public async Task InvokeAsync(
+    public async ValueTask InvokeAsync(
         JobScheduleContext context,
         JobScheduleNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(context);

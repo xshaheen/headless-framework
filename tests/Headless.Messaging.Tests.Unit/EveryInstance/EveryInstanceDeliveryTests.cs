@@ -267,11 +267,8 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         using var swappedCts = new CancellationTokenSource();
         var middlewareState = new DeliverByMiddlewareState
         {
-            Action = ctx =>
-            {
-                ctx.SetCancellationToken(swappedCts.Token);
-                swappedCts.Cancel();
-            },
+            Action = _ => swappedCts.Cancel(),
+            NextToken = swappedCts.Token,
         };
 
         await using var provider = _BuildHost(factory, configure: services =>
@@ -1087,14 +1084,17 @@ public sealed class EveryInstanceDeliveryTests : TestBase
     private sealed class DeliverByMiddlewareState
     {
         public required Action<ReceiveContext> Action { get; init; }
+
+        /// <summary>Passed on instead of the delivery's own token.</summary>
+        public CancellationToken? NextToken { get; init; }
     }
 
     private sealed class DeliverByOverrideMiddleware(DeliverByMiddlewareState state) : IReceiveMiddleware
     {
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
         {
             state.Action(context);
-            return next();
+            return next(state.NextToken ?? cancellationToken);
         }
     }
 

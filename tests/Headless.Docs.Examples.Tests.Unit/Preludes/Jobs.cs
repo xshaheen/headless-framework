@@ -109,28 +109,28 @@ namespace DocsPrelude
 
     public sealed class AuditScheduleMiddleware : IJobScheduleMiddleware
     {
-        public Task InvokeAsync(
+        public ValueTask InvokeAsync(
             JobScheduleContext context,
             JobScheduleNext next,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         ) => next(cancellationToken);
     }
 
     public sealed class ExternalInvoiceMiddleware : IJobExecuteMiddleware
     {
-        public Task<Result> InvokeAsync(
+        public ValueTask<Result> InvokeAsync(
             JobExecuteContext context,
             JobExecuteNext next,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         ) => next(cancellationToken);
     }
 
     public sealed class InvoiceExecutionMiddleware : IJobExecuteMiddleware
     {
-        public Task<Result> InvokeAsync(
+        public ValueTask<Result> InvokeAsync(
             JobExecuteContext context,
             JobExecuteNext next,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         ) => next(cancellationToken);
     }
 }

@@ -75,11 +75,16 @@ public sealed class MiddlewareRegistryPublishTests : TestBase
 
     private sealed class OrderPlacedPublishMiddleware : IPublishMiddleware<PublishContext<OrderPlaced>>
     {
-        public ValueTask InvokeAsync(PublishContext<OrderPlaced> context, Func<ValueTask> next) => next();
+        public ValueTask InvokeAsync(
+            PublishContext<OrderPlaced> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 
     private sealed class GlobalPublishMiddleware : IPublishMiddleware<PublishContext>
     {
-        public ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next) => next();
+        public ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken) =>
+            next(cancellationToken);
     }
 }

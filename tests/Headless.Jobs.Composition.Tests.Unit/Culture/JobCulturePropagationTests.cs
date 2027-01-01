@@ -210,7 +210,7 @@ public sealed class JobCulturePropagationTests : TestBase
                     {
                         observedCulture = CultureInfo.CurrentCulture.Name;
                         observedUICulture = CultureInfo.CurrentUICulture.Name;
-                        return Task.FromResult(Result.Success);
+                        return ValueTask.FromResult(Result.Success);
                     },
                     AbortToken
                 )
@@ -240,7 +240,7 @@ public sealed class JobCulturePropagationTests : TestBase
                     {
                         observedCulture = CultureInfo.CurrentCulture.Name;
                         observedUICulture = CultureInfo.CurrentUICulture.Name;
-                        return Task.FromResult(Result.Success);
+                        return ValueTask.FromResult(Result.Success);
                     },
                     AbortToken
                 )
@@ -259,22 +259,26 @@ public sealed class JobCulturePropagationTests : TestBase
         using (CultureHelper.Use("en-US", "en-GB"))
         {
             var faultAct = () =>
-                middleware.InvokeAsync(
-                    _ExecuteContext("fr-FR", "ar-EG"),
-                    _ => Task.FromException<Result>(new InvalidOperationException("boom")),
-                    AbortToken
-                );
+                middleware
+                    .InvokeAsync(
+                        _ExecuteContext("fr-FR", "ar-EG"),
+                        _ => ValueTask.FromException<Result>(new InvalidOperationException("boom")),
+                        AbortToken
+                    )
+                    .AsTask();
 
             await faultAct.Should().ThrowAsync<InvalidOperationException>();
             CultureInfo.CurrentCulture.Name.Should().Be("en-US");
             CultureInfo.CurrentUICulture.Name.Should().Be("en-GB");
 
             var cancelAct = () =>
-                middleware.InvokeAsync(
-                    _ExecuteContext("de-DE", "ja-JP"),
-                    _ => Task.FromCanceled<Result>(new CancellationToken(canceled: true)),
-                    AbortToken
-                );
+                middleware
+                    .InvokeAsync(
+                        _ExecuteContext("de-DE", "ja-JP"),
+                        _ => ValueTask.FromCanceled<Result>(new CancellationToken(canceled: true)),
+                        AbortToken
+                    )
+                    .AsTask();
 
             await cancelAct.Should().ThrowAsync<OperationCanceledException>();
             CultureInfo.CurrentCulture.Name.Should().Be("en-US");
@@ -300,7 +304,7 @@ public sealed class JobCulturePropagationTests : TestBase
                     {
                         observedCulture = CultureInfo.CurrentCulture.Name;
                         observedUICulture = CultureInfo.CurrentUICulture.Name;
-                        return Task.FromResult(Result.Success);
+                        return ValueTask.FromResult(Result.Success);
                     },
                     AbortToken
                 )
@@ -886,7 +890,7 @@ public sealed class JobCulturePropagationTests : TestBase
                     {
                         observedCulture = CultureInfo.CurrentCulture.Name;
                         observedUICulture = CultureInfo.CurrentUICulture.Name;
-                        return Task.FromResult(Result.Success);
+                        return ValueTask.FromResult(Result.Success);
                     },
                     AbortToken
                 )
@@ -903,10 +907,10 @@ public sealed class JobCulturePropagationTests : TestBase
 
     private sealed class CorruptingCultureScheduleMiddleware : IJobScheduleMiddleware
     {
-        public Task InvokeAsync(
+        public ValueTask InvokeAsync(
             JobScheduleContext context,
             JobScheduleNext next,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         )
         {
             context.Job.Culture = "invalid!";
@@ -973,7 +977,7 @@ public sealed class JobCulturePropagationTests : TestBase
         );
         var context = new JobScheduleContext(_Descriptor, job, NullServiceProvider.Instance);
 
-        await middleware.InvokeAsync(context, _ => Task.CompletedTask, AbortToken);
+        await middleware.InvokeAsync(context, _ => ValueTask.CompletedTask, AbortToken);
     }
 
     private static JobExecuteContext _ExecuteContext(string? culture, string? uiCulture)

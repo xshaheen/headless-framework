@@ -92,7 +92,7 @@ public sealed class RegisteredClassModuleTests : TestBase
 
         internal sealed class Stamp(Ledger ledger) : IJobScheduleMiddleware
         {
-            public Task InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken)
+            public ValueTask InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken)
             {
                 ledger.Write("scheduled");
                 return next(cancellationToken);
@@ -101,7 +101,7 @@ public sealed class RegisteredClassModuleTests : TestBase
 
         internal sealed class Audit(Ledger ledger) : IJobExecuteMiddleware
         {
-            public async Task<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken)
+            public async ValueTask<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken)
             {
                 ledger.Write("before");
                 await next(cancellationToken);

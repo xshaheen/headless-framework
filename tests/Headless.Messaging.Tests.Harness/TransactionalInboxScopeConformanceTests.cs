@@ -438,12 +438,16 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
     public sealed class InboxScopeMiddleware(InboxScopeDbContext db, ExecutionState state)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public async ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
             state.MiddlewareContext = db;
             state.MiddlewareHadTransaction = db.Database.CurrentTransaction is not null;
             var disposeCount = db.DisposeCount;
-            var outcome = await next();
+            var outcome = await next(cancellationToken);
             state.ContextDisposedBeforeHandlerReturned = db.DisposeCount != disposeCount;
 
             return outcome;

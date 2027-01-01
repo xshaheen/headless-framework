@@ -305,14 +305,14 @@ public sealed class InboxAdmissionTests : TestBase
 
     private sealed class SwitchableArrivalFaultMiddleware(ArrivalFaultSwitch fault) : IReceiveMiddleware
     {
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
         {
             if (fault.Active)
             {
                 throw new InvalidOperationException("Arrival verification failed.");
             }
 
-            return next();
+            return next(cancellationToken);
         }
     }
 

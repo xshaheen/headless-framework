@@ -251,10 +251,39 @@ public sealed class ConsumeMiddlewarePipelineTests : TestBase
 
         // when
         var act = async () =>
-            await pipeline.ExecuteAsync(_BuildConsumerContext(), new MiddlewarePayload("hi"), AbortToken);
+            await pipeline.ExecuteAsync(_BuildConsumerContext(), new MiddlewarePayload("hi"), cts.Token);
 
         // then
         await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_give_the_handler_the_token_a_middleware_passes_and_keep_the_error_it_returns_for_it()
+    {
+        // given
+        using var limit = new CancellationTokenSource();
+        var probe = new PassedTokenProbe(limit);
+        var services = _CreateServices(new MiddlewareCallRecorder());
+        services.AddSingleton<IConsumeMiddleware<ConsumeContext>>(probe);
+        var pipeline = _BuildPipeline(services);
+        var context = _BuildConsumerContext(
+            dispatch: async (_, consumeContext, cancellationToken) =>
+            {
+                probe.HandlerTokens = (consumeContext.CancellationToken, cancellationToken);
+                await limit.CancelAsync();
+                cancellationToken.ThrowIfCancellationRequested();
+
+                return Result.Success;
+            }
+        );
+
+        // when
+        var executed = await pipeline.ExecuteAsync(context, new MiddlewarePayload("hi"), AbortToken);
+
+        // then
+        probe.HandlerTokens.Should().Be((limit.Token, limit.Token));
+        probe.ContextTokenAfterNext.Should().Be(AbortToken);
+        executed.Error.Should().BeSameAs(PassedTokenProbe.TooSlow);
     }
 
     [Fact]
@@ -298,7 +327,11 @@ public sealed class ConsumeMiddlewarePipelineTests : TestBase
         return new ConsumeMiddlewarePipeline(services.BuildServiceProvider(), runtimeRegistry);
     }
 
-    private static ConsumerContext _BuildConsumerContext(bool withBinding = true, Error? outcome = null)
+    private static ConsumerContext _BuildConsumerContext(
+        bool withBinding = true,
+        Error? outcome = null,
+        MessageConsumerDispatch? dispatch = null
+    )
     {
         var descriptor = new ConsumerExecutorDescriptor
         {
@@ -306,14 +339,19 @@ public sealed class ConsumeMiddlewarePipelineTests : TestBase
             ConsumerType = typeof(ConsumeMiddlewarePipelineTests),
             MessageType = typeof(MiddlewarePayload),
             MessageBinding = withBinding ? ConsumeMessageBinding.For<MiddlewarePayload>() : null,
-            Dispatch = outcome is null
-                ? static async (services, _, cancellationToken) =>
-                {
-                    await services.GetRequiredService<RecordingMiddlewareDispatcher>().DispatchAsync(cancellationToken);
+            Dispatch = dispatch
+                ?? (
+                    outcome is null
+                        ? static async (services, _, cancellationToken) =>
+                        {
+                            await services
+                                .GetRequiredService<RecordingMiddlewareDispatcher>()
+                                .DispatchAsync(cancellationToken);
 
-                    return Result.Success;
-                }
-                : (_, _, _) => ValueTask.FromResult<Result>(outcome),
+                            return Result.Success;
+                        }
+                        : (_, _, _) => ValueTask.FromResult<Result>(outcome)
+                ),
             MessageName = "test.messageName",
             SubscriptionName = "test-group",
         };
@@ -343,10 +381,14 @@ public sealed class ConsumeMiddlewarePipelineTests : TestBase
 
 internal sealed class RecordingConsumeMiddlewareA(MiddlewareCallRecorder recorder) : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+    public async ValueTask<Result> InvokeAsync(
+        ConsumeContext context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    )
     {
         recorder.Record("A.before");
-        var outcome = await next();
+        var outcome = await next(cancellationToken);
         recorder.Record("A.after");
 
         return outcome;
@@ -355,10 +397,14 @@ internal sealed class RecordingConsumeMiddlewareA(MiddlewareCallRecorder recorde
 
 internal sealed class RecordingConsumeMiddlewareB(MiddlewareCallRecorder recorder) : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+    public async ValueTask<Result> InvokeAsync(
+        ConsumeContext context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    )
     {
         recorder.Record("B.before");
-        var outcome = await next();
+        var outcome = await next(cancellationToken);
         recorder.Record("B.after");
 
         return outcome;
@@ -367,10 +413,14 @@ internal sealed class RecordingConsumeMiddlewareB(MiddlewareCallRecorder recorde
 
 internal sealed class RecordingConsumeMiddlewareC(MiddlewareCallRecorder recorder) : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+    public async ValueTask<Result> InvokeAsync(
+        ConsumeContext context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    )
     {
         recorder.Record("C.before");
-        var outcome = await next();
+        var outcome = await next(cancellationToken);
         recorder.Record("C.after");
 
         return outcome;
@@ -380,9 +430,13 @@ internal sealed class RecordingConsumeMiddlewareC(MiddlewareCallRecorder recorde
 internal sealed class PostSuccessThrowingConsumeMiddleware(MiddlewareCallRecorder recorder)
     : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+    public async ValueTask<Result> InvokeAsync(
+        ConsumeContext context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    )
     {
-        _ = await next();
+        _ = await next(cancellationToken);
         recorder.Record("post-success.throw");
         throw new ObjectDisposedException(nameof(PostSuccessThrowingConsumeMiddleware));
     }
@@ -390,9 +444,13 @@ internal sealed class PostSuccessThrowingConsumeMiddleware(MiddlewareCallRecorde
 
 internal sealed class ErrorSwallowingConsumeMiddleware : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+    public async ValueTask<Result> InvokeAsync(
+        ConsumeContext context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    )
     {
-        _ = await next();
+        _ = await next(cancellationToken);
 
         return Result.Success;
     }
@@ -401,9 +459,13 @@ internal sealed class ErrorSwallowingConsumeMiddleware : IConsumeMiddleware<Cons
 internal sealed class MatchingOceAfterNextConsumeMiddleware(CancellationTokenSource source)
     : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+    public async ValueTask<Result> InvokeAsync(
+        ConsumeContext context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    )
     {
-        _ = await next();
+        _ = await next(cancellationToken);
         await source.CancelAsync();
         throw new OperationCanceledException(source.Token);
     }
@@ -412,9 +474,13 @@ internal sealed class MatchingOceAfterNextConsumeMiddleware(CancellationTokenSou
 internal sealed class CancelAfterNextConsumeMiddleware(CancellationTokenSource source)
     : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+    public async ValueTask<Result> InvokeAsync(
+        ConsumeContext context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    )
     {
-        var outcome = await next();
+        var outcome = await next(cancellationToken);
         await source.CancelAsync();
 
         return outcome;
@@ -424,7 +490,11 @@ internal sealed class CancelAfterNextConsumeMiddleware(CancellationTokenSource s
 internal sealed class AggregateBeforeNextConsumeMiddleware(CancellationTokenSource source)
     : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+    public async ValueTask<Result> InvokeAsync(
+        ConsumeContext context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    )
     {
         await source.CancelAsync();
         throw new AggregateException(
@@ -437,18 +507,21 @@ internal sealed class AggregateBeforeNextConsumeMiddleware(CancellationTokenSour
 internal sealed class SwallowingOuterCancellationConsumeMiddleware(CancellationTokenSource source)
     : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+    public async ValueTask<Result> InvokeAsync(
+        ConsumeContext context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    )
     {
         await source.CancelAsync();
-        context.SetCancellationToken(source.Token);
 
         try
         {
-            return await next();
+            return await next(cancellationToken);
         }
         catch (OperationCanceledException)
         {
-            // The pipeline must re-check context.CancellationToken after this normal return.
+            // The pipeline must re-check its token after this normal return.
         }
 
         return Result.Success;
@@ -466,5 +539,32 @@ internal sealed class RecordingMiddlewareDispatcher(MiddlewareCallRecorder recor
 
         recorder.Record("dispatcher");
         return ValueTask.CompletedTask;
+    }
+}
+
+internal sealed class PassedTokenProbe(CancellationTokenSource limit) : IConsumeMiddleware<ConsumeContext>
+{
+    public static readonly Error TooSlow = Error.Unavailable("test:too_slow", "Too slow.");
+
+    public (CancellationToken Context, CancellationToken Argument) HandlerTokens { get; set; }
+
+    public CancellationToken ContextTokenAfterNext { get; private set; }
+
+    public async ValueTask<Result> InvokeAsync(
+        ConsumeContext context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await next(limit.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            ContextTokenAfterNext = context.CancellationToken;
+
+            return TooSlow;
+        }
     }
 }

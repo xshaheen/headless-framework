@@ -54,7 +54,7 @@ public readonly struct RequestNext<TRequest, TResponse>
     {
         return _index < _behaviors.Length
             ? _behaviors[_index]
-                .Handle(
+                .InvokeAsync(
                     request,
                     new RequestNext<TRequest, TResponse>(_route, _behaviors, _index + 1, Services),
                     cancellationToken

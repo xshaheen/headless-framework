@@ -19,7 +19,7 @@ public sealed class TenantPropagationPublishMiddleware(
     private readonly ICurrentTenant _currentTenant = Argument.IsNotNull(currentTenant);
 
     /// <inheritdoc/>
-    public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+    public async ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
     {
         Argument.IsNotNull(context);
         Argument.IsNotNull(next);
@@ -41,7 +41,7 @@ public sealed class TenantPropagationPublishMiddleware(
             context.WithOptions(stamped);
         }
 
-        await next().ConfigureAwait(false);
+        await next(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

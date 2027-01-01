@@ -96,7 +96,7 @@ internal sealed class ArchiveOrderHandler : IRequestHandler<ArchiveOrder>
 
 internal sealed class PassThroughBehavior : IRequestBehavior
 {
-    public ValueTask<TResponse> Handle<TRequest, TResponse>(
+    public ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
         TRequest request,
         RequestNext<TRequest, TResponse> next,
         CancellationToken cancellationToken

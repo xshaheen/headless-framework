@@ -180,17 +180,17 @@ public sealed class JobSourceSnapshotTests
 
             public sealed class GlobalSchedule : IJobScheduleMiddleware
             {
-                public Task InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t);
+                public ValueTask InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t);
             }
 
             public sealed class GlobalExecute : IJobExecuteMiddleware
             {
-                public Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+                public ValueTask<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
             }
 
             public sealed class LocalExecute : IJobExecuteMiddleware
             {
-                public Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+                public ValueTask<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
             }
 
             [Job("middleware.local")]

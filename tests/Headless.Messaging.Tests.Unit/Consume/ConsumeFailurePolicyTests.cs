@@ -243,10 +243,14 @@ public sealed class ConsumeFailurePolicyTests : TestBase
     private sealed class ScopedStateRecordingMiddleware(ScopedState state, ScopedStateLog log)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
             log.Record(state);
-            return next();
+            return next(cancellationToken);
         }
     }
 

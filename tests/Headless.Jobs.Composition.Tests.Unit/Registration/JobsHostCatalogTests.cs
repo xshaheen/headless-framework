@@ -41,7 +41,7 @@ public sealed class JobsHostCatalogTests : TestBase
             _ =>
             {
                 nextCalled = true;
-                return Task.CompletedTask;
+                return ValueTask.CompletedTask;
             },
             AbortToken
         );
@@ -102,7 +102,7 @@ public sealed class JobsHostCatalogTests : TestBase
             _ =>
             {
                 nextCalled = true;
-                return Task.CompletedTask;
+                return ValueTask.CompletedTask;
             },
             AbortToken
         );

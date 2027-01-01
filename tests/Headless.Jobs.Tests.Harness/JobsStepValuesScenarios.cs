@@ -1503,10 +1503,10 @@ public sealed class StepValuesRunProbe(int branchBarrierCount = 0)
 /// </summary>
 public sealed class SwallowingFailMiddleware : IJobExecuteMiddleware
 {
-    public async Task<Result> InvokeAsync(
+    public async ValueTask<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         try

@@ -18,10 +18,10 @@ public sealed class CulturePropagationScheduleMiddleware(SchedulerOptionsBuilder
     private readonly SchedulerOptionsBuilder _schedulerOptions = Argument.IsNotNull(schedulerOptions);
 
     /// <inheritdoc/>
-    public async Task InvokeAsync(
+    public async ValueTask InvokeAsync(
         JobScheduleContext context,
         JobScheduleNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(context);

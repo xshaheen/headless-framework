@@ -192,49 +192,49 @@ public sealed class MiddlewareRegistryReceiveTests : TestBase
 
     private sealed class GlobalReceiveMiddleware : IReceiveMiddleware
     {
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
         {
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class TypedReceiveMiddleware : IReceiveMiddleware
     {
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
         {
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class GlobalPriorityZeroReceiveMiddlewareA : IReceiveMiddleware
     {
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
         {
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class GlobalPriorityZeroReceiveMiddlewareB : IReceiveMiddleware
     {
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
         {
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class GlobalPriorityMinusReceiveMiddleware : IReceiveMiddleware
     {
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
         {
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class TypedPriorityMinusReceiveMiddleware : IReceiveMiddleware
     {
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
         {
-            return next();
+            return next(cancellationToken);
         }
     }
 }

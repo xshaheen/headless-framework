@@ -36,7 +36,7 @@ public interface IRequestBehavior
     /// <param name="next">The rest of the way to the handler. Each call runs it again, which is how a behavior retries.</param>
     /// <param name="cancellationToken">The token the sender passed.</param>
     /// <returns>The response.</returns>
-    ValueTask<TResponse> Handle<TRequest, TResponse>(
+    ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
         TRequest request,
         RequestNext<TRequest, TResponse> next,
         CancellationToken cancellationToken

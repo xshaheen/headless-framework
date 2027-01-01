@@ -40,20 +40,6 @@ public sealed class ConsumeContextHierarchyTests : TestBase
     }
 
     [Fact]
-    public void should_update_consume_cancellation_token_for_subsequent_reads()
-    {
-        // given
-        using var cts = new CancellationTokenSource();
-        var context = _CreateContext(new OrderPlaced("order-1"));
-
-        // when
-        context.SetCancellationToken(cts.Token);
-
-        // then
-        context.CancellationToken.Should().Be(cts.Token);
-    }
-
-    [Fact]
     public void should_allow_subclassing_generic_consume_context()
     {
         // when

@@ -451,7 +451,7 @@ public sealed partial class JobSectionTests
 
             public sealed class ScheduleMiddleware : IJobScheduleMiddleware
             {
-                public Task InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken) => next(cancellationToken);
+                public ValueTask InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken) => next(cancellationToken);
             }
 
             [Job("test.known")] public sealed class KnownJob : IJob { public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success); }
@@ -501,8 +501,8 @@ public sealed partial class JobSectionTests
                 [assembly: JobScheduleMiddleware<Zeta>]
                 [assembly: JobScheduleMiddleware<First>(Priority = -10)]
 
-                public sealed class Zeta : IJobScheduleMiddleware { public Task InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t); }
-                public sealed class First : IJobScheduleMiddleware { public Task InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t); }
+                public sealed class Zeta : IJobScheduleMiddleware { public ValueTask InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t); }
+                public sealed class First : IJobScheduleMiddleware { public ValueTask InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t); }
                 """
             ),
             (
@@ -517,9 +517,9 @@ public sealed partial class JobSectionTests
                 [assembly: JobScheduleMiddleware<Last>(Priority = 10)]
                 [assembly: JobExecuteMiddleware<ExecuteLast>(Priority = 20)]
 
-                public sealed class Alpha : IJobScheduleMiddleware { public Task InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t); }
-                public sealed class Last : IJobScheduleMiddleware { public Task InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t); }
-                public sealed class ExecuteLast : IJobExecuteMiddleware { public Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t); }
+                public sealed class Alpha : IJobScheduleMiddleware { public ValueTask InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t); }
+                public sealed class Last : IJobScheduleMiddleware { public ValueTask InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t); }
+                public sealed class ExecuteLast : IJobExecuteMiddleware { public ValueTask<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t); }
                 """
             ),
         };
@@ -571,7 +571,7 @@ public sealed partial class JobSectionTests
 
             public sealed class GenericMiddleware<T> : IJobScheduleMiddleware
             {
-                public Task InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken) => next(cancellationToken);
+                public ValueTask InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken) => next(cancellationToken);
             }
             """,
             out var compilationDiagnostics
@@ -610,12 +610,12 @@ public sealed partial class JobSectionTests
 
             public sealed class ExecuteOnly : IJobExecuteMiddleware
             {
-                public Task<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
+                public ValueTask<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
             }
 
             public sealed class ScheduleOnly : IJobScheduleMiddleware
             {
-                public Task InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken) => next(cancellationToken);
+                public ValueTask InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken) => next(cancellationToken);
             }
             """,
             out var compilationDiagnostics
@@ -643,12 +643,12 @@ public sealed partial class JobSectionTests
 
             public sealed class ExecuteMiddleware : IJobExecuteMiddleware
             {
-                public Task<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
+                public ValueTask<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
             }
 
             public sealed class ScheduleMiddleware : IJobScheduleMiddleware
             {
-                public Task InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken) => next(cancellationToken);
+                public ValueTask InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken) => next(cancellationToken);
             }
 
             [Job("invoice.create")]
@@ -738,7 +738,7 @@ public sealed partial class JobSectionTests
 
             public sealed class ExternalMiddleware : IJobExecuteMiddleware
             {
-                public Task<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
+                public ValueTask<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
             }
             """,
             out var consumerDiagnostics,
@@ -768,7 +768,7 @@ public sealed partial class JobSectionTests
 
             public sealed class ExecuteMiddleware : IJobExecuteMiddleware
             {
-                public Task<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
+                public ValueTask<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
             }
 
             [Job("local.run")]
@@ -808,7 +808,7 @@ public sealed partial class JobSectionTests
 
                 private sealed class PrivateMiddleware : IJobExecuteMiddleware
                 {
-                    public Task<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
+                    public ValueTask<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
                 }
             }
             """,
@@ -839,7 +839,7 @@ public sealed partial class JobSectionTests
 
             public sealed class GenericMiddleware<T> : IJobExecuteMiddleware
             {
-                public Task<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
+                public ValueTask<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
             }
 
             file sealed class FileLocalArg;
@@ -943,7 +943,7 @@ public sealed partial class JobSectionTests
 
                 public sealed class ScheduleMiddleware : IJobScheduleMiddleware
                 {
-                    public Task InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken) => next(cancellationToken);
+                    public ValueTask InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken) => next(cancellationToken);
                 }
                 """
             ),
@@ -992,7 +992,7 @@ public sealed partial class JobSectionTests
 
             public sealed class ExecuteMiddleware : IJobExecuteMiddleware
             {
-                public Task<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
+                public ValueTask<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
             }
             """,
             out _
@@ -1035,8 +1035,8 @@ public sealed partial class JobSectionTests
             {
                 private int _count;
                 public int Next() => ++_count + pricing.Next();
-                public Task InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t);
-                public Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+                public ValueTask InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t);
+                public ValueTask<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
             }
 
             {{onJob}}
@@ -1074,7 +1074,7 @@ public sealed partial class JobSectionTests
 
             public sealed class Audit : IJobExecuteMiddleware
             {
-                public Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+                public ValueTask<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
             }
             """,
             out var auditingDiagnostics
@@ -1124,7 +1124,7 @@ public sealed partial class JobSectionTests
 
             public sealed class Audit : IJobExecuteMiddleware
             {
-                public Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+                public ValueTask<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
             }
 
             [Job("shop.close")]
@@ -1163,12 +1163,12 @@ public sealed partial class JobSectionTests
 
             public abstract class AppExecuteMiddleware : IJobExecuteMiddleware
             {
-                public abstract Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t);
+                public abstract ValueTask<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t);
             }
 
             public sealed class ConcreteExecuteMiddleware : AppExecuteMiddleware
             {
-                public override Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+                public override ValueTask<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
             }
 
             [Job("shop.close")]
@@ -1202,7 +1202,7 @@ public sealed partial class JobSectionTests
 
             public sealed class GenericExecuteMiddleware<T> : IJobExecuteMiddleware
             {
-                public Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+                public ValueTask<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
             }
 
             [Job("shop.close")]
@@ -1245,7 +1245,7 @@ public sealed partial class JobSectionTests
 
             public sealed class GenericExecuteMiddleware<T> : IJobExecuteMiddleware
             {
-                public Task<Result> InvokeAsync(
+                public ValueTask<Result> InvokeAsync(
                     JobExecuteContext context,
                     JobExecuteNext next,
                     CancellationToken cancellationToken

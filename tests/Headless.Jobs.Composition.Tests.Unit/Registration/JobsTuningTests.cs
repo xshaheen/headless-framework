@@ -324,7 +324,7 @@ public sealed class JobsTuningTests : TestBase
                     attempt: 0,
                     scope.ServiceProvider
                 ),
-                _ => Task.FromResult(Result.Success),
+                _ => ValueTask.FromResult(Result.Success),
                 AbortToken
             )
         ).ThrowIfFailed();
@@ -334,10 +334,10 @@ public sealed class JobsTuningTests : TestBase
     {
         public List<string> Functions { get; } = [];
 
-        public Task<Result> InvokeAsync(
+        public ValueTask<Result> InvokeAsync(
             JobExecuteContext context,
             JobExecuteNext next,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         )
         {
             Functions.Add(context.Descriptor.FunctionName);

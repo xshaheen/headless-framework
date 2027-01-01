@@ -265,7 +265,7 @@ public sealed class PublishMiddlewarePipelineTests : TestBase
                     ct.ThrowIfCancellationRequested();
                     return Task.CompletedTask;
                 },
-                cancellationToken: AbortToken
+                cancellationToken: cts.Token
             );
 
         // then
@@ -650,18 +650,26 @@ internal sealed class DeclaredContractRecorder
 internal sealed class DeclaredContractMiddleware(DeclaredContractRecorder recorder)
     : IPublishMiddleware<PublishContext<IDeclaredContract>>
 {
-    public ValueTask InvokeAsync(PublishContext<IDeclaredContract> context, Func<ValueTask> next)
+    public ValueTask InvokeAsync(
+        PublishContext<IDeclaredContract> context,
+        PublishNext next,
+        CancellationToken cancellationToken
+    )
     {
         recorder.Context = context;
         recorder.Contexts.Add(context);
-        return next();
+        return next(cancellationToken);
     }
 }
 
 internal sealed class DeclaredContractDelayProbeMiddleware(DeclaredContractRecorder recorder)
     : IPublishMiddleware<PublishContext<IDeclaredContract>>
 {
-    public ValueTask InvokeAsync(PublishContext<IDeclaredContract> context, Func<ValueTask> next)
+    public ValueTask InvokeAsync(
+        PublishContext<IDeclaredContract> context,
+        PublishNext next,
+        CancellationToken cancellationToken
+    )
     {
         recorder.Context = context;
 
@@ -674,7 +682,7 @@ internal sealed class DeclaredContractDelayProbeMiddleware(DeclaredContractRecor
             recorder.DelayChangeRejected = true;
         }
 
-        return next();
+        return next(cancellationToken);
     }
 }
 
@@ -692,30 +700,30 @@ internal sealed class MiddlewareCallRecorder
 
 internal sealed class RecordingPublishMiddlewareA(MiddlewareCallRecorder recorder) : IPublishMiddleware<PublishContext>
 {
-    public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+    public async ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
     {
         recorder.Record("A.before");
-        await next();
+        await next(cancellationToken);
         recorder.Record("A.after");
     }
 }
 
 internal sealed class RecordingPublishMiddlewareB(MiddlewareCallRecorder recorder) : IPublishMiddleware<PublishContext>
 {
-    public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+    public async ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
     {
         recorder.Record("B.before");
-        await next();
+        await next(cancellationToken);
         recorder.Record("B.after");
     }
 }
 
 internal sealed class RecordingPublishMiddlewareC(MiddlewareCallRecorder recorder) : IPublishMiddleware<PublishContext>
 {
-    public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+    public async ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
     {
         recorder.Record("C.before");
-        await next();
+        await next(cancellationToken);
         recorder.Record("C.after");
     }
 }
@@ -723,7 +731,7 @@ internal sealed class RecordingPublishMiddlewareC(MiddlewareCallRecorder recorde
 internal sealed class ShortCircuitPublishMiddleware(MiddlewareCallRecorder recorder)
     : IPublishMiddleware<PublishContext>
 {
-    public ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+    public ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
     {
         recorder.Record("short-circuit");
         return ValueTask.CompletedTask;
@@ -733,9 +741,9 @@ internal sealed class ShortCircuitPublishMiddleware(MiddlewareCallRecorder recor
 internal sealed class PostSuccessThrowingPublishMiddleware(MiddlewareCallRecorder recorder)
     : IPublishMiddleware<PublishContext>
 {
-    public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+    public async ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
     {
-        await next();
+        await next(cancellationToken);
         recorder.Record("post-success.throw");
         throw new ObjectDisposedException(nameof(PostSuccessThrowingPublishMiddleware));
     }
@@ -744,9 +752,9 @@ internal sealed class PostSuccessThrowingPublishMiddleware(MiddlewareCallRecorde
 internal sealed class MatchingOceAfterNextPublishMiddleware(CancellationTokenSource source)
     : IPublishMiddleware<PublishContext>
 {
-    public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+    public async ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
     {
-        await next();
+        await next(cancellationToken);
         await source.CancelAsync();
         throw new OperationCanceledException(source.Token);
     }
@@ -755,9 +763,9 @@ internal sealed class MatchingOceAfterNextPublishMiddleware(CancellationTokenSou
 internal sealed class MixedAggregateAfterNextPublishMiddleware(CancellationTokenSource source)
     : IPublishMiddleware<PublishContext>
 {
-    public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+    public async ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
     {
-        await next();
+        await next(cancellationToken);
         await source.CancelAsync();
         throw new AggregateException(
             new InvalidOperationException("diagnostic sibling"),
@@ -769,9 +777,9 @@ internal sealed class MixedAggregateAfterNextPublishMiddleware(CancellationToken
 internal sealed class CancelAfterNextPublishMiddleware(CancellationTokenSource source)
     : IPublishMiddleware<PublishContext>
 {
-    public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+    public async ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
     {
-        await next();
+        await next(cancellationToken);
         await source.CancelAsync();
     }
 }
@@ -779,7 +787,7 @@ internal sealed class CancelAfterNextPublishMiddleware(CancellationTokenSource s
 internal sealed class AggregateBeforeNextPublishMiddleware(CancellationTokenSource source)
     : IPublishMiddleware<PublishContext>
 {
-    public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+    public async ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
     {
         await source.CancelAsync();
         throw new AggregateException(
@@ -792,18 +800,17 @@ internal sealed class AggregateBeforeNextPublishMiddleware(CancellationTokenSour
 internal sealed class SwallowingOuterCancellationPublishMiddleware(CancellationTokenSource source)
     : IPublishMiddleware<PublishContext>
 {
-    public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+    public async ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
     {
         await source.CancelAsync();
-        context.SetCancellationToken(source.Token);
 
         try
         {
-            await next();
+            await next(cancellationToken);
         }
         catch (OperationCanceledException)
         {
-            // The pipeline must re-check context.CancellationToken after this normal return.
+            // The pipeline must re-check its token after this normal return.
         }
     }
 }
@@ -811,9 +818,13 @@ internal sealed class SwallowingOuterCancellationPublishMiddleware(CancellationT
 internal sealed class MutatingAfterNextTypedPublishMiddleware(MiddlewareCallRecorder recorder)
     : IPublishMiddleware<PublishContext<MiddlewarePayload>>
 {
-    public async ValueTask InvokeAsync(PublishContext<MiddlewarePayload> context, Func<ValueTask> next)
+    public async ValueTask InvokeAsync(
+        PublishContext<MiddlewarePayload> context,
+        PublishNext next,
+        CancellationToken cancellationToken
+    )
     {
-        await next();
+        await next(cancellationToken);
 
         try
         {
@@ -829,9 +840,9 @@ internal sealed class MutatingAfterNextTypedPublishMiddleware(MiddlewareCallReco
 internal sealed class MutatingAfterNextBusPublishMiddleware(MiddlewareCallRecorder recorder)
     : IPublishMiddleware<PublishContext>
 {
-    public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+    public async ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
     {
-        await next();
+        await next(cancellationToken);
 
         try
         {
@@ -847,7 +858,11 @@ internal sealed class MutatingAfterNextBusPublishMiddleware(MiddlewareCallRecord
 internal sealed class ShortCircuitTypedPublishMiddleware(MiddlewareCallRecorder recorder)
     : IPublishMiddleware<PublishContext<MiddlewarePayload>>
 {
-    public ValueTask InvokeAsync(PublishContext<MiddlewarePayload> context, Func<ValueTask> next)
+    public ValueTask InvokeAsync(
+        PublishContext<MiddlewarePayload> context,
+        PublishNext next,
+        CancellationToken cancellationToken
+    )
     {
         recorder.Record("typed.short-circuit");
         return ValueTask.CompletedTask;

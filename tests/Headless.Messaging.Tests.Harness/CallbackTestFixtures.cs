@@ -299,10 +299,14 @@ public sealed class CallbackPublishMiddleware<TMessage>(CallbackPublishRecorder<
     : IPublishMiddleware<PublishContext<TMessage>>
     where TMessage : class
 {
-    public ValueTask InvokeAsync(PublishContext<TMessage> context, Func<ValueTask> next)
+    public ValueTask InvokeAsync(
+        PublishContext<TMessage> context,
+        PublishNext next,
+        CancellationToken cancellationToken
+    )
     {
         recorder.Record(context);
-        return next();
+        return next(cancellationToken);
     }
 }
 

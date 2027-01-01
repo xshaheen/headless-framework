@@ -58,7 +58,7 @@ public abstract class PublishContext
     public DeliveryMode ResolvedDeliveryMode { get; }
 
     /// <summary>Gets the currently active cancellation token for this publish operation.</summary>
-    public CancellationToken CancellationToken { get; private set; }
+    public CancellationToken CancellationToken { get; internal set; }
 
     /// <summary>Gets the current publish headers snapshot.</summary>
     public MessageHeader Headers { get; private set; }
@@ -88,18 +88,6 @@ public abstract class PublishContext
     private bool DeliveryFrozen { get; }
 
     private protected MessageOptions? OptionsCore { get; set; }
-
-    /// <summary>
-    /// Replaces the active cancellation token forwarded to downstream middleware and the inner publisher.
-    /// Must not be called after the <c>next()</c> delegate has returned.
-    /// </summary>
-    /// <param name="cancellationToken">The replacement cancellation token.</param>
-    /// <exception cref="InvalidOperationException">Thrown when called after the publish pipeline has completed.</exception>
-    public void SetCancellationToken(CancellationToken cancellationToken)
-    {
-        ThrowIfCompleted();
-        CancellationToken = cancellationToken;
-    }
 
     /// <summary>
     /// Replaces the active publish options forwarded to the inner publisher.
@@ -159,7 +147,11 @@ public abstract class PublishContext
     /// Calls typed middleware that <see cref="TypedMiddlewareServiceType"/> resolved. The typed context implements it, so
     /// the call is compiled generic code rather than a delegate built per context type at run time.
     /// </summary>
-    internal abstract ValueTask InvokeTypedMiddlewareAsync(object middleware, Func<ValueTask> next);
+    internal abstract ValueTask InvokeTypedMiddlewareAsync(
+        object middleware,
+        PublishNext next,
+        CancellationToken cancellationToken
+    );
 
     private protected void Complete()
     {
@@ -301,9 +293,13 @@ public sealed class PublishContext<TMessage> : PublishContext, ICompletablePubli
 
     internal override Type TypedMiddlewareServiceType => typeof(IPublishMiddleware<PublishContext<TMessage>>);
 
-    internal override ValueTask InvokeTypedMiddlewareAsync(object middleware, Func<ValueTask> next)
+    internal override ValueTask InvokeTypedMiddlewareAsync(
+        object middleware,
+        PublishNext next,
+        CancellationToken cancellationToken
+    )
     {
-        return ((IPublishMiddleware<PublishContext<TMessage>>)middleware).InvokeAsync(this, next);
+        return ((IPublishMiddleware<PublishContext<TMessage>>)middleware).InvokeAsync(this, next, cancellationToken);
     }
 
     /// <summary>

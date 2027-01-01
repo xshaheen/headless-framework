@@ -310,10 +310,10 @@ public sealed class JobReturnedErrorTests : TestBase
 
         public Error? Seen { get; private set; }
 
-        public async Task<Result> InvokeAsync(
+        public async ValueTask<Result> InvokeAsync(
             JobExecuteContext context,
             JobExecuteNext next,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         )
         {
             var result = await next(cancellationToken);

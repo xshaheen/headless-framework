@@ -1253,38 +1253,58 @@ public sealed class MessageContractTests : TestBase
 
     private sealed class OrderPlacedPublishMiddleware : IPublishMiddleware<PublishContext<OrderPlaced>>
     {
-        public ValueTask InvokeAsync(PublishContext<OrderPlaced> context, Func<ValueTask> next) => next();
+        public ValueTask InvokeAsync(
+            PublishContext<OrderPlaced> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 
     private sealed class OrderPlacedConsumeMiddleware : IConsumeMiddleware<ConsumeContext<OrderPlaced>>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeContext<OrderPlaced> context, Func<ValueTask<Result>> next) =>
-            next();
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext<OrderPlaced> context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 
     private sealed class OrderPlacedBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext<OrderPlaced>>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeBatchContext<OrderPlaced> context, Func<ValueTask<Result>> next) =>
-            next();
+        public ValueTask<Result> InvokeAsync(
+            ConsumeBatchContext<OrderPlaced> context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 
     private sealed class OrderPlacedReceiveMiddleware : IReceiveMiddleware
     {
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next) => next();
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken) =>
+            next(cancellationToken);
     }
 
     private sealed class GlobalPublishMiddleware : IPublishMiddleware<PublishContext>
     {
-        public ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next) => next();
+        public ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken) =>
+            next(cancellationToken);
     }
 
     private sealed class GlobalConsumeMiddleware : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next) => next();
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 
     private sealed class GlobalBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeBatchContext context, Func<ValueTask<Result>> next) => next();
+        public ValueTask<Result> InvokeAsync(
+            ConsumeBatchContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 }

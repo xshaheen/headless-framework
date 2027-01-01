@@ -29,7 +29,7 @@ internal sealed class JobMiddlewarePipeline
         IEnumerable<JobExecuteMiddlewareRegistration> execute
     ) => new(_Order(schedule), _Order(execute));
 
-    internal Task DispatchScheduleAsync(
+    internal ValueTask DispatchScheduleAsync(
         JobScheduleContext context,
         JobScheduleNext next,
         CancellationToken cancellationToken
@@ -51,7 +51,7 @@ internal sealed class JobMiddlewarePipeline
         return registrations[0].Dispatch(context, next, cancellationToken);
     }
 
-    internal Task<Result> DispatchExecuteAsync(
+    internal ValueTask<Result> DispatchExecuteAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken

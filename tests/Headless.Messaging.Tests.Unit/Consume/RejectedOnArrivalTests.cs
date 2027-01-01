@@ -410,10 +410,10 @@ public sealed class RejectedOnArrivalTests : TestBase
 
     private sealed class ArrivalFaultMiddleware(ArrivalFault fault) : IReceiveMiddleware
     {
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
         {
             fault.Apply();
-            return next();
+            return next(cancellationToken);
         }
     }
 
@@ -427,22 +427,19 @@ public sealed class RejectedOnArrivalTests : TestBase
 
     private sealed class HandBackReceiveMiddleware(FirstDelivery firstDelivery) : IReceiveMiddleware
     {
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
         {
-            return firstDelivery.TryTake() ? throw new OperationCanceledException(context.CancellationToken) : next();
+            return firstDelivery.TryTake()
+                ? throw new OperationCanceledException(context.CancellationToken)
+                : next(cancellationToken);
         }
     }
 
     private sealed class SwapTokenReceiveMiddleware(CancellationTokenSource cts) : IReceiveMiddleware
     {
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
         {
-            if (!cts.IsCancellationRequested)
-            {
-                context.SetCancellationToken(cts.Token);
-            }
-
-            return next();
+            return next(cts.IsCancellationRequested ? cancellationToken : cts.Token);
         }
     }
 

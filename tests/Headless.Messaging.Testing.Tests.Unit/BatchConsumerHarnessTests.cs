@@ -433,10 +433,10 @@ public sealed class ReceiveGate
 
 public sealed class ReceiveGateMiddleware(ReceiveGate gate) : IReceiveMiddleware
 {
-    public async ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+    public async ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
     {
         await gate.PassAsync().ConfigureAwait(false);
-        await next().ConfigureAwait(false);
+        await next(cancellationToken).ConfigureAwait(false);
     }
 }
 
@@ -470,10 +470,10 @@ public sealed class FirstDeliveryRejecter
 
 public sealed class FirstDeliveryRejecterMiddleware(FirstDeliveryRejecter rejecter) : IReceiveMiddleware
 {
-    public async ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+    public async ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
     {
         await rejecter.ReceiveAsync(context.MessageId, context.CancellationToken).ConfigureAwait(false);
-        await next().ConfigureAwait(false);
+        await next(cancellationToken).ConfigureAwait(false);
     }
 }
 

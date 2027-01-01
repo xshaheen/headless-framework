@@ -24,5 +24,6 @@ public interface IPublishMiddleware<in TContext>
     /// </summary>
     /// <param name="context">The current publish context for the outbound message.</param>
     /// <param name="next">A delegate that invokes the next component in the pipeline. Must be called to continue publishing.</param>
-    ValueTask InvokeAsync(TContext context, Func<ValueTask> next);
+    /// <param name="cancellationToken">The token to stop on. Pass it, or one linked to it, to <paramref name="next"/>.</param>
+    ValueTask InvokeAsync(TContext context, PublishNext next, CancellationToken cancellationToken);
 }

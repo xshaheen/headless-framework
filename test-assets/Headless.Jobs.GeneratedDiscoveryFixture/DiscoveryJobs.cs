@@ -72,11 +72,7 @@ public sealed class DiscoveryScheduleMiddleware : IJobScheduleMiddleware
 
     public static int InvocationCount => Volatile.Read(ref _invocationCount);
 
-    public Task InvokeAsync(
-        JobScheduleContext context,
-        JobScheduleNext next,
-        CancellationToken cancellationToken = default
-    )
+    public ValueTask InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _invocationCount);
         return next(cancellationToken);

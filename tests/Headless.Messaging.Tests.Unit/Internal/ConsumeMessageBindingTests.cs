@@ -143,11 +143,18 @@ public sealed class ConsumeMessageBindingTests : TestBase
         var nextCalled = false;
 
         // when
-        (await binding.InvokeMiddlewareAsync(middleware, context, () =>
-            {
-                nextCalled = true;
-                return ValueTask.FromResult(Result.Success);
-            })).ThrowIfFailed();
+        (
+            await binding.InvokeMiddlewareAsync(
+                middleware,
+                context,
+                _ =>
+                {
+                    nextCalled = true;
+                    return ValueTask.FromResult(Result.Success);
+                },
+                AbortToken
+            )
+        ).ThrowIfFailed();
 
         // then
         middleware.Context.Should().BeSameAs(context);
@@ -170,10 +177,14 @@ public sealed class ConsumeMessageBindingTests : TestBase
     {
         public ConsumeContext<BindingPayload>? Context { get; private set; }
 
-        public ValueTask<Result> InvokeAsync(ConsumeContext<BindingPayload> context, Func<ValueTask<Result>> next)
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext<BindingPayload> context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
             Context = context;
-            return next();
+            return next(cancellationToken);
         }
     }
 }

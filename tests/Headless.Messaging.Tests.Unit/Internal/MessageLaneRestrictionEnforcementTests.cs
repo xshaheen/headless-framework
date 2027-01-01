@@ -522,10 +522,10 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
     {
         public int Invocations { get; private set; }
 
-        public ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
         {
             Invocations++;
-            return next();
+            return next(cancellationToken);
         }
     }
 

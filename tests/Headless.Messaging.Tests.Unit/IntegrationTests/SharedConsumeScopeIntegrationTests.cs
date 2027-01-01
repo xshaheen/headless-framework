@@ -146,10 +146,14 @@ public sealed class SharedConsumeScopeIntegrationTests : TestBase
         ScopedExecutionDependency dependency
     ) : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public async ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.RecordMiddleware(dependency.Id);
-            return await next().ConfigureAwait(false);
+            return await next(cancellationToken).ConfigureAwait(false);
         }
     }
 

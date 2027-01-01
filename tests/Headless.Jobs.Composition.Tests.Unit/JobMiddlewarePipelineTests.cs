@@ -141,11 +141,15 @@ public sealed class JobMiddlewarePipelineTests : TestBase
                         $"m-{index}",
                         Function: null,
                         Priority: index,
-                        (_, next, token) => runAsync(index, t => next(t), token)
+                        (_, next, token) => new ValueTask(runAsync(index, t => next(t).AsTask(), token))
                     )),
                     []
                 )
-                .DispatchScheduleAsync(new(descriptor, null!, null!), handlerAsync, AbortToken);
+                .DispatchScheduleAsync(
+                    new(descriptor, null!, null!),
+                    token => new ValueTask(handlerAsync(token)),
+                    AbortToken
+                );
 
             return;
         }

@@ -105,7 +105,7 @@ public sealed class RequireErrorCodesTests : TestBase
         "POST /second-request",
         "RestartShopHandler.Handle → CloseShopHandler.Handle → ShopService.Close → ShopErrors.Closed"
     )]
-    [InlineData("POST /behavior", "AuditBehavior.Handle → ShopErrors.Closed")]
+    [InlineData("POST /behavior", "AuditBehavior.InvokeAsync → ShopErrors.Closed")]
     [InlineData("POST /event", "ShopEndpoints.Map → Order.Place → OrderPlacedHandler.HandleAsync → ShopErrors.Closed")]
     [InlineData(
         "POST /open-event",
@@ -217,7 +217,7 @@ public sealed class RequireErrorCodesTests : TestBase
     [InlineData(typeof(Rules), nameof(Rules.FailAsync))]
     [InlineData(typeof(Rules), nameof(Rules.FailChangedAsync))]
     [InlineData(typeof(Repository<Order>), nameof(Repository<>.GetAsync))]
-    [InlineData(typeof(DeferredAuditBehavior), nameof(DeferredAuditBehavior.Handle))]
+    [InlineData(typeof(DeferredAuditBehavior), nameof(DeferredAuditBehavior.InvokeAsync))]
     public void should_have_a_sample_with_a_state_machine(Type type, string method)
     {
         type.GetMethod(method).Should().BeDecoratedWith<AsyncStateMachineAttribute>();
@@ -477,7 +477,7 @@ public sealed class RequireErrorCodesTests : TestBase
 
         _Failure(app)
             .Should()
-            .Contain("POST /behavior: shop:closed through AuditBehavior.Handle → ShopErrors.Closed")
+            .Contain("POST /behavior: shop:closed through AuditBehavior.InvokeAsync → ShopErrors.Closed")
             .And.Contain("→ OrderPlacedHandler.HandleAsync → ShopErrors.Closed");
     }
 
@@ -586,7 +586,7 @@ public sealed class RequireErrorCodesTests : TestBase
                 [typeof(IRequestBehavior)]
             );
             var handle = type.DefineMethod(
-                nameof(IRequestBehavior.Handle),
+                nameof(IRequestBehavior.InvokeAsync),
                 MethodAttributes.Public | MethodAttributes.Virtual
             );
             var parameters = handle.DefineGenericParameters("TRequest", "TResponse");
@@ -618,7 +618,7 @@ public sealed class RequireErrorCodesTests : TestBase
         _Failure(app).Should().Contain("  Acme.Behaviors, called by ");
         _Failure(app, options => options.RequireErrorCodes(assembly))
             .Should()
-            .Contain("POST /other: acme:late through LateBehavior.Handle → Error.Conflict.");
+            .Contain("POST /other: acme:late through LateBehavior.InvokeAsync → Error.Conflict.");
     }
 
     [Fact]

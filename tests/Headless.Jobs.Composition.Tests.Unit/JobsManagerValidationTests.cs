@@ -385,10 +385,10 @@ public sealed class JobsManagerValidationTests : TestBase
 
     private sealed class RewritingFunctionScheduleMiddleware : IJobScheduleMiddleware
     {
-        public Task InvokeAsync(
+        public ValueTask InvokeAsync(
             JobScheduleContext context,
             JobScheduleNext next,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         )
         {
             context.Job.Function = "unknown-fn";
@@ -398,10 +398,10 @@ public sealed class JobsManagerValidationTests : TestBase
 
     private sealed class RejectingBatchScheduleMiddleware : IJobScheduleMiddleware
     {
-        public Task InvokeAsync(
+        public ValueTask InvokeAsync(
             JobScheduleContext context,
             JobScheduleNext next,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         ) => throw new JobValidationException("Refused by pipeline");
     }
 

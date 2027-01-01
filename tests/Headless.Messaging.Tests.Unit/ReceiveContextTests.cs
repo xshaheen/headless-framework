@@ -254,25 +254,10 @@ public sealed class ReceiveContextTests
     }
 
     [Fact]
-    public void should_replace_the_cancellation_token_before_completion()
-    {
-        // given
-        var context = _CreateContext(_ReceivedHeaders());
-        using var replacement = new CancellationTokenSource();
-
-        // when
-        context.SetCancellationToken(replacement.Token);
-
-        // then
-        context.CancellationToken.Should().Be(replacement.Token);
-    }
-
-    [Fact]
     public void should_throw_when_every_mutator_runs_after_completion()
     {
         // given
         var context = _CreateContext(_ReceivedHeaders());
-        using var source = new CancellationTokenSource();
         context.MarkCompleted();
 
         // when
@@ -281,7 +266,6 @@ public sealed class ReceiveContextTests
         var replaceBody = () => context.ReplaceBody("late"u8.ToArray());
         var skip = () => context.Skip("late");
         var reject = () => context.Reject("late");
-        var setToken = () => context.SetCancellationToken(source.Token);
 
         // then
         setHeader.Should().Throw<InvalidOperationException>();
@@ -289,7 +273,6 @@ public sealed class ReceiveContextTests
         replaceBody.Should().Throw<InvalidOperationException>();
         skip.Should().Throw<InvalidOperationException>();
         reject.Should().Throw<InvalidOperationException>();
-        setToken.Should().Throw<InvalidOperationException>();
     }
 
     private static readonly byte[] _Body = """{"orderId":"order-1"}"""u8.ToArray();

@@ -1088,10 +1088,10 @@ internal partial class JobsManager(
         }
 
         var completed = false;
-        Task terminal(CancellationToken _)
+        ValueTask terminal(CancellationToken _)
         {
             completed = true;
-            return Task.CompletedTask;
+            return ValueTask.CompletedTask;
         }
 
         if (serviceScopeFactory is null)

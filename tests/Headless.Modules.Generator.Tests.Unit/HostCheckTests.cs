@@ -24,7 +24,7 @@ public sealed class HostCheckTests : TestBase
         public sealed record Box<T> : IRequest;
         public sealed class SharedAudit : IJobExecuteMiddleware
         {
-            public Task<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
+            public ValueTask<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
         }
         """;
 
@@ -196,7 +196,7 @@ public sealed class HostCheckTests : TestBase
         const string own = """
             public sealed class Audit : IJobExecuteMiddleware
             {
-                public Task<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
+                public ValueTask<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken) => next(cancellationToken);
             }
 
             """;

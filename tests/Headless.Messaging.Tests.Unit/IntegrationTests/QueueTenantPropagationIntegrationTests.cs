@@ -193,10 +193,14 @@ public sealed class QueueTenantPropagationIntegrationTests : TestBase
     private sealed class TenantScopeObservingMiddleware(TenantProbeRecorder recorder, ICurrentTenant currentTenant)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public async ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.RecordBeforeScope(currentTenant.Id);
-            var outcome = await next().ConfigureAwait(false);
+            var outcome = await next(cancellationToken).ConfigureAwait(false);
             recorder.RecordAfterScope(currentTenant.Id);
 
             return outcome;

@@ -98,7 +98,7 @@ public sealed class ReceiveContext
     public ReadOnlyMemory<byte> Body { get; private set; }
 
     /// <summary>Gets the cancellation token currently active for this delivery.</summary>
-    public CancellationToken CancellationToken { get; private set; }
+    public CancellationToken CancellationToken { get; internal set; }
 
     /// <summary>Gets the outcome the middleware declared, if any. Read by the receive pipeline.</summary>
     internal ReceiveOutcome Outcome { get; private set; }
@@ -220,18 +220,6 @@ public sealed class ReceiveContext
         Outcome = ReceiveOutcome.Reject;
         OutcomeReason = reason;
         RejectCause = cause;
-    }
-
-    /// <summary>
-    /// Replaces the active cancellation token forwarded to the remaining middleware and the inner
-    /// receive pipeline.
-    /// </summary>
-    /// <param name="cancellationToken">The replacement cancellation token.</param>
-    /// <exception cref="InvalidOperationException">Thrown when called after the receive pipeline has completed.</exception>
-    public void SetCancellationToken(CancellationToken cancellationToken)
-    {
-        _ThrowIfCompleted();
-        CancellationToken = cancellationToken;
     }
 
     internal void MarkCompleted()

@@ -195,7 +195,7 @@ public interface IAudited;
 
 public sealed class AuditBehavior(ILogger<AuditBehavior> logger) : IRequestBehavior
 {
-    public async ValueTask<TResponse> Handle<TRequest, TResponse>(
+    public async ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
         TRequest request,
         RequestNext<TRequest, TResponse> next,
         CancellationToken cancellationToken

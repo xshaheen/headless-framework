@@ -732,20 +732,24 @@ public sealed class MessagingCapabilityModelTests : TestBase
     private sealed class RecordingPublishMiddleware(PublishSideEffectRecorder recorder)
         : IPublishMiddleware<PublishContext>
     {
-        public ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref recorder.MiddlewareCalls);
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class RecordingTypedPublishMiddleware(PublishSideEffectRecorder recorder)
         : IPublishMiddleware<PublishContext<SharedContract>>
     {
-        public ValueTask InvokeAsync(PublishContext<SharedContract> context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(
+            PublishContext<SharedContract> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             Interlocked.Increment(ref recorder.MiddlewareCalls);
-            return next();
+            return next(cancellationToken);
         }
     }
 

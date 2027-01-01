@@ -536,20 +536,28 @@ public sealed class OutboxStoreBatchTests : TestBase
 
     private sealed class RecordingMiddleware(List<string> log) : IPublishMiddleware<PublishContext<WrappedMessage>>
     {
-        public async ValueTask InvokeAsync(PublishContext<WrappedMessage> context, Func<ValueTask> next)
+        public async ValueTask InvokeAsync(
+            PublishContext<WrappedMessage> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             log.Add("middleware:before");
-            await next();
+            await next(cancellationToken);
             log.Add("middleware:after");
         }
     }
 
     private sealed class AppBusPublishMiddleware(List<string> log) : IPublishMiddleware<PublishContext>
     {
-        public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+        public async ValueTask InvokeAsync(
+            PublishContext context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             log.Add("app:before");
-            await next();
+            await next(cancellationToken);
             log.Add("app:after");
         }
     }

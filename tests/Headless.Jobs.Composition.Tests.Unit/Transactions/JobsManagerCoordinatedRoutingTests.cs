@@ -207,7 +207,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     [InlineData(true)]
     public async Task schedule_middleware_that_omits_next_rejects_before_any_write(bool isBatch)
     {
-        using (_ReplaceScheduleDispatch(static (_, _, _) => Task.CompletedTask))
+        using (_ReplaceScheduleDispatch(static (_, _, _) => ValueTask.CompletedTask))
         {
             var sut = _CreateSut(isBatch ? CoordinatorMode.None : CoordinatorMode.LiveRelational, withWriter: !isBatch);
             Func<Task> act = isBatch
@@ -1850,7 +1850,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
     // Managers created while the returned scope is open read a registry whose only schedule middleware is dispatch.
     private IDisposable _ReplaceScheduleDispatch(
-        Func<JobScheduleContext, JobScheduleNext, CancellationToken, Task> dispatch
+        Func<JobScheduleContext, JobScheduleNext, CancellationToken, ValueTask> dispatch
     )
     {
         _registry = _BuildRegistry(dispatch);
@@ -1858,7 +1858,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     }
 
     private static JobFunctionRegistry _BuildRegistry(
-        Func<JobScheduleContext, JobScheduleNext, CancellationToken, Task>? dispatch = null,
+        Func<JobScheduleContext, JobScheduleNext, CancellationToken, ValueTask>? dispatch = null,
         JobPriority priority = JobPriority.LongRunning
     )
     {

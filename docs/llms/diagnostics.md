@@ -1640,10 +1640,10 @@ public sealed class RebuildOrders : IJob
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task<Result> InvokeAsync(
+    public ValueTask<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     ) => next(cancellationToken);
 }
 ```
@@ -1667,10 +1667,10 @@ The assembly-level attribute names its identity:
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task<Result> InvokeAsync(
+    public ValueTask<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     ) => next(cancellationToken);
 }
 ```
@@ -1689,10 +1689,10 @@ public sealed class AuditMiddleware : IJobExecuteMiddleware
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task<Result> InvokeAsync(
+    public ValueTask<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     ) => next(cancellationToken);
 }
 ```
@@ -1704,10 +1704,10 @@ public sealed class AuditMiddleware : IJobExecuteMiddleware
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task<Result> InvokeAsync(
+    public ValueTask<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     ) => next(cancellationToken);
 }
 ```
@@ -1729,10 +1729,10 @@ public sealed class CleanupOrders : IJob
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task<Result> InvokeAsync(
+    public ValueTask<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     ) => next(cancellationToken);
 }
 ```
@@ -1749,10 +1749,10 @@ public sealed class CleanupOrders : IJob
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task<Result> InvokeAsync(
+    public ValueTask<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     ) => next(cancellationToken);
 }
 ```
@@ -1775,10 +1775,10 @@ public sealed class CleanupOrders : IJob
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task<Result> InvokeAsync(
+    public ValueTask<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     ) => next(cancellationToken);
 }
 ```
@@ -1795,10 +1795,10 @@ public sealed class CleanupOrders : IJob
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task<Result> InvokeAsync(
+    public ValueTask<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     ) => next(cancellationToken);
 }
 ```
@@ -1816,10 +1816,10 @@ public sealed class AuditMiddleware : IJobExecuteMiddleware
 
 file sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task<Result> InvokeAsync(
+    public ValueTask<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     ) => next(cancellationToken);
 }
 ```
@@ -1831,10 +1831,10 @@ file sealed class AuditMiddleware : IJobExecuteMiddleware
 
 internal sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task<Result> InvokeAsync(
+    public ValueTask<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     ) => next(cancellationToken);
 }
 ```

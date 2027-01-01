@@ -81,7 +81,7 @@ internal sealed class ConsumeMiddlewarePipeline(
             descriptor.Lane,
             resolvedCulture
         );
-        consumeContext.SetCancellationToken(cancellationToken);
+        consumeContext.CancellationToken = cancellationToken;
         consumeContext.UnitOfWork = context.UnitOfWork;
         consumeContext.IsResponder = descriptor.IsResponder;
         var previousConsumeContext = consumeContextAccessor?.Current;
@@ -121,10 +121,21 @@ internal sealed class ConsumeMiddlewarePipeline(
                 // single StrongBox so the per-middleware wiring captures one loop-invariant reference.
                 var innerOutcome = new StrongBox<Result?>(value: null);
 
-                Func<ValueTask<Result>> next = async () =>
+                ConsumeNext next = async token =>
                 {
-                    var result = await _InvokeInnerAsync(descriptor, context.RuntimeHandler, consumeContext, provider)
-                        .ConfigureAwait(false);
+                    var callerToken = consumeContext.CancellationToken;
+                    consumeContext.CancellationToken = token;
+                    Result result;
+
+                    try
+                    {
+                        result = await _InvokeInnerAsync(descriptor, context.RuntimeHandler, consumeContext, provider)
+                            .ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        consumeContext.CancellationToken = callerToken;
+                    }
 
                     innerOutcome.Value = result;
                     consumeContext.MarkCompleted();
@@ -136,10 +147,10 @@ internal sealed class ConsumeMiddlewarePipeline(
                 {
                     var current = middleware[i];
                     var innerNext = next;
-                    next = () => _InvokeAsync(current, binding, consumeContext, innerNext, innerOutcome);
+                    next = token => _InvokeAsync(current, binding, consumeContext, innerNext, innerOutcome, token);
                 }
 
-                outcome = await next().ConfigureAwait(false);
+                outcome = await next(cancellationToken).ConfigureAwait(false);
             }
         }
         finally
@@ -236,15 +247,21 @@ internal sealed class ConsumeMiddlewarePipeline(
         object middleware,
         ConsumeMessageBinding binding,
         ConsumeContext context,
-        Func<ValueTask<Result>> innerNext,
-        StrongBox<Result?> innerOutcome
+        ConsumeNext innerNext,
+        StrongBox<Result?> innerOutcome,
+        CancellationToken cancellationToken
     )
     {
         Result outcome;
 
+        // The context always names the token of the code that reads it, so each ring puts back its caller's.
+        var callerToken = context.CancellationToken;
+        context.CancellationToken = cancellationToken;
+
         try
         {
-            outcome = await _InvokeMiddlewareAsync(middleware, binding, context, innerNext).ConfigureAwait(false);
+            outcome = await _InvokeMiddlewareAsync(middleware, binding, context, innerNext, cancellationToken)
+                .ConfigureAwait(false);
             context.MarkCompleted();
         }
         catch (Exception ex) when (innerOutcome.Value is not null)
@@ -254,19 +271,23 @@ internal sealed class ConsumeMiddlewarePipeline(
             // The handler answered, so its outcome stands, a returned error included.
             return innerOutcome.Value.Value;
         }
-        catch (Exception ex) when (_ShouldRethrowOce(ex, context.CancellationToken))
+        catch (Exception ex) when (_ShouldRethrowOce(ex, cancellationToken))
         {
             if (ex is OperationCanceledException)
             {
                 throw;
             }
 
-            throw new OperationCanceledException(ex.Message, ex, context.CancellationToken);
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+        }
+        finally
+        {
+            context.CancellationToken = callerToken;
         }
 
         if (innerOutcome.Value is null)
         {
-            context.CancellationToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
         }
         else
         {
@@ -281,12 +302,13 @@ internal sealed class ConsumeMiddlewarePipeline(
         object middleware,
         ConsumeMessageBinding binding,
         ConsumeContext context,
-        Func<ValueTask<Result>> next
+        ConsumeNext next,
+        CancellationToken cancellationToken
     )
     {
         return middleware is IConsumeMiddleware<ConsumeContext> busMiddleware
-            ? busMiddleware.InvokeAsync(context, next)
-            : binding.InvokeMiddlewareAsync(middleware, context, next);
+            ? busMiddleware.InvokeAsync(context, next, cancellationToken)
+            : binding.InvokeMiddlewareAsync(middleware, context, next, cancellationToken);
     }
 
     private object[] _ResolveMiddleware(

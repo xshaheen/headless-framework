@@ -772,14 +772,21 @@ public sealed class BatchOrderAuditor : IConsume<BatchOrderPlaced>
 /// <summary>Batch middleware a test attaches to one consumer through <c>Tune</c>.</summary>
 public sealed class BatchAuditMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext>
 {
-    public ValueTask<Result> InvokeAsync(ConsumeBatchContext context, Func<ValueTask<Result>> next) => next();
+    public ValueTask<Result> InvokeAsync(
+        ConsumeBatchContext context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    ) => next(cancellationToken);
 }
 
 /// <summary>Per-message consume middleware registered for <see cref="BatchOrderPlaced"/>.</summary>
 public sealed class OrderPlacedMiddleware : IConsumeMiddleware<ConsumeContext<BatchOrderPlaced>>
 {
-    public ValueTask<Result> InvokeAsync(ConsumeContext<BatchOrderPlaced> context, Func<ValueTask<Result>> next) =>
-        next();
+    public ValueTask<Result> InvokeAsync(
+        ConsumeContext<BatchOrderPlaced> context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    ) => next(cancellationToken);
 }
 
 public sealed class EveryInstanceBatchModule : IMessagingModule

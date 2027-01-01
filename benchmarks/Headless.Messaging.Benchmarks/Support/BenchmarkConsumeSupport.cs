@@ -29,17 +29,17 @@ internal sealed class NoOpBenchmarkConsumer : IConsume<BenchmarkPayload>
 /// <summary>A pass-through consume middleware used to vary the registered middleware count per dispatch.</summary>
 internal sealed class NoOpConsumeMiddleware : IConsumeMiddleware<ConsumeContext>
 {
-    public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+    public ValueTask<Result> InvokeAsync(ConsumeContext context, ConsumeNext next, CancellationToken cancellationToken)
     {
-        return next();
+        return next(cancellationToken);
     }
 }
 
 /// <summary>A pass-through publish middleware used to vary the registered middleware count per publish.</summary>
 internal sealed class NoOpPublishMiddleware : IPublishMiddleware<PublishContext>
 {
-    public ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+    public ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
     {
-        return next();
+        return next(cancellationToken);
     }
 }

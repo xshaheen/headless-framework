@@ -1487,7 +1487,7 @@ internal sealed class JobsExecutionTaskHandler
                                 Result result;
                                 if (_functionRegistry.Descriptors.TryGetValue(context.FunctionName, out var descriptor))
                                 {
-                                    async Task<Result> terminal(CancellationToken innerToken)
+                                    async ValueTask<Result> terminal(CancellationToken innerToken)
                                     {
                                         if (!await armBeforeInvokeAsync(innerToken).ConfigureAwait(false))
                                         {

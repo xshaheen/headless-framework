@@ -27,7 +27,7 @@ internal sealed class CriticalRequestLoggingBehavior(
     private readonly ILogger<CriticalRequestLoggingBehavior> _logger = Argument.IsNotNull(logger);
     private readonly bool _logPayloads = Argument.IsNotNull(payloadLogging).Enabled;
 
-    public async ValueTask<TResponse> Handle<TRequest, TResponse>(
+    public async ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
         TRequest request,
         RequestNext<TRequest, TResponse> next,
         CancellationToken cancellationToken
