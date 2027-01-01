@@ -140,6 +140,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                         t.IsCritical,
                         t.ReferenceKind,
                         t.ReferenceId,
+                        t.CreatedAt,
                     ]
                 )
             ) + _dialect.Render(new SqlClockedStatement($"SELECT {now};"));
@@ -311,6 +312,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                 int attemptCount;
                 RowLeaseState leaseState;
                 DateTimeOffset? leaseExpiresAt;
+                DateTimeOffset createdAt;
                 DateTimeOffset now;
 
                 await using (var lockCommand = _CreateCommand(connection, transaction, _lockByIdForClaimSql))
@@ -357,6 +359,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                         IsCritical = reader.GetBoolean(15),
                         Reference = _ReadReference(reader, 16),
                     };
+                    createdAt = await reader.GetFieldValueAsync<DateTimeOffset>(18, ct).ConfigureAwait(false);
 
                     await reader.NextResultAsync(ct).ConfigureAwait(false);
                     await reader.ReadAsync(ct).ConfigureAwait(false);
@@ -473,6 +476,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     LeaseGeneration = grant.Row!.Generation,
                     AttemptCount = attemptCount + 1,
                     CurrentSendStatus = status,
+                    SinceDispatch = now - createdAt,
                     Key = key,
                     Send = send,
                 };
@@ -1025,21 +1029,34 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             _storage.CreateConnection,
             async (connection, ct) =>
             {
-                var sql = new StringBuilder();
-                sql.Append("SELECT ").Append(_t.SendStatus).Append(", COUNT(*) FROM ").Append(_readTable);
-
+                // Each branch already names its status as a literal, so the parameter would only repeat it.
+                var filterQuery = query with { SendStatus = null };
                 var conditions = new List<string>();
-                _AppendQueryConditions(query, conditions);
+                _AppendQueryConditions(filterQuery, conditions);
+                var filter = string.Concat(conditions.Select(static condition => $" AND {condition}"));
 
-                if (conditions.Count > 0)
-                {
-                    sql.Append(" WHERE ").AppendJoin(" AND ", conditions);
-                }
+                // One row limit per status: a single GROUP BY reads every matching row before a cap can apply. The
+                // status is a literal because PostgreSQL plans a parameter without knowing how rare its value is.
+                // ORDER BY (SELECT NULL) satisfies an engine whose row limit needs an order without asking for a sort.
+                var sql = string.Join(
+                    " UNION ALL ",
+                    _CountedStatuses(query)
+                        .Select(status =>
+                        {
+                            var literal = NotificationLedgerTable.SendStatusLiteral(status);
 
-                sql.Append(" GROUP BY ").Append(_t.SendStatus).Append(';');
+                            return $"SELECT {literal}, COUNT(*) FROM (SELECT 1 AS hit FROM {_readTable} WHERE {_t.SendStatus} = {literal}{filter} ORDER BY (SELECT NULL) {_dialect.Limit("CountLimit")}) AS counted{literal}";
+                        })
+                );
 
-                await using var command = _CreateCommand(connection, transaction: null, sql.ToString());
-                _BindQueryParameters(command, query);
+                await using var command = _CreateCommand(connection, transaction: null, sql + ";");
+                _BindQueryParameters(command, filterQuery);
+                _dialect.AddParameter(
+                    command,
+                    "CountLimit",
+                    SqlColumnType.Int32,
+                    NotificationLedgerCount.DefaultCap + 1
+                );
 
                 var byStatus = new Dictionary<NotificationSendStatus, int>();
 
@@ -1047,12 +1064,8 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
 
                 while (await reader.ReadAsync(ct).ConfigureAwait(false))
                 {
-                    var status = (NotificationSendStatus)reader.GetInt16(0);
-                    var rawCount = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
-                    byStatus[status] =
-                        rawCount > NotificationLedgerCount.DefaultCap
-                            ? NotificationLedgerCount.DefaultCap + 1
-                            : (int)rawCount;
+                    var status = (NotificationSendStatus)reader.GetInt32(0);
+                    byStatus[status] = Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture);
                 }
 
                 static NotificationLedgerCount countFor(
@@ -1083,6 +1096,11 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             TimeProvider.System,
             cancellationToken
         );
+    }
+
+    private static NotificationSendStatus[] _CountedStatuses(NotificationLedgerQuery query)
+    {
+        return query.SendStatus is { } only ? [only] : Enum.GetValues<NotificationSendStatus>();
     }
 
     private async Task<NotificationLedgerInsertResult> _InsertOnceAsync(

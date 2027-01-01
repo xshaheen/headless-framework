@@ -254,7 +254,7 @@ Links already sent keep the parameter name they were written with. After you cha
 
 ### Ledger inspection
 
-Inject `INotificationLedgerInspector` for operator views, admin endpoints, and tests: `GetByIdAsync`, `GetByKeyAsync`, keyset-paged `ListAsync` (newest first, up to 500 per page), and per-status `CountAsync`. `NotificationLedgerQuery` also filters by `Reference` and by creation time: `CreatedFrom` is included, `CreatedBefore` is not, and `CreatedFrom` must be the earlier of the two. Reads run lock-free (`READPAST` on SQL Server) and never block writers. To expose a ready-made operator screen under `Headless.Dashboard`, install `Headless.Notifications.Dashboard` and call `dashboard.AddNotifications()`; see [Headless.Notifications.Dashboard](#headlessnotificationsdashboard).
+Inject `INotificationLedgerInspector` for operator views, admin endpoints, and tests: `GetByIdAsync`, `GetByKeyAsync`, keyset-paged `ListAsync` (newest first, up to 500 per page), and per-status `CountAsync`. `NotificationLedgerQuery` also filters by `Reference` and by creation time: `CreatedFrom` is included, `CreatedBefore` is not, and `CreatedFrom` must be the earlier of the two. `CountAsync` stops at 10,000 rows per status and sets `Capped`, so its cost stays small on a large ledger. A filter that few rows match, such as a rare `NotificationType` without a tenant, still has to read the rows it skips. Reads run lock-free (`READPAST` on SQL Server) and never block writers. To expose a ready-made operator screen under `Headless.Dashboard`, install `Headless.Notifications.Dashboard` and call `dashboard.AddNotifications()`; see [Headless.Notifications.Dashboard](#headlessnotificationsdashboard).
 
 ---
 
@@ -325,6 +325,28 @@ Set `NotificationsOptions` with `setup.ConfigureOptions()` (binding `Headless:No
 | `Retention.BatchSize` | `500` | Maximum rows deleted per retention batch (`1..4_000`) |
 | `Retention.MaxBatchesPerRun` | `20` | Maximum batches executed per retention pass (`1..1_000`) |
 | `Retention.MaxRunDuration` | 30 seconds | Soft monotonic time budget per retention pass (`(0, 10m]`) |
+
+### Metrics
+
+The runtime records under the `Headless.Notifications` meter (`NotificationsDiagnostics.MeterName`). Subscribe with `metrics.AddNotificationsInstrumentation()` (namespace `OpenTelemetry.Metrics`), or with `AddMeter` and the constant. `builder.AddHeadless()` with `OpenTelemetry.Enabled` already subscribes to every `Headless.*` meter. Nothing is recorded until something subscribes.
+
+| Instrument | Kind | Unit | Attributes | Meaning |
+| --- | --- | --- | --- | --- |
+| `headless.notifications.send.attempts` | Counter | `{attempt}` | `headless.notifications.channel`, `headless.notifications.outcome` (`sent`, `retrying`, `failed`, `unknown`, `denied`), `headless.notifications.failure_kind` when the attempt has one | Attempts whose outcome the ledger holds. |
+| `headless.notifications.send.delay` | Histogram | `s` | `headless.notifications.channel` | Time from dispatch until the provider accepted the send. |
+| `headless.notifications.delivery.updates` | Counter | `{update}` | `headless.notifications.channel`, `headless.notifications.delivery_status` (`queued`, `sent`, `delivered`, `opened`, `clicked`, `failed`, `bounced`, `complained`) | Callbacks that moved a send's delivery status. |
+| `headless.notifications.sweep.ended` | Counter | `{send}` | `headless.notifications.outcome` (`unknown`, `failed`) | Sends the [abandonment sweep](#abandonment-sweep) ended because no attempt finished them. |
+
+- **To count finished sends, leave out `retrying`.** A send that is retried twice and then sent adds two `retrying` attempts and one `sent`. Add `sweep.ended` for the sends no attempt finished.
+- **A send denied at dispatch is not an attempt.** `denied` counts only a send that was stopped at send time. To count the denials at dispatch, query the ledger.
+- **A send that expires before its attempt counts as `failed` with the kind `Expired`,** although the ledger's `AttemptCount` stays the same.
+- **`send.delay` includes every retry and its back-off,** and only a `sent` attempt records it. The start is the ledger row's creation time, so a dispatch inside a long unit of work also counts the time until the commit.
+- **One send can add several `delivery.updates`,** one for each status it moves through. A repeated or late callback adds nothing.
+- **`failure_kind` is the ledger's `FailureKind`,** so you can look a spike up with `INotificationLedgerInspector`. Your own channel sender must take it from a small fixed set. A value that is not a name, such as an address or a phone number, is recorded as `other`.
+
+The runtime never tags a tenant, a recipient, an event id, or a reference. The channel is recorded as your policy names it, so take channel names from a small fixed set and never build one from an address or a customer. For numbers per tenant, use `CountAsync` with a tenant filter.
+
+**Verify:** run the host with `metrics.AddNotificationsInstrumentation()` and the console or OTLP exporter, dispatch one notification, and read one `headless.notifications.send.attempts` point of `1` with your channel. In a test, record the meter with `TelemetryRecorder.ForMeterFactory(meterFactory, NotificationsDiagnostics.MeterName)` from `Headless.Testing`.
 
 ### Retention
 

@@ -620,6 +620,58 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>(TFixt
     }
 
     [Fact]
+    public async Task should_report_how_long_ago_a_claimed_send_was_dispatched()
+    {
+        await using var provider = await BuildServicesAsync();
+        var store = provider.GetRequiredService<INotificationLedgerStore>();
+        var key = _Key("t-age", $"evt-{Guid.NewGuid():N}", NotificationChannels.Email, "user", "u-age");
+        var inserted = await store.TryInsertAsync(_PendingInsert(key), null, AbortToken);
+        await Fixture.ShiftCreatedAtIntoPastAsync(inserted.SendId!.Value, TimeSpan.FromHours(3), AbortToken);
+
+        var claim = await store.ClaimForSendAsync(
+            inserted.SendId.Value,
+            TimeSpan.FromMinutes(2),
+            "worker-a",
+            AbortToken
+        );
+
+        claim.Status.Should().Be(NotificationClaimStatus.Claimed);
+        claim.SinceDispatch.Should().BeCloseTo(TimeSpan.FromHours(3), TimeSpan.FromMinutes(5));
+    }
+
+    [Fact]
+    public async Task should_count_only_the_status_a_query_asks_for()
+    {
+        await using var provider = await BuildServicesAsync();
+        var store = provider.GetRequiredService<INotificationLedgerStore>();
+        var inspector = provider.GetRequiredService<INotificationLedgerInspector>();
+        var eventId = $"evt-{Guid.NewGuid():N}";
+
+        foreach (
+            var (recipientId, status) in new[]
+            {
+                ("u-1", NotificationSendStatus.Pending),
+                ("u-2", NotificationSendStatus.Denied),
+                ("u-3", NotificationSendStatus.Denied),
+            }
+        )
+        {
+            var key = _Key("t-count", eventId, NotificationChannels.Email, "user", recipientId);
+            await store.TryInsertAsync(_PendingInsert(key) with { SendStatus = status }, null, AbortToken);
+        }
+
+        var query = new NotificationLedgerQuery { Tenant = NotificationTenantFilter.Of("t-count"), EventId = eventId };
+        var every = await inspector.CountAsync(query, AbortToken);
+        var denied = await inspector.CountAsync(query with { SendStatus = NotificationSendStatus.Denied }, AbortToken);
+
+        every.Pending.Should().Be(new NotificationLedgerCount(1, Capped: false));
+        every.Denied.Should().Be(new NotificationLedgerCount(2, Capped: false));
+        every.Total.Should().Be(new NotificationLedgerCount(3, Capped: false));
+        denied.Denied.Should().Be(new NotificationLedgerCount(2, Capped: false));
+        denied.Total.Should().Be(new NotificationLedgerCount(2, Capped: false));
+    }
+
+    [Fact]
     public async Task should_list_with_keyset_pagination_and_count_by_status()
     {
         await using var provider = await BuildServicesAsync();

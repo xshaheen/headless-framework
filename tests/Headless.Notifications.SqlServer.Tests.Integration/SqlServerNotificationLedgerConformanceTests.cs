@@ -270,6 +270,104 @@ public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotific
         planXml.Should().Contain("Index Seek").And.NotContain("PhysicalOp=\"Sort\"");
     }
 
+    [Theory]
+    [InlineData(
+        "SELECT COUNT(*) FROM (SELECT 1 AS hit FROM {0} WHERE [SendStatus] = 3 ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 10001 ROWS ONLY) AS counted;"
+    )]
+    [InlineData("SELECT TOP (51) [Id] FROM {0} WHERE [SendStatus] = 3 ORDER BY [CreatedAt] DESC, [Id] DESC;")]
+    public async Task should_read_one_status_from_its_index_without_sorting(string text)
+    {
+        await using var provider = await BuildServicesAsync();
+
+        await using var connection = new SqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        await using (var xmlOn = new SqlCommand("SET STATISTICS XML ON;", connection))
+        {
+            await xmlOn.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        // FORCESEEK fails the query when the index cannot seek on the predicate, whatever the table size.
+        var table =
+            $"[{HeadlessStorageDefaults.Schema}].[NotificationSends] WITH (FORCESEEK, INDEX(IX_NotificationSends_StatusInspect))";
+#pragma warning disable CA2100 // The text is built from constants and the inline test data only.
+        await using var query = new SqlCommand(string.Format(CultureInfo.InvariantCulture, text, table), connection);
+#pragma warning restore CA2100
+
+        string? planXml = null;
+        await using (var reader = await query.ExecuteReaderAsync(AbortToken))
+        {
+            do
+            {
+                while (await reader.ReadAsync(AbortToken))
+                {
+                    if (reader.GetValue(0) is string xml && xml.Contains("ShowPlanXML", StringComparison.Ordinal))
+                    {
+                        planXml = xml;
+                    }
+                }
+            } while (await reader.NextResultAsync(AbortToken));
+        }
+
+        planXml.Should().Contain("Index Seek").And.NotContain("PhysicalOp=\"Sort\"");
+    }
+
+    [Fact]
+    public async Task should_cap_only_the_status_that_has_more_rows_than_the_cap()
+    {
+        await using var provider = await BuildServicesAsync();
+        await using var connection = new SqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        // Exactly the cap failed, one more than the cap sent.
+        await using var insert = new SqlCommand(
+            $"""
+            WITH digits AS (SELECT v FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) AS d(v)),
+            numbers AS (
+                SELECT TOP (2 * @cap + 1) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n
+                FROM digits a CROSS JOIN digits b CROSS JOIN digits c CROSS JOIN digits d CROSS JOIN digits e
+            )
+            INSERT INTO [{HeadlessStorageDefaults.Schema}].[NotificationSends]
+                ([Id], [TenantId], [EventId], [NotificationType], [TemplateCode], [Channel], [RecipientKind],
+                 [RecipientId], [SendStatus], [CreatedAt], [UpdatedAt])
+            SELECT NEWID(), N't-cap', CONCAT(N'evt-', n), N'type', N'template', N'email', N'user', N'u',
+                   CASE WHEN n <= @cap THEN 3 ELSE 1 END, SYSDATETIMEOFFSET(), SYSDATETIMEOFFSET()
+            FROM numbers;
+            """,
+            connection
+        );
+        insert.Parameters.Add(new SqlParameter("cap", SqlDbType.Int) { Value = NotificationLedgerCount.DefaultCap });
+        await insert.ExecuteNonQueryAsync(AbortToken);
+
+        using var probe = new CommandProbe(static () => Task.CompletedTask);
+        var counts = await provider
+            .GetRequiredService<INotificationLedgerInspector>()
+            .CountAsync(new NotificationLedgerQuery { Tenant = NotificationTenantFilter.Of("t-cap") }, AbortToken);
+
+        counts.Failed.Should().Be(new NotificationLedgerCount(NotificationLedgerCount.DefaultCap, Capped: false));
+        counts.Sent.Should().Be(new NotificationLedgerCount(NotificationLedgerCount.DefaultCap, Capped: true));
+        counts.Total.Capped.Should().BeTrue();
+        // The same numbers come from a query that reads every row and is cut afterwards, so check the limit it sent.
+        probe
+            .CommandText!.Split("@CountLimit")
+            .Should()
+            .HaveCount(Enum.GetValues<NotificationSendStatus>().Length + 1, "every status has its own row limit");
+
+        using var oneStatusProbe = new CommandProbe(static () => Task.CompletedTask);
+        var onlyFailed = await provider
+            .GetRequiredService<INotificationLedgerInspector>()
+            .CountAsync(
+                new NotificationLedgerQuery
+                {
+                    Tenant = NotificationTenantFilter.Of("t-cap"),
+                    SendStatus = NotificationSendStatus.Failed,
+                },
+                AbortToken
+            );
+
+        onlyFailed.Total.Should().Be(counts.Failed);
+        oneStatusProbe.CommandText.Should().Contain("@CountLimit").And.NotContain("@QuerySendStatus");
+    }
+
     [Fact]
     public async Task should_not_report_locked_ledger_row_as_missing_on_get_by_id_or_key()
     {

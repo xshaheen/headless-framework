@@ -1,11 +1,15 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.Metrics;
 using System.Reflection;
 using Headless.Messaging;
 using Headless.Notifications;
+using Headless.Notifications.Internal;
 using Headless.Notifications.Testing;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
@@ -60,7 +64,39 @@ public sealed class NotificationOutcomeWriteTests : TestBase
         store.Writes.Should().Be(1);
     }
 
-    private static ServiceProvider _BuildProvider(TimeSpan leaseDuration)
+    [Fact]
+    public async Task should_measure_no_delay_when_the_ledger_refuses_the_second_write_of_a_sent_outcome()
+    {
+        var clock = new FakeTimeProvider();
+        var leaseDuration = TimeSpan.FromMinutes(2);
+        await using var provider = _BuildProvider(leaseDuration, services =>
+        {
+            services.AddSingleton<TimeProvider>(clock);
+            services.AddSingleton<INotificationChannelSender, AcceptingSender>();
+            services.AddSingleton<INotificationRenderer>(
+                new DelegateNotificationRenderer(
+                    static (_, _) => ValueTask.FromResult(RenderedNotification.ForCustom("body"))
+                )
+            );
+        });
+        using var recorder = TelemetryRecorder.ForMeterFactory(
+            provider.GetRequiredService<IMeterFactory>(),
+            NotificationsDiagnostics.MeterName
+        );
+        // The lease ends on the ledger's clock between the two writes.
+        var (executor, store) = _CreateExecutor(provider, writeLands: false, onFailure: () =>
+            clock.Advance(leaseDuration + TimeSpan.FromSeconds(1))
+        );
+        var sendId = await _InsertAsync(provider);
+
+        await _ExecuteAsync(executor, sendId, AbortToken);
+
+        store.Writes.Should().Be(2);
+        recorder.Of(NotificationsMetrics.SendAttemptsName).Should().BeEmpty();
+        recorder.Of(NotificationsMetrics.SendDelayName).Should().BeEmpty();
+    }
+
+    private static ServiceProvider _BuildProvider(TimeSpan leaseDuration, Action<IServiceCollection>? configure = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -73,6 +109,7 @@ public sealed class NotificationOutcomeWriteTests : TestBase
                 new DelegateNotificationRenderer((_, _) => throw new InvalidOperationException("database down"))
             );
         });
+        configure?.Invoke(services);
 
         return services.BuildServiceProvider();
     }
@@ -129,6 +166,17 @@ public sealed class NotificationOutcomeWriteTests : TestBase
 
     private async Task<NotificationSendRecord> _GetRecordAsync(ServiceProvider provider, Guid sendId) =>
         (await provider.GetRequiredService<INotificationLedgerInspector>().GetByIdAsync(sendId, AbortToken))!;
+
+    private sealed class AcceptingSender : INotificationChannelSender
+    {
+        public string Channel => NotificationChannels.Email;
+
+        public ValueTask<NotificationChannelSendResult> SendAsync(
+            NotificationRenderContext context,
+            RenderedNotification notification,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(NotificationChannelSendResult.Sent("pm-1"));
+    }
 
     /// <summary>Forwards every call, but reports the first outcome write as failed, whether or not it landed.</summary>
 #pragma warning disable CA1852 // False positive: DispatchProxy.Create derives a type from this class at run time.

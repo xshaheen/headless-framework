@@ -145,6 +145,12 @@ internal sealed record NotificationClaimResult
 
     public NotificationSendStatus CurrentSendStatus { get; init; }
 
+    /// <summary>
+    /// How long ago the send was dispatched, by the store's own clock; set when <see cref="Status"/> is
+    /// <see cref="NotificationClaimStatus.Claimed"/>.
+    /// </summary>
+    public TimeSpan SinceDispatch { get; init; }
+
     public NotificationLedgerKey? Key { get; init; }
 
     /// <summary>

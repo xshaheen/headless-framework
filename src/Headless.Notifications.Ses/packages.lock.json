@@ -371,7 +371,9 @@
           "Headless.Sql": "[1.0.0, )",
           "Headless.Sql.Abstractions": "[1.0.0, )",
           "Headless.UnitOfWork": "[1.0.0, )",
-          "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
+          "Headless.UnitOfWork.Abstractions": "[1.0.0, )",
+          "Microsoft.Extensions.Diagnostics": "[11.0.1, )",
+          "OpenTelemetry.Api": "[1.22.0, )"
         }
       },
       "headless.notifications.abstractions": {

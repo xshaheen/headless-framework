@@ -174,9 +174,13 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
         await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
 
-        // The table holds a few rows, which a sequential scan always reads faster.
-        await using var disableSeqScan = new NpgsqlCommand("SET enable_seqscan = off;", connection);
-        await disableSeqScan.ExecuteNonQueryAsync(AbortToken);
+        // For a few matching rows, scanning or sorting them is cheaper than reading an index in order. A plan still
+        // sorts with these settings off when no index has the order.
+        await using var preferOrderedIndex = new NpgsqlCommand(
+            "SET enable_seqscan = off; SET enable_bitmapscan = off; SET enable_sort = off;",
+            connection
+        );
+        await preferOrderedIndex.ExecuteNonQueryAsync(AbortToken);
 
         await using var explain = new NpgsqlCommand(
             $"""
@@ -192,6 +196,89 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
 
         var planJson = (string)(await explain.ExecuteScalarAsync(AbortToken))!;
         planJson.Should().Contain(index).And.NotContain("\"Sort\"");
+    }
+
+    [Theory]
+    [InlineData(
+        "SELECT COUNT(*) FROM (SELECT 1 AS hit FROM {0} WHERE send_status = 3 ORDER BY (SELECT NULL) LIMIT 10001) AS counted;"
+    )]
+    [InlineData("SELECT id FROM {0} WHERE send_status = 3 ORDER BY created_at DESC, id DESC LIMIT 51;")]
+    public async Task should_read_one_status_from_its_index_without_sorting(string query)
+    {
+        await using var provider = await BuildServicesAsync();
+
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        // For a few matching rows, scanning or sorting them is cheaper than reading an index in order. A plan still
+        // sorts with these settings off when no index has the order.
+        await using var preferOrderedIndex = new NpgsqlCommand(
+            "SET enable_seqscan = off; SET enable_bitmapscan = off; SET enable_sort = off;",
+            connection
+        );
+        await preferOrderedIndex.ExecuteNonQueryAsync(AbortToken);
+
+        var table = $"\"{HeadlessStorageDefaults.Schema}\".notification_sends";
+#pragma warning disable CA2100 // The text is built from constants and the inline test data only.
+        await using var explain = new NpgsqlCommand(
+            "EXPLAIN (FORMAT JSON) " + string.Format(CultureInfo.InvariantCulture, query, table),
+            connection
+        );
+#pragma warning restore CA2100
+
+        var planJson = (string)(await explain.ExecuteScalarAsync(AbortToken))!;
+        planJson.Should().Contain("ix_notification_sends_status_inspect").And.NotContain("\"Sort\"");
+    }
+
+    [Fact]
+    public async Task should_cap_only_the_status_that_has_more_rows_than_the_cap()
+    {
+        await using var provider = await BuildServicesAsync();
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        // Exactly the cap failed, one more than the cap sent.
+        await using var insert = new NpgsqlCommand(
+            $"""
+            INSERT INTO "{HeadlessStorageDefaults.Schema}".notification_sends
+                (id, tenant_id, event_id, notification_type, template_code, channel, recipient_kind, recipient_id,
+                 send_status, created_at, updated_at)
+            SELECT gen_random_uuid(), 't-cap', 'evt-' || n, 'type', 'template', 'email', 'user', 'u',
+                   CASE WHEN n <= @cap THEN 3 ELSE 1 END, now(), now()
+            FROM generate_series(1, 2 * @cap + 1) AS n;
+            """,
+            connection
+        );
+        insert.Parameters.AddWithValue("cap", NotificationLedgerCount.DefaultCap);
+        await insert.ExecuteNonQueryAsync(AbortToken);
+
+        using var probe = new CommandProbe(static () => Task.CompletedTask);
+        var counts = await provider
+            .GetRequiredService<INotificationLedgerInspector>()
+            .CountAsync(new NotificationLedgerQuery { Tenant = NotificationTenantFilter.Of("t-cap") }, AbortToken);
+
+        counts.Failed.Should().Be(new NotificationLedgerCount(NotificationLedgerCount.DefaultCap, Capped: false));
+        counts.Sent.Should().Be(new NotificationLedgerCount(NotificationLedgerCount.DefaultCap, Capped: true));
+        counts.Total.Capped.Should().BeTrue();
+        // The same numbers come from a query that reads every row and is cut afterwards, so check the limit it sent.
+        probe
+            .CommandText!.Split("@CountLimit")
+            .Should()
+            .HaveCount(Enum.GetValues<NotificationSendStatus>().Length + 1, "every status has its own row limit");
+
+        using var oneStatusProbe = new CommandProbe(static () => Task.CompletedTask);
+        var onlyFailed = await provider
+            .GetRequiredService<INotificationLedgerInspector>()
+            .CountAsync(
+                new NotificationLedgerQuery
+                {
+                    Tenant = NotificationTenantFilter.Of("t-cap"),
+                    SendStatus = NotificationSendStatus.Failed,
+                },
+                AbortToken
+            );
+
+        onlyFailed.Total.Should().Be(counts.Failed);
+        oneStatusProbe.CommandText.Should().Contain("@CountLimit").And.NotContain("@QuerySendStatus");
     }
 
     private async Task<long> _CountOutboxMessagesAsync(string publishedTable, Guid sendId)
