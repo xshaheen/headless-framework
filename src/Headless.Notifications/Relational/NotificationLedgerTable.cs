@@ -60,6 +60,9 @@ internal sealed class NotificationLedgerTable
         DeliveryFailureCode = column("DeliveryFailureCode");
         ReferenceKind = column("ReferenceKind");
         ReferenceId = column("ReferenceId");
+        RaisedFailures = column("RaisedFailures");
+        PendingFailures = column("PendingFailures");
+        FailureOccurredAt = column("FailureOccurredAt");
         LeaseGeneration = dialect.Quote(LeaseColumns.Generation);
         LeaseState = dialect.Quote(LeaseColumns.State);
         LeaseExpiresAt = dialect.Quote(LeaseColumns.ExpiresAt);
@@ -183,6 +186,15 @@ internal sealed class NotificationLedgerTable
     public string ReferenceKind { get; }
 
     public string ReferenceId { get; }
+
+    /// <summary>The bits of every failure kind the send ever raised for the application's handler.</summary>
+    public string RaisedFailures { get; }
+
+    /// <summary>The bits of the raised kinds that are still to be queued.</summary>
+    public string PendingFailures { get; }
+
+    /// <summary>When the earliest waiting kind occurred.</summary>
+    public string FailureOccurredAt { get; }
 
     public string LeaseGeneration { get; }
 

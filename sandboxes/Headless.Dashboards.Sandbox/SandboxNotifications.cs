@@ -12,7 +12,8 @@ namespace Headless.Dashboards.Sandbox;
 
 /// <summary>
 /// Notification dispatch scenarios for the sandbox: sends across host and tenant scopes across email, SMS, and push
-/// channels, including localized sends, a missing-destination denial, and a preference opt-out denial.
+/// channels, including localized sends, a missing-destination denial, and a preference opt-out denial, and an email that
+/// bounces for good and reaches the delivery-failure handler.
 /// </summary>
 public static class SandboxNotifications
 {
@@ -110,6 +111,53 @@ public static class SandboxNotifications
         return created;
     }
 
+    /// <summary>Dispatches one email of the tenant acme and reports it as bounced, as a provider's webhook would.</summary>
+    public static async Task<IReadOnlyList<string>> BounceAsync(
+        IServiceProvider provider,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(provider);
+
+        var stamp = provider
+            .GetRequiredService<TimeProvider>()
+            .GetUtcNow()
+            .ToUnixTimeMilliseconds()
+            .ToString(CultureInfo.InvariantCulture);
+
+        var result = await provider
+            .GetRequiredService<INotificationDispatcher>()
+            .DispatchAsync(
+                new NotificationRequest
+                {
+                    EventId = $"order-bounced:{stamp}",
+                    NotificationType = "orders.shipped",
+                    TemplateCode = "order_shipped",
+                    TenantId = "acme",
+                    Reference = new NotificationReference("order", stamp),
+                    Channels = [NotificationChannels.Email],
+                    Recipients = [new NotificationRecipient { Kind = "user", Id = "u-ada" }],
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        var callback = await provider
+            .GetRequiredService<INotificationCallbackProcessor>()
+            .ProcessAsync(
+                new NotificationCallbackRequest
+                {
+                    Provider = SandboxBounceVerifier.ProviderName,
+                    Channel = NotificationChannels.Email,
+                    CallbackToken = result.Entries[0].CallbackToken,
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return [.. _Summarize("acme", result), $"hard bounce -> {callback.Outcome}"];
+    }
+
     private static IEnumerable<string> _Summarize(string scope, NotificationDispatchResult result) =>
         result.Entries.Select(entry =>
             $"{scope} {entry.Channel} {entry.RecipientKind}:{entry.RecipientId} -> {entry.Outcome} ({entry.SendId})"
@@ -201,4 +249,73 @@ internal sealed class SandboxNotificationPreferenceProvider : INotificationPrefe
 
         return ValueTask.FromResult(NotificationPreferences.Default);
     }
+}
+
+/// <summary>
+/// Reports every callback as a hard bounce. It checks no signature, which is safe only because the sandbox maps no
+/// webhook endpoint and calls the processor itself.
+/// </summary>
+internal sealed class SandboxBounceVerifier(TimeProvider timeProvider) : INotificationWebhookVerifier
+{
+    public const string ProviderName = "sandbox";
+
+    public string Provider => ProviderName;
+
+    public string Channel => NotificationChannels.Email;
+
+    public ValueTask<NotificationWebhookVerificationResult> VerifyAndParseAsync(
+        NotificationCallbackRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        return ValueTask.FromResult(
+            NotificationWebhookVerificationResult.Verified([
+                new NotificationCallbackEvent
+                {
+                    CallbackToken = request.CallbackToken,
+                    DeliveryStatus = NotificationDeliveryStatus.Bounced,
+                    IsPermanent = true,
+                    OccurredAt = timeProvider.GetUtcNow(),
+                    FailureCode = "Permanent.General",
+                },
+            ])
+        );
+    }
+}
+
+/// <summary>Logs the failure. An application would stop using the address or delete the push token here.</summary>
+internal sealed partial class SandboxDeliveryFailureHandler(
+    ICurrentTenant currentTenant,
+    ILogger<SandboxDeliveryFailureHandler> logger
+) : INotificationDeliveryFailureHandler
+{
+    public ValueTask HandleAsync(NotificationDeliveryFailure failure, CancellationToken cancellationToken)
+    {
+        _LogFailure(
+            logger,
+            failure.Kind,
+            failure.FailureCode,
+            failure.Key.RecipientKind,
+            failure.Key.RecipientId,
+            currentTenant.Id,
+            failure.SendId
+        );
+
+        return ValueTask.CompletedTask;
+    }
+
+    [LoggerMessage(
+        EventId = 1,
+        Level = LogLevel.Information,
+        Message = "Delivery failure {Kind} ({FailureCode}) for {RecipientKind}:{RecipientId} in tenant {TenantId}, send {SendId}"
+    )]
+    private static partial void _LogFailure(
+        ILogger logger,
+        NotificationDeliveryFailureKind kind,
+        string? failureCode,
+        string recipientKind,
+        string recipientId,
+        string? tenantId,
+        Guid sendId
+    );
 }

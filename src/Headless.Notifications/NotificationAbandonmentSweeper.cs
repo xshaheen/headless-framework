@@ -10,10 +10,11 @@ namespace Headless.Notifications;
 
 /// <summary>
 /// Sweeps abandoned <see cref="NotificationSendStatus.Pending"/> and <see cref="NotificationSendStatus.Retrying"/>
-/// ledger rows through guarded updates.
+/// ledger rows through guarded updates, and queues the delivery failures whose first queueing did not finish.
 /// </summary>
 internal sealed class NotificationAbandonmentSweeper(
     INotificationLedgerStore store,
+    NotificationFailureQueue failures,
     NotificationRequestResolver resolver,
     IEnumerable<INotificationSendObserver> observers,
     NotificationsMetrics metrics,
@@ -51,6 +52,8 @@ internal sealed class NotificationAbandonmentSweeper(
                 );
             }
         }
+
+        await failures.EnqueuePendingAsync(batchSize, cancellationToken).ConfigureAwait(false);
 
         return result;
     }

@@ -105,7 +105,7 @@ public sealed class AppNotificationRenderer(AppDbContext db) : INotificationRend
 }
 ```
 
-**Verify:** on PostgreSQL or SQL Server, `dotnet MyApp.dll resources provision -k Schema` reports `Ok` for `<Provider>/headless/Notifications`, and `dotnet MyApp.dll describe` lists the `headless.notifications.sweep` recurring job and the `headless.notifications.dispatch` job, which are registered under either delivery. With `UseMessagingDelivery()`, it also lists the `headless.notifications.dispatch` Messaging consumer. In tests, register `UseInMemory()` and `AddNotificationTestHarness()`, dispatch a request, and assert with `NotificationTestHarness.WasDispatched(...)` and `GetLedgerRecordAsync(...)`.
+**Verify:** on PostgreSQL or SQL Server, `dotnet MyApp.dll resources provision -k Schema` reports `Ok` for `<Provider>/headless/Notifications`, and `dotnet MyApp.dll describe` lists the `headless.notifications.sweep` recurring job and the `headless.notifications.dispatch` job, which are registered under either delivery. A `headless.notifications.delivery_failure` job is listed too, and runs only with `UseJobsDelivery()` and a [failure handler](#delivery-failures). With `UseMessagingDelivery()`, it also lists the `headless.notifications.dispatch` Messaging consumer. In tests, register `UseInMemory()` and `AddNotificationTestHarness()`, dispatch a request, and assert with `NotificationTestHarness.WasDispatched(...)` and `GetLedgerRecordAsync(...)`.
 
 ## Agent Rules
 
@@ -125,6 +125,7 @@ public sealed class AppNotificationRenderer(AppDbContext db) : INotificationRend
 - **Keep channel policy, consent rules, and templates in your application.** Implement `INotificationPreferenceProvider` (for the built-in three-state merge + `IsCritical` bypass) or replace `INotificationChannelPolicy` for custom consent/matrix rules, and implement `INotificationRenderer` for send-time rendering.
 - **Use the ready-made callbacks for SES, Resend, and Twilio.** Install the provider's `Headless.Notifications.*` package instead of writing a verifier. Both register the same `(provider, channel)` pair, and the last one registered wins.
 - **Verify every webhook signature.** For any other provider, register an `INotificationWebhookVerifier` per `(provider, channel)` that validates the cryptographic signature over `NotificationCallbackRequest.RawBody`, `Headers`, and `RawQueryString` before returning events. Callbacks without a registered verifier return `UnknownProvider` (HTTP 404).
+- **React to dead addresses in `UseDeliveryFailureHandler<T>()`, not in an observer.** An observer runs once in the process that handled the callback, and its exception is only logged. The handler runs from the queue and is tried again. Make it safe to repeat. See [Delivery failures](#delivery-failures).
 - **Provision schema and seed jobs before serving traffic.** Run `resources provision` to create the ledger table and indexes, and `seed` (or `deploy`) to register the `headless.notifications.sweep` recurring job.
 
 ## Core Concepts
@@ -152,7 +153,7 @@ A queued delivery holds the send id and the tenant, and nothing else. Everything
 | The unit must be on | the Messaging storage's database | the Jobs store's database |
 | In-memory unit (`RunAsync(operation, ct)` without a connection) | joins with in-memory Messaging storage | throws `InvalidOperationException`: dispatch through `INotificationDispatcher` in such a test |
 
-The recurring sweep runs through Jobs under either delivery, so keep `AddHeadlessJobs` registered with `UseMessagingDelivery()` too. Without it the host does not start. Both notification jobs declare their own failure policy, so they need no `DefaultFailurePolicy`.
+The recurring sweep runs through Jobs under either delivery, so keep `AddHeadlessJobs` registered with `UseMessagingDelivery()` too. Without it the host does not start. Every notification job declares its own failure policy, so they need no `DefaultFailurePolicy`.
 
 ### Send-time steps
 
@@ -198,7 +199,7 @@ A failed send has two codes, because a provider can accept a message and lose it
 | `NotificationSendRecord` | Set by | Meaning |
 | --- | --- | --- |
 | `FailureCode` | The send attempt | The provider's code for the last failed attempt, such as Twilio's `21211` or SMTP's `550`. `null` when the provider gave none, after a successful attempt, and when the sweep or the expiry ended the send. |
-| `DeliveryFailureCode` | A delivery-status callback | The `NotificationCallbackEvent.FailureCode` of the callback that last advanced `DeliveryStatus`, such as a bounce type. `null` when that callback had none, so a `Complained` without a code clears the code of an earlier `Bounced`. |
+| `DeliveryFailureCode` | A delivery-status callback | The `NotificationCallbackEvent.FailureCode` of the callback that last advanced `DeliveryStatus`, such as a bounce type. `null` when that callback had none, so a `Complained` without a code clears the code of an earlier `Bounced`. With a [failure handler](#delivery-failures), a hard bounce also replaces the code of an earlier soft one. |
 
 - A code holds 1 to 128 ASCII letters, digits, `_`, `.`, `:`, or `-`. Anything else is stored as `null` without a log entry, because it can be a sentence or an address.
 - The code is the provider's own value without a prefix, so read it together with the channel and `SenderName`. The guides of [Email](emails.md), [SMS](sms.md), and [Push](push-notifications.md) list the source of `FailureCode` for each provider.
@@ -242,6 +243,8 @@ Recipient locale resolves at dispatch time through the shared `IRecipientLocaleR
 1. **Expired active leases:** `FencedRows.AbandonExpiredAsync` transitions expired `Active` leases to `Abandoned` and sets `send_status = Unknown` (the worker died while a provider call may have been in flight).
 2. **Abandoned idle rows:** unclaimed `Pending` or `Retrying` rows past `AbandonmentTimeout` or `ExpiresAt` transition to `Failed`.
 
+With a [failure handler](#delivery-failures), the sweep then queues the failures that an earlier attempt recorded but could not queue.
+
 A failed sweep does not retry (`NoRetryFailurePolicy`): the next minute's occurrence sweeps the same rows.
 
 ### Delivery-status callbacks
@@ -256,6 +259,8 @@ Return `NotificationWebhookVerificationResult.Unavailable(reason)` when your ver
 
 Set `NotificationCallbackEvent.FailureCode` in your verifier to the provider's code for a failed delivery. For a send the processor found, `NotificationCallbackItemResult` has the send's `Key`, `Reference`, and stored `DeliveryFailureCode`, so an observer can react to a bounce without reading the ledger.
 
+Set `NotificationCallbackEvent.IsPermanent` to `false` for a bounce the provider calls temporary, such as a full mailbox. `null` counts as permanent, and the value has no effect on any other status. The send is `Bounced` either way, but only a permanent bounce reaches the [failure handler](#delivery-failures).
+
 `NotificationsOptions.CallbackTokenQueryParameter` names the query parameter for the sender and the receiver: the sender appends the token to `CallbackBaseUrl` under that name, and the default processor reads it back. The processor takes the first non-blank token in this order and sets it as `NotificationCallbackRequest.CallbackToken` before it calls the verifier:
 
 1. The `CallbackToken` already on the request. The HTTP endpoints set it from the `callbackToken` argument (MVC only), then from the route value that `NotificationCallbackEndpointOptions.TokenRouteParameter` names.
@@ -264,6 +269,54 @@ Set `NotificationCallbackEvent.FailureCode` in your verifier to the provider's c
 When every source is blank, the verifier receives a `null` `CallbackToken`. The token is untrusted until your verifier decides that the signature covers it. If you register your own `INotificationCallbackProcessor`, it receives no query token in `CallbackToken` and must read `QueryParameters` itself.
 
 Links already sent keep the parameter name they were written with. After you change `CallbackTokenQueryParameter`, a callback to an older link no longer fills `CallbackToken`. A verifier that only copies that value then finds the send only through a `ProviderMessageId` that the send already stores.
+
+### Delivery failures
+
+Some failures say that an address or a device should not be used again. Register one handler to act on them, for example to delete a push token or to stop emailing a recipient:
+
+```csharp
+public sealed class AppDeliveryFailureHandler(AppDbContext db) : INotificationDeliveryFailureHandler
+{
+    public async ValueTask HandleAsync(NotificationDeliveryFailure failure, CancellationToken cancellationToken)
+    {
+        var userId = Guid.Parse(failure.Key.RecipientId);
+
+        if (failure.Kind == NotificationDeliveryFailureKind.UnregisteredToken)
+        {
+            // A token stored after the failed attempt started is a new one.
+            await db.DeviceTokens
+                .Where(x => x.UserId == userId && x.CreatedAt <= failure.OccurredAt)
+                .ExecuteDeleteAsync(cancellationToken);
+        }
+        else
+        {
+            await db.Users
+                .Where(x => x.Id == userId)
+                .ExecuteUpdateAsync(x => x.SetProperty(u => u.EmailBlockedAt, failure.OccurredAt), cancellationToken);
+        }
+    }
+}
+
+setup.UseDeliveryFailureHandler<AppDeliveryFailureHandler>();
+```
+
+| `NotificationDeliveryFailureKind` | Called when | `OccurredAt` |
+| --- | --- | --- |
+| `HardBounce` | A callback reports `Bounced` and does not call it temporary | The provider's time, or else when the callback arrived |
+| `Complaint` | A callback reports `Complained` | The same |
+| `UnregisteredToken` | The push service no longer knows the token, or calls it invalid, and the send ends as `Failed` | When the attempt started, before your resolver looked up the token |
+
+- **It is called at least once for each kind of a send,** in the send's tenant and in a scope of its own. The ledger records the failure first. When the process stops before it is queued, the next sweep that finds it a minute old queues it. So make the handler safe to repeat.
+- **A repeated or late callback does not call it again.** A hard bounce that follows a soft one does, although `DeliveryStatus` stays `Bounced`. A send that bounces and then gets a complaint calls it once for each.
+- **An exception runs it again:** once at once, and then ten times over about four hours. After that it ends as a failed message in Messaging or a failed job in Jobs, where you can run it again.
+- **The failure holds no address and no push token.** Look them up by `Key.RecipientKind` and `Key.RecipientId`. `FailureCode` is the provider's code, and is `null` when the provider gave none or a later status replaced it before the sweep queued the failure.
+- **Register it in every host that runs sends or receives callbacks.** A host without it records no failure, and nothing queues that failure later. A failure that reaches a host without a handler ends as a failed message or job, whose error names the missing call.
+- **One handler for each application.** A second `UseDeliveryFailureHandler` call throws `InvalidOperationException`.
+- **Twilio reports no bounce or complaint,** so an SMS never calls it.
+- **With `UseMessagingDelivery()`, `Development` and `Test` run it twice** for each failure on a database storage, because Messaging [rehearses consumers](messaging/storage.md#rehearsal-of-a-consumer). To stop that, call `setup.Tune("headless.notifications.delivery_failure", c => c.Rehearse(false))` inside `AddHeadlessMessaging`.
+- **The package keeps no suppression list.** Block the next send in your recipient resolver or channel policy, from what the handler stored.
+
+**Verify:** with `UseMessagingDelivery()`, `dotnet MyApp.dll describe` lists the `headless.notifications.delivery_failure` consumer only when a handler is registered. In a test, post a signed hard bounce to the callback endpoint and assert the change your handler makes.
 
 ### Ledger inspection
 
@@ -287,7 +340,7 @@ dotnet add package Headless.Notifications.Abstractions
 
 ## Headless.Notifications
 
-Core runtime, `AddHeadlessNotifications`, the Messaging consumer and the job that deliver a send (`headless.notifications.dispatch`), Jobs sweep (`headless.notifications.sweep`), built-in Email/SMS/Push channel senders, and shared relational ledger store.
+Core runtime, `AddHeadlessNotifications`, the Messaging consumer and the job that deliver a send (`headless.notifications.dispatch`), those that call the delivery-failure handler (`headless.notifications.delivery_failure`), Jobs sweep (`headless.notifications.sweep`), built-in Email/SMS/Push channel senders, and shared relational ledger store.
 
 ### Setup
 
@@ -313,7 +366,7 @@ builder.Services.AddHeadlessNotifications(setup =>
 });
 ```
 
-Application hooks registered through `UseRecipientResolver<T>()`, `UseRenderer<T>()`, `UseChannelPolicy<T>()`, `UsePreferenceProvider<T>()`, `UseRecipientLocaleResolver<T>()`, `AddChannelSender<T>()`, and `AddWebhookVerifier<T>()` default to `Scoped` lifetime and are resolved per dispatch/send/callback scope, so they can inject a scoped `DbContext` safely under `ValidateScopes = true`.
+Application hooks registered through `UseRecipientResolver<T>()`, `UseRenderer<T>()`, `UseChannelPolicy<T>()`, `UsePreferenceProvider<T>()`, `UseRecipientLocaleResolver<T>()`, `AddChannelSender<T>()`, `AddWebhookVerifier<T>()`, and `UseDeliveryFailureHandler<T>()` default to `Scoped` lifetime and are resolved per dispatch/send/callback/failure scope, so they can inject a scoped `DbContext` safely under `ValidateScopes = true`.
 
 **Verify:** invalid `NotificationsOptions` (non-positive durations, `MaxAttempts` outside 1..20, invalid `CallbackBaseUrl`, blank `CallbackTokenQueryParameter`) fail host start with `OptionsValidationException`.
 
@@ -511,6 +564,7 @@ app.MapNotificationCallback("/webhooks/ses", NotificationChannels.Email, SetupNo
 | `Complaint` | `Complained` | The complaint subtype, or else the feedback type, such as `abuse` |
 | `Reject`, `Rendering Failure` | `Failed` | `Reject`, `RenderingFailure` |
 
+- **Of the bounces, only permanent ones reach the [failure handler](#delivery-failures):** `bounceType` `Permanent`, not `Transient` or `Undetermined`. Every complaint in the table does too.
 - **Accepted without a change (`200`):** `DeliveryDelay`, a bounce with subtype `AutoReply` (an out-of-office reply means the email arrived), a complaint with feedback type `not-spam`, and every event without the callback tag, which belongs to an email sent outside notifications.
 - **`503`:** the signing certificate is unavailable or SNS did not confirm the subscription. SNS sends the message again.
 - **`404`:** the tag names no send, for example because retention deleted the row. SNS does not retry it.
@@ -553,6 +607,7 @@ Add the endpoint on the Webhooks page of the Resend dashboard, and store its sig
 | `email.failed` | `Failed` | The reason when it is a code, such as `reached_daily_quota` |
 | `email.suppressed` | `Failed` | The suppression type |
 
+- **Of the bounces, only permanent ones reach the [failure handler](#delivery-failures):** `type` `Permanent`, not `Transient` or `Undetermined`. `email.complained` does too. `email.suppressed` does not, because Resend already blocked the address.
 - **Accepted without a change (`200`):** `email.delivery_delayed`, a bounce with subtype `AutoReply`, any other event type, and every event without the callback tag. Resend disables an endpoint that keeps failing, so emails sent outside notifications must not answer an error.
 - **`404`:** the tag names no send. Resend retries it for about a day.
 - **`401`:** the signature is missing or wrong, or its timestamp is more than 5 minutes from the host's clock.

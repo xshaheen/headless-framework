@@ -18,6 +18,8 @@ internal static class PostgreSqlNotificationsSchemaContribution
     public const string RetentionIndexStepVersion = "3";
     public const string FailureCodesAndReferenceStepVersion = "4";
     public const string ListIndexesStepVersion = "5";
+    public const string DeliveryFailuresStepVersion = "6";
+    public const string PendingFailuresIndexStepVersion = "7";
 
     public static SchemaContribution Create(
         RelationalNotificationsOptions options,
@@ -148,6 +150,20 @@ internal static class PostgreSqlNotificationsSchemaContribution
                 INCLUDE ({t.TenantId});
             """;
 
+        var deliveryFailuresSql = $"""
+            ALTER TABLE {t.Table}
+                ADD COLUMN IF NOT EXISTS {t.RaisedFailures} smallint NOT NULL DEFAULT 0,
+                ADD COLUMN IF NOT EXISTS {t.PendingFailures} smallint NOT NULL DEFAULT 0,
+                ADD COLUMN IF NOT EXISTS {t.FailureOccurredAt} timestamptz NULL;
+            """;
+
+        // Empty unless a failure waits, so the sweep's check every minute costs one read however large the ledger is.
+        var pendingFailuresIndexSql = $"""
+            CREATE INDEX IF NOT EXISTS {name("IX_NotificationSends_PendingFailures")}
+                ON {t.Table} ({t.UpdatedAt}, {t.Id})
+                WHERE {t.PendingFailures} > 0;
+            """;
+
         return new SchemaContribution(
             feature: "Notifications",
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -179,6 +195,16 @@ internal static class PostgreSqlNotificationsSchemaContribution
                     ListIndexesStepVersion,
                     "Create the indexes that list sends by reference, by tenant, and by status.",
                     listIndexesSql
+                ),
+                new SchemaStep(
+                    DeliveryFailuresStepVersion,
+                    "Add the hard failures a send raised for the application's handler.",
+                    deliveryFailuresSql
+                ),
+                new SchemaStep(
+                    PendingFailuresIndexStepVersion,
+                    "Create the index that finds raised failures still to be queued.",
+                    pendingFailuresIndexSql
                 ),
             ],
             objects: [SchemaObject.Sequence(t.SequenceName), SchemaObject.Table(t.TableName)]

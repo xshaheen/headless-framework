@@ -12,8 +12,9 @@ internal sealed class ResendNotificationWebhookVerifier(
     TimeProvider timeProvider
 ) : INotificationWebhookVerifier
 {
-    // Resend sends through Amazon SES and keeps its bounce subtypes.
+    // Resend sends through Amazon SES and keeps its bounce types and subtypes.
     private const string _AutoReply = "AutoReply";
+    private const string _PermanentBounce = "Permanent";
 
     public string Provider => SetupNotificationsResend.ProviderName;
 
@@ -69,6 +70,10 @@ internal sealed class ResendNotificationWebhookVerifier(
                     DeliveryStatus = status,
                     FailureCode = failureCode,
                     OccurredAt = webhookEvent.CreatedAt == default ? null : webhookEvent.CreatedAt,
+                    IsPermanent =
+                        status == NotificationDeliveryStatus.Bounced
+                            ? webhookEvent.Data.Bounce?.Type is _PermanentBounce
+                            : null,
                 }
             )
             : NotificationWebhookVerificationResult.Verified();

@@ -276,6 +276,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
         long leaseGeneration,
         NotificationChannelSendResult result,
         bool canRetry,
+        NotificationFailureMark? failure,
         CancellationToken cancellationToken
     )
     {
@@ -380,15 +381,18 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                         NotificationFieldLimits.DenialReasonMaxLength
                     );
                 }
+
+                _ = entry.TryRaise(failure);
             }
 
             return ValueTask.FromResult(new NotificationOutcomeWriteResult(Applied: true));
         }
     }
 
-    public ValueTask<NotificationCallbackItemResult> ApplyCallbackEventAsync(
+    public ValueTask<NotificationCallbackWriteResult> ApplyCallbackEventAsync(
         string channel,
         NotificationCallbackEvent callbackEvent,
+        NotificationFailureMark? failure,
         CancellationToken cancellationToken
     )
     {
@@ -402,6 +406,9 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
             NotificationFieldLimits.ProviderMessageIdMaxLength
         );
         var tenantId = callbackEvent.TenantId ?? string.Empty;
+        var notFound = new NotificationCallbackWriteResult(
+            new NotificationCallbackItemResult { Outcome = NotificationCallbackOutcome.NotFound }
+        );
 
         lock (_gate)
         {
@@ -411,9 +418,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
             {
                 if (!_byCallbackToken.TryGetValue(callbackEvent.CallbackToken!, out sendId))
                 {
-                    return ValueTask.FromResult(
-                        new NotificationCallbackItemResult { Outcome = NotificationCallbackOutcome.NotFound }
-                    );
+                    return ValueTask.FromResult(notFound);
                 }
 
                 var matched = _byId[sendId];
@@ -426,9 +431,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                     )
                 )
                 {
-                    return ValueTask.FromResult(
-                        new NotificationCallbackItemResult { Outcome = NotificationCallbackOutcome.NotFound }
-                    );
+                    return ValueTask.FromResult(notFound);
                 }
             }
             else if (
@@ -436,9 +439,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 || !_byProviderMessageId.TryGetValue((tenantId, channel, providerMessageId), out sendId)
             )
             {
-                return ValueTask.FromResult(
-                    new NotificationCallbackItemResult { Outcome = NotificationCallbackOutcome.NotFound }
-                );
+                return ValueTask.FromResult(notFound);
             }
 
             var entry = _byId[sendId];
@@ -462,12 +463,18 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 _byProviderMessageId[providerKey] = entry.Id;
             }
 
-            if (canAdvance || shouldBindProviderId)
+            var raisesFailure = entry.TryRaise(failure);
+
+            if (canAdvance || (raisesFailure && callbackEvent.DeliveryStatus == previousStatus))
+            {
+                entry.DeliveryFailureCode = callbackEvent.FailureCode;
+            }
+
+            if (canAdvance || shouldBindProviderId || raisesFailure)
             {
                 if (canAdvance)
                 {
                     entry.DeliveryStatus = callbackEvent.DeliveryStatus;
-                    entry.DeliveryFailureCode = callbackEvent.FailureCode;
                 }
 
                 if (
@@ -484,20 +491,65 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
             }
 
             return ValueTask.FromResult(
-                new NotificationCallbackItemResult
-                {
-                    SendId = entry.Id,
-                    Outcome = canAdvance
-                        ? NotificationCallbackOutcome.Applied
-                        : NotificationCallbackOutcome.AlreadyAtOrBeyond,
-                    PreviousStatus = previousStatus,
-                    CurrentStatus = entry.DeliveryStatus,
-                    Key = entry.Key,
-                    DeliveryFailureCode = entry.DeliveryFailureCode,
-                    Reference = entry.Reference,
-                }
+                new NotificationCallbackWriteResult(
+                    new NotificationCallbackItemResult
+                    {
+                        SendId = entry.Id,
+                        Outcome = canAdvance
+                            ? NotificationCallbackOutcome.Applied
+                            : NotificationCallbackOutcome.AlreadyAtOrBeyond,
+                        PreviousStatus = previousStatus,
+                        CurrentStatus = entry.DeliveryStatus,
+                        Key = entry.Key,
+                        DeliveryFailureCode = entry.DeliveryFailureCode,
+                        Reference = entry.Reference,
+                    },
+                    raisesFailure
+                )
             );
         }
+    }
+
+    public ValueTask<IReadOnlyList<NotificationPendingFailures>> ListPendingFailuresAsync(
+        TimeSpan olderThan,
+        int batchSize,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_gate)
+        {
+            var cutoff = timeProvider.GetUtcNow() - olderThan;
+
+            return ValueTask.FromResult<IReadOnlyList<NotificationPendingFailures>>([
+                .. _byId
+                    .Values.Where(e => e.PendingFailures > 0 && e.UpdatedAt <= cutoff)
+                    .OrderBy(static e => e.UpdatedAt)
+                    .ThenBy(static e => e.Id)
+                    .Take(batchSize)
+                    .Select(static e => e.ToPendingFailures()),
+            ]);
+        }
+    }
+
+    public ValueTask ClearPendingFailureAsync(
+        Guid sendId,
+        NotificationDeliveryFailureKind kind,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_gate)
+        {
+            if (_byId.TryGetValue(sendId, out var entry))
+            {
+                entry.PendingFailures &= ~(int)kind;
+            }
+        }
+
+        return ValueTask.CompletedTask;
     }
 
     public ValueTask<NotificationSweepResult> SweepAbandonedAsync(
@@ -884,6 +936,41 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
         public DateTimeOffset? LastCallbackAt { get; set; }
         public DateTimeOffset? ExpiresAt { get; init; }
         public required RowLeaseSnapshot Lease { get; set; }
+        public int RaisedFailures { get; set; }
+        public int PendingFailures { get; set; }
+        public DateTimeOffset FailureOccurredAt { get; set; }
+
+        /// <summary>Raises the failure, unless the send raised that kind before.</summary>
+        public bool TryRaise(NotificationFailureMark? failure)
+        {
+            if (failure is not { } mark || (RaisedFailures & (int)mark.Kind) != 0)
+            {
+                return false;
+            }
+
+            if (PendingFailures == 0 || mark.OccurredAt < FailureOccurredAt)
+            {
+                FailureOccurredAt = mark.OccurredAt;
+            }
+
+            RaisedFailures |= (int)mark.Kind;
+            PendingFailures |= (int)mark.Kind;
+
+            return true;
+        }
+
+        public NotificationPendingFailures ToPendingFailures() =>
+            new()
+            {
+                SendId = Id,
+                Key = Key,
+                Reference = Reference,
+                Kinds = PendingFailures,
+                OccurredAt = FailureOccurredAt,
+                DeliveryStatus = DeliveryStatus,
+                FailureCode = FailureCode,
+                DeliveryFailureCode = DeliveryFailureCode,
+            };
 
         public NotificationClaimedSend ToClaimedSend() =>
             new()

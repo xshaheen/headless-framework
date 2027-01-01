@@ -17,9 +17,10 @@ namespace Tests;
 /// </summary>
 public sealed class NotificationDeliveryHostTests : TestBase
 {
-    // The third one is the runtime's own: the ledger can delete old rows, and Jobs runs that for every such package.
+    // The last one is the runtime's own: the ledger can delete old rows, and Jobs runs that for every such package.
     private static readonly string[] _Jobs =
     [
+        "headless.notifications.delivery_failure",
         "headless.notifications.dispatch",
         "headless.notifications.sweep",
         JobsRetentionOptions.RetentionJobName,
@@ -45,11 +46,13 @@ public sealed class NotificationDeliveryHostTests : TestBase
         await host.StopAsync(AbortToken);
     }
 
-    [Fact]
-    public async Task should_start_with_messaging_and_jobs_when_messaging_delivers()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_start_with_messaging_and_jobs_when_messaging_delivers(bool handlesFailures)
     {
         // given the jobs too, because the sweep runs through them under either delivery
-        using var host = _Build(static services =>
+        using var host = _Build(services =>
         {
             services.AddHeadlessJobs();
             services.AddHeadlessMessaging(static messaging =>
@@ -58,7 +61,15 @@ public sealed class NotificationDeliveryHostTests : TestBase
                 messaging.UseInMemoryStorage();
                 messaging.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
             });
-            services.AddHeadlessNotifications(static setup => setup.UseInMemory().UseMessagingDelivery());
+            services.AddHeadlessNotifications(setup =>
+            {
+                setup.UseInMemory().UseMessagingDelivery();
+
+                if (handlesFailures)
+                {
+                    setup.UseDeliveryFailureHandler<IdleHandler>();
+                }
+            });
         });
 
         // when
@@ -69,7 +80,14 @@ public sealed class NotificationDeliveryHostTests : TestBase
         // then
         var (jobs, consumers) = await _RegisteredAsync(host);
         jobs.Should().BeEquivalentTo(_Jobs);
-        consumers.Should().BeEquivalentTo("headless.notifications.dispatch");
+        consumers
+            .Should()
+            .BeEquivalentTo(
+                handlesFailures
+                    ? ["headless.notifications.dispatch", "headless.notifications.delivery_failure"]
+                    : ["headless.notifications.dispatch"],
+                "a queue for failures exists only where something reads it"
+            );
         await host.StopAsync(AbortToken);
     }
 
@@ -97,5 +115,11 @@ public sealed class NotificationDeliveryHostTests : TestBase
             sections.TryGetProperty(section, out var value)
                 ? [.. value.GetProperty(list).EnumerateArray().Select(item => item.GetProperty(property).GetString()!)]
                 : null;
+    }
+
+    private sealed class IdleHandler : INotificationDeliveryFailureHandler
+    {
+        public ValueTask HandleAsync(NotificationDeliveryFailure failure, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
     }
 }

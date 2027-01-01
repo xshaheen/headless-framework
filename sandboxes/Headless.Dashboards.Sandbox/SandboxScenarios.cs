@@ -128,6 +128,8 @@ public static class SandboxScenarios
             "Sequence numbers in the host scope and the tenants acme and globex: a gap-free yearly invoice with a closed previous-year partition, monthly fast orders, never-resetting tickets, a reported shipment count, and a quote counter under the default policy; returns each counter and its last number.",
         ["notifications"] =
             "Notification dispatches in the host scope and the tenants acme and globex across email, SMS, and push channels, including localized sends, a missing-destination denial, and a preference opt-out denial.",
+        ["notification-bounce"] =
+            "One email of the tenant acme that bounces for good: the ledger records it, and the delivery-failure handler gets it from the queue and logs it.",
         ["health-healthy"] = "The sandbox-dependency health check reports Healthy from its next probe on.",
         ["health-degraded"] = "The sandbox-dependency health check reports Degraded from its next probe on.",
         ["health-unhealthy"] = "The sandbox-dependency health check reports Unhealthy from its next probe on.",
@@ -250,6 +252,7 @@ public static class SandboxScenarios
             "idempotency" => await SandboxIdempotency.SeedAsync(provider, cancellationToken),
             "sequences" => await SandboxSequences.SeedAsync(provider, cancellationToken),
             "notifications" => await SandboxNotifications.SeedAsync(provider, cancellationToken),
+            "notification-bounce" => await SandboxNotifications.BounceAsync(provider, cancellationToken),
             "health-healthy" => _SetHealth(provider, HealthStatus.Healthy),
             "health-degraded" => _SetHealth(provider, HealthStatus.Degraded),
             "health-unhealthy" => _SetHealth(provider, HealthStatus.Unhealthy),

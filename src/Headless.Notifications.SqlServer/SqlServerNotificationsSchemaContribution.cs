@@ -18,6 +18,8 @@ internal static class SqlServerNotificationsSchemaContribution
     public const string RetentionIndexStepVersion = "3";
     public const string FailureCodesAndReferenceStepVersion = "4";
     public const string ListIndexesStepVersion = "5";
+    public const string DeliveryFailuresStepVersion = "6";
+    public const string PendingFailuresIndexStepVersion = "7";
 
     private const string _KeyCollation = "Latin1_General_100_BIN2";
 
@@ -54,6 +56,7 @@ internal static class SqlServerNotificationsSchemaContribution
         var ixReference = $"IX_{t.TableName}_Reference";
         var ixTenantInspect = $"IX_{t.TableName}_TenantInspect";
         var ixStatusInspect = $"IX_{t.TableName}_StatusInspect";
+        var ixPendingFailures = $"IX_{t.TableName}_PendingFailures";
 
         var sql = $"""
             IF OBJECT_ID(N'{sequenceName}', N'SO') IS NULL
@@ -187,6 +190,25 @@ internal static class SqlServerNotificationsSchemaContribution
                     INCLUDE ({t.TenantId});
             """;
 
+        var deliveryFailuresSql = $"""
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("RaisedFailures")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.RaisedFailures} smallint NOT NULL DEFAULT 0;
+
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("PendingFailures")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.PendingFailures} smallint NOT NULL DEFAULT 0;
+
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("FailureOccurredAt")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.FailureOccurredAt} datetimeoffset(7) NULL;
+            """;
+
+        // Empty unless a failure waits, so the sweep's check every minute costs one read however large the ledger is.
+        var pendingFailuresIndexSql = $"""
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{ixPendingFailures}')
+                CREATE NONCLUSTERED INDEX {dialect.Quote(ixPendingFailures)}
+                    ON {t.Table} ({t.UpdatedAt}, {t.Id})
+                    WHERE {t.PendingFailures} > 0;
+            """;
+
         return new SchemaContribution(
             feature: "Notifications",
             dialect: SqlServerSchemaDialect.Instance,
@@ -218,6 +240,16 @@ internal static class SqlServerNotificationsSchemaContribution
                     ListIndexesStepVersion,
                     "Create the indexes that list sends by reference, by tenant, and by status.",
                     listIndexesSql
+                ),
+                new SchemaStep(
+                    DeliveryFailuresStepVersion,
+                    "Add the hard failures a send raised for the application's handler.",
+                    deliveryFailuresSql
+                ),
+                new SchemaStep(
+                    PendingFailuresIndexStepVersion,
+                    "Create the index that finds raised failures still to be queued.",
+                    pendingFailuresIndexSql
                 ),
             ],
             objects: [SchemaObject.Sequence(t.SequenceName), SchemaObject.Table(t.TableName)]
