@@ -251,7 +251,7 @@ internal sealed class CsvTabularReader : ITabularRowReader
                     headers = new string[count];
                     for (var i = 0; i < count; i++)
                     {
-                        headers[i] = _ReadCell(reader, i, options.TrimWhitespace) ?? "";
+                        headers[i] = _ReadCell(reader, i, options.TrimWhitespace, limits, rowCounter.FileRow) ?? "";
                     }
                 }
                 else
@@ -288,7 +288,7 @@ internal sealed class CsvTabularReader : ITabularRowReader
                     var allEmpty = true;
                     for (var i = 0; i < count; i++)
                     {
-                        var cell = _ReadCell(reader, i, options.TrimWhitespace);
+                        var cell = _ReadCell(reader, i, options.TrimWhitespace, limits, candidateRowNumber);
                         candidateRow[i] = cell;
                         if (!string.IsNullOrEmpty(cell))
                         {
@@ -414,7 +414,7 @@ internal sealed class CsvTabularReader : ITabularRowReader
 
             for (var i = 0; i < fieldCount; i++)
             {
-                var cell = _ReadCell(_reader, i, _options.TrimWhitespace);
+                var cell = _ReadCell(_reader, i, _options.TrimWhitespace, _limits, candidateRowNumber);
                 values[i] = cell;
                 if (!string.IsNullOrEmpty(cell))
                 {
@@ -502,12 +502,20 @@ internal sealed class CsvTabularReader : ITabularRowReader
             );
     }
 
-    private static string? _ReadCell(CsvReader reader, int index, bool trim)
+    private static string? _ReadCell(CsvReader reader, int index, bool trim, TabularLimitsOptions limits, int rowNumber)
     {
         var value = reader.GetString(index);
         if (string.IsNullOrEmpty(value))
         {
             return value;
+        }
+
+        if (value.Length > limits.MaxFieldLength)
+        {
+            throw new TabularException(
+                TabularErrors.TabularFieldLengthExceeded(rowNumber, limits.MaxFieldLength.Value),
+                rowNumber: rowNumber
+            );
         }
 
         return trim ? value.Trim() : value;

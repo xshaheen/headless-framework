@@ -283,6 +283,218 @@ public sealed class CsvTolerantTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task should_stop_at_the_column_limit_without_reading_the_rest_of_the_record()
+    {
+        var row = new StringBuilder("a,b\n").Insert(4, "x,", 10_000_000).ToString();
+
+        var (rows, exception, bytesRead) = await _ReadUntilFailureAsync(Encoding.UTF8.GetBytes(row), _Bounded());
+
+        rows.Should().ContainSingle().Which.Values.Should().Equal("a", "b");
+        exception.Code.Should().Be(TabularErrors.Codes.TabularColumnLimitExceeded);
+        exception.RowNumber.Should().Be(2);
+        bytesRead.Should().BeLessThan(100_000);
+    }
+
+    [Fact]
+    public async Task should_stop_at_the_field_limit_when_a_quote_never_closes()
+    {
+        var input = Encoding.UTF8.GetBytes("a,b\n1,\"" + new string('x', 20_000_000));
+
+        var (rows, exception, bytesRead) = await _ReadUntilFailureAsync(input, _Bounded(maxFieldLength: 1_000));
+
+        rows.Should().ContainSingle().Which.Values.Should().Equal("a", "b");
+        exception.Code.Should().Be(TabularErrors.Codes.TabularFieldLengthExceeded);
+        exception.RowNumber.Should().Be(2);
+        bytesRead.Should().BeLessThan(100_000);
+    }
+
+    [Fact]
+    public async Task should_return_a_row_of_fields_that_exceed_the_field_limit_only_together()
+    {
+        // Each value is exactly at the limit, and the quotes around it do not count.
+        var field = new string('x', 998) + "\"\"y";
+        var text = string.Join(',', Enumerable.Repeat($"\"{field}\"", 200));
+        var options = new TabularReadOptions
+        {
+            QuoteMode = TabularQuoteMode.Tolerant,
+            HasHeaderRow = false,
+            Limits = new TabularLimitsOptions { MaxFieldLength = 1_000 },
+        };
+
+        await using var reader = await _OpenAsync(text, options);
+        var row = (await _ReadAllAsync(reader)).Should().ContainSingle().Which;
+
+        row.Values.Should().HaveCount(200).And.OnlyContain(static value => value!.Length == 1_000);
+    }
+
+    [Theory]
+    [InlineData("12345")]
+    [InlineData("\"12345\"")]
+    [InlineData("\"12\"345")]
+    [InlineData("\"123\"\"4\"")]
+    public async Task should_refuse_a_field_over_the_limit_in_every_form(string field)
+    {
+        var (rows, exception, _) = await _ReadUntilFailureAsync(
+            Encoding.UTF8.GetBytes($"1234,1234\n1,{field}\n"),
+            _Bounded(maxFieldLength: 4)
+        );
+
+        rows.Should().ContainSingle();
+        exception.Code.Should().Be(TabularErrors.Codes.TabularFieldLengthExceeded);
+        exception.RowNumber.Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData(TabularQuoteMode.Strict, true)]
+    [InlineData(TabularQuoteMode.Strict, false)]
+    [InlineData(TabularQuoteMode.Lenient, true)]
+    [InlineData(TabularQuoteMode.Lenient, false)]
+    [InlineData(TabularQuoteMode.Tolerant, true)]
+    [InlineData(TabularQuoteMode.Tolerant, false)]
+    public async Task should_enforce_the_field_limit_in_every_quote_mode(TabularQuoteMode mode, bool hasHeaderRow)
+    {
+        foreach (var (text, rowNumber) in new[] { ("12345,b\n", 1), ("a,b\n1,2\n3,12345\n", 3) })
+        {
+            var options = new TabularReadOptions
+            {
+                QuoteMode = mode,
+                HasHeaderRow = hasHeaderRow,
+                Limits = new TabularLimitsOptions { MaxFieldLength = 4 },
+            };
+
+            var (_, exception, _) = await _ReadUntilFailureAsync(Encoding.UTF8.GetBytes(text), options);
+
+            exception.Code.Should().Be(TabularErrors.Codes.TabularFieldLengthExceeded);
+            exception.RowNumber.Should().Be(rowNumber);
+        }
+    }
+
+    [Fact]
+    public async Task should_not_apply_the_column_limit_to_skipped_rows()
+    {
+        var options = new TabularReadOptions
+        {
+            QuoteMode = TabularQuoteMode.Tolerant,
+            HeaderRowIndex = 2,
+            StartRow = 4,
+            Limits = new TabularLimitsOptions { MaxColumns = 2 },
+        };
+
+        await using var reader = await _OpenAsync("t,i,t,l,e\na,b\nu,n,i,t\n1,2\n", options);
+
+        reader.Headers.Should().Equal("a", "b");
+        (await _ReadAllAsync(reader)).Should().ContainSingle().Which.Values.Should().Equal("1", "2");
+    }
+
+    [Fact]
+    public async Task should_return_the_rows_before_an_invalid_byte_and_report_its_row()
+    {
+        var manyRows = string.Concat(Enumerable.Repeat("1,2\n", 20_000));
+        (string Before, int GoodRows, int RowNumber)[] cases =
+        [
+            ("", 0, 1),
+            ("a,b\n1,2\n3,", 2, 3),
+            ("a,b\r1,2\r", 2, 3),
+            (manyRows, 20_000, 20_001),
+            ("a,b\n1,\"first\nsecond\n", 1, 2),
+            ("a,b\n1,\"" + new string('\n', 40_000), 1, 2),
+        ];
+
+        // 0xFF is never valid in UTF-8, and a low surrogate without a high one is never valid in UTF-16.
+        (Encoding Encoding, byte[] Invalid)[] encodings = [(Encoding.UTF8, [0xFF]), (Encoding.Unicode, [0x00, 0xDC])];
+        foreach (var (encoding, invalid) in encodings)
+        {
+            foreach (var (before, goodRows, rowNumber) in cases)
+            {
+                byte[] input =
+                [
+                    .. encoding.GetPreamble(),
+                    .. encoding.GetBytes(before),
+                    .. invalid,
+                    .. encoding.GetBytes("\n5,6\n"),
+                ];
+
+                var (rows, exception, _) = await _ReadUntilFailureAsync(input, _Bounded());
+
+                rows.Should().HaveCount(goodRows);
+                exception.Code.Should().Be(TabularErrors.Codes.TabularInvalidEncoding);
+                exception.RowNumber.Should().Be(rowNumber);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task should_report_the_row_of_a_character_cut_off_at_the_end_of_the_file()
+    {
+        byte[] input = [.. "a,b\n1,2\n3,"u8, 0xD8];
+
+        var (rows, exception, _) = await _ReadUntilFailureAsync(input, _Bounded());
+
+        rows.Should().HaveCount(2);
+        exception.Code.Should().Be(TabularErrors.Codes.TabularInvalidEncoding);
+        exception.RowNumber.Should().Be(3);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task should_decode_characters_split_between_stream_reads(int bytesPerRead)
+    {
+        const string text = "اسم,😀\n\"قيمة\",é\n";
+        foreach (var encoding in new[] { Encoding.UTF8, Encoding.Unicode })
+        {
+            await using var stream = new CountingStream(
+                [.. encoding.GetPreamble(), .. encoding.GetBytes(text)],
+                bytesPerRead
+            );
+            await using var reader = await _CreateReader().OpenAsync(stream, TabularFormat.Csv, _Bounded(), AbortToken);
+
+            var rows = await _ReadAllAsync(reader);
+
+            rows.Should().HaveCount(2);
+            rows[0].Values.Should().Equal("اسم", "😀");
+            rows[1].Values.Should().Equal("قيمة", "é");
+        }
+    }
+
+    private static TabularReadOptions _Bounded(int? maxFieldLength = null) =>
+        new()
+        {
+            QuoteMode = TabularQuoteMode.Tolerant,
+            HasHeaderRow = false,
+            SkipEmptyRows = false,
+            Delimiter = ",",
+            Limits = new TabularLimitsOptions
+            {
+                MaxColumns = 3,
+                MaxRecordLength = 64 * 1024 * 1024,
+                MaxFieldLength = maxFieldLength,
+            },
+        };
+
+    private async Task<(List<TabularRow> Rows, TabularException Exception, long BytesRead)> _ReadUntilFailureAsync(
+        byte[] input,
+        TabularReadOptions options
+    )
+    {
+        await using var stream = new CountingStream(input);
+        var rows = new List<TabularRow>();
+
+        var act = async () =>
+        {
+            await using var reader = await _CreateReader().OpenAsync(stream, TabularFormat.Csv, options, AbortToken);
+            await foreach (var row in reader.ReadRowsAsync(AbortToken))
+            {
+                rows.Add(row);
+            }
+        };
+
+        var exception = (await act.Should().ThrowAsync<TabularException>()).Which;
+
+        return (rows, exception, stream.BytesRead);
+    }
+
     private static TabularReadOptions _Raw(bool hasHeaderRow, bool skipEmptyRows = false) =>
         new()
         {
@@ -309,4 +521,19 @@ public sealed class CsvTolerantTests : TestBase
 
     private static ITabularReader _CreateReader() =>
         new ServiceCollection().AddHeadlessTabular().BuildServiceProvider().GetRequiredService<ITabularReader>();
+
+    /// <summary>Counts the bytes it hands out, at most <c>bytesPerRead</c> at a time.</summary>
+    private sealed class CountingStream(byte[] content, int bytesPerRead = int.MaxValue) : MemoryStream(content)
+    {
+        public long BytesRead { get; private set; }
+
+        // Every other read of a derived MemoryStream ends here.
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = base.Read(buffer, offset, Math.Min(count, bytesPerRead));
+            BytesRead += read;
+
+            return read;
+        }
+    }
 }

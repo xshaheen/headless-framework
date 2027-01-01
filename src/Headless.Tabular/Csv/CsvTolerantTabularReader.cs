@@ -20,7 +20,6 @@ internal sealed class CsvTolerantTabularReader : ITabularRowReader
     private const int _DetectionLines = 32;
 
     private readonly PreparedCsvInput _input;
-    private readonly TextReader _text;
     private readonly CsvTolerantParser _parser;
     private readonly TabularReadOptions _options;
     private readonly TabularLimitsOptions _limits;
@@ -36,7 +35,6 @@ internal sealed class CsvTolerantTabularReader : ITabularRowReader
 
     private CsvTolerantTabularReader(
         PreparedCsvInput input,
-        TextReader text,
         CsvTolerantParser parser,
         char delimiter,
         string directiveLine,
@@ -46,7 +44,6 @@ internal sealed class CsvTolerantTabularReader : ITabularRowReader
     )
     {
         _input = input;
-        _text = text;
         _parser = parser;
         _options = options;
         _limits = limits;
@@ -79,34 +76,21 @@ internal sealed class CsvTolerantTabularReader : ITabularRowReader
         var requestedDelimiter = CsvDelimiter.ParseOptional(options.Delimiter, nameof(options.Delimiter));
 
         var input = await TabularEncodingGuard
-            .PrepareAsync(stream, options, limits.MaxBytes, cancellationToken)
+            .PrepareEncodedAsync(stream, options, limits.MaxBytes, cancellationToken)
             .ConfigureAwait(false);
-        TextReader? text = null;
         CsvTolerantParser? parser = null;
 
         try
         {
-#pragma warning disable CA2000 // False positive: the returned reader owns the text reader, and the catch block disposes it on failure.
-            text = input.TextReader
-                ?? new StreamReader(
-                    input.Stream!,
-                    // No preamble: the guard already removed the byte order mark, and a second one is data.
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
-                    detectEncodingFromByteOrderMarks: false,
-                    bufferSize: _DetectionChars,
-                    leaveOpen: true
-                );
-#pragma warning restore CA2000
-
+            var text = new StrictTextDecoder(input.Stream!, input.Encoding);
             var prefix = await _ReadPrefixAsync(text, cancellationToken).ConfigureAwait(false);
             var directiveLength = _FindDirective(prefix, requestedDelimiter, out var directiveDelimiter);
             var body = prefix[directiveLength..];
             var delimiter = requestedDelimiter ?? directiveDelimiter ?? _DetectDelimiter(body);
 
-            parser = new CsvTolerantParser(text, body, delimiter, limits.MaxRecordLength, options.IncludeRawRecords);
+            parser = new CsvTolerantParser(text, body, delimiter, limits, options.IncludeRawRecords);
             var reader = new CsvTolerantTabularReader(
                 input,
-                text,
                 parser,
                 delimiter,
                 prefix[..directiveLength],
@@ -118,17 +102,10 @@ internal sealed class CsvTolerantTabularReader : ITabularRowReader
 
             return reader;
         }
-        catch (Exception ex)
+        catch
         {
             parser?.Dispose();
-            text?.Dispose();
             await input.DisposeAsync().ConfigureAwait(false);
-
-            if (ex is DecoderFallbackException)
-            {
-                throw new TabularException(TabularErrors.TabularInvalidEncoding(), ex);
-            }
-
             throw;
         }
     }
@@ -160,7 +137,6 @@ internal sealed class CsvTolerantTabularReader : ITabularRowReader
 
         _disposed = true;
         _parser.Dispose();
-        _text.Dispose();
         await _input.DisposeAsync().ConfigureAwait(false);
     }
 
@@ -173,7 +149,7 @@ internal sealed class CsvTolerantTabularReader : ITabularRowReader
             return;
         }
 
-        while (await _ReadRecordAsync(cancellationToken).ConfigureAwait(false))
+        while (await _parser.ReadAsync(_options.HeaderRowIndex, cancellationToken).ConfigureAwait(false))
         {
             if (_parser.RecordNumber < _options.HeaderRowIndex || _IsBlank())
             {
@@ -181,7 +157,6 @@ internal sealed class CsvTolerantTabularReader : ITabularRowReader
                 continue;
             }
 
-            _EnsureColumnLimit();
             _headers = _ReadValues(_parser.FieldCount, out _)!;
             _headerIndex = TabularHeaders.BuildIndex(_headers);
             CsvSource = _DescribeSource(_TakeRawRecord(), trailingText: null);
@@ -193,7 +168,7 @@ internal sealed class CsvTolerantTabularReader : ITabularRowReader
 
     private async ValueTask<TabularRow?> _ReadRowAsync(CancellationToken cancellationToken, bool namesColumns = false)
     {
-        while (await _ReadRecordAsync(cancellationToken).ConfigureAwait(false))
+        while (await _parser.ReadAsync(_startRow, cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -205,11 +180,6 @@ internal sealed class CsvTolerantTabularReader : ITabularRowReader
             }
 
             var fieldCount = isBlank ? 0 : _parser.FieldCount;
-            if (!isBlank)
-            {
-                _EnsureColumnLimit();
-            }
-
             var values = _ReadValues(fieldCount, out var allEmpty);
 
             // A record of delimiters only, such as ",,,,", is empty too, as it is for an .xlsx row.
@@ -242,31 +212,8 @@ internal sealed class CsvTolerantTabularReader : ITabularRowReader
         return null;
     }
 
-    private async ValueTask<bool> _ReadRecordAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await _parser.ReadAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (DecoderFallbackException ex)
-        {
-            throw new TabularException(TabularErrors.TabularInvalidEncoding(), ex);
-        }
-    }
-
     // A line of only tabs is a record of empty cells in a tab-separated file, so the parser does not call it whitespace.
     private bool _IsBlank() => _parser.FieldCount == 0 || (_options.TrimWhitespace && _parser.IsWhitespace);
-
-    private void _EnsureColumnLimit()
-    {
-        if (_parser.FieldCount > _limits.MaxColumns)
-        {
-            throw new TabularException(
-                TabularErrors.TabularColumnLimitExceeded(_limits.MaxColumns),
-                rowNumber: _parser.RecordNumber
-            );
-        }
-    }
 
     private string?[] _ReadValues(int fieldCount, out bool allEmpty)
     {
@@ -327,13 +274,23 @@ internal sealed class CsvTolerantTabularReader : ITabularRowReader
             TrailingText = trailingText,
         };
 
-    private static async ValueTask<string> _ReadPrefixAsync(TextReader text, CancellationToken cancellationToken)
+    private static async ValueTask<string> _ReadPrefixAsync(StrictTextDecoder text, CancellationToken cancellationToken)
     {
         var buffer = new char[_DetectionChars];
         var length = 0;
         while (length < buffer.Length && buffer.AsSpan(0, length).Count('\n') < _DetectionLines)
         {
-            var read = await text.ReadAsync(buffer.AsMemory(length), cancellationToken).ConfigureAwait(false);
+            int read;
+            try
+            {
+                read = await text.ReadAsync(buffer.AsMemory(length), cancellationToken).ConfigureAwait(false);
+            }
+            catch (DecoderFallbackException)
+            {
+                // The parser reads on from here and fails on the same byte, when it knows the row.
+                break;
+            }
+
             if (read == 0)
             {
                 break;

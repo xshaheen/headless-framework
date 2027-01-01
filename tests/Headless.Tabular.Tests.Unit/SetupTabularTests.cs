@@ -85,6 +85,7 @@ public sealed class SetupTabularTests : TestBase
             new() { MaxColumns = 0 },
             new() { MaxColumns = 16_385 },
             new() { MaxRecordLength = 0 },
+            new() { MaxFieldLength = 0 },
             new() { Zip = new TabularZipLimitsOptions { MaxEntries = 0 } },
             new() { Zip = new TabularZipLimitsOptions { MaxCentralDirectoryBytes = 0 } },
             new() { Zip = new TabularZipLimitsOptions { MaxUncompressedBytes = 0 } },

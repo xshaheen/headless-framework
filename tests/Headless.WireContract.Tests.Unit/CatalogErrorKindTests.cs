@@ -46,6 +46,7 @@ public sealed class CatalogErrorKindTests : TestBase
             "g:tabular_formula_error",
             "g:tabular_import_handler_not_found",
             "g:tabular_import_invalid_headers",
+            "g:tabular_field_length_exceeded",
             "g:tabular_invalid_archive",
             "g:tabular_invalid_encoding",
             "g:tabular_malformed_record",

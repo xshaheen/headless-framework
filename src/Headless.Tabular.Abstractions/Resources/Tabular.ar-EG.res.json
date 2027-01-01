@@ -7,6 +7,7 @@
     "tabular_row_limit_exceeded": "عدد الصفوف في الملف أكبر من الحد المسموح وهو {@maxRows} صف.",
     "tabular_column_limit_exceeded": "عدد الأعمدة في الملف أكبر من الحد المسموح وهو {@maxColumns} عمود.",
     "tabular_record_length_exceeded": "الصف {@rowNumber} أطول من الحد المسموح وهو {@maxRecordLength} حرف.",
+    "tabular_field_length_exceeded": "الصف {@rowNumber} فيه خانة أطول من الحد المسموح وهو {@maxFieldLength} حرف.",
     "tabular_zip_entry_limit_exceeded": "ملف .xlsx فيه ملفات داخلية أكتر من الحد المسموح وهو {@maxEntries}.",
     "tabular_zip_central_directory_limit_exceeded": "فهرس ملف .xlsx أكبر من الحد المسموح وهو {@maxCentralDirectoryBytes} بايت.",
     "tabular_zip_uncompressed_limit_exceeded": "الحجم بعد فك الضغط لملف .xlsx أكبر من الحد المسموح وهو {@maxUncompressedBytes} بايت.",

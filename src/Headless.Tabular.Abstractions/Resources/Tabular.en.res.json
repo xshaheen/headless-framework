@@ -17,6 +17,8 @@
       "@tabular_column_limit_exceeded": { "params": { "@maxColumns": "int" } },
       "tabular_record_length_exceeded": "Row {@rowNumber} exceeds the maximum allowed length of {@maxRecordLength} characters.",
       "@tabular_record_length_exceeded": { "params": { "@rowNumber": "int", "@maxRecordLength": "int" } },
+      "tabular_field_length_exceeded": "Row {@rowNumber} has a field longer than the maximum allowed length of {@maxFieldLength} characters.",
+      "@tabular_field_length_exceeded": { "params": { "@rowNumber": "int", "@maxFieldLength": "int" } },
       "tabular_zip_entry_limit_exceeded": "The .xlsx archive contains more than the maximum allowed {@maxEntries} entries.",
       "@tabular_zip_entry_limit_exceeded": { "params": { "@maxEntries": "int" } },
       "tabular_zip_central_directory_limit_exceeded": "The .xlsx archive directory exceeds the maximum allowed size of {@maxCentralDirectoryBytes} bytes.",
