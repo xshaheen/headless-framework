@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Text;
 using Headless.Api.ServiceDefaults;
 using Headless.Mediator;
+using Headless.Primitives;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -25,7 +26,7 @@ public enum HostSetup
     /// <summary>ASP.NET Core Minimal API alone.</summary>
     Native,
 
-    /// <summary>The <c>Map*Request</c> helpers without any host defaults.</summary>
+    /// <summary>The mediator endpoint methods without any host defaults.</summary>
     Helpers,
 
     /// <summary><see cref="Native"/> with ASP.NET Core's request tracing.</summary>
@@ -60,6 +61,9 @@ internal static class BenchmarkHost
         builder.Configuration.AddInMemoryCollection([new("Logging:LogLevel:Default", "Warning")]);
         builder.WebHost.ConfigureKestrel(static kestrel => kestrel.Listen(IPAddress.Loopback, 0));
         builder.Services.AddSingleton<ISender, StubSender>();
+        // The endpoint methods read the response type from the registered handler, which the stub sender never calls.
+        builder.Services.AddRequestHandler<GetOrder, Result<OrderView>, UncalledHandler<GetOrder>>();
+        builder.Services.AddRequestHandler<CreateOrder, Result<OrderView>, UncalledHandler<CreateOrder>>();
 
         if (setup is HostSetup.NativeTracing)
         {
@@ -111,7 +115,8 @@ internal static class BenchmarkHost
                 [AsParameters] GetOrder request,
                 [FromServices] ISender sender,
                 CancellationToken cancellationToken
-            ) => TypedResults.Ok(await sender.Send(request, cancellationToken).ConfigureAwait(false))
+            ) =>
+                TypedResults.Ok((await sender.Send(request, cancellationToken).ConfigureAwait(false)).GetValueOrThrow())
         );
 
         endpoints.MapPost(
@@ -120,14 +125,15 @@ internal static class BenchmarkHost
                 [FromBody] CreateOrder request,
                 [FromServices] ISender sender,
                 CancellationToken cancellationToken
-            ) => TypedResults.Ok(await sender.Send(request, cancellationToken).ConfigureAwait(false))
+            ) =>
+                TypedResults.Ok((await sender.Send(request, cancellationToken).ConfigureAwait(false)).GetValueOrThrow())
         );
     }
 
     public static void MapHelpers(IEndpointRouteBuilder endpoints, string prefix)
     {
-        endpoints.MapGetRequest<GetOrder, OrderView>(prefix + "/{id}");
-        endpoints.MapPostRequest<CreateOrder, OrderView>(prefix);
+        endpoints.MapGet<GetOrder>(prefix + "/{id}");
+        endpoints.MapPost<CreateOrder>(prefix);
     }
 
     public static LoopbackClient Connect(WebApplication app)

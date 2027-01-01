@@ -14,22 +14,16 @@ namespace Headless.Mediator;
 /// </remarks>
 public interface ISender
 {
-    /// <summary>Sends a request that returns nothing.</summary>
-    /// <param name="request">The request.</param>
-    /// <param name="cancellationToken">A token the validators, the behaviors, and the handler receive.</param>
-    /// <returns>A task that completes when the request is handled.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="request"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException">The type of <paramref name="request"/> has no handler.</exception>
-    /// <exception cref="ValidationFailedException">A validator refused <paramref name="request"/>.</exception>
-    ValueTask Send(IRequest request, CancellationToken cancellationToken = default);
-
     /// <summary>Sends a request and returns its response.</summary>
     /// <typeparam name="TResponse">The response type.</typeparam>
     /// <param name="request">The request.</param>
     /// <param name="cancellationToken">A token the validators, the behaviors, and the handler receive.</param>
-    /// <returns>What the handler returned, or what a behavior returned in its place.</returns>
+    /// <returns>
+    /// What the handler returned, what a behavior returned in its place, or a <see cref="ValidationError"/> when a
+    /// validator refused <paramref name="request"/>.
+    /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="request"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">The type of <paramref name="request"/> has no handler.</exception>
-    /// <exception cref="ValidationFailedException">A validator refused <paramref name="request"/>.</exception>
-    ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default);
+    ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)
+        where TResponse : IResultFactory<TResponse>;
 }

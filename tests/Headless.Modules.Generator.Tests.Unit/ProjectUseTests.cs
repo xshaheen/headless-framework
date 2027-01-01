@@ -10,14 +10,14 @@ public sealed class ProjectUseTests : TestBase
 {
     private const string _Requests = """
         public sealed record Order(int Id) : IRequest;
-        public sealed record Page<T>(int Id) : IRequest<T>;
+        public sealed record Page<T>(int Id) : IRequest<Result<T>> where T : notnull;
         public readonly record struct Small(int Id) : IRequest;
         file sealed record Hidden : IRequest;
         public static class Routes
         {
-            public static void MapPostRequest<TRequest, TResponse>(this object routes, string pattern) { }
-            public static void MapDeleteRequest<TRequest>(this object routes, string pattern) { }
-            public static void MapPutRequestFromParameters<TRequest>(this object routes, string pattern) { }
+            public static void MapPost<TRequest, TResponse>(this object routes, string pattern) { }
+            public static void MapDelete<TRequest>(this object routes, string pattern) { }
+            public static void MapPut<TRequest>(this object routes, string pattern) { }
             public static Task DispatchAsync(this ISender sender, IRequest? request) => Task.CompletedTask;
         }
         """;
@@ -29,12 +29,9 @@ public sealed class ProjectUseTests : TestBase
         """;
 
     [Theory]
-    [InlineData("static void Go(object routes) => routes.MapPostRequest<Order, int>(\"/orders\");", "Order")]
-    [InlineData("static void Go(object routes) => routes.MapDeleteRequest<Order>(\"/orders\");", "Order")]
-    [InlineData(
-        "static void Go(object routes) => routes.MapPutRequestFromParameters<Page<string>>(\"/orders\");",
-        "Page<string>"
-    )]
+    [InlineData("static void Go(object routes) => routes.MapPost<Order, int>(\"/orders\");", "Order")]
+    [InlineData("static void Go(object routes) => routes.MapDelete<Order>(\"/orders\");", "Order")]
+    [InlineData("static void Go(object routes) => routes.MapPut<Page<string>>(\"/orders\");", "Page<string>")]
     [InlineData("static Task Go(ISender sender, Order? order) => sender.DispatchAsync(order);", "Order")]
     [InlineData("static async Task Go(ISender? sender) => await sender!.Send(new Page<int[]>(1));", "Page<int[]>")]
     [InlineData(
@@ -72,7 +69,7 @@ public sealed class ProjectUseTests : TestBase
     [Theory]
     [InlineData("static async Task Go(ISender sender) => await sender.Send(new Hidden());")]
     [InlineData("static async Task Go<T>(ISender sender) => await sender.Send(new Page<T>(1));")]
-    [InlineData("static void Go(object routes) => routes.MapPostRequest<string, int>(\"/orders\");")]
+    [InlineData("static void Go(object routes) => routes.MapPost<string, int>(\"/orders\");")]
     [InlineData(
         "static void Go(object routes) => Send(\"text\", () => { }, routes); static void Send(string a, Action b, object c) { }"
     )]
@@ -153,8 +150,8 @@ public sealed class ProjectUseTests : TestBase
     }
 
     [Theory]
-    [InlineData("services.AddRequestHandler<Order, Generic<int>>();", "Order")]
-    [InlineData("services.AddRequestHandler<Page<int>, int, Pages<int>>();", "Page<int>")]
+    [InlineData("services.AddRequestHandler<Order, Result, Generic<int>>();", "Order")]
+    [InlineData("services.AddRequestHandler<Page<int>, Result<int>, Pages<int>>();", "Page<int>")]
     // A send looks for what AddRequestHandler registered, and never for a plain registration.
     [InlineData("services.AddTransient<IRequestHandler<Order>, Generic<int>>();", null)]
     [InlineData("services.AddTransient(typeof(IRequestHandler<Order>), typeof(Generic<int>));", null)]
@@ -168,11 +165,11 @@ public sealed class ProjectUseTests : TestBase
             }
             public sealed class Generic<T> : IRequestHandler<Order>
             {
-                public ValueTask Handle(Order request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> Handle(Order request, CancellationToken cancellationToken) => default;
             }
-            public sealed class Pages<T> : IRequestHandler<Page<T>, T>
+            public sealed class Pages<T> : IRequestHandler<Page<T>, Result<T>> where T : notnull
             {
-                public ValueTask<T> Handle(Page<T> request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result<T>> Handle(Page<T> request, CancellationToken cancellationToken) => default;
             }
             """;
 
@@ -234,7 +231,7 @@ public sealed class ProjectUseTests : TestBase
             }
             public sealed class OrderHandler : IRequestHandler<Order>
             {
-                public ValueTask Handle(Order request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> Handle(Order request, CancellationToken cancellationToken) => default;
             }
             [Job("shop.nothing")] public sealed class NotAJob;
             """;

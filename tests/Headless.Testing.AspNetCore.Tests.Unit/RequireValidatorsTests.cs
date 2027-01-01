@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Reflection;
 using FluentValidation;
 using Headless.Mediator;
+using Headless.Primitives;
 using Headless.Testing.AspNetCore;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
@@ -209,11 +210,11 @@ public sealed class RequireValidatorsTests : TestBase
         return app;
     }
 
-    internal sealed record CreateOrder(string Name) : IRequest<Guid>;
+    internal sealed record CreateOrder(string Name) : IRequest<Result<Guid>>;
 
     internal sealed record RenameOrder(string Name) : IRequest;
 
-    internal sealed record FindOrder(string Name) : IRequest<Guid>;
+    internal sealed record FindOrder(string Name) : IRequest<Result<Guid>>;
 
     // Its only property is inherited.
     internal sealed record ArchiveOrder : OrderRequest;
@@ -223,7 +224,7 @@ public sealed class RequireValidatorsTests : TestBase
         public Guid Id { get; init; }
     }
 
-    internal sealed record GetServerTime : IRequest<DateTimeOffset>
+    internal sealed record GetServerTime : IRequest<Result<DateTimeOffset>>
     {
         public static int Version => 1;
 
@@ -233,24 +234,24 @@ public sealed class RequireValidatorsTests : TestBase
     }
 
     // Generated code cannot name either type, so neither can have a handler.
-    private sealed record Hidden(string Name) : IRequest<Guid>;
+    private sealed record Hidden(string Name) : IRequest<Result<Guid>>;
 
     private static class Outer
     {
-        internal sealed record HiddenByItsParent(string Name) : IRequest<Guid>;
+        internal sealed record HiddenByItsParent(string Name) : IRequest<Result<Guid>>;
     }
 
-    internal sealed class Indexed : IRequest<Guid>
+    internal sealed class Indexed : IRequest<Result<Guid>>
     {
         public string this[int index] => index.ToString(CultureInfo.InvariantCulture);
     }
 
-    internal readonly ref struct Borrowed : IRequest<Guid>
+    internal readonly ref struct Borrowed : IRequest<Result<Guid>>
     {
         public int Id => 1;
     }
 
-    private sealed record Import<T>(T Item) : IRequest<Guid>;
+    private sealed record Import<T>(T Item) : IRequest<Result<Guid>>;
 
     internal sealed record NoRequest(string Name);
 
@@ -259,4 +260,4 @@ public sealed class RequireValidatorsTests : TestBase
     private sealed class OrderRequestValidator : AbstractValidator<OrderRequest>;
 }
 
-file sealed record FileLocalOrder(string Name) : IRequest<Guid>;
+file sealed record FileLocalOrder(string Name) : IRequest<Result<Guid>>;

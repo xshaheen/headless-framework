@@ -35,7 +35,7 @@ public class SendBenchmarks
     }
 
     [Benchmark]
-    public ValueTask<OrderView> ReferenceResponse()
+    public ValueTask<Result<OrderView>> ReferenceResponse()
     {
         return _workload.SendForReferenceAsync();
     }
@@ -47,9 +47,9 @@ public class SendBenchmarks
     }
 
     [Benchmark]
-    public ValueTask NoResponse()
+    public ValueTask<Result> NoValue()
     {
-        return _workload.SendWithoutResponseAsync();
+        return _workload.SendWithoutValueAsync();
     }
 }
 

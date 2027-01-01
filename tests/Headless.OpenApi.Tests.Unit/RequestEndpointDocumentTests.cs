@@ -2,7 +2,9 @@
 
 using System.Text.Json.Nodes;
 using Headless.Api;
+using Headless.Mediator;
 using Headless.OpenApi;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -12,10 +14,10 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests;
 
 /// <summary>
-/// Pins what a route mapped for a mediator request that returns a plain value documents: its success status with the
-/// value's schema, the binding 400, and the problem responses its handler raises by throwing.
+/// Pins what a route mapped for a mediator request documents: its success status with the value's schema, where each
+/// member binds, and the problem responses.
 /// </summary>
-public sealed class PlainDispatchDocumentTests : TestBase
+public sealed class RequestEndpointDocumentTests : TestBase
 {
     private static readonly SharedDocuments _Documents = new(cancellationToken =>
         OpenApiTestHost.GetDocumentsAsync(
@@ -23,17 +25,22 @@ public sealed class PlainDispatchDocumentTests : TestBase
             {
                 builder.Services.AddHeadlessOpenApi();
                 builder.Services.ConfigureHeadlessMinimalApi();
+                builder.Services.AddUnusedHandler<FindItem, Result<ItemView>>();
+                builder.Services.AddUnusedHandler<CreateItem, Result<ItemView>>();
+                builder.Services.AddUnusedHandler<DeleteItem, Result>();
+                builder.Services.AddUnusedHandler<RenameItem, Result<ItemView>>();
+                builder.Services.AddUnusedHandler<CloseItem, Result>();
             },
             app =>
             {
-                var plain = app.MapGroup("/plain").AllowAnonymous();
-                plain.MapGetRequest<FindPlainItem, PlainItemView>("/{id}");
-                plain.MapPostRequest<CreatePlainItem, PlainItemView>("/items");
-                plain.MapPostRequest<CreatePlainItem, PlainItemView>("/created", item => $"/plain/{item.Id}");
-                plain.MapDeleteRequest<DeletePlainItem>("/{id}");
-                plain.MapPutRequestFromParameters<RenamePlainItem, PlainItemView>("/{id}/name");
-                plain.MapPostRequestFromParameters<ClosePlainItem>("/{id}/close");
-                plain.MapPost("/import", ([FromForm] string name) => TypedResults.Ok(name)).WithName("ImportPlainItem");
+                var items = app.MapGroup("/items").AllowAnonymous();
+                items.MapGet<FindItem>("/{id}");
+                items.MapPost<CreateItem>("/body");
+                items.MapPost<CreateItem, ItemView>("/created", item => $"/items/{item.Id}");
+                items.MapDelete<DeleteItem>("/{id}");
+                items.MapPut<RenameItem>("/{id}/name");
+                items.MapPost<CloseItem>("/{id}/close");
+                items.MapPost("/import", ([FromForm] string name) => TypedResults.Ok(name)).WithName("ImportItem");
             },
             ["v1"],
             cancellationToken
@@ -43,9 +50,9 @@ public sealed class PlainDispatchDocumentTests : TestBase
     private static Task<JsonNode> _GetDocumentAsync() => _Documents.ReadAsync("v1", AbortToken);
 
     [Theory]
-    [InlineData("/plain/{id}", "get", "200")]
-    [InlineData("/plain/items", "post", "200")]
-    [InlineData("/plain/created", "post", "201")]
+    [InlineData("/items/{id}", "get", "200")]
+    [InlineData("/items/body", "post", "200")]
+    [InlineData("/items/created", "post", "201")]
     public async Task should_document_the_success_status_with_the_value_schema(
         string path,
         string method,
@@ -59,15 +66,15 @@ public sealed class PlainDispatchDocumentTests : TestBase
         responses.ExactStatusCodes().Should().Contain([status, "400", "404"]);
         ((string?)responses[status]!["content"]!["application/json"]!["schema"]!["$ref"])
             .Should()
-            .Be("#/components/schemas/PlainItemView");
+            .Be("#/components/schemas/ItemView");
         document.ShouldBeValidOpenApi(path);
     }
 
     [Theory]
-    [InlineData("/plain/{id}", "get", "FindPlainItem")]
-    [InlineData("/plain/{id}", "delete", "DeletePlainItem")]
-    [InlineData("/plain/{id}/name", "put", "RenamePlainItem")]
-    [InlineData("/plain/{id}/close", "post", "ClosePlainItem")]
+    [InlineData("/items/{id}", "get", "FindItem")]
+    [InlineData("/items/{id}", "delete", "DeleteItem")]
+    [InlineData("/items/{id}/name", "put", "RenameItem")]
+    [InlineData("/items/{id}/close", "post", "CloseItem")]
     public async Task should_name_the_operation_after_the_request_it_sends(string path, string method, string id)
     {
         var document = await _GetDocumentAsync();
@@ -76,8 +83,8 @@ public sealed class PlainDispatchDocumentTests : TestBase
     }
 
     [Theory]
-    [InlineData("/plain/items", "PostPlainItems")]
-    [InlineData("/plain/created", "PostPlainCreated")]
+    [InlineData("/items/body", "PostItemsBody")]
+    [InlineData("/items/created", "PostItemsCreated")]
     public async Task should_name_operations_that_send_the_same_request_after_their_paths(string path, string id)
     {
         var document = await _GetDocumentAsync();
@@ -86,11 +93,11 @@ public sealed class PlainDispatchDocumentTests : TestBase
     }
 
     [Fact]
-    public async Task should_document_a_unit_request_as_204_without_a_body()
+    public async Task should_document_a_request_without_a_value_as_204_without_a_body()
     {
         var document = await _GetDocumentAsync();
 
-        var responses = document.Operation("/plain/{id}", "delete")["responses"]!;
+        var responses = document.Operation("/items/{id}", "delete")["responses"]!;
 
         responses.ExactStatusCodes().Should().Contain("204").And.NotContain("200");
         responses["204"]!["content"].Should().BeNull();
@@ -101,16 +108,16 @@ public sealed class PlainDispatchDocumentTests : TestBase
     {
         var document = await _GetDocumentAsync();
 
-        var operation = document.Operation("/plain/{id}/name", "put");
+        var operation = document.Operation("/items/{id}/name", "put");
 
         var parameter = operation["parameters"]!.AsArray().Should().ContainSingle().Which!;
         ((string?)parameter["name"]).Should().Be("id");
         ((string?)parameter["in"]).Should().Be("path");
         ((string?)operation["requestBody"]!["content"]!["application/json"]!["schema"]!["$ref"])
             .Should()
-            .Be("#/components/schemas/PlainItemName");
+            .Be("#/components/schemas/ItemName");
         operation["responses"]!.ExactStatusCodes().Should().Contain(["200", "400"]);
-        document.ShouldBeValidOpenApi("/plain/{id}/name");
+        document.ShouldBeValidOpenApi("/items/{id}/name");
     }
 
     [Fact]
@@ -118,15 +125,15 @@ public sealed class PlainDispatchDocumentTests : TestBase
     {
         var document = await _GetDocumentAsync();
 
-        var operation = document.Operation("/plain/{id}/close", "post");
+        var operation = document.Operation("/items/{id}/close", "post");
 
         operation["requestBody"].Should().BeNull();
         operation["responses"]!.ExactStatusCodes().Should().Contain("204").And.NotContain("200");
     }
 
     [Theory]
-    [InlineData("/plain/items", "application/json")]
-    [InlineData("/plain/import", "multipart/form-data")]
+    [InlineData("/items/body", "application/json")]
+    [InlineData("/items/import", "multipart/form-data")]
     public async Task should_keep_the_content_type_a_request_body_accepts(string path, string contentType)
     {
         var document = await _GetDocumentAsync();
@@ -139,16 +146,16 @@ public sealed class PlainDispatchDocumentTests : TestBase
     }
 }
 
-public sealed record PlainItemView(string Id, string Name);
+public sealed record ItemView(string Id, string Name);
 
-public sealed record FindPlainItem(string Id) : Headless.Mediator.IRequest<PlainItemView>;
+public sealed record FindItem(string Id) : IRequest<Result<ItemView>>;
 
-public sealed record CreatePlainItem(string Name) : Headless.Mediator.IRequest<PlainItemView>;
+public sealed record CreateItem(string Name) : IRequest<Result<ItemView>>;
 
-public sealed record DeletePlainItem(string Id) : Headless.Mediator.IRequest;
+public sealed record DeleteItem(string Id) : IRequest;
 
-public sealed record PlainItemName(string Name);
+public sealed record ItemName(string Name);
 
-public sealed record RenamePlainItem(string Id, PlainItemName Body) : Headless.Mediator.IRequest<PlainItemView>;
+public sealed record RenameItem(string Id, ItemName Body) : IRequest<Result<ItemView>>;
 
-public sealed record ClosePlainItem(string Id) : Headless.Mediator.IRequest;
+public sealed record CloseItem(string Id) : IRequest;

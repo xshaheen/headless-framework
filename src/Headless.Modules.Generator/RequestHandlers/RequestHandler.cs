@@ -8,7 +8,7 @@ namespace Headless.Modules.Generator.RequestHandlers;
 /// <summary>One request that a class handles, through its own interface list or a base class.</summary>
 /// <param name="TypeName">The class's fully qualified name. A generic class keeps its type parameters.</param>
 /// <param name="RequestTypeName">The request's fully qualified name.</param>
-/// <param name="ResponseTypeName">The response's fully qualified name, or <see langword="null"/> for a request that returns nothing.</param>
+/// <param name="ResponseTypeName">The response's fully qualified name.</param>
 /// <param name="Culprit">The type that <paramref name="Kind"/> is about: the class itself, its request, its response, or a type argument of these.</param>
 /// <param name="IsRequestAccessible">Whether generated code can name the request, whatever the class is.</param>
 /// <param name="Bases">The generic definitions of its generic base classes, which need no handler of their own.</param>
@@ -19,7 +19,7 @@ namespace Headless.Modules.Generator.RequestHandlers;
 internal sealed record RequestHandler(
     string TypeName,
     string RequestTypeName,
-    string? ResponseTypeName,
+    string ResponseTypeName,
     RequestHandlerKind Kind,
     string Culprit,
     bool IsRequestAccessible,
@@ -39,13 +39,13 @@ internal sealed record RequestHandler(
 
         var compilation = candidate.Compilation;
         var request = candidate.Interface.TypeArguments[0];
-        var response = candidate.Interface.TypeArguments.Skip(1).FirstOrDefault();
+        var response = candidate.Interface.TypeArguments[1];
         var (kind, culprit) = _KindOf(compilation, type, request, response);
 
         return new RequestHandler(
             RoleTypeNames.Of(type),
             RoleTypeNames.Of(request),
-            response is null ? null : RoleTypeNames.Of(response),
+            RoleTypeNames.Of(response),
             kind,
             RoleTypeNames.Of(culprit),
             kind is not RequestHandlerKind.Generic
@@ -60,7 +60,7 @@ internal sealed record RequestHandler(
         Compilation compilation,
         INamedTypeSymbol type,
         ITypeSymbol request,
-        ITypeSymbol? response
+        ITypeSymbol response
     )
     {
         // A type nested in a generic one is generic too.
@@ -78,8 +78,7 @@ internal sealed record RequestHandler(
         foreach (var named in new[] { type, request, response })
         {
             if (
-                named is not null
-                && !GeneratedCodeAccessibility.IsAccessible(compilation, named)
+                !GeneratedCodeAccessibility.IsAccessible(compilation, named)
                 && !UnresolvedDependency.HasErrorType(named)
             )
             {

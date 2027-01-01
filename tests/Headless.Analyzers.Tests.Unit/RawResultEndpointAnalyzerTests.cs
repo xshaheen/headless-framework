@@ -81,8 +81,8 @@ public sealed class RawResultEndpointAnalyzerTests : TestBase
     [InlineData("app.MapGet(\"/\", () => TypedResults.Ok(new Order(1)));")]
     [InlineData("app.MapGet(\"/\", () => { });")]
     [InlineData("app.MapGet(\"/\", (HttpContext context) => context.Response.WriteAsync(\"x\"));")]
-    [InlineData("app.MapGetRequest<GetOrder, Order>(\"/{id}\");")]
-    [InlineData("app.MapDeleteRequest<DeleteOrder>(\"/{id}\");")]
+    [InlineData("app.MapGet<GetOrder>(\"/{id}\");")]
+    [InlineData("app.MapDelete<DeleteOrder>(\"/{id}\");")]
     // The delegate returns nothing, so the assignment is a statement: the result is stored or discarded on purpose.
     [InlineData("app.MapGet(\"/\", async (HttpContext context) => _ = await PlainAsync());")]
     [InlineData("app.MapGet(\"/\", async (HttpContext context) => context.Items[\"r\"] = await PlainAsync());")]

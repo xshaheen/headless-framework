@@ -656,7 +656,7 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
         }
     }
 
-    public readonly record struct StructMediatorRequest(string Name) : IRequest<string>;
+    public readonly record struct StructMediatorRequest(string Name) : IRequest;
 
     private sealed class CountingStructMediatorValidator : AbstractValidator<StructMediatorRequest>
     {

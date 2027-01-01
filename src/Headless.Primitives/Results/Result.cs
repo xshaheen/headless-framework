@@ -56,6 +56,9 @@ public readonly record struct Result : IResultFactory<Result>
     /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
     public static Result Failure(Error error) => new(Argument.IsNotNull(error), _FailureState);
 
+    /// <inheritdoc cref="IResultFactory{TSelf}.AcceptType{TOut}"/>
+    public static TOut AcceptType<TOut>(IResultTypeVisitor<TOut> visitor) => Argument.IsNotNull(visitor).VisitNoValue();
+
     /// <summary>Lets a method return the error itself: <c>return OrderErrors.NotFound();</c>.</summary>
     /// <param name="error">The reason the operation failed.</param>
     /// <returns>A failed result carrying <paramref name="error"/>.</returns>

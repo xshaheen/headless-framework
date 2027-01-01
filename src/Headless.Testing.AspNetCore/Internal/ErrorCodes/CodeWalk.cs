@@ -515,13 +515,7 @@ internal sealed class CodeWalk
             Type response;
             Type service;
 
-            if (contract == typeof(IRequest))
-            {
-                // Dispatch uses a type of its own for "no response", which no behavior can name.
-                response = typeof(ValueTuple);
-                service = typeof(IRequestHandler<>).MakeGenericType(request);
-            }
-            else if (contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(IRequest<>))
+            if (contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(IRequest<>))
             {
                 response = contract.GetGenericArguments()[0];
                 service = typeof(IRequestHandler<,>).MakeGenericType(request, response);
@@ -537,7 +531,7 @@ internal sealed class CodeWalk
                 continue;
             }
 
-            var handle = service.GetMethod(nameof(IRequestHandler<>.Handle))!;
+            var handle = service.GetMethod(nameof(IRequestHandler<,>.Handle))!;
             var next = typeof(IRequestBehavior).GetMethod(nameof(IRequestBehavior.Handle))!;
 
             targets.AddRange(handlers.SelectMany(x => _Created(x, handle)));

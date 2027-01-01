@@ -5,6 +5,7 @@ using Headless.Checks;
 using Headless.Context;
 using Headless.Mediator.Behaviors;
 using Headless.Mediator.Internal;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -16,43 +17,14 @@ public static class SetupMediator
     extension(IServiceCollection services)
     {
         /// <summary>
-        /// Registers the handler of a request that returns nothing, and <see cref="ISender"/>. The module generated for a
-        /// project calls it for every handler of the project. Call it yourself only for a project without a module.
-        /// </summary>
-        /// <remarks>
-        /// The handler is scoped. An <see cref="IRequestHandler{TRequest}"/> that is already registered stays, and one
-        /// registered later takes its place, which is how a test replaces a handler.
-        /// </remarks>
-        /// <typeparam name="TRequest">The request.</typeparam>
-        /// <typeparam name="THandler">The class that handles it.</typeparam>
-        /// <returns>The same <see cref="IServiceCollection" /> instance.</returns>
-        /// <exception cref="ArgumentNullException">The service collection is <see langword="null"/>.</exception>
-        /// <exception cref="InvalidOperationException">Another class was added as the handler of the request.</exception>
-        public IServiceCollection AddRequestHandler<
-            TRequest,
-            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THandler
-        >()
-            where TRequest : IRequest
-            where THandler : class, IRequestHandler<TRequest>
-        {
-            Argument.IsNotNull(services);
-
-            if (services._AddRoute(new NoResponseRoute<TRequest>(typeof(THandler))))
-            {
-                services.TryAddScoped<IRequestHandler<TRequest>, THandler>();
-            }
-
-            return services;
-        }
-
-        /// <summary>
         /// Registers the handler of a request that returns a <typeparamref name="TResponse"/>, and <see cref="ISender"/>.
         /// The module generated for a project calls it for every handler of the project. Call it yourself only for a
         /// project without a module.
         /// </summary>
         /// <remarks>
         /// The handler is scoped. An <see cref="IRequestHandler{TRequest, TResponse}"/> that is already registered stays,
-        /// and one registered later takes its place, which is how a test replaces a handler.
+        /// and one registered later takes its place, which is how a test replaces a handler. For a request that returns no
+        /// value, register the replacement as <c>IRequestHandler&lt;TRequest, Result&gt;</c>.
         /// </remarks>
         /// <typeparam name="TRequest">The request.</typeparam>
         /// <typeparam name="TResponse">What the handler returns.</typeparam>
@@ -66,6 +38,7 @@ public static class SetupMediator
             [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] THandler
         >()
             where TRequest : IRequest<TResponse>
+            where TResponse : IResultFactory<TResponse>
             where THandler : class, IRequestHandler<TRequest, TResponse>
         {
             Argument.IsNotNull(services);
@@ -162,12 +135,38 @@ public static class SetupMediator
             return true;
         }
 
+        // The sender asks for IRequestHandler<TRequest, Result>, so a test that replaces a handler under the short name would
+        // go on testing the real one.
+        private void _RejectHandlersNothingAsksFor()
+        {
+            foreach (var descriptor in services)
+            {
+                if (
+                    descriptor.ServiceType is { IsConstructedGenericType: true } type
+                    && type.GetGenericTypeDefinition() == typeof(IRequestHandler<>)
+                )
+                {
+                    var request = type.GetGenericArguments()[0];
+
+                    throw new InvalidOperationException(
+                        $"A handler of '{request}' is registered as IRequestHandler<{request.Name}>, which nothing asks "
+                            + $"for. Register it as IRequestHandler<{request.Name}, Result>."
+                    );
+                }
+            }
+        }
+
         // Every entry point of the mediator calls it, not only the one that adds a handler. A host that forgot its module
         // then gets the exception that names the request, instead of one about a missing ISender.
         internal IServiceCollection AddRequestSender()
         {
             MediatorPayloadLogging.Register(services);
-            services.TryAddSingleton<RequestRoutes>();
+            services.TryAddSingleton(provider =>
+            {
+                services._RejectHandlersNothingAsksFor();
+
+                return new RequestRoutes(provider.GetServices<RequestRoute>());
+            });
             services.TryAddScoped<ISender, Sender>();
 
             return services;

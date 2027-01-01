@@ -389,7 +389,7 @@ public sealed class ValidationTextAnalyzerTests : TestBase
     {
         // given
         const string source = """
-            public sealed record CreateOrder(string Name, bool IsVip, string? Note, int Kind) : IRequest<int>
+            public sealed record CreateOrder(string Name, bool IsVip, string? Note, int Kind) : IRequest<Headless.Primitives.Result<int>>
             {
                 public sealed class Validator : AbstractValidator<CreateOrder>
                 {
@@ -471,7 +471,7 @@ public sealed class ValidationTextAnalyzerTests : TestBase
     }
 
     private static string _Command(string message) => $$"""
-        public sealed record CreateOrder(string Name) : IRequest<int>
+        public sealed record CreateOrder(string Name) : IRequest<Headless.Primitives.Result<int>>
         {
             public sealed class Validator : AbstractValidator<CreateOrder>
             {

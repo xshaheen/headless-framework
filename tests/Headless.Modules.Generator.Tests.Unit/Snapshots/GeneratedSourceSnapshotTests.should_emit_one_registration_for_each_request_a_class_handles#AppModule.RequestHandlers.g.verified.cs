@@ -16,8 +16,8 @@ namespace Orders.Api
     {
         private static void RegisterRequestHandlers(global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)
         {
-            global::Headless.Mediator.SetupMediator.AddRequestHandler<global::Orders.Features.CancelOrder, global::Orders.Features.OrderHandler>(services);
-            global::Headless.Mediator.SetupMediator.AddRequestHandler<global::Orders.Features.GetOrder, string, global::Orders.Features.OrderHandler>(services);
+            global::Headless.Mediator.SetupMediator.AddRequestHandler<global::Orders.Features.CancelOrder, global::Headless.Primitives.Result, global::Orders.Features.OrderHandler>(services);
+            global::Headless.Mediator.SetupMediator.AddRequestHandler<global::Orders.Features.GetOrder, global::Headless.Primitives.Result<string>, global::Orders.Features.OrderHandler>(services);
         }
     }
 }

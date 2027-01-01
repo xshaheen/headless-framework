@@ -19,10 +19,8 @@ internal sealed class RequestHandlerSection : ModuleSection
     public override string Name => _Name;
 
     public override ImmutableArray<RoleInterface> Roles =>
-        [
-            new(_Namespace, "IRequestHandler`1", RequestHandler.Parse),
-            new(_Namespace, "IRequestHandler`2", RequestHandler.Parse),
-        ];
+        // IRequestHandler`1 extends this one, so a class that implements it is found here too.
+        [new(_Namespace, "IRequestHandler`2", RequestHandler.Parse)];
 
     public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context) =>
         context
@@ -70,7 +68,7 @@ internal sealed class RequestHandlerSection : ModuleSection
                 .Select(handler => new ModuleFact(
                     FactKind,
                     handler.TypeName,
-                    RelatedTypeName: $"global::{_Namespace}.IRequestHandler<{handler.RequestTypeName}{(handler.ResponseTypeName is null ? "" : ", " + handler.ResponseTypeName)}>"
+                    RelatedTypeName: $"global::{_Namespace}.IRequestHandler<{handler.RequestTypeName}, {handler.ResponseTypeName}>"
                 ))
                 .ToEquatableArray(),
             // A class that handles several requests breaks a rule about itself once.
@@ -122,10 +120,8 @@ internal sealed class RequestHandlerSection : ModuleSection
 
         foreach (var handler in handlers)
         {
-            var response = handler.ResponseTypeName is null ? "" : handler.ResponseTypeName + ", ";
-
             writer.AppendLine(
-                $"{_Runtime}.AddRequestHandler<{handler.RequestTypeName}, {response}{handler.TypeName}>(services);"
+                $"{_Runtime}.AddRequestHandler<{handler.RequestTypeName}, {handler.ResponseTypeName}, {handler.TypeName}>(services);"
             );
         }
 

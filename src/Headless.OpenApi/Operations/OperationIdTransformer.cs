@@ -18,9 +18,9 @@ namespace Headless.OpenApi;
 /// unique across the app, while an explicit id may repeat across documents.
 /// The native generator sets an id only from a route or endpoint name. This fills the rest: an MVC action gets the
 /// name of its HTTP method attribute when one is set, else <c>{Controller}_{Action}</c> without an <c>Async</c>
-/// suffix. A Minimal API endpoint gets the name of the request a <c>Map*Request</c> method sends, else the name of its
-/// handler method without an <c>Async</c> suffix, so the client calls the action what the server calls it. A lambda has
-/// no name, so its endpoint gets its HTTP method followed by its path segments. A literal segment
+/// suffix. A Minimal API endpoint gets the name of the request that <c>MapPost&lt;TRequest&gt;</c> or a sibling sends,
+/// else the name of its handler method without an <c>Async</c> suffix, so the client calls the action what the server
+/// calls it. A lambda has no name, so its endpoint gets its HTTP method followed by its path segments. A literal segment
 /// contributes its words, and a segment that is only a parameter contributes <c>By</c> and the parameter name, without
 /// its constraint, default, optional, or catch-all markers: <c>GET /orders/{orderId:guid}/items/{itemId?}</c> becomes
 /// <c>GetOrdersByOrderIdItemsByItemId</c>. A parameter that shares a segment with literal text contributes nothing, so

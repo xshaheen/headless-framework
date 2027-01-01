@@ -90,14 +90,10 @@ internal static class ProjectUseScan
     private static bool _IsModuleName(TypeSyntax type) =>
         SyntaxNames.LastPartOf(type)?.EndsWith("Module", StringComparison.Ordinal) is true;
 
-    // MapPostRequest<TRequest, TResponse> and its siblings, such as MapPutRequestFromParameters, send what the route
-    // receives. A method of the application with such a name counts only when it takes a request too.
+    // MapGet<TRequest> and its siblings send what the route receives. ASP.NET Core's methods of these names take no type
+    // argument, and a method of the application with such a name counts only when it takes a request too.
     private static bool _IsRequestMapping(string method) =>
-        method.StartsWith("Map", StringComparison.Ordinal)
-        && (
-            method.EndsWith("Request", StringComparison.Ordinal)
-            || method.EndsWith("RequestFromParameters", StringComparison.Ordinal)
-        );
+        method is "MapGet" or "MapPost" or "MapPut" or "MapPatch" or "MapDelete";
 
     private static bool _IsSend(InvocationExpressionSyntax call) =>
         SyntaxNames.MethodOf(call)?.Identifier.ValueText switch

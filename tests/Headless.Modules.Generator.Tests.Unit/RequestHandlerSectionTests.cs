@@ -11,56 +11,62 @@ public sealed partial class RequestHandlerSectionTests : TestBase
     // Request types and a valid handler for the sources, to prove that an error does not stop the others.
     private const string _Common = """
         public sealed record Save : IRequest;
-        public sealed record Find : IRequest<int>;
+        public sealed record Find : IRequest<Result<int>>;
         public sealed record Valid : IRequest;
         public sealed class ValidHandler : IRequestHandler<Valid>
         {
-            public ValueTask Handle(Valid request, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> Handle(Valid request, CancellationToken cancellationToken) => default;
         }
         """;
 
-    private const string _HandleSave = "public ValueTask Handle(Save request, CancellationToken ct) => default;";
-    private const string _HandleFind = "public ValueTask<int> Handle(Find request, CancellationToken ct) => default;";
-    private const string _ValidCall = "global::Shop.Valid, global::Shop.ValidHandler";
+    private const string _HandleSave =
+        "public ValueTask<Result> Handle(Save request, CancellationToken ct) => default;";
+    private const string _HandleFind =
+        "public ValueTask<Result<int>> Handle(Find request, CancellationToken ct) => default;";
+    private const string _ValidCall =
+        "global::Shop.Valid, global::Headless.Primitives.Result, global::Shop.ValidHandler";
 
     [Theory]
-    [InlineData("public sealed class Saver : IRequestHandler<Save> { @Save }", "global::Shop.Save, global::Shop.Saver")]
+    [InlineData(
+        "public sealed class Saver : IRequestHandler<Save> { @Save }",
+        "global::Shop.Save, global::Headless.Primitives.Result, global::Shop.Saver"
+    )]
     [InlineData(
         "internal sealed class Saver : IRequestHandler<Save> { @Save }",
-        "global::Shop.Save, global::Shop.Saver"
+        "global::Shop.Save, global::Headless.Primitives.Result, global::Shop.Saver"
     )]
     [InlineData(
         "public sealed record Saver : IRequestHandler<Save> { @Save }",
-        "global::Shop.Save, global::Shop.Saver"
+        "global::Shop.Save, global::Headless.Primitives.Result, global::Shop.Saver"
     )]
     [InlineData(
-        "public sealed class Finder : IRequestHandler<Find, int> { @Find }",
-        "global::Shop.Find, int, global::Shop.Finder"
+        "public sealed class Finder : IRequestHandler<Find, Result<int>> { @Find }",
+        "global::Shop.Find, global::Headless.Primitives.Result<int>, global::Shop.Finder"
     )]
     [InlineData(
         "public static class Feature { internal sealed class Saver : IRequestHandler<Save> { @Save } }",
-        "global::Shop.Save, global::Shop.Feature.Saver"
+        "global::Shop.Save, global::Headless.Primitives.Result, global::Shop.Feature.Saver"
     )]
     [InlineData(
-        "public abstract class Base<T> : IRequestHandler<T> where T : IRequest { public ValueTask Handle(T request, CancellationToken ct) => default; } public sealed class Saver : Base<Save>;",
-        "global::Shop.Save, global::Shop.Saver"
+        "public abstract class Base<T> : IRequestHandler<T> where T : IRequest { public ValueTask<Result> Handle(T request, CancellationToken ct) => default; } public sealed class Saver : Base<Save>;",
+        "global::Shop.Save, global::Headless.Primitives.Result, global::Shop.Saver"
     )]
     // A generic class that another handler derives from is a base, abstract or not.
     [InlineData(
-        "public class Base<T> : IRequestHandler<T> where T : IRequest { public ValueTask Handle(T request, CancellationToken ct) => default; } public sealed class Saver : Base<Save>;",
-        "global::Shop.Save, global::Shop.Saver"
+        "public class Base<T> : IRequestHandler<T> where T : IRequest { public ValueTask<Result> Handle(T request, CancellationToken ct) => default; } public sealed class Saver : Base<Save>;",
+        "global::Shop.Save, global::Headless.Primitives.Result, global::Shop.Saver"
     )]
     [InlineData(
         "public abstract class Base : IRequestHandler<Save> { @Save } public sealed class Saver : Base;",
-        "global::Shop.Save, global::Shop.Saver"
+        "global::Shop.Save, global::Headless.Primitives.Result, global::Shop.Saver"
     )]
     [InlineData(
         "public interface ISaver : IRequestHandler<Save>; public sealed class Saver : ISaver { @Save }",
-        "global::Shop.Save, global::Shop.Saver"
+        "global::Shop.Save, global::Headless.Primitives.Result, global::Shop.Saver"
     )]
     [InlineData(
-        "public sealed record Page<T> : IRequest<T[]>; public sealed class Pager : IRequestHandler<Page<Save>, Save[]> { public ValueTask<Save[]> Handle(Page<Save> request, CancellationToken ct) => default; }",
-        "global::Shop.Page<global::Shop.Save>, global::Shop.Save[], global::Shop.Pager"
+        "public sealed record Page<T> : IRequest<Result<T[]>>; public sealed class Pager : IRequestHandler<Page<Save>, Result<Save[]>> { public ValueTask<Result<Save[]>> Handle(Page<Save> request, CancellationToken ct) => default; }",
+        "global::Shop.Page<global::Shop.Save>, global::Headless.Primitives.Result<global::Shop.Save[]>, global::Shop.Pager"
     )]
     public void should_register_every_shape_a_handler_can_have(string declaration, string arguments)
     {
@@ -74,14 +80,18 @@ public sealed partial class RequestHandlerSectionTests : TestBase
     public void should_register_a_class_that_handles_several_requests_once_for_each()
     {
         var driver = _Run(
-            $"public sealed class Both : IRequestHandler<Save>, IRequestHandler<Find, int> {{ {_HandleSave} {_HandleFind} }}",
+            $"public sealed class Both : IRequestHandler<Save>, IRequestHandler<Find, Result<int>> {{ {_HandleSave} {_HandleFind} }}",
             out var compilation
         );
 
         GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
         _Registered(driver)
             .Should()
-            .Equal("global::Shop.Find, int, global::Shop.Both", "global::Shop.Save, global::Shop.Both", _ValidCall);
+            .Equal(
+                "global::Shop.Find, global::Headless.Primitives.Result<int>, global::Shop.Both",
+                "global::Shop.Save, global::Headless.Primitives.Result, global::Shop.Both",
+                _ValidCall
+            );
     }
 
     [Fact]
@@ -90,9 +100,9 @@ public sealed partial class RequestHandlerSectionTests : TestBase
         // Two responses are two different sends, so this is no duplicate.
         var driver = _Run(
             """
-            public sealed record Both : IRequest<int>, IRequest<string>;
-            public sealed class Number : IRequestHandler<Both, int> { public ValueTask<int> Handle(Both request, CancellationToken ct) => default; }
-            public sealed class Text : IRequestHandler<Both, string> { public ValueTask<string> Handle(Both request, CancellationToken ct) => default; }
+            public sealed record Both : IRequest<Result<int>>, IRequest<Result<string>>;
+            public sealed class Number : IRequestHandler<Both, Result<int>> { public ValueTask<Result<int>> Handle(Both request, CancellationToken ct) => default; }
+            public sealed class Text : IRequestHandler<Both, Result<string>> { public ValueTask<Result<string>> Handle(Both request, CancellationToken ct) => default; }
             """,
             out var compilation
         );
@@ -101,8 +111,8 @@ public sealed partial class RequestHandlerSectionTests : TestBase
         _Registered(driver)
             .Should()
             .Equal(
-                "global::Shop.Both, int, global::Shop.Number",
-                "global::Shop.Both, string, global::Shop.Text",
+                "global::Shop.Both, global::Headless.Primitives.Result<int>, global::Shop.Number",
+                "global::Shop.Both, global::Headless.Primitives.Result<string>, global::Shop.Text",
                 _ValidCall
             );
     }
@@ -115,12 +125,13 @@ public sealed partial class RequestHandlerSectionTests : TestBase
             using System.Threading;
             using System.Threading.Tasks;
             using Headless.Mediator;
+            using Headless.Primitives;
 
             namespace Shop;
 
             public abstract class Base<T> : IRequestHandler<T> where T : IRequest
             {
-                public abstract ValueTask Handle(T request, CancellationToken ct);
+                public abstract ValueTask<Result> Handle(T request, CancellationToken ct);
             }
             """,
             out var compilation
@@ -148,7 +159,9 @@ public sealed partial class RequestHandlerSectionTests : TestBase
                 "HA003 Second: The request 'Shop.Save' already has the handler 'Shop.First' in this project, so 'Shop.Second' cannot handle it too; delete one of them, make it abstract if it is only a base class, or give it a request of its own",
                 "HA003 Third: The request 'Shop.Save' already has the handler 'Shop.First' in this project, so 'Shop.Third' cannot handle it too; delete one of them, make it abstract if it is only a base class, or give it a request of its own"
             );
-        _Registered(driver).Should().Equal("global::Shop.Save, global::Shop.First", _ValidCall);
+        _Registered(driver)
+            .Should()
+            .Equal("global::Shop.Save, global::Headless.Primitives.Result, global::Shop.First", _ValidCall);
     }
 
     [Fact]
@@ -157,9 +170,9 @@ public sealed partial class RequestHandlerSectionTests : TestBase
         // The names are no part of the type, so both handlers answer the same send.
         var driver = _Run(
             """
-            public sealed record Size : IRequest<(int Width, int Height)>;
-            public sealed class First : IRequestHandler<Size, (int Width, int Height)> { public ValueTask<(int Width, int Height)> Handle(Size request, CancellationToken ct) => default; }
-            public sealed class Second : IRequestHandler<Size, (int X, int Y)> { public ValueTask<(int X, int Y)> Handle(Size request, CancellationToken ct) => default; }
+            public sealed record Size : IRequest<Result<(int Width, int Height)>>;
+            public sealed class First : IRequestHandler<Size, Result<(int Width, int Height)>> { public ValueTask<Result<(int Width, int Height)>> Handle(Size request, CancellationToken ct) => default; }
+            public sealed class Second : IRequestHandler<Size, Result<(int X, int Y)>> { public ValueTask<Result<(int X, int Y)>> Handle(Size request, CancellationToken ct) => default; }
             """,
             out var compilation
         );
@@ -168,7 +181,10 @@ public sealed partial class RequestHandlerSectionTests : TestBase
         _Reported(driver).Should().ContainSingle().Which.Should().StartWith("HA003 Second:");
         _Registered(driver)
             .Should()
-            .Equal("global::Shop.Size, global::System.ValueTuple<int, int>, global::Shop.First", _ValidCall);
+            .Equal(
+                "global::Shop.Size, global::Headless.Primitives.Result<global::System.ValueTuple<int, int>>, global::Shop.First",
+                _ValidCall
+            );
     }
 
     [Theory]
@@ -177,7 +193,7 @@ public sealed partial class RequestHandlerSectionTests : TestBase
         "HA004 Saver: The request handler 'Shop.Saver<T>' is generic"
     )]
     [InlineData(
-        "public sealed class Saver<T> : IRequestHandler<T> where T : IRequest { public ValueTask Handle(T request, CancellationToken ct) => default; }",
+        "public sealed class Saver<T> : IRequestHandler<T> where T : IRequest { public ValueTask<Result> Handle(T request, CancellationToken ct) => default; }",
         "HA004 Saver: The request handler 'Shop.Saver<T>' is generic"
     )]
     [InlineData(
@@ -194,21 +210,21 @@ public sealed partial class RequestHandlerSectionTests : TestBase
     )]
     // The handler's own signature names its request, so an accessible class can do this only through explicit implementation.
     [InlineData(
-        "public static partial class Feature { private sealed record Hidden : IRequest; internal sealed class Saver : IRequestHandler<Hidden> { ValueTask IRequestHandler<Hidden>.Handle(Hidden request, CancellationToken ct) => default; } }",
+        "public static partial class Feature { private sealed record Hidden : IRequest; internal sealed class Saver : IRequestHandler<Hidden> { ValueTask<Result> IRequestHandler<Hidden>.Handle(Hidden request, CancellationToken ct) => default; } }",
         "HA005 Saver: The request handler 'Shop.Feature.Saver' cannot be registered by generated code, which cannot name 'Shop.Feature.Hidden'"
     )]
     [InlineData(
-        "public static partial class Feature { private sealed record Hidden; private sealed record Ask : IRequest<Hidden>; internal sealed class Saver : IRequestHandler<Ask, Hidden> { ValueTask<Hidden> IRequestHandler<Ask, Hidden>.Handle(Ask request, CancellationToken ct) => default; } }",
+        "public static partial class Feature { private sealed record Hidden; private sealed record Ask : IRequest<Result<Hidden>>; internal sealed class Saver : IRequestHandler<Ask, Result<Hidden>> { ValueTask<Result<Hidden>> IRequestHandler<Ask, Result<Hidden>>.Handle(Ask request, CancellationToken ct) => default; } }",
         "HA005 Saver: The request handler 'Shop.Feature.Saver' cannot be registered by generated code, which cannot name 'Shop.Feature.Ask'"
     )]
     // Nobody can change List, so the message names the type inside it.
     [InlineData(
-        "public static partial class Feature { private sealed record Hidden; internal sealed record Ask : IRequest<System.Collections.Generic.List<Hidden[]>>; internal sealed class Saver : IRequestHandler<Ask, System.Collections.Generic.List<Hidden[]>> { ValueTask<System.Collections.Generic.List<Hidden[]>> IRequestHandler<Ask, System.Collections.Generic.List<Hidden[]>>.Handle(Ask request, CancellationToken ct) => default; } }",
+        "public static partial class Feature { private sealed record Hidden; internal sealed record Ask : IRequest<Result<System.Collections.Generic.List<Hidden[]>>>; internal sealed class Saver : IRequestHandler<Ask, Result<System.Collections.Generic.List<Hidden[]>>> { ValueTask<Result<System.Collections.Generic.List<Hidden[]>>> IRequestHandler<Ask, Result<System.Collections.Generic.List<Hidden[]>>>.Handle(Ask request, CancellationToken ct) => default; } }",
         "HA005 Saver: The request handler 'Shop.Feature.Saver' cannot be registered by generated code, which cannot name 'Shop.Feature.Hidden'"
     )]
     // A type nested in a generic one is as hidden as the argument of its container.
     [InlineData(
-        "public static class Outer<T> { public sealed record Inner : IRequest; } public static partial class Feature { private sealed record Hidden; internal sealed class Saver : IRequestHandler<Outer<Hidden>.Inner> { ValueTask IRequestHandler<Outer<Hidden>.Inner>.Handle(Outer<Hidden>.Inner request, CancellationToken ct) => default; } }",
+        "public static class Outer<T> { public sealed record Inner : IRequest; } public static partial class Feature { private sealed record Hidden; internal sealed class Saver : IRequestHandler<Outer<Hidden>.Inner> { ValueTask<Result> IRequestHandler<Outer<Hidden>.Inner>.Handle(Outer<Hidden>.Inner request, CancellationToken ct) => default; } }",
         "HA005 Saver: The request handler 'Shop.Feature.Saver' cannot be registered by generated code, which cannot name 'Shop.Feature.Hidden'"
     )]
     [InlineData(
@@ -216,7 +232,7 @@ public sealed partial class RequestHandlerSectionTests : TestBase
         "HA006 Saver: The request handler 'Shop.Saver' cannot be registered, because 'Shop.Saver' is a struct"
     )]
     [InlineData(
-        "public readonly record struct Point : IRequest<int>; public sealed class Saver : IRequestHandler<Point, int> { public ValueTask<int> Handle(Point request, CancellationToken ct) => default; }",
+        "public readonly record struct Point : IRequest<Result<int>>; public sealed class Saver : IRequestHandler<Point, Result<int>> { public ValueTask<Result<int>> Handle(Point request, CancellationToken ct) => default; }",
         "HA006 Saver: The request handler 'Shop.Saver' cannot be registered, because 'Shop.Point' is a struct"
     )]
     public void should_report_a_handler_that_generated_code_cannot_register(string declaration, string message)
@@ -231,7 +247,7 @@ public sealed partial class RequestHandlerSectionTests : TestBase
     public void should_report_a_class_that_breaks_a_rule_about_itself_once()
     {
         var driver = _Run(
-            $"public struct Both : IRequestHandler<Save>, IRequestHandler<Find, int> {{ {_HandleSave} {_HandleFind} }}",
+            $"public struct Both : IRequestHandler<Save>, IRequestHandler<Find, Result<int>> {{ {_HandleSave} {_HandleFind} }}",
             out _
         );
 
@@ -247,6 +263,7 @@ public sealed partial class RequestHandlerSectionTests : TestBase
             using System.Threading;
             using System.Threading.Tasks;
             using Headless.Mediator;
+            using Headless.Primitives;
 
             namespace Shop;
 
@@ -262,13 +279,13 @@ public sealed partial class RequestHandlerSectionTests : TestBase
 
     [Theory]
     [InlineData(
-        "public sealed class Asker : IRequestHandler<Ask, Missing> { public ValueTask<Missing> Handle(Ask request, CancellationToken ct) => default; } public sealed record Ask : IRequest<Missing>;",
-        "global::Shop.Ask, Missing, global::Shop.Asker"
+        "public sealed class Asker : IRequestHandler<Ask, Result<Missing>> { public ValueTask<Result<Missing>> Handle(Ask request, CancellationToken ct) => default; } public sealed record Ask : IRequest<Result<Missing>>;",
+        "global::Shop.Ask, global::Headless.Primitives.Result<Missing>, global::Shop.Asker"
     )]
     // The missing type is the argument of the type that contains the request, not of the request itself.
     [InlineData(
-        "public static class Outer<T> { public sealed record Inner : IRequest; } public sealed class Asker : IRequestHandler<Outer<Missing>.Inner> { public ValueTask Handle(Outer<Missing>.Inner request, CancellationToken ct) => default; }",
-        "global::Shop.Outer<Missing>.Inner, global::Shop.Asker"
+        "public static class Outer<T> { public sealed record Inner : IRequest; } public sealed class Asker : IRequestHandler<Outer<Missing>.Inner> { public ValueTask<Result> Handle(Outer<Missing>.Inner request, CancellationToken ct) => default; }",
+        "global::Shop.Outer<Missing>.Inner, global::Headless.Primitives.Result, global::Shop.Asker"
     )]
     public void should_register_a_handler_that_names_a_missing_type_so_that_the_compiler_reports_it(
         string declaration,
@@ -293,7 +310,9 @@ public sealed partial class RequestHandlerSectionTests : TestBase
         );
 
         _Reported(driver).Should().BeEmpty();
-        _Registered(driver).Should().Contain("global::Shop.Save, global::Shop.Saver");
+        _Registered(driver)
+            .Should()
+            .Contain("global::Shop.Save, global::Headless.Primitives.Result, global::Shop.Saver");
     }
 
     [Theory]
@@ -313,7 +332,7 @@ public sealed partial class RequestHandlerSectionTests : TestBase
             {
                 public ValueTask<TResponse> Handle<TRequest, TResponse>(
                     TRequest request, RequestNext<TRequest, TResponse> next, CancellationToken ct
-                ) {{constraint}} => next.Invoke(request, ct);
+                ) {{constraint}} where TResponse : IResultFactory<TResponse> => next.Invoke(request, ct);
             }
             """,
             out var compilation
@@ -337,14 +356,15 @@ public sealed partial class RequestHandlerSectionTests : TestBase
                     "Shared.cs",
                     """
                     using Headless.Mediator;
+                    using Headless.Primitives;
 
                     namespace SharedContracts;
 
                     public class Outer
                     {
-                        protected internal sealed record SecretRequest : IRequest<string>;
+                        protected internal sealed record SecretRequest : IRequest<Result<string>>;
                         protected internal sealed record SecretResponse;
-                        public sealed record PublicRequest : IRequest<SecretResponse>;
+                        public sealed record PublicRequest : IRequest<Result<SecretResponse>>;
                     }
                     """
                 ),
@@ -365,26 +385,27 @@ public sealed partial class RequestHandlerSectionTests : TestBase
                         using System.Threading;
                         using System.Threading.Tasks;
                         using Headless.Mediator;
+                        using Headless.Primitives;
                         using SharedContracts;
 
                         namespace Shop;
 
                         public sealed class Derived : Outer
                         {
-                            public sealed class RequestHandler : IRequestHandler<SecretRequest, string>
+                            public sealed class RequestHandler : IRequestHandler<SecretRequest, Result<string>>
                             {
-                                ValueTask<string> IRequestHandler<SecretRequest, string>.Handle(
+                                ValueTask<Result<string>> IRequestHandler<SecretRequest, Result<string>>.Handle(
                                     SecretRequest request,
                                     CancellationToken ct
-                                ) => ValueTask.FromResult(string.Empty);
+                                ) => default;
                             }
 
-                            public sealed class ResponseHandler : IRequestHandler<PublicRequest, SecretResponse>
+                            public sealed class ResponseHandler : IRequestHandler<PublicRequest, Result<SecretResponse>>
                             {
-                                ValueTask<SecretResponse> IRequestHandler<PublicRequest, SecretResponse>.Handle(
+                                ValueTask<Result<SecretResponse>> IRequestHandler<PublicRequest, Result<SecretResponse>>.Handle(
                                     PublicRequest request,
                                     CancellationToken ct
-                                ) => ValueTask.FromResult(new SecretResponse());
+                                ) => default;
                             }
                         }
                         """
@@ -407,23 +428,23 @@ public sealed partial class RequestHandlerSectionTests : TestBase
     {
         var driver = _Run(
             """
-            public sealed record AskDynamicList : IRequest<System.Collections.Generic.List<dynamic>>;
-            public sealed class AskDynamicListHandler : IRequestHandler<AskDynamicList, System.Collections.Generic.List<dynamic>>
+            public sealed record AskDynamicList : IRequest<Result<System.Collections.Generic.List<dynamic>>>;
+            public sealed class AskDynamicListHandler : IRequestHandler<AskDynamicList, Result<System.Collections.Generic.List<dynamic>>>
             {
-                public ValueTask<System.Collections.Generic.List<dynamic>> Handle(
+                public ValueTask<Result<System.Collections.Generic.List<dynamic>>> Handle(
                     AskDynamicList request,
                     CancellationToken ct
-                ) => ValueTask.FromResult(new System.Collections.Generic.List<dynamic>());
+                ) => default;
             }
 
-            public sealed record AskDynamicMap : IRequest<System.Collections.Generic.Dictionary<string, dynamic[]>>;
+            public sealed record AskDynamicMap : IRequest<Result<System.Collections.Generic.Dictionary<string, dynamic[]>>>;
             public sealed class AskDynamicMapHandler
-                : IRequestHandler<AskDynamicMap, System.Collections.Generic.Dictionary<string, dynamic[]>>
+                : IRequestHandler<AskDynamicMap, Result<System.Collections.Generic.Dictionary<string, dynamic[]>>>
             {
-                public ValueTask<System.Collections.Generic.Dictionary<string, dynamic[]>> Handle(
+                public ValueTask<Result<System.Collections.Generic.Dictionary<string, dynamic[]>>> Handle(
                     AskDynamicMap request,
                     CancellationToken ct
-                ) => ValueTask.FromResult(new System.Collections.Generic.Dictionary<string, dynamic[]>());
+                ) => default;
             }
             """,
             out var compilation
@@ -440,10 +461,10 @@ public sealed partial class RequestHandlerSectionTests : TestBase
         _Registered(driver)
             .Should()
             .Contain(
-                "global::Shop.AskDynamicList, global::System.Collections.Generic.List<object>, global::Shop.AskDynamicListHandler"
+                "global::Shop.AskDynamicList, global::Headless.Primitives.Result<global::System.Collections.Generic.List<object>>, global::Shop.AskDynamicListHandler"
             )
             .And.Contain(
-                "global::Shop.AskDynamicMap, global::System.Collections.Generic.Dictionary<string, object[]>, global::Shop.AskDynamicMapHandler"
+                "global::Shop.AskDynamicMap, global::Headless.Primitives.Result<global::System.Collections.Generic.Dictionary<string, object[]>>, global::Shop.AskDynamicMapHandler"
             );
     }
 
@@ -453,6 +474,7 @@ public sealed partial class RequestHandlerSectionTests : TestBase
             using System.Threading;
             using System.Threading.Tasks;
             using Headless.Mediator;
+            using Headless.Primitives;
 
             namespace Shop;
 

@@ -25,8 +25,8 @@ Shop.Orders
   permission "Orders.Place": Shop.Orders.OrderPermissions
   permission "Orders.View": Shop.Orders.OrderPermissions
   permission definition provider: Shop.Orders.OrderPermissionDefinitions
-  request handler: Shop.Orders.GetOrderHandler for Shop.Orders.GetOrder, returns Headless.Primitives.Result<Shop.Orders.OrderView>
-  request handler: Shop.Orders.PlaceOrderHandler for Shop.Orders.PlaceOrder, returns Headless.Primitives.Result<Shop.Orders.OrderView>
+  request handler: Shop.Orders.GetOrderHandler for Shop.Orders.GetOrder, returns Shop.Orders.OrderView
+  request handler: Shop.Orders.PlaceOrderHandler for Shop.Orders.PlaceOrder, returns Shop.Orders.OrderView
   setting "Orders.MaxQuantity": Shop.Orders.OrderSettings
   setting definition provider: Shop.Orders.OrderSettingDefinitions
   validator: Shop.Orders.PlaceOrderValidator for Shop.Orders.PlaceOrder

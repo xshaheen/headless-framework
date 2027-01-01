@@ -19,7 +19,7 @@ public sealed class HostCheckTests : TestBase
         public sealed record Placed(int Id);
         public sealed record Paid(int Id);
         public sealed record Quote(int Id);
-        public sealed record Total(int Id) : IRequest<int>, IRequest<string>;
+        public sealed record Total(int Id) : IRequest<Result<int>>, IRequest<Result<string>>;
         public sealed record Place(int Id) : IRequest;
         public sealed record Box<T> : IRequest;
         public sealed class SharedAudit : IJobExecuteMiddleware
@@ -63,9 +63,9 @@ public sealed class HostCheckTests : TestBase
         """;
 
     private static string _Answer(string name, string response) => $$"""
-        public sealed class {{name}} : IRequestHandler<Total, {{response}}>
+        public sealed class {{name}} : IRequestHandler<Total, Result<{{response}}>>
         {
-            public ValueTask<{{response}}> Handle(Total request, CancellationToken cancellationToken) => default;
+            public ValueTask<Result<{{response}}>> Handle(Total request, CancellationToken cancellationToken) => default;
         }
         """;
 
@@ -87,7 +87,7 @@ public sealed class HostCheckTests : TestBase
         );
 
     private const string _SendPing =
-        "public static class Sender { public static ValueTask Go(ISender sender) => sender.Send(new Shop.Linked.Ping()); }";
+        "public static class Sender { public static ValueTask<Result> Go(ISender sender) => sender.Send(new Shop.Linked.Ping()); }";
 
     private static IReadOnlyList<string> _HostWithPing(string source, string one, string two) =>
         HostTestProjects.Host(
@@ -265,12 +265,14 @@ public sealed class HostCheckTests : TestBase
     }
 
     [Theory]
-    [InlineData("public static ValueTask Go(ISender sender) => sender.Send(new Place(1));")]
-    [InlineData("public static ValueTask Go(ISender sender, Place request) => sender.Send(request);")]
+    [InlineData("public static ValueTask<Result> Go(ISender sender) => sender.Send(new Place(1));")]
+    [InlineData("public static ValueTask<Result> Go(ISender sender, Place request) => sender.Send(request);")]
     [InlineData(
-        "public static ValueTask Go(ISender sender) { var request = new Place(1); return sender.Send(request with { Id = 2 }); }"
+        "public static ValueTask<Result> Go(ISender sender) { var request = new Place(1); return sender.Send(request with { Id = 2 }); }"
     )]
-    [InlineData("public static Func<ISender, ValueTask> Go() => sender => sender.Send((new Place(1)), default);")]
+    [InlineData(
+        "public static Func<ISender, ValueTask<Result>> Go() => sender => sender.Send((new Place(1)), default);"
+    )]
     public void should_report_a_request_that_only_a_library_sends_and_nobody_handles(string method)
     {
         _Host(
@@ -288,7 +290,7 @@ public sealed class HostCheckTests : TestBase
     public void should_name_every_project_that_sends_the_request()
     {
         const string sender =
-            "public static class Sender { public static ValueTask Go(ISender sender) => sender.Send(new Place(1)); }";
+            "public static class Sender { public static ValueTask<Result> Go(ISender sender) => sender.Send(new Place(1)); }";
 
         _Host(_AddBoth, sender + _Job("A", "a.a"), sender + _Job("B", "b.b"))
             .Should()
@@ -302,7 +304,7 @@ public sealed class HostCheckTests : TestBase
     {
         _Host(
                 _AddBoth + "await ((ISender)null!).Send(new Shop.Contracts.Place(1));",
-                "public static class Sender { public static ValueTask Go(ISender sender) => sender.Send(new Place(1)); }"
+                "public static class Sender { public static ValueTask<Result> Go(ISender sender) => sender.Send(new Place(1)); }"
                     + _Job("CloseOrders", "orders.close"),
                 HostTestProjects.Handler("Place")
             )
@@ -311,7 +313,7 @@ public sealed class HostCheckTests : TestBase
     }
 
     [Theory]
-    [InlineData("services.AddRequestHandler<Shop.Contracts.Place, Shop.One.Left<int>>();", true)]
+    [InlineData("services.AddRequestHandler<Shop.Contracts.Place, Result, Shop.One.Left<int>>();", true)]
     // The sender finds no route for these, so the send throws.
     [InlineData("services.AddScoped<IRequestHandler<Shop.Contracts.Place>, Shop.One.Left<int>>();", false)]
     [InlineData(
@@ -326,10 +328,10 @@ public sealed class HostCheckTests : TestBase
     {
         // given a generic handler, which the module of its project cannot register
         const string left = """
-            public static class Sender { public static ValueTask Go(ISender sender) => sender.Send(new Place(1)); }
+            public static class Sender { public static ValueTask<Result> Go(ISender sender) => sender.Send(new Place(1)); }
             public sealed class Left<T> : IRequestHandler<Place>
             {
-                public ValueTask Handle(Place request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> Handle(Place request, CancellationToken cancellationToken) => default;
             }
             """;
         const string sent = "HA022: The request 'Shop.Contracts.Place' is sent by 'Shop.One'";
@@ -404,7 +406,7 @@ public sealed class HostCheckTests : TestBase
         _Host(
                 "[assembly: HostCheckExemption(\"HA021\", typeof(Shop.One.AppModule), \"Another host runs it.\")]\n"
                     + "new ServiceCollection().AddModule<Shop.Two.AppModule>();",
-                "public static class Sender { public static ValueTask Go(ISender sender) => sender.Send(new Place(1)); }"
+                "public static class Sender { public static ValueTask<Result> Go(ISender sender) => sender.Send(new Place(1)); }"
                     + _Job("CloseOrders", "orders.close"),
                 _Job("CloseAll", "orders.close-all")
             )
@@ -413,8 +415,10 @@ public sealed class HostCheckTests : TestBase
     }
 
     [Theory]
-    [InlineData("static ValueTask Go(ISender sender, IRequest request) => sender.Send(request);")]
-    [InlineData("static ValueTask Go<T>(ISender sender, T request) where T : IRequest => sender.Send(request);")]
+    [InlineData("static ValueTask<Result> Go(ISender sender, IRequest request) => sender.Send(request);")]
+    [InlineData(
+        "static ValueTask<Result> Go<T>(ISender sender, T request) where T : IRequest => sender.Send(request);"
+    )]
     [InlineData("static void Go(Mailer mailer) => mailer.Send(new Shop.Contracts.Paid(1));")]
     [InlineData(
         "static void Go(IServiceProvider services) => services.GetRequiredService<IRequestHandler<Shop.Contracts.Place>>();"

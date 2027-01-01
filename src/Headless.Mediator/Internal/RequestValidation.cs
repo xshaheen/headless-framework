@@ -28,9 +28,8 @@ internal sealed class RequestValidation
 
     private RequestValidation() { }
 
-    /// <summary>Runs <paramref name="validators"/> and throws the failures of all of them together.</summary>
-    /// <exception cref="ValidationFailedException">A validator returned a failure.</exception>
-    public static async ValueTask ThrowIfInvalidAsync<TRequest>(
+    /// <summary>Runs <paramref name="validators"/> and returns the failures of all of them together, or nothing.</summary>
+    public static async ValueTask<Error?> FindErrorAsync<TRequest>(
         TRequest request,
         IValidator<TRequest>[] validators,
         IServiceProvider services,
@@ -61,12 +60,12 @@ internal sealed class RequestValidation
 
         if (failures is null)
         {
-            return;
+            return null;
         }
 
         _LogRefusal(request, failures, services);
 
-        throw Error.Validation(failures.ToValidationErrors());
+        return Error.Validation(failures.ToValidationErrors());
     }
 
     private static void _LogRefusal<TRequest>(

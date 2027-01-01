@@ -71,13 +71,18 @@ public sealed class RequestContractDocumentTests : TestBase
         // The result types publish no 400, so a dispatched endpoint relies on this transformer alone for
         // the 400 it answers when the body is missing or a parameter does not bind.
         var document = await OpenApiTestHost.GetDocumentAsync(
-            builder => builder.Services.AddHeadlessOpenApi(),
+            builder =>
+            {
+                builder.Services.AddHeadlessOpenApi();
+                builder.Services.AddUnusedHandler<CreateDispatchedItem, Headless.Primitives.Result<string>>();
+                builder.Services.AddUnusedHandler<FindDispatchedItem, Headless.Primitives.Result<string>>();
+            },
             app =>
             {
-                app.MapPostRequest<CreateDispatchedItem, string>("/dispatched").AllowAnonymous();
-                app.MapPostRequest<CreateDispatchedItem, string>("/dispatched/created", id => $"/dispatched/{id}")
+                app.MapPost<CreateDispatchedItem>("/dispatched").AllowAnonymous();
+                app.MapPost<CreateDispatchedItem, string>("/dispatched/created", id => $"/dispatched/{id}")
                     .AllowAnonymous();
-                app.MapGetRequest<FindDispatchedItem, string>("/dispatched/{id}").AllowAnonymous();
+                app.MapGet<FindDispatchedItem>("/dispatched/{id}").AllowAnonymous();
             },
             "v1",
             AbortToken

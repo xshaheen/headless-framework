@@ -73,12 +73,14 @@ public sealed record CancelOrder(Guid Id) : IRequest;
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 {
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public sealed class ForceCancelOrderHandler : IRequestHandler<CancelOrder>
 {
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -93,12 +95,14 @@ public sealed record ForceCancelOrder(Guid Id) : IRequest;
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 {
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public sealed class ForceCancelOrderHandler : IRequestHandler<ForceCancelOrder>
 {
-    public ValueTask Handle(ForceCancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(ForceCancelOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -115,8 +119,8 @@ public sealed record DeleteEntity<TEntity>(Guid Id) : IRequest;
 
 public sealed class DeleteHandler<TEntity> : IRequestHandler<DeleteEntity<TEntity>>
 {
-    public ValueTask Handle(DeleteEntity<TEntity> request, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(DeleteEntity<TEntity> request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -129,8 +133,8 @@ public sealed record DeleteEntity<TEntity>(Guid Id) : IRequest;
 
 public abstract class DeleteHandler<TEntity> : IRequestHandler<DeleteEntity<TEntity>>
 {
-    public ValueTask Handle(DeleteEntity<TEntity> request, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(DeleteEntity<TEntity> request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public sealed record Order(Guid Id);
@@ -151,7 +155,8 @@ public sealed record CancelOrder(Guid Id) : IRequest;
 
 file sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 {
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -164,7 +169,8 @@ public sealed record CancelOrder(Guid Id) : IRequest;
 
 internal sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 {
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -181,7 +187,8 @@ public record struct CancelOrder(Guid Id) : IRequest;
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 {
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -194,7 +201,8 @@ public sealed record CancelOrder(Guid Id) : IRequest;
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 {
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -604,7 +612,8 @@ public sealed record CancelOrder(Guid Id) : IRequest;
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 {
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -618,7 +627,8 @@ public sealed record PayInvoice(Guid Id) : IRequest;
 
 public sealed class PayInvoiceHandler : IRequestHandler<PayInvoice>
 {
-    public ValueTask Handle(PayInvoice request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(PayInvoice request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -645,7 +655,8 @@ public sealed record CancelOrder(Guid Id) : IRequest;
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 {
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -659,7 +670,8 @@ public sealed record PayInvoice(Guid Id) : IRequest;
 
 public sealed class PayInvoiceHandler : IRequestHandler<PayInvoice>
 {
-    public ValueTask Handle(PayInvoice request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(PayInvoice request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -681,7 +693,7 @@ An `internal` module can be added by its own project only. Call `services.AddMod
 
 ## HA022
 
-**Warning.** A project of this host sends a request through `ISender`, or `MapPostRequest` and its siblings, and no project that the host references handles it. The send throws when it runs.
+**Warning.** A project of this host sends a request through `ISender`, or maps it to an endpoint with `MapPost<TRequest>` or a sibling, and no project that the host references handles it. The send throws when it runs.
 
 **Wrong**
 
@@ -704,7 +716,7 @@ public sealed record ExpireOrder(Guid Id) : IRequest;
 
 public sealed class ExpireOrderHandler(ISender sender) : IRequestHandler<ExpireOrder>
 {
-    public ValueTask Handle(ExpireOrder request, CancellationToken cancellationToken) =>
+    public ValueTask<Result> Handle(ExpireOrder request, CancellationToken cancellationToken) =>
         sender.Send(new CancelOrder(request.Id), cancellationToken);
 }
 ```
@@ -739,13 +751,14 @@ public sealed record ExpireOrder(Guid Id) : IRequest;
 
 public sealed class ExpireOrderHandler(ISender sender) : IRequestHandler<ExpireOrder>
 {
-    public ValueTask Handle(ExpireOrder request, CancellationToken cancellationToken) =>
+    public ValueTask<Result> Handle(ExpireOrder request, CancellationToken cancellationToken) =>
         sender.Send(new CancelOrder(request.Id), cancellationToken);
 }
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 {
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -756,7 +769,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddModule<Orders.Application.OrdersModule>();
 ```
 
-A handler counts wherever it is: in a module, in `AddRequestHandler<...>()`, or in a project that declares no module. A registration of the interface alone, such as `AddScoped<IRequestHandler<CancelOrder>, CancelOrderHandler>()`, does not count, because the send throws without `AddRequestHandler<CancelOrder, CancelOrderHandler>()`. A handler of a module that nobody adds counts too: [HA021](#ha021) names that mistake, and an exemption from HA021 covers the module's requests with it.
+A handler counts wherever it is: in a module, in `AddRequestHandler<...>()`, or in a project that declares no module. A registration of the interface alone, such as `AddScoped<IRequestHandler<CancelOrder>, CancelOrderHandler>()`, does not count, because the send throws without `AddRequestHandler<CancelOrder, Result, CancelOrderHandler>()`. A handler of a module that nobody adds counts too: [HA021](#ha021) names that mistake, and an exemption from HA021 covers the module's requests with it.
 
 The rule is silent about a request it cannot name, such as one that is sent as an `IRequest` parameter. It reads the request and not the response type, so a request with two response types counts as handled when one of them is.
 
@@ -795,7 +808,8 @@ public sealed record CancelOrder(Guid Id) : IRequest;
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 {
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -822,7 +836,8 @@ public sealed record CancelOrder(Guid Id) : IRequest;
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 {
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 

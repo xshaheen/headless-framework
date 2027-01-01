@@ -7,6 +7,7 @@ using FluentValidation;
 using Headless.Api;
 using Headless.Context;
 using Headless.Mediator;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -49,7 +50,7 @@ public sealed class MediatorRequestValidationTests : TestBase
                 group.ValidateArguments();
             }
 
-            var endpoint = group.MapPostRequest<RenameItem, string>("/items");
+            var endpoint = group.MapPost<RenameItem>("/items");
 
             if (string.Equals(endpointValidation, "typed", StringComparison.Ordinal))
             {
@@ -81,7 +82,7 @@ public sealed class MediatorRequestValidationTests : TestBase
         var validator = new RenameItemValidator();
         await using var app = await _StartAsync(
             validator,
-            endpoints => endpoints.MapPostRequest<RenameItem, string>("/items").Validate<RenameItem>(),
+            endpoints => endpoints.MapPost<RenameItem>("/items").Validate<RenameItem>(),
             services =>
                 services.Replace(
                     ServiceDescriptor.Transient<IValidator<RenameItem>>(_ =>
@@ -109,7 +110,7 @@ public sealed class MediatorRequestValidationTests : TestBase
         await using var app = await _StartAsync(validator, endpoints =>
             endpoints
                 .MapPost("/items", async (RenameItem? request, ISender sender) =>
-                    TypedResults.Ok(await sender.Send(request!))
+                    (await sender.Send(request!)).ToHttpResult()
                 )
                 .Validate<RenameItem>()
         );
@@ -154,7 +155,7 @@ public sealed class MediatorRequestValidationTests : TestBase
                     .ValidateArguments()
                     .MapPost("/items", async (RenameItem request, [AsParameters] Paging paging, ISender sender) =>
                         TypedResults.Ok(
-                            $"{await sender.Send(request)}, page {paging.Page.ToString(CultureInfo.InvariantCulture)}"
+                            $"{(await sender.Send(request)).GetValueOrThrow()}, page {paging.Page.ToString(CultureInfo.InvariantCulture)}"
                         )
                     ),
             services => services.AddSingleton<IValidator<Paging>, PagingValidator>()
@@ -182,7 +183,7 @@ public sealed class MediatorRequestValidationTests : TestBase
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddHeadlessProblemDetails();
-        builder.Services.AddRequestHandler<RenameItem, string, RenameItemHandler>();
+        builder.Services.AddRequestHandler<RenameItem, Result<string>, RenameItemHandler>();
         builder.Services.AddSingleton<IValidator<RenameItem>>(validator);
         configure?.Invoke(builder.Services);
 
@@ -194,14 +195,14 @@ public sealed class MediatorRequestValidationTests : TestBase
         return app;
     }
 
-    public sealed record RenameItem(string Name) : IRequest<string>;
+    public sealed record RenameItem(string Name) : IRequest<Result<string>>;
 
     public sealed record Paging(int Page);
 
-    private sealed class RenameItemHandler : IRequestHandler<RenameItem, string>
+    private sealed class RenameItemHandler : IRequestHandler<RenameItem, Result<string>>
     {
-        public ValueTask<string> Handle(RenameItem request, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(request.Name);
+        public ValueTask<Result<string>> Handle(RenameItem request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<Result<string>>(request.Name);
     }
 
     private sealed class PagingValidator : AbstractValidator<Paging>

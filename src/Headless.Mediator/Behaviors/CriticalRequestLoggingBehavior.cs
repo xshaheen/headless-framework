@@ -4,6 +4,7 @@ using System.Diagnostics;
 using Headless.Checks;
 using Headless.Context;
 using Headless.Mediator.Internal;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -32,6 +33,7 @@ internal sealed class CriticalRequestLoggingBehavior(
         CancellationToken cancellationToken
     )
         where TRequest : IBaseRequest
+        where TResponse : IResultFactory<TResponse>
     {
         var timestamp = Stopwatch.GetTimestamp();
         var response = await next.Invoke(request, cancellationToken).ConfigureAwait(false);
@@ -44,7 +46,7 @@ internal sealed class CriticalRequestLoggingBehavior(
                 userId: next.Services.GetService<ICurrentUser>()?.UserId?.ToString(),
                 elapsed: elapsed,
                 messageName: typeof(TRequest).Name,
-                responseName: typeof(TResponse).Name
+                responseName: LoggedResponse.NameOf<TResponse>()
             );
 
             if (_logPayloads)
@@ -53,8 +55,8 @@ internal sealed class CriticalRequestLoggingBehavior(
                     _logger,
                     messageName: typeof(TRequest).Name,
                     message: request,
-                    responseName: typeof(TResponse).Name,
-                    response: response
+                    responseName: LoggedResponse.NameOf<TResponse>(),
+                    response: LoggedResponse.ContentOf(response)
                 );
             }
         }

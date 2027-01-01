@@ -63,10 +63,30 @@ internal static class FactText
     private static bool _IsAnyTopic(TypeName subject) => subject.FullName is "Headless.Messaging.Topic`1";
 
     // Both state the closed interface, IRequestHandler<TRequest, TResponse> or IRespond<TRequest, TResponse>.
-    private static string _AboutOf(string kind, TypeName related) =>
-        kind is "request-handler" or "responder" && related.IsConstructedGenericType
-            ? string.Join(", returns ", related.GetGenericArguments().Select(TypeText.Of))
-            : TypeText.Of(related);
+    private static string _AboutOf(string kind, TypeName related)
+    {
+        if (kind is not ("request-handler" or "responder") || !related.IsConstructedGenericType)
+        {
+            return TypeText.Of(related);
+        }
+
+        var types = related.GetGenericArguments().AsEnumerable();
+
+        // Every request handler returns a result, so the line shows only the value inside it.
+        if (kind is "request-handler")
+        {
+            types = types
+                .Where(static type => type.FullName is not "Headless.Primitives.Result")
+                .Select(static type =>
+                    type.IsConstructedGenericType
+                    && type.GetGenericTypeDefinition().FullName is "Headless.Primitives.Result`1"
+                        ? type.GetGenericArguments()[0]
+                        : type
+                );
+        }
+
+        return string.Join(", returns ", types.Select(TypeText.Of));
+    }
 
     private static string _ValueOf(string name, object value) =>
         value switch

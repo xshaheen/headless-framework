@@ -4,6 +4,7 @@ using Headless.Hosting;
 using Headless.Mediator;
 using Headless.Mediator.Behaviors;
 using Headless.Mediator.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -53,7 +54,7 @@ public sealed class MediatorSetupTests : TestBase
 
         // when: several registrations share one setting
         services.AddMediatorLoggingBehaviors();
-        services.AddRequestHandler<Rename, RenameHandler>();
+        services.AddRequestHandler<Rename, Result, RenameHandler>();
 
         // then
         services.Where(d => d.ServiceType == typeof(MediatorPayloadLogging)).Should().ContainSingle();
@@ -68,8 +69,8 @@ public sealed class MediatorSetupTests : TestBase
         IServiceCollection? services = null;
 
         // when
-        var handlerAction = () => services!.AddRequestHandler<Rename, RenameHandler>();
-        var responseHandlerAction = () => services!.AddRequestHandler<Find, string, FindHandler>();
+        var handlerAction = () => services!.AddRequestHandler<Rename, Result, RenameHandler>();
+        var responseHandlerAction = () => services!.AddRequestHandler<Find, Result<string>, FindHandler>();
         var loggingAction = () => services!.AddMediatorLoggingBehaviors();
 
         // then
@@ -126,13 +127,13 @@ public sealed class MediatorSetupTests : TestBase
         var services = new ServiceCollection();
 
         // when a module is added twice
-        services.AddRequestHandler<Rename, RenameHandler>();
-        services.AddRequestHandler<Rename, RenameHandler>();
-        services.AddRequestHandler<Find, string, FindHandler>();
+        services.AddRequestHandler<Rename, Result, RenameHandler>();
+        services.AddRequestHandler<Rename, Result, RenameHandler>();
+        services.AddRequestHandler<Find, Result<string>, FindHandler>();
 
         // then
         services
-            .Where(d => d.ServiceType == typeof(IRequestHandler<Rename>))
+            .Where(d => d.ServiceType == typeof(IRequestHandler<Rename, Result>))
             .Should()
             .ContainSingle()
             .Which.Lifetime.Should()
@@ -151,12 +152,12 @@ public sealed class MediatorSetupTests : TestBase
     {
         // given the handler of one module
         var services = new ServiceCollection();
-        services.AddRequestHandler<Rename, RenameHandler>();
-        services.AddRequestHandler<Find, string, FindHandler>();
+        services.AddRequestHandler<Rename, Result, RenameHandler>();
+        services.AddRequestHandler<Find, Result<string>, FindHandler>();
 
         // when another module has one too
-        var second = () => services.AddRequestHandler<Rename, OtherRenameHandler>();
-        var secondWithResponse = () => services.AddRequestHandler<Find, string, OtherFindHandler>();
+        var second = () => services.AddRequestHandler<Rename, Result, OtherRenameHandler>();
+        var secondWithResponse = () => services.AddRequestHandler<Find, Result<string>, OtherFindHandler>();
 
         // then
         second
@@ -179,14 +180,14 @@ public sealed class MediatorSetupTests : TestBase
 
         if (before)
         {
-            services.AddScoped<IRequestHandler<Find, string>, OtherFindHandler>();
+            services.AddScoped<IRequestHandler<Find, Result<string>>, OtherFindHandler>();
         }
 
-        services.AddRequestHandler<Find, string, FindHandler>();
+        services.AddRequestHandler<Find, Result<string>, FindHandler>();
 
         if (!before)
         {
-            services.AddScoped<IRequestHandler<Find, string>, OtherFindHandler>();
+            services.AddScoped<IRequestHandler<Find, Result<string>>, OtherFindHandler>();
         }
 
         await using var provider = services.BuildServiceProvider();
@@ -196,35 +197,57 @@ public sealed class MediatorSetupTests : TestBase
         var response = await scope.ServiceProvider.GetRequiredService<ISender>().Send(new Find(), AbortToken);
 
         // then
-        response.Should().Be("other");
+        response.GetValueOrThrow().Should().Be("other");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_handler_registered_under_a_name_the_sender_never_asks_for()
+    {
+        // given a test that replaces the handler with the interface its class is declared with
+        var services = new ServiceCollection();
+        services.AddRequestHandler<Rename, Result, RenameHandler>();
+        services.AddScoped<IRequestHandler<Rename>, OtherRenameHandler>();
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+
+        // when
+        var resolve = () => scope.ServiceProvider.GetRequiredService<ISender>();
+
+        // then
+        resolve
+            .Should()
+            .ThrowExactly<InvalidOperationException>()
+            .WithMessage($"*'{typeof(Rename)}'*Register it as IRequestHandler<Rename, Result>.");
     }
 
     private sealed record Rename : IRequest;
 
-    private sealed record Find : IRequest<string>;
+    private sealed record Find : IRequest<Result<string>>;
 
     // Private and registered by hand: the module generated for this project must not find them.
 #pragma warning disable HA005 // These classes are for the tests of hand registration only.
     private sealed class RenameHandler : IRequestHandler<Rename>
     {
-        public ValueTask Handle(Rename request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public ValueTask<Result> Handle(Rename request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     private sealed class OtherRenameHandler : IRequestHandler<Rename>
     {
-        public ValueTask Handle(Rename request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public ValueTask<Result> Handle(Rename request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
-    private sealed class FindHandler : IRequestHandler<Find, string>
+    private sealed class FindHandler : IRequestHandler<Find, Result<string>>
     {
-        public ValueTask<string> Handle(Find request, CancellationToken cancellationToken) =>
-            ValueTask.FromResult("real");
+        public ValueTask<Result<string>> Handle(Find request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<Result<string>>("real");
     }
 
-    private sealed class OtherFindHandler : IRequestHandler<Find, string>
+    private sealed class OtherFindHandler : IRequestHandler<Find, Result<string>>
     {
-        public ValueTask<string> Handle(Find request, CancellationToken cancellationToken) =>
-            ValueTask.FromResult("other");
+        public ValueTask<Result<string>> Handle(Find request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<Result<string>>("other");
     }
 #pragma warning restore HA005
 }

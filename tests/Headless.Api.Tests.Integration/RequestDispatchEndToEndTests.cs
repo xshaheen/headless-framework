@@ -16,20 +16,17 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Tests;
 
 /// <summary>
-/// Drives the plain-value <c>Map*Request</c> routes through a real host and the Headless exception handler: what binds,
-/// what a client receives, and how a handler's exception reaches the wire.
+/// Drives mediator endpoints through a real host, the real sender, and the Headless exception handler: what binds, what a
+/// client receives, and how a returned and a thrown error reach the wire.
 /// </summary>
-public sealed class PlainRequestDispatchEndToEndTests : TestBase
+public sealed class RequestDispatchEndToEndTests : TestBase
 {
-    private readonly ISender _sender = Substitute.For<ISender>();
+    private readonly WidgetCalls _calls = new();
 
     [Fact]
     public async Task should_bind_a_get_request_from_the_route_and_query_and_answer_its_value()
     {
         // given
-        _sender
-            .Send(Arg.Any<FindWidget>(), Arg.Any<CancellationToken>())
-            .Returns(call => new WidgetView(call.Arg<FindWidget>().Id, call.Arg<FindWidget>().Lang ?? "none"));
         await using var app = await _CreateAppAsync();
         using var client = _CreateClient(app);
 
@@ -46,9 +43,6 @@ public sealed class PlainRequestDispatchEndToEndTests : TestBase
     public async Task should_bind_a_post_request_from_the_body_and_answer_its_value()
     {
         // given
-        _sender
-            .Send(Arg.Any<CreateWidget>(), Arg.Any<CancellationToken>())
-            .Returns(call => new WidgetView("w2", call.Arg<CreateWidget>().Name));
         await using var app = await _CreateAppAsync();
         using var client = _CreateClient(app);
 
@@ -75,30 +69,27 @@ public sealed class PlainRequestDispatchEndToEndTests : TestBase
         // then
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         response.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
-        _sender.ReceivedCalls().Should().BeEmpty();
+        _calls.Count.Should().Be(0);
     }
 
-    [Fact]
-    public async Task should_write_a_thrown_exception_as_the_handlers_problem_response()
+    [Theory]
+    [InlineData("returned")]
+    [InlineData("thrown")]
+    public async Task should_answer_the_same_problem_for_a_returned_and_a_thrown_error(string id)
     {
         // given
-        _sender
-            .Send(Arg.Any<FindWidget>(), Arg.Any<CancellationToken>())
-            .Returns<ValueTask<WidgetView>>(_ =>
-                throw Error.NotFound("widget:not_found", "The widget does not exist.")
-            );
         await using var app = await _CreateAppAsync();
         using var client = _CreateClient(app);
 
         // when
-        using var response = await client.GetAsync("/widgets/missing", AbortToken);
+        using var response = await client.GetAsync($"/widgets/{id}", AbortToken);
 
         // then
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
         response.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
         using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
         problem.RootElement.GetProperty("status").GetInt32().Should().Be(404);
-        problem.RootElement.GetProperty("instance").GetString().Should().Be("/widgets/missing");
+        problem.RootElement.GetProperty("instance").GetString().Should().Be($"/widgets/{id}");
     }
 
     private async Task<WebApplication> _CreateAppAsync()
@@ -113,13 +104,15 @@ public sealed class PlainRequestDispatchEndToEndTests : TestBase
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.TryAddSingleton<IBuildInformationAccessor, BuildInformationAccessor>();
         builder.Services.AddHeadlessProblemDetails();
-        builder.Services.AddSingleton(_sender);
+        builder.Services.AddSingleton(_calls);
+        builder.Services.AddRequestHandler<FindWidget, Result<WidgetView>, FindWidgetHandler>();
+        builder.Services.AddRequestHandler<CreateWidget, Result<WidgetView>, CreateWidgetHandler>();
 
         var app = builder.Build();
 
         app.UseExceptionHandler();
-        app.MapGetRequest<FindWidget, WidgetView>("/widgets/{id}");
-        app.MapPostRequest<CreateWidget, WidgetView>("/widgets");
+        app.MapGet<FindWidget>("/widgets/{id}");
+        app.MapPost<CreateWidget>("/widgets");
 
         await app.StartAsync(AbortToken);
 
@@ -133,7 +126,37 @@ public sealed class PlainRequestDispatchEndToEndTests : TestBase
 
     public sealed record WidgetView(string Id, string Name);
 
-    public sealed record FindWidget(string Id, string? Lang) : IRequest<WidgetView>;
+    public sealed record FindWidget(string Id, string? Lang) : IRequest<Result<WidgetView>>;
 
-    public sealed record CreateWidget(string Name) : IRequest<WidgetView>;
+    public sealed record CreateWidget(string Name) : IRequest<Result<WidgetView>>;
+
+    public sealed class WidgetCalls
+    {
+        public int Count { get; set; }
+    }
+
+    public sealed class FindWidgetHandler : IRequestHandler<FindWidget, Result<WidgetView>>
+    {
+        public ValueTask<Result<WidgetView>> Handle(FindWidget request, CancellationToken cancellationToken)
+        {
+            return ValueTask.FromResult<Result<WidgetView>>(
+                request.Id switch
+                {
+                    "returned" => Error.NotFound("widget:not_found", "The widget does not exist."),
+                    "thrown" => throw Error.NotFound("widget:not_found", "The widget does not exist."),
+                    _ => new WidgetView(request.Id, request.Lang ?? "none"),
+                }
+            );
+        }
+    }
+
+    public sealed class CreateWidgetHandler(WidgetCalls calls) : IRequestHandler<CreateWidget, Result<WidgetView>>
+    {
+        public ValueTask<Result<WidgetView>> Handle(CreateWidget request, CancellationToken cancellationToken)
+        {
+            calls.Count++;
+
+            return ValueTask.FromResult<Result<WidgetView>>(new WidgetView("w2", request.Name));
+        }
+    }
 }

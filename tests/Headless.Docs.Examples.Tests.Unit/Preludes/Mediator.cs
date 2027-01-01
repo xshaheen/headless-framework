@@ -5,6 +5,7 @@
 // example that declares a type of the same name uses its own.
 
 global using Headless.Mediator;
+global using Headless.Primitives;
 
 namespace DocsPrelude
 {
@@ -15,15 +16,24 @@ namespace DocsPrelude
         protected string productId = "";
     }
 
-    public sealed record CreateOrder(string ProductId) : IRequest<CreateOrderResponse>;
+    public sealed record CreateOrder(string ProductId) : IRequest<Result<CreateOrderResponse>>;
 
     public sealed record CreateOrderResponse(Guid OrderId);
 
-    public sealed class CreateOrderHandler : IRequestHandler<CreateOrder, CreateOrderResponse>
+    public sealed class CreateOrderHandler : IRequestHandler<CreateOrder, Result<CreateOrderResponse>>
     {
-        public ValueTask<CreateOrderResponse> Handle(CreateOrder request, CancellationToken cancellationToken) =>
-            default;
+        public ValueTask<Result<CreateOrderResponse>> Handle(
+            CreateOrder request,
+            CancellationToken cancellationToken
+        ) => default;
     }
 
     public sealed class CreateOrderValidator : global::FluentValidation.AbstractValidator<CreateOrder>;
+
+    public sealed record CancelOrder(Guid OrderId) : IRequest;
+
+    public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
+    {
+        public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) => default;
+    }
 }

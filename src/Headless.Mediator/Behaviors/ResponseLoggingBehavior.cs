@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Context;
 using Headless.Mediator.Internal;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -25,6 +26,7 @@ internal sealed class ResponseLoggingBehavior(
         CancellationToken cancellationToken
     )
         where TRequest : IBaseRequest
+        where TResponse : IResultFactory<TResponse>
     {
         // With Debug off there is nothing to do after the handler, so nothing waits for it either.
         return _logger.IsEnabled(LogLevel.Debug)
@@ -38,6 +40,7 @@ internal sealed class ResponseLoggingBehavior(
         CancellationToken cancellationToken
     )
         where TRequest : IBaseRequest
+        where TResponse : IResultFactory<TResponse>
     {
         var response = await next.Invoke(request, cancellationToken).ConfigureAwait(false);
         var userId = next.Services.GetService<ICurrentUser>()?.UserId?.ToString();
@@ -49,14 +52,14 @@ internal sealed class ResponseLoggingBehavior(
                 userId,
                 typeof(TRequest).Name,
                 request,
-                typeof(TResponse).Name,
-                response,
+                LoggedResponse.NameOf<TResponse>(),
+                LoggedResponse.ContentOf(response),
                 arg7: null
             );
         }
         else
         {
-            _Log(_logger, userId, typeof(TRequest).Name, typeof(TResponse).Name, arg5: null);
+            _Log(_logger, userId, typeof(TRequest).Name, LoggedResponse.NameOf<TResponse>(), arg5: null);
         }
 
         return response;
