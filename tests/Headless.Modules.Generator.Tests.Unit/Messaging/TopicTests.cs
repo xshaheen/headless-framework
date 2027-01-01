@@ -15,6 +15,7 @@ public sealed class TopicTests : TestBase
         using System.Threading;
         using System.Threading.Tasks;
         using Headless.Messaging;
+        using Headless.Primitives;
 
         """;
 
@@ -198,7 +199,7 @@ public sealed class TopicTests : TestBase
                 [BusConsumer("billing.order-placed")]
                 public sealed class OrderPlacedConsumer : IConsume<Sales.Contracts.OrderPlaced>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<Sales.Contracts.OrderPlaced> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<Sales.Contracts.OrderPlaced> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -380,7 +381,7 @@ public sealed class TopicTests : TestBase
                 [BusConsumer("sales.orders-placed")]
                 public sealed class OrdersPlacedConsumer : IConsume<OrderPlaced[]>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced[]> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced[]> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 

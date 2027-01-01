@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -297,8 +298,12 @@ public sealed class RejectedOnArrivalTests : TestBase
         await using var subscription = await host.GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PipelineOrder>(
                 PipelineOrder.Topic,
-                (context, _, cancellationToken) =>
-                    probe.HandleAsync(context.Message.Id, host.Clock.GetUtcNow(), cancellationToken),
+                async (context, _, cancellationToken) =>
+                {
+                    await probe.HandleAsync(context.Message.Id, host.Clock.GetUtcNow(), cancellationToken);
+
+                    return Result.Success;
+                },
                 new RuntimeSubscriptionOptions
                 {
                     Identity = "tests.pipeline.every-instance-cancel",
@@ -344,8 +349,12 @@ public sealed class RejectedOnArrivalTests : TestBase
         return await host.GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PipelineOrder>(
                 PipelineOrder.Topic,
-                (context, _, cancellationToken) =>
-                    probe.HandleAsync(context.Message.Id, host.Clock.GetUtcNow(), cancellationToken),
+                async (context, _, cancellationToken) =>
+                {
+                    await probe.HandleAsync(context.Message.Id, host.Clock.GetUtcNow(), cancellationToken);
+
+                    return Result.Success;
+                },
                 new RuntimeSubscriptionOptions
                 {
                     Identity = "tests.pipeline.runtime",

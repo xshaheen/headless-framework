@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Messaging;
 
 /// <summary>
@@ -24,5 +26,9 @@ public interface IConsumeMiddleware<in TContext>
     /// </summary>
     /// <param name="context">The current consume context for the inbound message.</param>
     /// <param name="next">A delegate that invokes the next component in the pipeline. Must be called to continue processing.</param>
-    ValueTask InvokeAsync(TContext context, Func<ValueTask> next);
+    /// <returns>
+    /// The outcome of the message, normally what <paramref name="next"/> returned. The outermost middleware's outcome decides
+    /// how the message is settled.
+    /// </returns>
+    ValueTask<Result> InvokeAsync(TContext context, Func<ValueTask<Result>> next);
 }

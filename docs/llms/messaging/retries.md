@@ -30,8 +30,8 @@ public sealed class PaymentDeclinedException(string message) : Exception(message
 [QueueConsumer("payments.charge-order", FailurePolicy = typeof(PaymentsFailurePolicy))]
 public sealed class ChargeOrder : IConsume<PlaceOrder>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<PlaceOrder> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<PlaceOrder> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -85,11 +85,36 @@ The policy counts attempts of a stored row, so it does not apply before admissio
 
 ### Classification
 
-- Fail rules see the handler's own exception, unwrapped from the framework wrapper.
+- **A returned error is judged by its kind.** An `UnavailableError` or a `RateLimitedError` can pass, so the message is retried. Every other error gives the same answer again, so the message ends `Failed` at once. Either way the attempt rolls back, and no callback is sent. Return an error for an answer you expect, and throw for a fault.
+
+  ```csharp
+  using Headless.Primitives;
+
+  public interface IOrderStore
+  {
+      ValueTask<bool> TryPlaceAsync(Guid orderId, CancellationToken cancellationToken);
+  }
+
+  public sealed class PlaceOrderConsumer(IOrderStore orders) : IConsume<PlaceOrder>
+  {
+      public async ValueTask<Result> ConsumeAsync(ConsumeContext<PlaceOrder> context, CancellationToken cancellationToken)
+      {
+          if (!await orders.TryPlaceAsync(context.Message.OrderId, cancellationToken))
+          {
+              return new ConflictError("orders:already_cancelled", "The order is cancelled.");
+          }
+
+          return Result.Success;
+      }
+  }
+  ```
+
+- **Retry an error that a later message resolves.** A `NotFoundError` for a row that another message creates ends the message when you return it. Throw it instead (`throw OrderErrors.NotFound();`), and the policy retries it like any exception.
+- Fail rules see the handler's own exception, unwrapped from the framework wrapper. A returned error reaches them as the exception its kind throws, so `FailOn<UnavailableException>()` also ends a returned `UnavailableError`. A fail rule can end an error that would retry, and never makes another kind retry.
 - A failure ends at once, skipping remaining retries, when a fail rule matches or the exception is in the built-in permanent set: `ArgumentException` and subtypes, `NotSupportedException`, `SubscriberNotFoundException`, and a `UnitOfWorkRollbackOnlyException` whose error is a business answer.
 - **A command that joined the attempt's unit and returned an error fails the attempt**, even when the handler ignores the result ([Return an error from a block](../unit-of-work.md#return-an-error-from-a-block)). The attempt rolls back and throws `UnitOfWorkRollbackOnlyException`. An `UnavailableError` or a `RateLimitedError` can pass, so the message is retried. Every other error, such as a conflict or a validation error, gives the same answer again, so the message ends at once. A handler for which the refusal is expected checks it before the joined call. See [Run a command from a consumer](storage.md#run-a-command-from-a-consumer).
 - A `FailWhen` predicate that throws counts as a match and is logged (EventId 111, `FailurePolicyRuleThrew`).
-- Every other exception is retried.
+- Every other exception is retried, a thrown `Error` included.
 - A cancellation of the consume token, such as host shutdown, is not a failure. Once that token is cancelled, any `OperationCanceledException` that ends the attempt writes nothing, and the row is picked up again later.
 - Shutdown cancels the consume token as soon as it starts, not at the `ShutdownTimeout` deadline. Under the transactional inbox, once the handler has returned, the save, inbox completion, and commit no longer observe the consume token, so a finished attempt commits during shutdown instead of rolling back and running again on the next host. The completion is still fenced on the attempt's lease. A handler that returns early on cancellation therefore commits what it did as a success; throw instead to have the message retried.
 - An `OperationCanceledException` raised while the consume token is live is an ordinary failure. That covers an `HttpClient` timeout, a handler-owned `CancelAfter`, and a timeout raised by commit work after the handler, such as a `SaveChanges` interceptor. To end such a cancellation at once, declare `FailOn<OperationCanceledException>()`, which also matches `TaskCanceledException`.
@@ -126,19 +151,19 @@ A message the policy gives up on is stored as `Failed` with no `NextRetryAt`. Th
 
 A [batch consumer](consumers.md#batch-consumers) is judged per message. These rules differ from a single-message consumer:
 
-- **`Fail` fails one message.** `context.Fail(message, exception)` fails only that message, and the policy classifies `exception` as if a single-message consumer had thrown it. A fail rule or the built-in permanent set ends the message at once. Any other exception retries it. The other messages complete, and the failed message's state is written in the same transaction.
-- **A return commits.** A handler that returns commits its writes and every message it did not fail, even when it failed every message. Only a throw rolls back.
-- **A throw rolls the whole batch back.** A command that joined the batch's unit and returned an error counts as a throw, even when the handler ignores the result or calls `Fail` for that message. No message completes, and under the `Transactional` guarantee none of the handler's writes commit. Every message is charged the attempt, and the batch retries together while immediate retries remain.
-- **With two or more messages, a throw never ends a message.** Fail rules and the permanent set do not apply to it, because the exception says nothing about any one message. Once the immediate retries are spent, each message takes its own delayed retry and is redelivered alone. As a batch of one, the policy classifies the exception as usual, so a poison message ends on its own.
+- **`Fail` fails one message.** `context.Fail(message, error)` fails only that message, as if a single-message consumer had returned the error: an `UnavailableError` or a `RateLimitedError` retries it, and any other error ends it at once. `context.Fail(message, exception)` is for an exception you caught, and the policy classifies it as if a single-message consumer had thrown it. The other messages complete, and the failed message's state is written in the same transaction.
+- **`Result.Success` commits.** A handler that returns success commits its writes and every message it did not fail, even when it failed every message. Only a returned error or a throw rolls back.
+- **A returned error or a throw rolls the whole batch back.** A command that joined the batch's unit and returned an error counts as a throw, even when the handler ignores the result or calls `Fail` for that message. No message completes, and under the `Transactional` guarantee none of the handler's writes commit. Every message is charged the attempt, and the batch retries together while immediate retries remain.
+- **With two or more messages, neither one ends a message.** The kind of the error, the fail rules, and the permanent set do not apply, because the failure says nothing about any one message. Once the immediate retries are spent, each message takes its own delayed retry and is redelivered alone. As a batch of one, the failure is classified as usual, so a poison message ends on its own.
 - **Failed messages retry in smaller batches, then alone.** Messages failed through `Fail` that have immediate retries left retry at once, together, as the next attempt. After that, each runs as a batch of one on its delayed retries. The attempt cap stays `1 + ImmediateRetries + DelayedRetries` per message.
 - **Startup requires a delayed retry.** The split above needs one, so startup refuses a batch consumer whose resolved policy has `DelayedRetries` of 0. The framework default (5) passes.
 - **`OnTerminal`** fires once per message that ends, from the write that ended it, as for a single message.
-- **Circuit breaker.** One batch attempt is one circuit outcome. A handler that returns with at least one message completed reports a success, because the dependency answered. A throw, or `Fail` on every message, reports one failure.
+- **Circuit breaker.** One batch attempt is one circuit outcome. A handler that returns success with at least one message completed reports a success, because the dependency answered. A returned error, a throw, or `Fail` on every message, reports one failure.
 - **Store outage while settling.** When the handler returned under the `Transactional` guarantee and a transient store fault then stops flushing or committing the handler's writes, no message is charged. The batch goes back for retry, and the outage counts once toward the circuit. Each such hand-back counts toward `RetryPolicy.MaxPreEntryFailures`, like a failure before the handler ran. Past that bound the attempt is charged like a throw, so a fault that recurs on every pass, such as the handler's own writes failing to flush every time, still reaches the retry budget instead of running the handler forever.
 - **A failed commit or settlement write.** Under `Transactional`, a commit that fails for any other reason, such as a violated constraint, rolls back, and every message is charged the attempt as if the handler had thrown. When it is unknown whether the commit landed, nothing more is written, and the retry pickup runs the messages that did not complete once their leases end. Under `Durable`, a success write that fails leaves the messages for the retry pickup and is not counted as a circuit failure, because the handler's work is done. A failure write that throws is tried once more, so each failed message keeps its own exception and policy decision. If that write fails too, only the failed messages are released with their attempt counted, any completed ones stay `Succeeded`, and the circuit still receives the handler's real outcome.
 - **Shutdown.** A `Fail` with a cancellation during shutdown is no verdict: the message keeps its retry.
 
-**Throwing costs the good messages.** Every message of a thrown batch runs again on each immediate retry, then once more alone. Each one waits one delayed-retry hop (the policy's first delayed delay, plus up to one retry poll) and is charged one `Retries`. Call `Fail(message, exception)` for a message you can identify as bad. Throw only when the whole batch must roll back, such as when a dependency every message needs is down.
+**Failing the whole batch costs the good messages.** Every message of it runs again on each immediate retry, then once more alone. Each one waits one delayed-retry hop (the policy's first delayed delay, plus up to one retry poll) and is charged one `Retries`. Call `Fail` for a message you can identify as bad. Return an error or throw only when the whole batch must roll back, such as when a dependency every message needs is down.
 
 **Verify:** in a test, a message passed to `Fail` records `Faulted` (`WaitForFaultedAsync<T>`) while the batch's other messages record `Consumed`.
 

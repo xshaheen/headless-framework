@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Blobs;
 using Headless.Messaging;
 using Headless.Messaging.ClaimCheck.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Simulation;
@@ -275,10 +276,10 @@ public sealed class ReportConsumer(ReportProbe probe) : IConsume<Report>
 {
     public const string Identity = "tests.claim-check.reports";
 
-    public ValueTask ConsumeAsync(ConsumeContext<Report> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<Report> context, CancellationToken cancellationToken)
     {
         probe.Record(context.Message);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

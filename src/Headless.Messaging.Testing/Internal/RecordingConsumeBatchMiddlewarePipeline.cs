@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using MsgHeaders = Headless.Messaging.Headers;
 
 namespace Headless.Messaging.Testing.Internal;
@@ -20,8 +21,8 @@ namespace Headless.Messaging.Testing.Internal;
 /// once it elapses.
 /// </param>
 /// <remarks>
-/// A message the handler failed records Faulted with the exception it was failed with, and a handler that throws records
-/// every message of the batch Faulted with what it threw; every other message records Consumed. Each attempt records,
+/// A message the handler failed records Faulted with the exception it was failed with, and a handler that throws or
+/// returns an error records every message of the batch Faulted with it; every other message records Consumed. Each attempt records,
 /// as a single-message attempt does, so a batch retried after a failure records again.
 /// </remarks>
 internal sealed class RecordingConsumeBatchMiddlewarePipeline(
@@ -33,7 +34,7 @@ internal sealed class RecordingConsumeBatchMiddlewarePipeline(
 {
     private readonly TimeSpan _publishedRecordTimeout = publishedRecordTimeout ?? MessagingTestHarness.DefaultTimeout;
 
-    public async Task ExecuteAsync(ConsumeBatchExecution execution, CancellationToken cancellationToken)
+    public async Task<Result> ExecuteAsync(ConsumeBatchExecution execution, CancellationToken cancellationToken)
     {
         var generation = store.Generation;
 
@@ -53,9 +54,11 @@ internal sealed class RecordingConsumeBatchMiddlewarePipeline(
             await _WaitForPublishedRecordsAsync(execution, recorded, cancellationToken).ConfigureAwait(false);
         }
 
+        Result outcome;
+
         try
         {
-            await inner.ExecuteAsync(execution, cancellationToken).ConfigureAwait(false);
+            outcome = await inner.ExecuteAsync(execution, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -67,11 +70,20 @@ internal sealed class RecordingConsumeBatchMiddlewarePipeline(
             throw;
         }
 
+        if (outcome.TryGetError(out var error))
+        {
+            _RecordUnlessCleared(execution, recorded, generation, thrown: error.ToException());
+
+            return outcome;
+        }
+
         // The rehearsal is rolled back and the batch runs again, so only the pass that commits records its messages.
         if (!RecordingHeaders.IsRehearsal(execution.Batch.UnitOfWork))
         {
             _RecordUnlessCleared(execution, recorded, generation, thrown: null);
         }
+
+        return outcome;
     }
 
     /// <summary>
@@ -117,12 +129,11 @@ internal sealed class RecordingConsumeBatchMiddlewarePipeline(
             return;
         }
 
-        var failures = execution.Failures;
         var members = execution.Batch.Messages;
         foreach (var index in recorded)
         {
             var member = members[index];
-            var exception = thrown ?? (failures.TryGetValue(member, out var failed) ? failed : null);
+            var exception = thrown ?? execution.FailureOf(member);
             var row = execution.Rows[index];
             var instance = member.Message ?? row.Origin.Value ?? row.Origin;
 

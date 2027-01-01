@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.Extensions.Logging;
 
@@ -24,7 +25,10 @@ public sealed record SandboxOrderPlaced(int OrderId, bool ShouldFail, string? Ca
 [BusConsumer(SandboxConsumerIds.Orders)]
 public sealed class SandboxOrderPlacedConsumer : IConsume<SandboxOrderPlaced>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<SandboxOrderPlaced> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<SandboxOrderPlaced> context,
+        CancellationToken cancellationToken
+    )
     {
         if (context.Message.ShouldFail)
         {
@@ -40,7 +44,7 @@ public sealed class SandboxOrderPlacedConsumer : IConsume<SandboxOrderPlaced>
                 : new InvalidOperationException(text);
         }
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -69,7 +73,10 @@ public sealed class SandboxShipmentRetryPolicy : FailurePolicy
 [QueueConsumer(SandboxConsumerIds.Shipments, FailurePolicy = typeof(SandboxShipmentRetryPolicy))]
 public sealed class SandboxShipmentRequestedConsumer : IConsume<SandboxShipmentRequested>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<SandboxShipmentRequested> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<SandboxShipmentRequested> context,
+        CancellationToken cancellationToken
+    )
     {
         if (context.Message.ShouldFail)
         {
@@ -83,7 +90,7 @@ public sealed class SandboxShipmentRequestedConsumer : IConsume<SandboxShipmentR
             );
         }
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -102,7 +109,10 @@ public sealed record SandboxPaymentCaptured(int PaymentId, bool ShouldFail)
 [BusConsumer(SandboxConsumerIds.Payments)]
 public sealed class SandboxPaymentCapturedConsumer : IConsume<SandboxPaymentCaptured>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<SandboxPaymentCaptured> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<SandboxPaymentCaptured> context,
+        CancellationToken cancellationToken
+    )
     {
         if (context.Message.ShouldFail)
         {
@@ -114,7 +124,7 @@ public sealed class SandboxPaymentCapturedConsumer : IConsume<SandboxPaymentCapt
             );
         }
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -133,12 +143,14 @@ public sealed record SandboxStockCounted(int Sku, int CountSeconds)
 [QueueConsumer(SandboxConsumerIds.StockCounts)]
 public sealed class SandboxStockCountedConsumer : IConsume<SandboxStockCounted>
 {
-    public async ValueTask ConsumeAsync(
+    public async ValueTask<Result> ConsumeAsync(
         ConsumeContext<SandboxStockCounted> context,
         CancellationToken cancellationToken
     )
     {
         await Task.Delay(TimeSpan.FromSeconds(context.Message.CountSeconds), cancellationToken);
+
+        return Result.Success;
     }
 }
 
@@ -158,7 +170,10 @@ public sealed record SandboxAccountChanged(int AccountId, int Change, bool Shoul
 [QueueConsumer(SandboxConsumerIds.Accounts)]
 public sealed class SandboxAccountChangedConsumer : IConsume<SandboxAccountChanged>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<SandboxAccountChanged> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<SandboxAccountChanged> context,
+        CancellationToken cancellationToken
+    )
     {
         return context.Message.ShouldFail
             ? throw new InvalidOperationException(
@@ -167,7 +182,7 @@ public sealed class SandboxAccountChangedConsumer : IConsume<SandboxAccountChang
                     $"Change {context.Message.Change} of account {context.Message.AccountId} was rejected"
                 )
             )
-            : ValueTask.CompletedTask;
+            : ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -185,9 +200,12 @@ public sealed record SandboxQuoteRequested(int QuoteId)
 [QueueConsumer(SandboxConsumerIds.CarrierQuotes)]
 public sealed class SandboxQuoteRequestedConsumer : IConsume<SandboxQuoteRequested>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<SandboxQuoteRequested> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<SandboxQuoteRequested> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -219,9 +237,12 @@ public sealed class SandboxStockLevelRetryPolicy : FailurePolicy
 [QueueConsumer(SandboxConsumerIds.StockLevels, FailurePolicy = typeof(SandboxStockLevelRetryPolicy))]
 public sealed class SandboxStockLevelProjection : IConsumeBatch<SandboxStockMoved>
 {
-    public ValueTask ConsumeAsync(ConsumeBatchContext<SandboxStockMoved> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeBatchContext<SandboxStockMoved> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -232,13 +253,13 @@ public sealed class SandboxStockLevelProjection : IConsumeBatch<SandboxStockMove
 public sealed class SandboxBatchTimingMiddleware(ILogger<SandboxBatchTimingMiddleware> logger)
     : IConsumeBatchMiddleware<ConsumeBatchContext>
 {
-    public async ValueTask InvokeAsync(ConsumeBatchContext context, Func<ValueTask> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeBatchContext context, Func<ValueTask<Result>> next)
     {
         var startedAt = Stopwatch.GetTimestamp();
-        await next();
+        var outcome = await next();
         if (!logger.IsEnabled(LogLevel.Information))
         {
-            return;
+            return Result.Success;
         }
 
         logger.LogInformation(
@@ -247,6 +268,8 @@ public sealed class SandboxBatchTimingMiddleware(ILogger<SandboxBatchTimingMiddl
             context.MessageType.Name,
             Stopwatch.GetElapsedTime(startedAt)
         );
+
+        return outcome;
     }
 }
 
@@ -261,9 +284,12 @@ public sealed record SandboxCheckoutCompleted(int OrderId)
 [BusConsumer(SandboxConsumerIds.Invoices)]
 public sealed class SandboxInvoiceConsumer : IConsume<SandboxCheckoutCompleted>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<SandboxCheckoutCompleted> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<SandboxCheckoutCompleted> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -274,12 +300,14 @@ public sealed class SandboxInvoiceConsumer : IConsume<SandboxCheckoutCompleted>
 [BusConsumer(SandboxConsumerIds.Fulfilment)]
 public sealed class SandboxFulfilmentConsumer(IJobScheduler jobs) : IConsume<SandboxCheckoutCompleted>
 {
-    public async ValueTask ConsumeAsync(
+    public async ValueTask<Result> ConsumeAsync(
         ConsumeContext<SandboxCheckoutCompleted> context,
         CancellationToken cancellationToken
     )
     {
         await jobs.EnqueueAsync(new TraceFollowUpArgs(context.Message.OrderId), cancellationToken);
+
+        return Result.Success;
     }
 }
 
@@ -301,9 +329,12 @@ public sealed record SandboxDocumentAttached(int DocumentId, string Text)
 [BusConsumer(SandboxConsumerIds.Documents)]
 public sealed class SandboxDocumentAttachedConsumer : IConsume<SandboxDocumentAttached>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<SandboxDocumentAttached> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<SandboxDocumentAttached> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

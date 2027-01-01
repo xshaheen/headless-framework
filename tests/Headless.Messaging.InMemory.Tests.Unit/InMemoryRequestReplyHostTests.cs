@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.InMemory;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -232,5 +233,7 @@ public sealed class PricingModule : IMessagingModule
             var responder = (IRespond<TRequest, Quote>)(object)ActivatorUtilities.CreateInstance<QuoteDesk>(services);
             var typed = (ConsumeContext<TRequest>)context;
             typed.RecordReply(await responder.RespondAsync(typed, cancellationToken).ConfigureAwait(false));
+
+            return Result.Success;
         };
 }

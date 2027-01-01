@@ -10,6 +10,7 @@ using Headless.Messaging;
 using Headless.Messaging.Testing;
 using Headless.Messaging.Transport;
 using Headless.Permissions;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -444,18 +445,18 @@ public sealed class PermissionMessageContractTests : TestBase
 [BusConsumer("tests.permissions.grant-changed-watcher", EveryInstance = true)]
 public sealed class AppPermissionGrantChangedConsumer : IConsume<PermissionGrantChangedMessage>
 {
-    public ValueTask ConsumeAsync(
+    public ValueTask<Result> ConsumeAsync(
         ConsumeContext<PermissionGrantChangedMessage> context,
         CancellationToken cancellationToken
-    ) => ValueTask.CompletedTask;
+    ) => ValueTask.FromResult(Result.Success);
 }
 
 /// <summary>An application's consumer of the definitions announcement, declared as any host declares one.</summary>
 [BusConsumer("tests.permissions.definitions-changed-watcher", EveryInstance = true)]
 public sealed class AppPermissionDefinitionsChangedConsumer : IConsume<DynamicPermissionDefinitionsChanged>
 {
-    public ValueTask ConsumeAsync(
+    public ValueTask<Result> ConsumeAsync(
         ConsumeContext<DynamicPermissionDefinitionsChanged> context,
         CancellationToken cancellationToken
-    ) => ValueTask.CompletedTask;
+    ) => ValueTask.FromResult(Result.Success);
 }

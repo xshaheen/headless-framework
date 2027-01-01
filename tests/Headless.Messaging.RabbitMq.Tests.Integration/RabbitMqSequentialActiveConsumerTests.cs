@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Hosting;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Guarantees;
@@ -125,11 +126,11 @@ public sealed class RabbitMqSequentialActiveConsumerTests(RabbitMqFixture fixtur
 
     public sealed class OrderConsumer(HostLabel host, Deliveries deliveries) : IConsume<Order>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
         {
             deliveries.Record(host.Name, context.Message.Value);
 
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 }

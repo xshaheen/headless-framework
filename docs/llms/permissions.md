@@ -171,7 +171,7 @@ Consume it with an [every-instance consumer](messaging/consumers.md#every-instan
 [BusConsumer("app.reload-role-permissions", EveryInstance = true)]
 public sealed class ReloadRolePermissions(MyPolicyCache cache) : IConsume<PermissionGrantChangedMessage>, IOnSubscriptionEstablished
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<PermissionGrantChangedMessage> context, CancellationToken ct)
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<PermissionGrantChangedMessage> context, CancellationToken ct)
     {
         var message = context.Message;
 
@@ -181,13 +181,15 @@ public sealed class ReloadRolePermissions(MyPolicyCache cache) : IConsume<Permis
             || !string.Equals(message.ProviderKey, cache.RoleId, StringComparison.Ordinal)
         )
         {
-            return;
+            return Result.Success;
         }
 
         if (message.PermissionNames.Any(cache.Tracks))
         {
             await cache.ReloadAsync(ct);
         }
+
+        return Result.Success;
     }
 
     // Announcements published while this process was not subscribed never arrive. That includes the first

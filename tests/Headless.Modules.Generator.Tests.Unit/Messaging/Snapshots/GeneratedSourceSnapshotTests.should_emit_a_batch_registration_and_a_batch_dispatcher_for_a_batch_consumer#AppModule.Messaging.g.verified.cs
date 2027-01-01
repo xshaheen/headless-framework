@@ -35,7 +35,7 @@ namespace Messaging.SourceGenerator.Tests
             return registered ?? (Activator_Sales_Batches_OrderProjection ??= global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateFactory<global::Sales.Batches.OrderProjection>(global::System.Type.EmptyTypes))(services, null);
         }
 
-        private static async global::System.Threading.Tasks.ValueTask DispatchBatch_Sales_Batches_OrderProjection(global::System.IServiceProvider services, global::Headless.Messaging.ConsumeBatchContext context, global::System.Threading.CancellationToken cancellationToken)
+        private static async global::System.Threading.Tasks.ValueTask<global::Headless.Primitives.Result> DispatchBatch_Sales_Batches_OrderProjection(global::System.IServiceProvider services, global::Headless.Messaging.ConsumeBatchContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var consumer = Create_Sales_Batches_OrderProjection(services, out var created);
             try
@@ -46,8 +46,7 @@ namespace Messaging.SourceGenerator.Tests
                     switch (context)
                     {
                         case global::Headless.Messaging.ConsumeBatchContext<global::Sales.Batches.Order> typed:
-                            await ((global::Headless.Messaging.IConsumeBatch<global::Sales.Batches.Order>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
-                            return;
+                            return await ((global::Headless.Messaging.IConsumeBatch<global::Sales.Batches.Order>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
                         default:
                             throw new global::System.InvalidOperationException("Consumer Sales.Batches.OrderProjection does not consume batches of " + context.MessageType.FullName + ".");
                     }
@@ -82,17 +81,15 @@ namespace Messaging.SourceGenerator.Tests
             return registered ?? (Activator_Sales_Batches_LineImport ??= global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateFactory<global::Sales.Batches.LineImport>(global::System.Type.EmptyTypes))(services, null);
         }
 
-        private static async global::System.Threading.Tasks.ValueTask DispatchBatch_Sales_Batches_LineImport(global::System.IServiceProvider services, global::Headless.Messaging.ConsumeBatchContext context, global::System.Threading.CancellationToken cancellationToken)
+        private static async global::System.Threading.Tasks.ValueTask<global::Headless.Primitives.Result> DispatchBatch_Sales_Batches_LineImport(global::System.IServiceProvider services, global::Headless.Messaging.ConsumeBatchContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var consumer = Create_Sales_Batches_LineImport(services, out _);
             switch (context)
             {
                 case global::Headless.Messaging.ConsumeBatchContext<global::Sales.Batches.OrderLine> typed:
-                    await ((global::Headless.Messaging.IConsumeBatch<global::Sales.Batches.OrderLine>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
-                    return;
+                    return await ((global::Headless.Messaging.IConsumeBatch<global::Sales.Batches.OrderLine>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
                 case global::Headless.Messaging.ConsumeBatchContext<global::Sales.Batches.OrderNote> typed:
-                    await ((global::Headless.Messaging.IConsumeBatch<global::Sales.Batches.OrderNote>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
-                    return;
+                    return await ((global::Headless.Messaging.IConsumeBatch<global::Sales.Batches.OrderNote>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
                 default:
                     throw new global::System.InvalidOperationException("Consumer Sales.Batches.LineImport does not consume batches of " + context.MessageType.FullName + ".");
             }

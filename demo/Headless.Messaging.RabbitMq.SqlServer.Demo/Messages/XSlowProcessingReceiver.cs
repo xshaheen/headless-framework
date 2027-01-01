@@ -1,11 +1,15 @@
 using Headless.Messaging;
+using Headless.Primitives;
 
 namespace Demo.Messages;
 
 [BusConsumer("rabbitmq-sqlserver.slow-processing")]
 public class XSlowProcessingReceiver(ILogger<XSlowProcessingReceiver> logger) : IConsume<TestMessage>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<TestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         if (logger.IsEnabled(LogLevel.Information))
         {
@@ -26,5 +30,7 @@ public class XSlowProcessingReceiver(ILogger<XSlowProcessingReceiver> logger) : 
                 context.Message.Text
             );
         }
+
+        return Result.Success;
     }
 }

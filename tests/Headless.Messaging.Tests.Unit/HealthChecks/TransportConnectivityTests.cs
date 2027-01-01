@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -324,9 +325,12 @@ public sealed class TransportConnectivityTests : TestBase
     [BusConsumer("tests.transport-connectivity.probe")]
     private sealed class ConnectivityProbeConsumer : IConsume<ConnectivityProbe>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<ConnectivityProbe> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<ConnectivityProbe> context,
+            CancellationToken cancellationToken
+        )
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 

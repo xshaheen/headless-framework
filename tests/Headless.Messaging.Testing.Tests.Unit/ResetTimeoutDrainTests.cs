@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.Testing;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -232,7 +233,7 @@ public sealed class FirstHeldConsumer : IConsume<HeldEvent>
         _gate.TrySetResult();
     }
 
-    public async ValueTask ConsumeAsync(ConsumeContext<HeldEvent> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<HeldEvent> context, CancellationToken cancellationToken)
     {
         _ran.Enqueue(context.Message.Id);
 
@@ -240,6 +241,8 @@ public sealed class FirstHeldConsumer : IConsume<HeldEvent>
         {
             await _gate.Task.WaitAsync(cancellationToken);
         }
+
+        return Result.Success;
     }
 }
 

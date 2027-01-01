@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -87,18 +88,18 @@ public sealed class MethodMatcherCacheInboxTests : TestBase
     [BusConsumer(_ConsumerIdentity)]
     private sealed class BusInboxConsumer : IConsume<SelectorTestMessage>
     {
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<SelectorTestMessage> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     [QueueConsumer(_ConsumerIdentity)]
     private sealed class QueueInboxConsumer : IConsume<SelectorTestMessage>
     {
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<SelectorTestMessage> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 }

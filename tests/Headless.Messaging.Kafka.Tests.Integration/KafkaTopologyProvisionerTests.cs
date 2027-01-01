@@ -18,6 +18,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Tests.Helpers;
 using MessagingHeaders = Headless.Messaging.Headers;
+using Result = Headless.Primitives.Result;
 
 namespace Tests;
 
@@ -371,11 +372,11 @@ public sealed class KafkaTopologyProvisionerTests(KafkaFixture fixture) : TestBa
     {
         public TaskCompletionSource Received { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ValueTask ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
         {
             Received.TrySetResult();
 
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 

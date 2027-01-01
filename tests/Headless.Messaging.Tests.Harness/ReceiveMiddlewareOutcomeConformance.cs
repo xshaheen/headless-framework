@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -34,7 +35,7 @@ public sealed class ConformanceReceiveConsumer : IConsume<ConformanceReceiveMess
     public static Task<bool> WaitForConsumeAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
         _consumedTcs.Task.WaitAsync(timeout, cancellationToken);
 
-    public ValueTask ConsumeAsync(
+    public ValueTask<Result> ConsumeAsync(
         ConsumeContext<ConformanceReceiveMessage> context,
         CancellationToken cancellationToken
     )
@@ -42,7 +43,7 @@ public sealed class ConformanceReceiveConsumer : IConsume<ConformanceReceiveMess
         Interlocked.Increment(ref _invocationCount);
         LastConsumedId = context.Message.Id;
         _consumedTcs.TrySetResult(true);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

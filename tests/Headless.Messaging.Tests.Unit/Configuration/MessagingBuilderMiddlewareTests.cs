@@ -3,6 +3,7 @@
 using System.Reflection;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -348,7 +349,7 @@ public sealed class MessagingBuilderMiddlewareTests : TestBase
 
     private sealed class NoopBusConsumeMiddleware : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             return next();
         }
@@ -364,7 +365,7 @@ public sealed class MessagingBuilderMiddlewareTests : TestBase
 
     private sealed class TypedConsumeMiddleware : IConsumeMiddleware<ConsumeContext<OrderPlaced>>
     {
-        public ValueTask InvokeAsync(ConsumeContext<OrderPlaced> context, Func<ValueTask> next)
+        public ValueTask<Result> InvokeAsync(ConsumeContext<OrderPlaced> context, Func<ValueTask<Result>> next)
         {
             return next();
         }

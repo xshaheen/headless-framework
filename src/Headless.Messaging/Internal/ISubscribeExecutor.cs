@@ -1388,6 +1388,12 @@ internal sealed class SubscribeExecutor(
                 ? await invoker.InvokeAsync(consumerContext, cancellationToken).ConfigureAwait(false)
                 : await invoker.InvokeInScopeAsync(consumerContext, services, cancellationToken).ConfigureAwait(false);
 
+            // Thrown inside the attempt, so its transaction rolls back and the failure is recorded the way a thrown one is.
+            if (ret.Error is { } error)
+            {
+                throw SubscriberExecutionFailedException.Returned(error);
+            }
+
             if (!string.IsNullOrEmpty(ret.CallbackName))
             {
                 // TraceParent is NOT a reserved header, so it rides in PublishOptions.Headers alongside
@@ -1463,7 +1469,9 @@ internal sealed class SubscribeExecutor(
         }
         catch (Exception ex)
         {
-            var e = new SubscriberExecutionFailedException(LogSanitizer.Sanitize(ex.Message), ex);
+            var e = ex is SubscriberExecutionFailedException { ReturnedError: not null } returned
+                ? returned
+                : new SubscriberExecutionFailedException(LogSanitizer.Sanitize(ex.Message), ex);
 
             _TracingError(traceHandle, message.Origin, descriptor.MethodName, messagingSystem, e);
 

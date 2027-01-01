@@ -5,6 +5,7 @@ using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Tests.RequestReply;
@@ -264,21 +265,27 @@ internal sealed class BatchConsumeProbe
 
 internal sealed class SizedBatchOrderConsumer(BatchConsumeProbe probe) : IConsumeBatch<SizedBatchOrder>
 {
-    public ValueTask ConsumeAsync(ConsumeBatchContext<SizedBatchOrder> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeBatchContext<SizedBatchOrder> context,
+        CancellationToken cancellationToken
+    )
     {
         probe.Record(probe.SizedBatches, [.. context.Messages.Select(static message => message.Message.Id)]);
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 internal sealed class TimedBatchOrderConsumer(BatchConsumeProbe probe) : IConsumeBatch<TimedBatchOrder>
 {
-    public ValueTask ConsumeAsync(ConsumeBatchContext<TimedBatchOrder> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeBatchContext<TimedBatchOrder> context,
+        CancellationToken cancellationToken
+    )
     {
         probe.Record(probe.TimedBatches, [.. context.Messages.Select(static message => message.Message.Id)]);
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

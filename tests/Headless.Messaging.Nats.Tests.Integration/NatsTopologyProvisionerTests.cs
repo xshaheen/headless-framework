@@ -4,6 +4,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Nats;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using NATS.Client.JetStream;
@@ -246,11 +247,11 @@ public sealed class NatsTopologyProvisionerTests(NatsFixture fixture) : TestBase
     {
         public TaskCompletionSource Received { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ValueTask ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
         {
             Received.TrySetResult();
 
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 }

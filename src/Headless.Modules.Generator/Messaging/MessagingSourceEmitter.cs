@@ -14,6 +14,7 @@ namespace Headless.Modules.Generator.Messaging;
 internal static class MessagingSourceEmitter
 {
     private const string _ConsumeContext = "global::Headless.Messaging.ConsumeContext";
+    private const string _Result = "global::Headless.Primitives.Result";
     private const string _ConsumeBatchContext = "global::Headless.Messaging.ConsumeBatchContext";
     private const string _Consume = "global::Headless.Messaging.IConsume";
     private const string _ConsumeBatch = "global::Headless.Messaging.IConsumeBatch";
@@ -171,7 +172,7 @@ internal static class MessagingSourceEmitter
     {
         var consumer = registration.Consumer;
         writer.AppendLine(
-            $"private static async global::System.Threading.Tasks.ValueTask {registration.DispatcherName}({_ServiceProvider} services, {_ConsumeContext} context, {_CancellationToken} cancellationToken)"
+            $"private static async global::System.Threading.Tasks.ValueTask<{_Result}> {registration.DispatcherName}({_ServiceProvider} services, {_ConsumeContext} context, {_CancellationToken} cancellationToken)"
         );
         writer.OpenBracket();
         _WriteOwnedInstance(writer, registration, w => _WriteDelivery(w, consumer, _WriteSwitch));
@@ -187,7 +188,7 @@ internal static class MessagingSourceEmitter
     {
         var consumer = registration.Consumer;
         writer.AppendLine(
-            $"private static async global::System.Threading.Tasks.ValueTask {registration.BatchDispatcherName}({_ServiceProvider} services, {_ConsumeBatchContext} context, {_CancellationToken} cancellationToken)"
+            $"private static async global::System.Threading.Tasks.ValueTask<{_Result}> {registration.BatchDispatcherName}({_ServiceProvider} services, {_ConsumeBatchContext} context, {_CancellationToken} cancellationToken)"
         );
         writer.OpenBracket();
         _WriteOwnedInstance(writer, registration, w => _WriteDelivery(w, consumer, _WriteBatchSwitch));
@@ -288,9 +289,8 @@ internal static class MessagingSourceEmitter
             writer.AppendLine($"case {_ConsumeContext}<{message}> typed:");
             writer.IncreaseIndentation();
             writer.AppendLine(
-                $"await (({_Consume}<{message}>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);"
+                $"return await (({_Consume}<{message}>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);"
             );
-            writer.AppendLine("return;");
             writer.RemoveIndentations();
         }
 
@@ -303,7 +303,7 @@ internal static class MessagingSourceEmitter
             writer.AppendLine(
                 $"typed.RecordReply<{responder.ResponseTypeName}>(await (({_Respond}<{responder.RequestTypeName}, {responder.ResponseTypeName}>)consumer).RespondAsync(typed, cancellationToken).ConfigureAwait(false));"
             );
-            writer.AppendLine("return;");
+            writer.AppendLine($"return {_Result}.Success;");
             writer.RemoveIndentations();
         }
 
@@ -325,9 +325,8 @@ internal static class MessagingSourceEmitter
             writer.AppendLine($"case {_ConsumeBatchContext}<{message}> typed:");
             writer.IncreaseIndentation();
             writer.AppendLine(
-                $"await (({_ConsumeBatch}<{message}>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);"
+                $"return await (({_ConsumeBatch}<{message}>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);"
             );
-            writer.AppendLine("return;");
             writer.RemoveIndentations();
         }
 

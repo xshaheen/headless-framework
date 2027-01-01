@@ -3,6 +3,7 @@
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 
 namespace Tests.Internal;
 
@@ -168,9 +169,9 @@ public sealed class ConsumerRegistryExtensionsTests
 
     private sealed class TestConsumer : IConsume<TestMessage>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 }

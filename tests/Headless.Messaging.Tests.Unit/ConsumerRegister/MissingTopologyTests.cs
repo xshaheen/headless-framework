@@ -6,6 +6,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Simulation;
@@ -172,7 +173,7 @@ public sealed class MissingTopologyTests : TestBase
             await host.GetRequiredService<IRuntimeSubscriber>()
                 .SubscribeAsync<PipelineRefund>(
                     SignalTopic.FromRuntimeName<PipelineRefund>(_RuntimeMessage),
-                    static (_, _, _) => ValueTask.CompletedTask,
+                    static (_, _, _) => ValueTask.FromResult(Result.Success),
                     new RuntimeSubscriptionOptions { Identity = _RuntimeMessage, HandlerId = _RuntimeMessage },
                     AbortToken
                 );

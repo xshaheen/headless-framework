@@ -4,6 +4,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Transactions;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -383,14 +384,14 @@ internal static class ShipmentTopics
 
 public sealed class ShipmentProjection : IConsume<ShipmentSent>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<ShipmentSent> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<ShipmentSent> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public sealed class ReturnProjection : IConsume<ReturnAsked>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<ReturnAsked> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<ReturnAsked> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public sealed class ShipmentConsumerModule : IMessagingModule

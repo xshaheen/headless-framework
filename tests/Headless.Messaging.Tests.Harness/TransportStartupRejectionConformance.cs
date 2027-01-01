@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -118,8 +119,10 @@ public static class TransportStartupRejectionConformance
 
     private sealed class EveryInstanceProbeConsumer : IConsume<StartupProbe>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<StartupProbe> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<StartupProbe> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     private sealed class EveryInstanceProbeModule : IMessagingModule
@@ -132,7 +135,7 @@ public static class TransportStartupRejectionConformance
             catalog.AddBusConsumer<EveryInstanceProbeConsumer, StartupProbe>(
                 ConsumerIdentity,
                 everyInstance: true,
-                static (_, _, _) => ValueTask.CompletedTask
+                static (_, _, _) => ValueTask.FromResult(Result.Success)
             );
     }
 

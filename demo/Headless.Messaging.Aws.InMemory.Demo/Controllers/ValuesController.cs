@@ -1,4 +1,5 @@
 using Headless.Messaging;
+using Headless.Primitives;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Demo.Controllers;
@@ -27,10 +28,10 @@ public record AmazonSqsMessage(DateTime Value)
 [BusConsumer("aws-demo.sqs-message")]
 public sealed class AmazonSqsMessageConsumer : IConsume<AmazonSqsMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<AmazonSqsMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<AmazonSqsMessage> context, CancellationToken cancellationToken)
     {
         Console.WriteLine($"Subscriber output message: {context.Message.Value.ToString(CultureInfo.InvariantCulture)}");
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

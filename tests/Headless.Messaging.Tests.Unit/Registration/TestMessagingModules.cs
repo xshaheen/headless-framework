@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Registration;
@@ -56,63 +57,69 @@ public sealed class HostControlProbe
 
 public sealed class BillingInvoiceProjection(HostControlProbe probe) : IConsume<InvoiceIssued>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken)
     {
         probe.Record($"billing {context.Message.Number}");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class BillingPriceCache(HostControlProbe probe) : IConsume<PriceChanged>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
     {
         probe.Record($"price {context.Message.Sku}");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class RivalInvoiceProjection : IConsume<InvoiceIssued>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public sealed class RivalShipmentProjection : IConsume<OrderShipped>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public sealed class OrdersShipmentProjection(HostControlProbe probe) : IConsume<OrderShipped>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken)
     {
         probe.Record($"orders {context.Message.OrderId}");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class BillingIssueInvoice : IConsume<IssueInvoiceCommand>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<IssueInvoiceCommand> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(Result.Success);
 }
 
 public sealed class OrdersIssueInvoice : IConsume<IssueInvoiceCommand>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<IssueInvoiceCommand> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(Result.Success);
 }
 
 /// <summary>Consume middleware a test attaches to one consumer through <c>Tune</c>.</summary>
 public sealed class AuditMiddleware(HostControlProbe probe) : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
     {
         probe.Record($"audit before {context.MessageType.Name}");
-        await next();
+        var outcome = await next();
         probe.Record($"audit after {context.MessageType.Name}");
+
+        return outcome;
     }
 }
 

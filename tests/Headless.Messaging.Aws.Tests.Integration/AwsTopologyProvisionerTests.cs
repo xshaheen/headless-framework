@@ -10,6 +10,7 @@ using Amazon.SQS.Model;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Aws;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Helpers;
@@ -300,19 +301,19 @@ public sealed class AwsTopologyProvisionerTests(LocalStackTestFixture fixture) :
 
     public sealed class PaidConsumer(Recorder recorder) : IConsume<Paid>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<Paid> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<Paid> context, CancellationToken cancellationToken)
         {
             recorder.Bus.TrySetResult();
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 
     public sealed class OrderConsumer(Recorder recorder) : IConsume<Order>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
         {
             recorder.Queue.TrySetResult();
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 

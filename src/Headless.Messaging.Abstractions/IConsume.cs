@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Messaging;
 
 /// <summary>
@@ -24,13 +26,15 @@ namespace Headless.Messaging;
 ///     ILogger&lt;OrderPlacedHandler&gt; logger
 /// ) : IConsume&lt;OrderPlaced&gt;
 /// {
-///     public async ValueTask ConsumeAsync(
+///     public async ValueTask&lt;Result&gt; ConsumeAsync(
 ///         ConsumeContext&lt;OrderPlaced&gt; context,
 ///         CancellationToken cancellationToken
 ///     )
 ///     {
 ///         logger.LogInformation("Processing order {OrderId}", context.Message.OrderId);
 ///         await orders.CreateAsync(context.Message, cancellationToken);
+///
+///         return Result.Success;
 ///     }
 /// }
 /// </code>
@@ -42,6 +46,10 @@ public interface IConsume<TMessage>
     /// <summary>Consumes and processes a message.</summary>
     /// <param name="context">The consumption context containing the message payload and metadata.</param>
     /// <param name="cancellationToken">A cancellation token that can be used to cancel the operation.</param>
-    /// <returns>A <see cref="ValueTask"/> representing the asynchronous operation.</returns>
-    ValueTask ConsumeAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken);
+    /// <returns>
+    /// <see cref="Result.Success"/> to consume the message. A returned error rolls the attempt back:
+    /// <see cref="UnavailableError"/> and <see cref="RateLimitedError"/> retry by the consumer's failure policy, and any
+    /// other error ends the message as failed without a retry.
+    /// </returns>
+    ValueTask<Result> ConsumeAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken);
 }

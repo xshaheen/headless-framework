@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -202,16 +203,22 @@ public sealed record MetadataTestMessage(string Value);
 
 public sealed class MetadataTestConsumer : IConsume<MetadataTestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<MetadataTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<MetadataTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class RefactoredMetadataTestConsumer : IConsume<MetadataTestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<MetadataTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<MetadataTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

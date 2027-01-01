@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -288,29 +289,35 @@ public sealed record AnotherSelectorTestMessage(string Id)
 [BusConsumer("tests.selector.primary")]
 public sealed class SelectorTestConsumer : IConsume<SelectorTestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<SelectorTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<SelectorTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 [BusConsumer("tests.selector.secondary")]
 public sealed class SecondSelectorConsumer : IConsume<SelectorTestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<SelectorTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<SelectorTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 [BusConsumer("tests.selector.another")]
 public sealed class AnotherSelectorConsumer : IConsume<AnotherSelectorTestMessage>
 {
-    public ValueTask ConsumeAsync(
+    public ValueTask<Result> ConsumeAsync(
         ConsumeContext<AnotherSelectorTestMessage> context,
         CancellationToken cancellationToken
     )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

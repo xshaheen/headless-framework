@@ -80,7 +80,7 @@ internal sealed class TabularImportSweepJob(ITabularImportSweeper sweeper) : IJo
 internal sealed class TabularImportConfirmConsumer(ITabularImportPipeline pipeline, ICurrentTenant currentTenant)
     : IConsume<TabularImportConfirmArgs>
 {
-    public async ValueTask ConsumeAsync(
+    public async ValueTask<Result> ConsumeAsync(
         ConsumeContext<TabularImportConfirmArgs> context,
         CancellationToken cancellationToken
     )
@@ -88,5 +88,7 @@ internal sealed class TabularImportConfirmConsumer(ITabularImportPipeline pipeli
         var args = context.Message;
         using var _ = currentTenant.Change(string.IsNullOrEmpty(args.TenantId) ? null : args.TenantId);
         await pipeline.ExecuteConfirmAsync(args.ImportId, cancellationToken).ConfigureAwait(false);
+
+        return Result.Success;
     }
 }

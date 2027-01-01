@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Messaging;
+using Headless.Primitives;
 
 namespace Headless.Caching;
 
@@ -24,7 +25,7 @@ public sealed class HybridCacheInvalidationConsumer(IEnumerable<IHybridCacheInva
     public const string Identity = "headless.caching.hybrid.invalidation";
 
     /// <inheritdoc />
-    public async ValueTask ConsumeAsync(
+    public async ValueTask<Result> ConsumeAsync(
         ConsumeContext<CacheInvalidationMessage> context,
         CancellationToken cancellationToken
     )
@@ -35,6 +36,8 @@ public sealed class HybridCacheInvalidationConsumer(IEnumerable<IHybridCacheInva
         {
             await listener.OnInvalidationAsync(context.Message, cancellationToken).ConfigureAwait(false);
         }
+
+        return Result.Success;
     }
 
     /// <summary>

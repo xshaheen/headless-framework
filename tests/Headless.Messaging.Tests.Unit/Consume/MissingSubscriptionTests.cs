@@ -3,6 +3,7 @@
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -585,8 +586,12 @@ public sealed class MissingSubscriptionTests : TestBase
         return await host.GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PipelineOrder>(
                 SignalTopic.FromRuntimeName<PipelineOrder>(messageName),
-                (context, _, cancellationToken) =>
-                    probe.HandleAsync(context.Message.Id, host.Clock.GetUtcNow(), cancellationToken),
+                async (context, _, cancellationToken) =>
+                {
+                    await probe.HandleAsync(context.Message.Id, host.Clock.GetUtcNow(), cancellationToken);
+
+                    return Result.Success;
+                },
                 new RuntimeSubscriptionOptions
                 {
                     Identity = identity,

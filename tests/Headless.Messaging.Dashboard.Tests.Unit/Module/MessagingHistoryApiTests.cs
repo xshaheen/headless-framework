@@ -4,6 +4,7 @@ using System.Security.Claims;
 using Headless.Messaging;
 using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
@@ -366,8 +367,10 @@ public sealed class MessagingHistoryApiTests : TestBase
 
     public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<OrderPlaced> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     private sealed class OrdersModule : IMessagingModule
@@ -379,7 +382,7 @@ public sealed class MessagingHistoryApiTests : TestBase
             catalog.AddTopic(OrderPlaced.Topic);
 
             catalog.AddBusConsumer<OrderPlacedConsumer, OrderPlaced>(Identity, everyInstance: false, static (_, _, _) =>
-                ValueTask.CompletedTask
+                ValueTask.FromResult(Result.Success)
             );
         }
     }

@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -77,7 +78,9 @@ public sealed class ConsumerTuningProviderConfigTests : TestBase
     {
         public const string Identity = "tests.provider-config.tuned";
 
-        public ValueTask ConsumeAsync(ConsumeContext<TunedMessage> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<TunedMessage> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 }

@@ -18,7 +18,9 @@ Messaging runs middleware at four stages:
 | Consume | `IConsumeMiddleware<TContext>` where `TContext : ConsumeContext` | The typed message after deserialization and inbox admission |
 | Batch consume | `IConsumeBatchMiddleware<TContext>` where `TContext : ConsumeBatchContext` | One batch of a [batch consumer](consumers.md#batch-consumers), once per handler call. See [Batch middleware](#batch-middleware) |
 
-A middleware gets one context and `Func<ValueTask> next`. Code before `await next()` runs before the inner ring. Code after it runs after the inner ring succeeds. Wrap `await next()` in `try/catch` for compensation or error policy. Return without calling `next` to short-circuit.
+A middleware gets one context and a `next` delegate. Code before `await next()` runs before the inner ring, and code after it runs once the inner ring has returned. Return without calling `next` to short-circuit.
+
+On publish and receive, `next` returns a `ValueTask`. On consume and batch consume, it returns a `ValueTask<Result>` with the outcome of the handler, and the middleware returns the outcome the runtime acts on: pass it through, or replace it. Check `TryGetError(out var error)` before you do something that is right only after a success, because a returned error throws nothing. Wrap `await next()` in `try/catch` for the exceptions. A consume middleware that refuses a message returns an error, which the [failure policy](retries.md#classification) judges as if the handler had returned it. One that skips the handler and returns `Result.Success` completes the message.
 
 ```csharp
 public sealed class SignatureVerificationReceiveMiddleware : IReceiveMiddleware
@@ -38,10 +40,10 @@ public sealed class SignatureVerificationReceiveMiddleware : IReceiveMiddleware
 public sealed class AuditConsumeMiddleware(ILogger<AuditConsumeMiddleware> logger)
     : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
     {
         logger.LogInformation("Consuming {MessageId}", context.MessageId);
-        await next();
+        return await next();
     }
 }
 
@@ -84,7 +86,7 @@ builder.Services.ConfigureMessaging(m => m.Tune("orders.projection", c => c.UseM
 
 ### Guarantees
 
-- An exception thrown after `next()` succeeded is logged and suppressed, so the publish or consume is not retried twice.
+- An exception thrown after `next()` returned is logged and suppressed, so the publish or consume is not retried twice. The outcome of `next()` stands, a returned error included.
 - Before `next()` succeeds, an `OperationCanceledException` for `context.CancellationToken` is never swallowed, and the pipeline throws if a middleware returns normally while that token is cancelled. Once `next()` has succeeded, a cancelled token does not cause the pipeline to throw, so finished work is kept.
 - **Swapping the cancellation token.** A middleware that creates its own token calls `context.SetCancellationToken(...)` before `await next()`. Downstream middleware re-reads `context.CancellationToken` at each await instead of capturing it once.
 
@@ -107,27 +109,29 @@ public sealed record StockChanged(string Sku, int Quantity);
 public sealed class BatchTimingMiddleware(ILogger<BatchTimingMiddleware> logger)
     : IConsumeBatchMiddleware<ConsumeBatchContext>
 {
-    public async ValueTask InvokeAsync(ConsumeBatchContext context, Func<ValueTask> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeBatchContext context, Func<ValueTask<Result>> next)
     {
         var startedAt = Stopwatch.GetTimestamp();
-        await next();
+        var outcome = await next();
         logger.LogInformation(
             "Consumed {Count} {MessageType} messages in {Elapsed}",
             context.Messages.Count,
             context.MessageType.Name,
             Stopwatch.GetElapsedTime(startedAt)
         );
+
+        return outcome;
     }
 }
 
 // Per message type: sees the typed messages and can fail one of them.
 public sealed class EmptySkuGuard : IConsumeBatchMiddleware<ConsumeBatchContext<StockChanged>>
 {
-    public ValueTask InvokeAsync(ConsumeBatchContext<StockChanged> context, Func<ValueTask> next)
+    public ValueTask<Result> InvokeAsync(ConsumeBatchContext<StockChanged> context, Func<ValueTask<Result>> next)
     {
         foreach (var message in context.Messages.Where(m => string.IsNullOrWhiteSpace(m.Message.Sku)))
         {
-            context.Fail(message, new ArgumentException("The SKU is empty."));
+            context.Fail(message, Error.Validation(("sku", "The SKU is empty.")));
         }
 
         return next();
@@ -159,8 +163,8 @@ builder.Services.ConfigureMessaging(m =>
 
 - **One call per attempt.** A batch that retries runs its middleware again, in a fresh scope.
 - **Transaction.** Under the `Transactional` inbox guarantee, batch middleware runs inside the batch's transaction, with `context.UnitOfWork` set.
-- **Failures.** An exception from batch middleware, before or after `next()`, fails the whole batch as a handler throw does. See [Batch consumer failures](retries.md#batch-consumer-failures). Call `Fail` on a typed context to fail one message instead.
-- **Short-circuit.** Returning without calling `next()` skips the handler. The batch then completes every message it did not fail.
+- **Failures.** An error that batch middleware returns, or an exception from it before or after `next()`, fails the whole batch as it does from the handler. See [Batch consumer failures](retries.md#batch-consumer-failures). Call `Fail` on a typed context to fail one message instead.
+- **Short-circuit.** Returning `Result.Success` without calling `next()` skips the handler. The batch then completes every message it did not fail.
 
 ## Receive Middleware
 

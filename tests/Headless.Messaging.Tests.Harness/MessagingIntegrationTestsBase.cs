@@ -5,6 +5,7 @@ using System.Data.Common;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -1444,7 +1445,10 @@ public sealed class FailingTestSubscriber : IConsume<FailingTestMessage>
     /// </remarks>
     public int FailedAttempts => Volatile.Read(ref _failedAttempts);
 
-    public ValueTask ConsumeAsync(ConsumeContext<FailingTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<FailingTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         lock (_lock)
         {

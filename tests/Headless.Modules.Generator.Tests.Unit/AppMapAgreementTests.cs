@@ -134,7 +134,7 @@ public sealed class AppMapAgreementTests : TestBase
                 [BusConsumer("shop.on-placed")]
                 internal sealed class OnPlaced : IConsume<Placed>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<Placed> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<Placed> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """,
                 [MetadataReference.CreateFromFile(typeof(Headless.Reliability.FailurePolicy).Assembly.Location)],

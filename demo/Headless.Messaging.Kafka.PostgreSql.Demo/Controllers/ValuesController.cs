@@ -1,5 +1,6 @@
 using Dapper;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.UnitOfWork;
 using Microsoft.AspNetCore.Mvc;
 using Npgsql;
@@ -224,19 +225,19 @@ public record KafkaPing(DateTime Value)
 [QueueConsumer("kafka-postgresql.message")]
 public sealed class KafkaMessageConsumer : IConsume<KafkaMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<KafkaMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<KafkaMessage> context, CancellationToken cancellationToken)
     {
         Console.WriteLine($"Subscriber output message: {context.Message.Value.ToString(CultureInfo.InvariantCulture)}");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 [QueueConsumer("kafka-postgresql.ping")]
 public sealed class KafkaPingConsumer : IConsume<KafkaPing>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<KafkaPing> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<KafkaPing> context, CancellationToken cancellationToken)
     {
         Console.WriteLine($"Subscriber output ping: {context.Message.Value.ToString(CultureInfo.InvariantCulture)}");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

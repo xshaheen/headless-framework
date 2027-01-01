@@ -6,6 +6,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -438,18 +439,18 @@ public sealed class NamedTransportRegistrationTests : TestBase
 
     public sealed class NamedTransportInternalProjection : IConsume<NamedTransportOrderShipped>
     {
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<NamedTransportOrderShipped> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class NamedTransportPartnerSync : IConsume<NamedTransportOrderShipped>
     {
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<NamedTransportOrderShipped> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class NamedTransportQuoteDesk : IRespond<NamedTransportGetQuote, NamedTransportQuote>
@@ -470,16 +471,16 @@ public sealed class NamedTransportRegistrationTests : TestBase
             catalog.AddBusConsumer<NamedTransportInternalProjection, NamedTransportOrderShipped>(
                 "orders.internal-projection",
                 everyInstance: false,
-                static (_, _, _) => ValueTask.CompletedTask
+                static (_, _, _) => ValueTask.FromResult(Result.Success)
             );
             catalog.AddBusConsumer<NamedTransportPartnerSync, NamedTransportOrderShipped>(
                 _PartnerIdentity,
                 everyInstance: false,
-                static (_, _, _) => ValueTask.CompletedTask
+                static (_, _, _) => ValueTask.FromResult(Result.Success)
             );
             catalog.AddQueueResponder<NamedTransportQuoteDesk, NamedTransportGetQuote, NamedTransportQuote>(
                 "orders.quote-desk",
-                static (_, _, _) => ValueTask.CompletedTask
+                static (_, _, _) => ValueTask.FromResult(Result.Success)
             );
         }
     }

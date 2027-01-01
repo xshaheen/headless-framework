@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -355,8 +356,12 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
             ConsumerType = typeof(ConsumeMiddlewarePipelineMigratedTests),
             MessageType = (messageBinding ?? ConsumeMessageBinding.For<MigratedConsumeMessage>()).MessageType,
             MessageBinding = messageBinding ?? ConsumeMessageBinding.For<MigratedConsumeMessage>(),
-            Dispatch = static (services, _, cancellationToken) =>
-                services.GetRequiredService<MigratedConsumeDispatcher>().DispatchAsync(cancellationToken),
+            Dispatch = static async (services, _, cancellationToken) =>
+            {
+                await services.GetRequiredService<MigratedConsumeDispatcher>().DispatchAsync(cancellationToken);
+
+                return Result.Success;
+            },
             MessageName = "orders",
             SubscriptionName = "checkout",
         };
@@ -409,7 +414,7 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
     private sealed class UnitOfWorkObservingConsumeMiddleware(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             recorder.RecordUnitOfWork(context.GetRequiredUnitOfWork());
             return next();
@@ -419,7 +424,7 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
     private sealed class TenantObservingConsumeMiddleware(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             recorder.Record($"tenant:{context.TenantId}");
             return next();
@@ -429,73 +434,88 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
     private sealed class HandlingConsumeMiddleware(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             recorder.Record("handler.before");
 
             try
             {
-                await next().ConfigureAwait(false);
+                return await next().ConfigureAwait(false);
             }
             catch (InvalidOperationException)
             {
                 recorder.Record("handler.handled");
             }
+
+            return Result.Success;
         }
     }
 
     private sealed class RecordingBusConsumeMiddleware(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             recorder.Record("bus.before");
-            await next().ConfigureAwait(false);
+            var outcome = await next().ConfigureAwait(false);
             recorder.Record("bus.after");
+
+            return outcome;
         }
     }
 
     private sealed class PriorityZeroConsumeMiddlewareA(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             recorder.Record("A.before");
-            await next().ConfigureAwait(false);
+            var outcome = await next().ConfigureAwait(false);
             recorder.Record("A.after");
+
+            return outcome;
         }
     }
 
     private sealed class PriorityZeroConsumeMiddlewareB(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             recorder.Record("B.before");
-            await next().ConfigureAwait(false);
+            var outcome = await next().ConfigureAwait(false);
             recorder.Record("B.after");
+
+            return outcome;
         }
     }
 
     private sealed class PriorityMinusConsumeMiddleware(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             recorder.Record("minus.before");
-            await next().ConfigureAwait(false);
+            var outcome = await next().ConfigureAwait(false);
             recorder.Record("minus.after");
+
+            return outcome;
         }
     }
 
     private sealed class RecordingTypedConsumeMiddleware(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext<MigratedConsumeMessage>>
     {
-        public async ValueTask InvokeAsync(ConsumeContext<MigratedConsumeMessage> context, Func<ValueTask> next)
+        public async ValueTask<Result> InvokeAsync(
+            ConsumeContext<MigratedConsumeMessage> context,
+            Func<ValueTask<Result>> next
+        )
         {
             recorder.Record("typed.before");
-            await next().ConfigureAwait(false);
+            var outcome = await next().ConfigureAwait(false);
             recorder.Record("typed.after");
+
+            return outcome;
         }
     }
 
@@ -504,7 +524,7 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
     {
         private readonly Guid _id = Guid.NewGuid();
 
-        public ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
         {
             recorder.RecordInstance(_id);
             return next();

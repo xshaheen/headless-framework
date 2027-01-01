@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.Testing;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -25,10 +26,10 @@ public sealed record TenantOrderEvent(string OrderId)
 public sealed class TenantCapturingConsumer(ICurrentTenant currentTenant, TenantCapture capture)
     : IConsume<TenantOrderEvent>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<TenantOrderEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<TenantOrderEvent> context, CancellationToken cancellationToken)
     {
         capture.Record(context.Message.OrderId, context.TenantId, currentTenant.Id);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -44,7 +45,7 @@ public sealed record TenantOrderUpstream(string OrderId)
 /// </summary>
 public sealed class ChainedRepublishConsumer(IBus publisher) : IConsume<TenantOrderUpstream>
 {
-    public async ValueTask ConsumeAsync(
+    public async ValueTask<Result> ConsumeAsync(
         ConsumeContext<TenantOrderUpstream> context,
         CancellationToken cancellationToken
     )
@@ -54,6 +55,8 @@ public sealed class ChainedRepublishConsumer(IBus publisher) : IConsume<TenantOr
             new TenantOrderEvent($"chained-{context.Message.OrderId}"),
             cancellationToken: cancellationToken
         );
+
+        return Result.Success;
     }
 }
 
@@ -63,7 +66,7 @@ public sealed class FlakyTenantConsumer(ICurrentTenant currentTenant, TenantCapt
 {
     private readonly ConcurrentDictionary<string, int> _attempts = new(StringComparer.Ordinal);
 
-    public ValueTask ConsumeAsync(ConsumeContext<TenantOrderEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<TenantOrderEvent> context, CancellationToken cancellationToken)
     {
         var attempt = _attempts.AddOrUpdate(context.Message.OrderId, 1, (_, prev) => prev + 1);
         capture.Record(context.Message.OrderId, context.TenantId, currentTenant.Id);
@@ -76,7 +79,7 @@ public sealed class FlakyTenantConsumer(ICurrentTenant currentTenant, TenantCapt
             throw new TimeoutException("first attempt fails");
         }
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

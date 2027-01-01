@@ -205,20 +205,22 @@ After each successful `SetAndCommitAsync` or `DeleteAndCommitAsync`, and after a
 [BusConsumer("app.reload-limits", EveryInstance = true)]
 public sealed class ReloadLimits(MyPolicyCache cache) : IConsume<SettingChangedMessage>, IOnSubscriptionEstablished
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<SettingChangedMessage> context, CancellationToken ct)
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<SettingChangedMessage> context, CancellationToken ct)
     {
         var message = context.Message;
 
         // Scope matters: a per-user override must not invalidate application-wide policy.
         if (!string.Equals(message.ProviderName, SettingValueProviderNames.Global, StringComparison.Ordinal))
         {
-            return;
+            return Result.Success;
         }
 
         if (message.SettingNames.Any(cache.Tracks))
         {
             await cache.ReloadAsync(ct);
         }
+
+        return Result.Success;
     }
 
     // Announcements published while this process was not subscribed never arrive. That includes the first

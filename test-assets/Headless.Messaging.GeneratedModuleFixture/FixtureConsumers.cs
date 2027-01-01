@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Messaging.GeneratedModuleFixture;
 
 public sealed record InvoiceIssued(string Number);
@@ -56,10 +58,10 @@ public sealed class InvoiceProjection(FixtureProbe probe)
 {
     public const string Identity = "fixture.invoice-projection";
 
-    public ValueTask ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken)
     {
         probe.Record($"projected {context.Message.Number} on {context.Lane}");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 
     public ValueTask OnSubscriptionEstablishedAsync(
@@ -75,10 +77,13 @@ public sealed class IssueInvoice(FixtureProbe probe) : IConsume<IssueInvoiceComm
 {
     public const string Identity = "fixture.issue-invoice";
 
-    public ValueTask ConsumeAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<IssueInvoiceCommand> context,
+        CancellationToken cancellationToken
+    )
     {
         probe.Record($"issued {context.Message.OrderId} on {context.Lane}");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 
     public ValueTask OnStartingAsync(CancellationToken cancellationToken)
@@ -100,16 +105,22 @@ public sealed class LedgerProjection(FixtureProbe probe) : IConsume<LedgerEntryP
 {
     public const string Identity = "fixture.ledger-projection";
 
-    public ValueTask ConsumeAsync(ConsumeContext<LedgerEntryPosted> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<LedgerEntryPosted> context,
+        CancellationToken cancellationToken
+    )
     {
         probe.Record($"posted {context.Message.Entry}");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 
-    public ValueTask ConsumeAsync(ConsumeContext<LedgerEntryReversed> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<LedgerEntryReversed> context,
+        CancellationToken cancellationToken
+    )
     {
         probe.Record($"reversed {context.Message.Entry}");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -119,10 +130,10 @@ public sealed class OrderProjection(FixtureProbe probe) : IConsumeBatch<OrderPla
 {
     public const string Identity = "fixture.order-projection";
 
-    public ValueTask ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         probe.Record($"projected batch {string.Join(',', context.Messages.Select(x => x.Message.OrderId))}");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 
     public ValueTask OnStartingAsync(CancellationToken cancellationToken)

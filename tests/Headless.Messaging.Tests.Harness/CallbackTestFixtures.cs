@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Messaging;
+using Headless.Primitives;
 
 namespace Tests;
 
@@ -17,7 +18,7 @@ public sealed class MessageCollector<TMessage> : IConsume<TMessage>
     public IReadOnlyCollection<TMessage> ReceivedMessages =>
         _receivedContexts.Select(context => context.Message).ToArray();
 
-    public ValueTask ConsumeAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken)
     {
         lock (_lock)
         {
@@ -26,7 +27,7 @@ public sealed class MessageCollector<TMessage> : IConsume<TMessage>
             _arrivedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 
     public async Task<bool> WaitForCountAsync(
@@ -165,7 +166,10 @@ public sealed class CallbackRequestConsumer : IConsume<CallbackRequestMessage>
     private bool _attempted;
     private TaskCompletionSource<bool> _attemptTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public ValueTask ConsumeAsync(ConsumeContext<CallbackRequestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<CallbackRequestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         switch (context.Message.Mode)
         {
@@ -194,7 +198,7 @@ public sealed class CallbackRequestConsumer : IConsume<CallbackRequestMessage>
             _attemptTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 
     public async Task<bool> WaitForAttemptAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
@@ -239,7 +243,7 @@ public sealed class CallbackRequestConsumer : IConsume<CallbackRequestMessage>
 
 public sealed class CallbackQueueRequestConsumer : IConsume<CallbackQueueRequestMessage>
 {
-    public ValueTask ConsumeAsync(
+    public ValueTask<Result> ConsumeAsync(
         ConsumeContext<CallbackQueueRequestMessage> context,
         CancellationToken cancellationToken
     )
@@ -255,7 +259,7 @@ public sealed class CallbackQueueRequestConsumer : IConsume<CallbackQueueRequest
             context.SetResponse(new CallbackResponse(context.Message.Id, context.Lane.ToString()));
         }
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -308,7 +312,7 @@ public sealed class CallbackFailureRequestConsumer : IConsume<CallbackFailureReq
     private bool _attempted;
     private TaskCompletionSource<bool> _attemptTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public ValueTask ConsumeAsync(
+    public ValueTask<Result> ConsumeAsync(
         ConsumeContext<CallbackFailureRequestMessage> context,
         CancellationToken cancellationToken
     )
@@ -321,7 +325,7 @@ public sealed class CallbackFailureRequestConsumer : IConsume<CallbackFailureReq
         }
 
         context.SetResponse(new UnserializableCallbackResponse(context.Message.Id));
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 
     public async Task<bool> WaitForAttemptAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
@@ -366,60 +370,75 @@ public sealed class CallbackFailureRequestConsumer : IConsume<CallbackFailureReq
 
 public sealed class FanOutConsumerA : IConsume<FanOutRequestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<FanOutRequestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<FanOutRequestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         context.SetResponse(new FanOutResponse(context.Message.Id, "A"));
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class FanOutConsumerB : IConsume<FanOutRequestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<FanOutRequestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<FanOutRequestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         context.SetResponse(new FanOutResponse(context.Message.Id, "B"));
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class IsolationKeepConsumer : IConsume<IsolationRequestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<IsolationRequestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<IsolationRequestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         context.SetResponse(new IsolationKeepResponse(context.Message.Id));
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class IsolationRewriteConsumer : IConsume<IsolationRequestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<IsolationRequestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<IsolationRequestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         context.SetResponseDestination("isolation-rewritten-callback");
         context.SetResponse(new IsolationRewriteResponse(context.Message.Id));
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class ChainRequestConsumer : IConsume<ChainRequestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<ChainRequestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<ChainRequestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         context.SetResponseCallbackName("chain-final-callback");
         context.SetResponse(new ChainIntermediateResponse(context.Message.Id));
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class ChainIntermediateConsumer : IConsume<ChainIntermediateResponse>
 {
-    public ValueTask ConsumeAsync(
+    public ValueTask<Result> ConsumeAsync(
         ConsumeContext<ChainIntermediateResponse> context,
         CancellationToken cancellationToken
     )
     {
         context.SetResponse(new ChainFinalResponse(context.Message.RequestId));
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

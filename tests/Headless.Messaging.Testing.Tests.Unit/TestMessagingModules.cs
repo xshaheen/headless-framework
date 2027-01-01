@@ -40,6 +40,20 @@ public sealed class FailingModule : IMessagingModule
     }
 }
 
+public sealed class RefusingModule : IMessagingModule
+{
+    public static void Register(MessagingCatalogBuilder catalog)
+    {
+        catalog.AddTopic(OrderCreatedEvent.Topic);
+
+        catalog.AddBusConsumer<RefusingConsumer, OrderCreatedEvent>(
+            "tests.messaging-testing.refusing",
+            everyInstance: false,
+            TestDispatch.FromServices<RefusingConsumer, OrderCreatedEvent>()
+        );
+    }
+}
+
 public sealed class TestConsumerModule : IMessagingModule
 {
     public static void Register(MessagingCatalogBuilder catalog)

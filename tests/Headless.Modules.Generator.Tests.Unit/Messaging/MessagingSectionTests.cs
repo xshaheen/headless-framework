@@ -17,6 +17,7 @@ public sealed class MessagingSectionTests : TestBase
         using System.Threading;
         using System.Threading.Tasks;
         using Headless.Messaging;
+        using Headless.Primitives;
 
         """;
 
@@ -40,8 +41,8 @@ public sealed class MessagingSectionTests : TestBase
                 [BusConsumer("billing.invoice-projection")]
                 public sealed class InvoiceProjection : IConsume<InvoiceIssued>, IConsume<InvoicePaid>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => default;
-                    public ValueTask ConsumeAsync(ConsumeContext<InvoicePaid> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoicePaid> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -75,7 +76,7 @@ public sealed class MessagingSectionTests : TestBase
                 [BusConsumer("billing.price-cache", EveryInstance = true)]
                 public sealed class PriceCache : IConsume<PriceChanged>, IOnSubscriptionEstablished
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                     public ValueTask OnSubscriptionEstablishedAsync(SubscriptionEstablishedContext context, CancellationToken cancellationToken) => default;
                 }
                 """;
@@ -108,7 +109,7 @@ public sealed class MessagingSectionTests : TestBase
                 [QueueConsumer("billing.issue-invoice")]
                 public sealed class IssueInvoice : IConsume<IssueInvoiceCommand>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -160,13 +161,13 @@ public sealed class MessagingSectionTests : TestBase
                 [QueueConsumer("billing.issue-invoice")]
                 public sealed class IssueInvoice : IConsume<IssueInvoiceCommand>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
 
                 [QueueConsumer("billing.issue-invoice-again")]
                 public sealed class IssueInvoiceAgain : IConsume<IssueInvoiceCommand>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -194,19 +195,19 @@ public sealed class MessagingSectionTests : TestBase
                 [QueueConsumer("billing.issue-invoice")]
                 public sealed class QueueSide : IConsume<InvoiceIssued>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
 
                 [BusConsumer("billing.projection")]
                 public sealed class BusSide : IConsume<InvoiceIssued>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
 
                 [BusConsumer("audit.projection")]
                 public sealed class OtherBusSide : IConsume<InvoiceIssued>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -246,7 +247,7 @@ public sealed class MessagingSectionTests : TestBase
                 [BusConsumer({{identityExpression}})]
                 public sealed class Projection : IConsume<InvoiceIssued>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -278,13 +279,13 @@ public sealed class MessagingSectionTests : TestBase
                 [BusConsumer("billing.projection")]
                 public sealed class First : IConsume<A>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<A> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<A> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
 
                 [BusConsumer("billing.projection")]
                 public sealed class Second : IConsume<B>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<B> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<B> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
         var acrossLanes = duplicate.Replace(
@@ -325,7 +326,7 @@ public sealed class MessagingSectionTests : TestBase
                 [{{attribute}}]
                 public sealed class PriceCache : IConsume<PriceChanged>, IOnSubscriptionEstablished
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                     public ValueTask OnSubscriptionEstablishedAsync(SubscriptionEstablishedContext context, CancellationToken cancellationToken) => default;
                 }
                 """;
@@ -357,7 +358,7 @@ public sealed class MessagingSectionTests : TestBase
                     [BusConsumer("billing.hidden")]
                     private sealed class Hidden : IConsume<Visible>
                     {
-                        public ValueTask ConsumeAsync(ConsumeContext<Visible> context, CancellationToken cancellationToken) => default;
+                        public ValueTask<Result> ConsumeAsync(ConsumeContext<Visible> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                     }
                 }
 
@@ -366,7 +367,7 @@ public sealed class MessagingSectionTests : TestBase
                 {
                     private sealed record Secret(int Id);
 
-                    ValueTask IConsume<Secret>.ConsumeAsync(ConsumeContext<Secret> context, CancellationToken cancellationToken) => default;
+                    ValueTask<Result> IConsume<Secret>.ConsumeAsync(ConsumeContext<Secret> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -402,7 +403,7 @@ public sealed class MessagingSectionTests : TestBase
                     [BusConsumer("billing.nested")]
                     internal sealed class Nested : IConsume<Visible>
                     {
-                        public ValueTask ConsumeAsync(ConsumeContext<Visible> context, CancellationToken cancellationToken) => default;
+                        public ValueTask<Result> ConsumeAsync(ConsumeContext<Visible> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                     }
                 }
                 """;
@@ -434,7 +435,7 @@ public sealed class MessagingSectionTests : TestBase
                 [BusConsumer("billing.projection")]
                 {{declaration}} : IConsume<Visible>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<Visible> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<Visible> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -461,7 +462,7 @@ public sealed class MessagingSectionTests : TestBase
                 [QueueConsumer("billing.command")]
                 public sealed class BothLanes : IConsume<Visible>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<Visible> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<Visible> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -495,7 +496,7 @@ public sealed class MessagingSectionTests : TestBase
                 [{{attribute}}]
                 public sealed class Charge : IConsume<ChargeCard>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<ChargeCard> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<ChargeCard> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -553,7 +554,7 @@ public sealed class MessagingSectionTests : TestBase
                 [QueueConsumer("billing.charge", FailurePolicy = {{policy}})]
                 public sealed class Charge : IConsume<ChargeCard>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<ChargeCard> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<ChargeCard> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -587,7 +588,7 @@ public sealed class MessagingSectionTests : TestBase
                 [BusConsumer("billing.price-cache", EveryInstance = true, FailurePolicy = typeof(CachePolicy))]
                 public sealed class PriceCache : IConsume<PriceChanged>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -651,7 +652,7 @@ public sealed class MessagingSectionTests : TestBase
                 {
                     public ValueTask<Quote> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
                         new(new Quote(1m));
-                    public ValueTask ConsumeAsync(ConsumeContext<RefreshPrices> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<RefreshPrices> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -714,7 +715,7 @@ public sealed class MessagingSectionTests : TestBase
                 [QueueConsumer("pricing.get-quote")]
                 public sealed class GetQuoteResponder : IConsume<GetQuote>, IRespond<GetQuote, Quote>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                     public ValueTask<Quote> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
                         new(new Quote(1m));
                 }
@@ -798,7 +799,7 @@ public sealed class MessagingSectionTests : TestBase
                 [QueueConsumer("pricing.get-quote-audit")]
                 public sealed class GetQuoteAudit : IConsume<GetQuote>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -855,10 +856,10 @@ public sealed class MessagingSectionTests : TestBase
                 {
                     protected internal sealed record SecretEvent(string Id);
 
-                    ValueTask IConsume<SecretEvent>.ConsumeAsync(
+                    ValueTask<Result> IConsume<SecretEvent>.ConsumeAsync(
                         ConsumeContext<SecretEvent> context,
                         CancellationToken cancellationToken
-                    ) => default;
+                    ) => ValueTask.FromResult(Result.Success);
                 }
                 """;
         var baseCompilation = GeneratorTestHelper.CreateCompilation(
@@ -918,14 +919,14 @@ public sealed class MessagingSectionTests : TestBase
                 [BusConsumer("sales.order-projection")]
                 public sealed class OrderProjection : IConsumeBatch<OrderPlaced>, IConsumeBatch<OrderCancelled>
                 {
-                    public ValueTask ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken) => default;
-                    public ValueTask ConsumeAsync(ConsumeBatchContext<OrderCancelled> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                    public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<OrderCancelled> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
 
                 [QueueConsumer("sales.line-import")]
                 public sealed class LineImport : IConsumeBatch<LineAdded>
                 {
-                    public ValueTask ConsumeAsync(ConsumeBatchContext<LineAdded> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<LineAdded> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -962,8 +963,8 @@ public sealed class MessagingSectionTests : TestBase
                 [BusConsumer("sales.order-projection")]
                 public sealed class OrderProjection : IConsume<OrderPlaced>, IConsumeBatch<LineAdded>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) => default;
-                    public ValueTask ConsumeAsync(ConsumeBatchContext<LineAdded> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                    public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<LineAdded> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -995,7 +996,7 @@ public sealed class MessagingSectionTests : TestBase
                 [QueueConsumer("pricing.mixed-responder")]
                 public sealed class MixedResponder : IConsumeBatch<LineAdded>, IRespond<GetQuote, Quote>
                 {
-                    public ValueTask ConsumeAsync(ConsumeBatchContext<LineAdded> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<LineAdded> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                     public ValueTask<Quote> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
                         new(new Quote(1m));
                 }
@@ -1028,7 +1029,7 @@ public sealed class MessagingSectionTests : TestBase
                 [QueueConsumer("pricing.get-quote")]
                 public sealed class GetQuoteBatchResponder : IConsumeBatch<GetQuote>, IRespond<GetQuote, Quote>
                 {
-                    public ValueTask ConsumeAsync(ConsumeBatchContext<GetQuote> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<GetQuote> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                     public ValueTask<Quote> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
                         new(new Quote(1m));
                 }
@@ -1064,13 +1065,13 @@ public sealed class MessagingSectionTests : TestBase
                 [QueueConsumer("sales.line-import")]
                 public sealed class LineImport : IConsumeBatch<LineAdded>
                 {
-                    public ValueTask ConsumeAsync(ConsumeBatchContext<LineAdded> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<LineAdded> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
 
                 [QueueConsumer("sales.line-audit")]
                 public sealed class LineAudit : IConsume<LineAdded>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<LineAdded> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<LineAdded> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -1125,7 +1126,7 @@ public sealed class MessagingSectionTests : TestBase
                 [BusConsumer("billing.projection")]
                 public sealed class Projection(Generated.Clock clock) : IConsume<InvoiceIssued>
                 {
-                    public ValueTask ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -1161,10 +1162,10 @@ public sealed class MessagingSectionTests : TestBase
                 [BusConsumer("billing.users-consumer")]
                 public sealed class UsersConsumer : IConsume<List<(int Id, string Name)>>
                 {
-                    public ValueTask ConsumeAsync(
+                    public ValueTask<Result> ConsumeAsync(
                         ConsumeContext<List<(int Id, string Name)>> context,
                         CancellationToken cancellationToken
-                    ) => default;
+                    ) => ValueTask.FromResult(Result.Success);
                 }
 
                 [QueueConsumer("billing.users-responder")]
@@ -1203,19 +1204,19 @@ public sealed class MessagingSectionTests : TestBase
                 [QueueConsumer("billing.first")]
                 public sealed class FirstConsumer : IConsume<(int Id, string Name)>
                 {
-                    public ValueTask ConsumeAsync(
+                    public ValueTask<Result> ConsumeAsync(
                         ConsumeContext<(int Id, string Name)> context,
                         CancellationToken cancellationToken
-                    ) => default;
+                    ) => ValueTask.FromResult(Result.Success);
                 }
 
                 [QueueConsumer("billing.second")]
                 public sealed class SecondConsumer : IConsume<(int UserId, string FullName)>
                 {
-                    public ValueTask ConsumeAsync(
+                    public ValueTask<Result> ConsumeAsync(
                         ConsumeContext<(int UserId, string FullName)> context,
                         CancellationToken cancellationToken
-                    ) => default;
+                    ) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 

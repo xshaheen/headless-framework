@@ -573,7 +573,7 @@ public abstract class InboxCommandConformanceTests : TestBase
     public sealed class InboxCommandConsumer(IServiceProvider services, CommandState state)
         : IConsume<InboxCommandMessage>
     {
-        public async ValueTask ConsumeAsync(
+        public async ValueTask<Result> ConsumeAsync(
             ConsumeContext<InboxCommandMessage> context,
             CancellationToken cancellationToken
         )
@@ -581,13 +581,15 @@ public abstract class InboxCommandConformanceTests : TestBase
             await state.Handler(
                 new CommandCall(services, context.UnitOfWork, context.Message.Id, state.Enter(), cancellationToken)
             );
+
+            return Result.Success;
         }
     }
 
     public sealed class InboxCommandNoticeConsumer(IServiceProvider services, CommandState state)
         : IConsume<InboxCommandNotice>
     {
-        public async ValueTask ConsumeAsync(
+        public async ValueTask<Result> ConsumeAsync(
             ConsumeContext<InboxCommandNotice> context,
             CancellationToken cancellationToken
         )
@@ -595,6 +597,8 @@ public abstract class InboxCommandConformanceTests : TestBase
             await state.NoticeHandler(
                 new CommandCall(services, context.UnitOfWork, context.Message.Id, Entry: 1, cancellationToken)
             );
+
+            return Result.Success;
         }
     }
 }

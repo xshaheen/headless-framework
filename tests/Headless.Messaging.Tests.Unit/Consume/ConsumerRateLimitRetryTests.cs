@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -23,9 +24,14 @@ public sealed class ThrottledPipelineOrderConsumer(PipelineProbe probe, TimeProv
 {
     public const string Identity = "tests.pipeline.throttled-orders";
 
-    public ValueTask ConsumeAsync(ConsumeContext<ThrottledPipelineOrder> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<ThrottledPipelineOrder> context,
+        CancellationToken cancellationToken
+    )
     {
-        return probe.HandleAsync(context.Message.Id, clock.GetUtcNow(), cancellationToken);
+        await probe.HandleAsync(context.Message.Id, clock.GetUtcNow(), cancellationToken);
+
+        return Result.Success;
     }
 }
 

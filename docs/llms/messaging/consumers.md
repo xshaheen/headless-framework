@@ -24,15 +24,15 @@ using Headless.Hosting;
 [BusConsumer("orders.projection")]
 public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 [QueueConsumer("orders.fulfil-order")]
 public sealed class FulfilOrder : IConsume<FulfilOrderCommand>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<FulfilOrderCommand> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<FulfilOrderCommand> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public static class OrderTopics
@@ -87,6 +87,7 @@ public static class PaymentsServiceTopics
 ```csharp
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Reliability;
 
 public sealed record PaymentSettledEvent(string OperationId, string ProviderRef, decimal Amount);
@@ -110,7 +111,7 @@ public static class PaymentWorkflowSignals
 [BusConsumer("orders.relay-payment-signal", FailurePolicy = typeof(SignalRelayFailurePolicy))]
 public sealed class PaymentSettledRelayConsumer(IJobScheduler jobs) : IConsume<PaymentSettledEvent>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<PaymentSettledEvent> context, CancellationToken ct)
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<PaymentSettledEvent> context, CancellationToken ct)
     {
         var payload = new PaymentSignalPayload(context.Message.ProviderRef, context.Message.Amount);
         var outcome = await jobs.SignalAsync(
@@ -128,6 +129,8 @@ public sealed class PaymentSettledRelayConsumer(IJobScheduler jobs) : IConsume<P
                 $"Conflicting payment signal for operation '{context.Message.OperationId}'."
             );
         }
+
+        return Result.Success;
     }
 }
 ```
@@ -321,7 +324,7 @@ A batch consumer implements `IConsumeBatch<T>` instead of `IConsume<T>`. The hos
 
 1. Implement `IConsumeBatch<T>` on a class with one lane attribute. One class can implement several `IConsumeBatch<T>`, but never `IConsume<T>` or `IRespond<TRequest, TResponse>` beside them ([HM015](../diagnostics.md#hm015)).
 2. Read each message from `context.Messages`. Write everything once, after the loop.
-3. Call `context.Fail(message, exception)` for a message that must not commit with the rest. Write nothing for that message, because the batch commits every write the handler made.
+3. Call `context.Fail(message, error)` for a message that must not commit with the rest. Write nothing for that message, because the batch commits every write the handler made.
 4. Tune the limits by identity on the host.
 
 ```csharp
@@ -341,14 +344,14 @@ public sealed class StockLevelProjection(AppDbContext db) : IConsumeBatch<StockC
 {
     public const string Identity = "inventory.stock-levels";
 
-    public async ValueTask ConsumeAsync(ConsumeBatchContext<StockChanged> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(ConsumeBatchContext<StockChanged> context, CancellationToken cancellationToken)
     {
         foreach (var message in context.Messages)
         {
             if (message.Message.Quantity < 0)
             {
-                // Only this message retries; the others commit with the batch.
-                context.Fail(message, new InvalidOperationException($"Negative stock for {message.Message.Sku}."));
+                // Only this message fails, and it ends at once; the others commit with the batch.
+                context.Fail(message, Error.Conflict("stock_negative", "The stock cannot be negative."));
                 continue;
             }
 
@@ -357,6 +360,8 @@ public sealed class StockLevelProjection(AppDbContext db) : IConsumeBatch<StockC
 
         // One save for the whole batch. On an EF Core storage over AppDbContext it commits with every message's inbox row.
         await db.SaveChangesAsync(cancellationToken);
+
+        return Result.Success;
     }
 }
 
@@ -420,9 +425,9 @@ builder.Services.AddHeadlessMessaging(setup =>
 | `Messages` | One `ConsumeContext<T>` per message, with its `Message`, `MessageId`, `CorrelationId`, `Headers`, and the rest of the single-message context |
 | `TenantId` | The tenant every message of the batch carries, or `null` |
 | `UnitOfWork`, `GetRequiredUnitOfWork()` | The unit the batch's inbox transaction enlisted, under the `Transactional` inbox guarantee. `UnitOfWork` is `null` under a weaker guarantee, and `GetRequiredUnitOfWork()` throws `InvalidOperationException` |
-| `Fail(message, exception)` | Fails one message of the batch. See [Batch consumer failures](retries.md#batch-consumer-failures) |
+| `Fail(message, error)`, `Fail(message, exception)` | Fails one message of the batch, with an error or with an exception you caught. See [Batch consumer failures](retries.md#batch-consumer-failures) |
 
-- **Outcomes.** A handler that returns commits every message it did not fail, with its own writes and its `unit.Outbox` publishes. It commits them even when it failed every message. A handler that throws commits nothing, and the whole batch retries.
+- **Outcomes.** A handler that returns `Result.Success` commits every message it did not fail, with its own writes and its `unit.Outbox` publishes. It commits them even when it failed every message. A handler that returns an error or throws commits nothing, and the whole batch retries.
 - **`Fail` rules.** Pass a context from `context.Messages`. `Fail` throws `ArgumentException` for a context from another batch, and `InvalidOperationException` for a message failed twice or for a call after the handler returned. It is safe to call from parallel work inside the handler.
 - **One transaction per batch.** Under the `Transactional` guarantee, the inbox outcome of every message, the handler's writes, and its outbox publishes commit together. If another host takes any message of the batch before the commit, the whole batch rolls back and runs again later.
 - **Weaker guarantees.** Below `Transactional`, the handler runs outside any transaction. The completed messages and the failed messages are written in two separate store calls.
@@ -437,7 +442,7 @@ No consume context is ambient while a batch runs, because no single message caus
 [QueueConsumer("orders.invoice-batch")]
 public sealed class InvoiceBatch : IConsumeBatch<OrderPlaced>
 {
-    public async ValueTask ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         var unit = context.GetRequiredUnitOfWork();
 
@@ -450,6 +455,8 @@ public sealed class InvoiceBatch : IConsumeBatch<OrderPlaced>
                 cancellationToken
             );
         }
+
+        return Result.Success;
     }
 }
 ```
@@ -489,8 +496,12 @@ A competing Bus subscription gives one copy per consumer identity, shared by eve
 [BusConsumer("pricing.price-cache", EveryInstance = true)]
 public sealed class PriceCache(IPriceCacheStore store) : IConsume<PriceChanged>, IOnSubscriptionEstablished
 {
-    public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
-        store.EvictAsync(context.Message.Sku, cancellationToken);
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
+    {
+        await store.EvictAsync(context.Message.Sku, cancellationToken);
+
+        return Result.Success;
+    }
 
     // Messages published while this process was not subscribed never arrive, so drop what may be stale.
     public ValueTask OnSubscriptionEstablishedAsync(SubscriptionEstablishedContext context, CancellationToken cancellationToken) =>

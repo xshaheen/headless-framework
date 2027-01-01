@@ -58,14 +58,16 @@ internal sealed class NotificationDispatchConsumer(NotificationSendExecutor exec
     /// <summary>The durable consumer identity that <c>Tune</c> refers to.</summary>
     public const string Identity = "headless.notifications.dispatch";
 
-    public ValueTask ConsumeAsync(
+    public async ValueTask<Result> ConsumeAsync(
         ConsumeContext<NotificationDispatchMessage> context,
         CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(context);
 
-        return executor.ExecuteAsync(context.Message, cancellationToken);
+        await executor.ExecuteAsync(context.Message, cancellationToken).ConfigureAwait(false);
+
+        return Result.Success;
     }
 }
 

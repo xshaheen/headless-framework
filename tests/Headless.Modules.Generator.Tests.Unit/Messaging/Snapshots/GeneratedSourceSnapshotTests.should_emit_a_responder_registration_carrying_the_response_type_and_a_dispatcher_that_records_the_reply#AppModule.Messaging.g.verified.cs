@@ -35,7 +35,7 @@ namespace Messaging.SourceGenerator.Tests
             return registered ?? (Activator_Pricing_PricingDesk ??= global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateFactory<global::Pricing.PricingDesk>(global::System.Type.EmptyTypes))(services, null);
         }
 
-        private static async global::System.Threading.Tasks.ValueTask Dispatch_Pricing_PricingDesk(global::System.IServiceProvider services, global::Headless.Messaging.ConsumeContext context, global::System.Threading.CancellationToken cancellationToken)
+        private static async global::System.Threading.Tasks.ValueTask<global::Headless.Primitives.Result> Dispatch_Pricing_PricingDesk(global::System.IServiceProvider services, global::Headless.Messaging.ConsumeContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var consumer = Create_Pricing_PricingDesk(services, out var created);
             try
@@ -46,11 +46,10 @@ namespace Messaging.SourceGenerator.Tests
                     switch (context)
                     {
                         case global::Headless.Messaging.ConsumeContext<global::Pricing.RefreshPrices> typed:
-                            await ((global::Headless.Messaging.IConsume<global::Pricing.RefreshPrices>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
-                            return;
+                            return await ((global::Headless.Messaging.IConsume<global::Pricing.RefreshPrices>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
                         case global::Headless.Messaging.ConsumeContext<global::Pricing.GetPriceList> typed:
                             typed.RecordReply<global::Pricing.PriceList>(await ((global::Headless.Messaging.IRespond<global::Pricing.GetPriceList, global::Pricing.PriceList>)consumer).RespondAsync(typed, cancellationToken).ConfigureAwait(false));
-                            return;
+                            return global::Headless.Primitives.Result.Success;
                         default:
                             throw new global::System.InvalidOperationException("Consumer Pricing.PricingDesk does not consume " + context.MessageType.FullName + ".");
                     }
@@ -85,14 +84,14 @@ namespace Messaging.SourceGenerator.Tests
             return registered ?? (Activator_Pricing_GetQuoteResponder ??= global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateFactory<global::Pricing.GetQuoteResponder>(global::System.Type.EmptyTypes))(services, null);
         }
 
-        private static async global::System.Threading.Tasks.ValueTask Dispatch_Pricing_GetQuoteResponder(global::System.IServiceProvider services, global::Headless.Messaging.ConsumeContext context, global::System.Threading.CancellationToken cancellationToken)
+        private static async global::System.Threading.Tasks.ValueTask<global::Headless.Primitives.Result> Dispatch_Pricing_GetQuoteResponder(global::System.IServiceProvider services, global::Headless.Messaging.ConsumeContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var consumer = Create_Pricing_GetQuoteResponder(services, out _);
             switch (context)
             {
                 case global::Headless.Messaging.ConsumeContext<global::Pricing.GetQuote> typed:
                     typed.RecordReply<global::Pricing.Quote>(await ((global::Headless.Messaging.IRespond<global::Pricing.GetQuote, global::Pricing.Quote>)consumer).RespondAsync(typed, cancellationToken).ConfigureAwait(false));
-                    return;
+                    return global::Headless.Primitives.Result.Success;
                 default:
                     throw new global::System.InvalidOperationException("Consumer Pricing.GetQuoteResponder does not consume " + context.MessageType.FullName + ".");
             }

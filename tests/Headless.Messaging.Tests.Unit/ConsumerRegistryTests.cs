@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -616,17 +617,17 @@ public sealed class ConsumerRegistryTests : TestBase
 
     private sealed class TestConsumer : IConsume<TestMessage>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 
     private sealed class OtherConsumer : IConsume<TestMessage>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 
@@ -1070,7 +1071,7 @@ public sealed class ConsumerRegistryTests : TestBase
         )
         {
             DeclaringModule = module,
-            Dispatch = static (_, _, _) => ValueTask.CompletedTask,
+            Dispatch = static (_, _, _) => ValueTask.FromResult(Result.Success),
         };
     }
 
@@ -1078,9 +1079,9 @@ public sealed class ConsumerRegistryTests : TestBase
 
     private sealed class OtherMessageConsumer : IConsume<OtherMessage>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<OtherMessage> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<OtherMessage> context, CancellationToken cancellationToken)
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 }

@@ -6,6 +6,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -301,8 +302,11 @@ public sealed record PipelineTestMessage(string Id)
 [BusConsumer("tests.telemetry-pipeline")]
 public sealed class PipelineTestConsumer : IConsume<PipelineTestMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<PipelineTestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<PipelineTestMessage> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

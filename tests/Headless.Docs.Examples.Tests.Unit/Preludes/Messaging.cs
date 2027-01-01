@@ -13,6 +13,7 @@ global using Headless.Messaging;
 global using Headless.Messaging.Dashboard;
 global using Headless.Messaging.Testing;
 global using Headless.MultiTenancy;
+global using Headless.Primitives;
 global using Headless.UnitOfWork;
 using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;

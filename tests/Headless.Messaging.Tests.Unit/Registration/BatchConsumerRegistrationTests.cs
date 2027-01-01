@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -125,11 +126,15 @@ public sealed record BatchOrderPlaced(string OrderId)
 /// <summary>A batch consumer that also implements the single-message contract, so a module can redeclare it as one.</summary>
 public sealed class OrderBatchProjection : IConsumeBatch<BatchOrderPlaced>, IConsume<BatchOrderPlaced>
 {
-    public ValueTask ConsumeAsync(ConsumeBatchContext<BatchOrderPlaced> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeBatchContext<BatchOrderPlaced> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(Result.Success);
 
-    public ValueTask ConsumeAsync(ConsumeContext<BatchOrderPlaced> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<BatchOrderPlaced> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(Result.Success);
 }
 
 internal static class BatchConsumers
@@ -138,7 +143,8 @@ internal static class BatchConsumers
     public const string BusIdentity = "orders.batch-feed";
 
     // One shared instance, so a test can tell the declared dispatch apart from any other the host might build.
-    public static readonly MessageConsumerBatchDispatch Dispatch = static (_, _, _) => ValueTask.CompletedTask;
+    public static readonly MessageConsumerBatchDispatch Dispatch = static (_, _, _) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public sealed class QueueBatchModule : IMessagingModule

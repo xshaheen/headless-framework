@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Messaging;
 
 /// <summary>
@@ -57,7 +59,7 @@ public interface IRuntimeSubscriber
 /// <param name="context">The typed consume context for the current message.</param>
 /// <param name="services">The scoped services for the current execution.</param>
 /// <param name="cancellationToken">The cancellation token for the current execution.</param>
-public delegate ValueTask RuntimeConsumeHandler<TMessage>(
+public delegate ValueTask<Result> RuntimeConsumeHandler<TMessage>(
     ConsumeContext<TMessage> context,
     IServiceProvider services,
     CancellationToken cancellationToken

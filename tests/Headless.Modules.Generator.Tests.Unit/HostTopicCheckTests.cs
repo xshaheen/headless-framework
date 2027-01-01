@@ -52,7 +52,7 @@ public sealed class HostTopicCheckTests : TestBase
         [BusConsumer("orders.{{name}}")]
         public sealed class {{name}} : IConsume<{{message}}>
         {
-            public ValueTask ConsumeAsync(ConsumeContext<{{message}}> context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> ConsumeAsync(ConsumeContext<{{message}}> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 
@@ -68,7 +68,7 @@ public sealed class HostTopicCheckTests : TestBase
         [BusConsumer("orders.batch")]
         public sealed class Batch : IConsumeBatch<Placed>
         {
-            public ValueTask ConsumeAsync(ConsumeBatchContext<Placed> context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<Placed> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 

@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Capabilities;
@@ -146,8 +147,10 @@ public sealed class ProviderConformanceEvidenceTests(KafkaFixture fixture) : Tes
     // A Bus consumer is what puts a message on the Bus lane, which Kafka does not have.
     private sealed class KafkaBusConsumer : IConsume<KafkaBusContract>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<KafkaBusContract> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<KafkaBusContract> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     private sealed class KafkaBusConsumerModule : IMessagingModule
@@ -159,7 +162,7 @@ public sealed class ProviderConformanceEvidenceTests(KafkaFixture fixture) : Tes
             catalog.AddBusConsumer<KafkaBusConsumer, KafkaBusContract>(
                 "tests.kafka.bus-consumer",
                 everyInstance: false,
-                static (_, _, _) => ValueTask.CompletedTask
+                static (_, _, _) => ValueTask.FromResult(Result.Success)
             );
         }
     }

@@ -4,6 +4,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.RabbitMq;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using RabbitMQ.Client;
@@ -414,11 +415,11 @@ public sealed class RabbitMqTopologyProvisionerTests(RabbitMqFixture fixture) : 
 
         public TaskCompletionSource Established { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ValueTask ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
         {
             Received.TrySetResult();
 
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 }

@@ -38,8 +38,8 @@ public static class OrderTopics
 [QueueConsumer("orders.place-order")]
 public sealed class PlaceOrderWorker : IConsume<PlaceOrder>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<PlaceOrder> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<PlaceOrder> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 

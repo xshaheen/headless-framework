@@ -8,6 +8,7 @@ using Headless.Messaging.Persistence;
 using Headless.Messaging.Retry;
 using Headless.Messaging.Transport;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -234,7 +235,7 @@ public sealed class MessagingCulturePropagationTests : TestBase
                 observedUICulture = CultureInfo.CurrentUICulture.Name;
                 contextCulture = ctx.Culture;
                 contextUICulture = ctx.UICulture;
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             },
         };
 
@@ -307,7 +308,7 @@ public sealed class MessagingCulturePropagationTests : TestBase
                 observedUICulture = CultureInfo.CurrentUICulture.Name;
                 contextCulture = ctx.Culture;
                 contextUICulture = ctx.UICulture;
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             },
         };
 

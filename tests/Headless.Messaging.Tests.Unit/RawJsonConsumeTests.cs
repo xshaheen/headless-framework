@@ -3,6 +3,7 @@
 using System.Text.Json.Serialization;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -130,9 +131,9 @@ public sealed class RawJsonTestConsumer : IConsume<RawJson>
 {
     public static string? LastJson { get; private set; }
 
-    public ValueTask ConsumeAsync(ConsumeContext<RawJson> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<RawJson> context, CancellationToken cancellationToken)
     {
         LastJson = context.Message.ToString();
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

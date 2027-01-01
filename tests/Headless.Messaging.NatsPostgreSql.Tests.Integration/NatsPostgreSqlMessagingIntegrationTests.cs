@@ -3,6 +3,7 @@
 using System.Data.Common;
 using Headless.Messaging;
 using Headless.Messaging.Nats;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -268,7 +269,7 @@ public sealed class NatsPostgreSqlMessagingIntegrationTests(NatsPostgreSqlFixtur
             {
                 var tcs = services.GetRequiredService<RuntimeDeliveryProbe>();
                 tcs.Delivered.TrySetResult(context);
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             },
             new RuntimeSubscriptionOptions
             {

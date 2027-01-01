@@ -2,6 +2,7 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
@@ -486,21 +487,25 @@ public sealed class ConsumerFailurePolicyResolutionTests : TestBase
 
     public sealed class LedgerProjection : IConsume<InvoiceIssued>, IConsume<OrderShipped>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<InvoiceIssued> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
 
-        public ValueTask ConsumeAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<OrderShipped> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class RuntimeInvoiceHandler
     {
 #pragma warning disable IDE0060 // False positive: the parameters are fixed by the RuntimeConsumeHandler delegate the method is bound to.
-        public ValueTask HandleAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<InvoiceIssued> context,
             IServiceProvider services,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
 #pragma warning restore IDE0060
     }
 

@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Headless.Context;
+using Headless.Primitives;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -98,6 +99,8 @@ internal sealed class ConsumeMiddlewarePipeline(
 
         using var cultureScope = context.ResolvedCulture is null ? CultureContextScope.Enter(resolvedCulture) : null;
 
+        Result outcome;
+
         try
         {
             consumeContextAccessor?.Current = consumeContext;
@@ -108,39 +111,55 @@ internal sealed class ConsumeMiddlewarePipeline(
             {
                 // Zero-middleware fast path: with no ring to wrap there is no delegate chain to build and
                 // no completion flag to track — that flag only feeds the middleware error filters below.
-                await _InvokeInnerAsync(descriptor, context.RuntimeHandler, consumeContext, provider)
+                outcome = await _InvokeInnerAsync(descriptor, context.RuntimeHandler, consumeContext, provider)
                     .ConfigureAwait(false);
                 consumeContext.MarkCompleted();
             }
             else
             {
-                // Hoisted into a single StrongBox so the per-middleware wiring captures one loop-invariant
-                // reference instead of allocating a fresh `() => innerRingCompleted` delegate per middleware.
-                var innerRingCompleted = new StrongBox<bool>(value: false);
+                // The outcome of the innermost ring that has returned, or null until the handler did. Hoisted into a
+                // single StrongBox so the per-middleware wiring captures one loop-invariant reference.
+                var innerOutcome = new StrongBox<Result?>(value: null);
 
-                Func<ValueTask> next = async () =>
+                Func<ValueTask<Result>> next = async () =>
                 {
-                    await _InvokeInnerAsync(descriptor, context.RuntimeHandler, consumeContext, provider)
+                    var result = await _InvokeInnerAsync(descriptor, context.RuntimeHandler, consumeContext, provider)
                         .ConfigureAwait(false);
 
-                    innerRingCompleted.Value = true;
+                    innerOutcome.Value = result;
                     consumeContext.MarkCompleted();
+
+                    return result;
                 };
 
                 for (var i = middleware.Length - 1; i >= 0; i--)
                 {
                     var current = middleware[i];
                     var innerNext = next;
-                    next = () => _InvokeAsync(current, binding, consumeContext, innerNext, innerRingCompleted);
+                    next = () => _InvokeAsync(current, binding, consumeContext, innerNext, innerOutcome);
                 }
 
-                await next().ConfigureAwait(false);
+                outcome = await next().ConfigureAwait(false);
             }
         }
         finally
         {
             consumeContextAccessor?.Current = previousConsumeContext;
             causalScope.Dispose();
+        }
+
+        if (outcome.TryGetError(out var error))
+        {
+            return new ConsumerExecutedResult(
+                result: null,
+                resultMessageType: null,
+                context.MediumMessage.Origin.Id,
+                callbackName: null,
+                callbackHeader: null
+            )
+            {
+                Error = error,
+            };
         }
 
         string? callbackName = null;
@@ -173,7 +192,7 @@ internal sealed class ConsumeMiddlewarePipeline(
         };
     }
 
-    private async ValueTask _InvokeInnerAsync(
+    private async ValueTask<Result> _InvokeInnerAsync(
         ConsumerExecutorDescriptor descriptor,
         IRuntimeMessageHandlerInvoker? runtimeHandler,
         ConsumeContext consumeContext,
@@ -184,9 +203,7 @@ internal sealed class ConsumeMiddlewarePipeline(
         // ConsumeAsync.
         if (descriptor.Dispatch is { } dispatch)
         {
-            await dispatch(provider, consumeContext, consumeContext.CancellationToken).ConfigureAwait(false);
-
-            return;
+            return await dispatch(provider, consumeContext, consumeContext.CancellationToken).ConfigureAwait(false);
         }
 
         if (runtimeHandler is null && descriptor.HandlerId is { Length: > 0 } handlerId)
@@ -202,11 +219,9 @@ internal sealed class ConsumeMiddlewarePipeline(
 
         if (runtimeHandler is not null)
         {
-            await runtimeHandler
+            return await runtimeHandler
                 .InvokeAsync(consumeContext, provider, consumeContext.CancellationToken)
                 .ConfigureAwait(false);
-
-            return;
         }
 
         // Consumers run through generated dispatch or a runtime subscription's delegate; reaching here means the
@@ -217,23 +232,27 @@ internal sealed class ConsumeMiddlewarePipeline(
         );
     }
 
-    private async ValueTask _InvokeAsync(
+    private async ValueTask<Result> _InvokeAsync(
         object middleware,
         ConsumeMessageBinding binding,
         ConsumeContext context,
-        Func<ValueTask> innerNext,
-        StrongBox<bool> innerRingCompleted
+        Func<ValueTask<Result>> innerNext,
+        StrongBox<Result?> innerOutcome
     )
     {
+        Result outcome;
+
         try
         {
-            await _InvokeMiddlewareAsync(middleware, binding, context, innerNext).ConfigureAwait(false);
+            outcome = await _InvokeMiddlewareAsync(middleware, binding, context, innerNext).ConfigureAwait(false);
             context.MarkCompleted();
         }
-        catch (Exception ex) when (innerRingCompleted.Value)
+        catch (Exception ex) when (innerOutcome.Value is not null)
         {
             logger?.ConsumePostSuccessMiddlewareFailed(ex, middleware.GetType().FullName ?? middleware.GetType().Name);
-            return;
+
+            // The handler answered, so its outcome stands, a returned error included.
+            return innerOutcome.Value.Value;
         }
         catch (Exception ex) when (_ShouldRethrowOce(ex, context.CancellationToken))
         {
@@ -245,17 +264,24 @@ internal sealed class ConsumeMiddlewarePipeline(
             throw new OperationCanceledException(ex.Message, ex, context.CancellationToken);
         }
 
-        if (!innerRingCompleted.Value)
+        if (innerOutcome.Value is null)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
         }
+        else
+        {
+            // A middleware may replace the outcome, and the rings outside it must fall back to the replacement.
+            innerOutcome.Value = outcome;
+        }
+
+        return outcome;
     }
 
-    private static ValueTask _InvokeMiddlewareAsync(
+    private static ValueTask<Result> _InvokeMiddlewareAsync(
         object middleware,
         ConsumeMessageBinding binding,
         ConsumeContext context,
-        Func<ValueTask> next
+        Func<ValueTask<Result>> next
     )
     {
         return middleware is IConsumeMiddleware<ConsumeContext> busMiddleware

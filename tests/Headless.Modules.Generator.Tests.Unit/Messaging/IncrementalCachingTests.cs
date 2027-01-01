@@ -41,6 +41,7 @@ public sealed class IncrementalCachingTests : TestBase
 
     // The Queue consumer comes first, so an edit to the Bus consumer does not move it and its result stays equal.
     private const string _ConsumersSource = """
+        using Headless.Primitives;
         using System.Threading;
         using System.Threading.Tasks;
         using Headless.Messaging;
@@ -60,14 +61,14 @@ public sealed class IncrementalCachingTests : TestBase
         [QueueConsumer("billing.issue-invoice")]
         public sealed class IssueInvoice : IConsume<IssueInvoiceCommand>
         {
-            public ValueTask ConsumeAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> ConsumeAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
 
         [BusConsumer("billing.invoice-projection")]
         public sealed class InvoiceProjection : IConsume<InvoiceIssued>, IConsume<InvoicePaid>
         {
-            public ValueTask ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => default;
-            public ValueTask ConsumeAsync(ConsumeContext<InvoicePaid> context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+            public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoicePaid> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
 
         // Exercises the request-call steps, so they are tracked and must be reused too.

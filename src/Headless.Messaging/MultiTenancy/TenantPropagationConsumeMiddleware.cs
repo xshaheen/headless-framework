@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Messaging.Internal;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Messaging;
@@ -22,7 +23,7 @@ public sealed class TenantPropagationConsumeMiddleware(
     private readonly ICurrentTenant _currentTenant = Argument.IsNotNull(currentTenant);
 
     /// <inheritdoc/>
-    public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
     {
         Argument.IsNotNull(context);
         Argument.IsNotNull(next);
@@ -33,6 +34,7 @@ public sealed class TenantPropagationConsumeMiddleware(
         }
 
         using var scope = _currentTenant.Change(context.TenantId);
-        await next().ConfigureAwait(false);
+
+        return await next().ConfigureAwait(false);
     }
 }

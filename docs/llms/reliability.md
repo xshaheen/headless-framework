@@ -47,7 +47,7 @@ An exception that no rule matches is retryable. Rules accumulate, and a repeated
 
 #### Expected failures
 
-A job returns an expected failure, and only an `UnavailableError` or a `RateLimitedError` retries ([Return an error](jobs/failures.md#return-an-error)). The rest of this section is for a consumer, and for a job that throws.
+A job and a consumer return an expected failure, and only an `UnavailableError` or a `RateLimitedError` retries: see [Return an error](jobs/failures.md#return-an-error) for a job and [Classification](messaging/retries.md#classification) for a consumer. The rest of this section is for a handler that throws.
 
 A handler that throws an `Error`, or calls `GetValueOrThrow()` or `ThrowIfFailed()` on a failed result, throws an exception that implements `IHasError` ([thrown errors](extensions.md#thrown-errors)). Only an `UnavailableError` and a `RateLimitedError` can succeed later, so end the rest at once:
 
@@ -98,7 +98,7 @@ For a job, a scheduling call's `WithRetries` and `WithRetryDelays` then override
 | Framework default | 2 immediate retries, then 5 delayed retries from 30 seconds capped at 15 minutes | None: a job with no policy stops the start |
 | Immediate retries | Back to back inside the first dispatch | Back to back inside the run |
 | Delayed retries | Persisted with `NextRetryAt` set from the database clock plus the jittered delay; the retry processor picks the row up | In process, under the job's lease, waiting the stored interval |
-| Exceptions that end a failure at once | Fail rules, plus `ArgumentException` (and subtypes), `NotSupportedException`, `SubscriberNotFoundException`, and a `UnitOfWorkRollbackOnlyException` unless its error is an `UnavailableError` or a `RateLimitedError` | Fail rules, plus a stored argument that cannot be deserialized and a returned error other than an `UnavailableError` or a `RateLimitedError`; `TerminateExecutionException` keeps its own meaning and never reaches the policy |
+| Exceptions that end a failure at once | Fail rules, plus a returned error other than an `UnavailableError` or a `RateLimitedError`, `ArgumentException` (and subtypes), `NotSupportedException`, `SubscriberNotFoundException`, and a `UnitOfWorkRollbackOnlyException` unless its error is an `UnavailableError` or a `RateLimitedError` | Fail rules, plus a stored argument that cannot be deserialized and a returned error other than an `UnavailableError` or a `RateLimitedError`; `TerminateExecutionException` keeps its own meaning and never reaches the policy |
 | Cancellation | After the consume token is cancelled (host shutdown), any cancellation writes nothing, whatever token it carries. One raised while the consume token is live, by the handler or the transactional inbox's commit work, is classified and retried like any other failure | After the run's token is cancelled, any cancellation is the executor's, whatever token it carries: durable cancel writes `Cancelled`, and host shutdown and lease loss write nothing. One the handler raises while the token is live is classified and retried like any other failure |
 | Terminal state | `Failed`, with no `NextRetryAt` | `Failed` |
 | Terminal callback | `MessagingOptions.RetryPolicy.OnTerminal` | `JobsRetryOptions.OnExhausted` |

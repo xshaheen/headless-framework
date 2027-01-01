@@ -8,6 +8,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -104,8 +105,10 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         factory.Rejects(PriceCache.Identity).Should().Be(0);
     }
 
-    [Fact]
-    public async Task should_commit_and_count_a_failed_every_instance_delivery_without_retry()
+    [Theory]
+    [InlineData(PriceCache.FailingSku)]
+    [InlineData(PriceCache.RefusedSku)]
+    public async Task should_commit_and_count_a_failed_every_instance_delivery_without_retry(string failingSku)
     {
         // given
         var factory = new RecordingFactory();
@@ -122,11 +125,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         var bus = provider.GetRequiredService<IBus>();
 
         // when
-        await bus.PublishAsync(
-            PriceChanged.Topic,
-            new PriceChanged(PriceCache.FailingSku),
-            cancellationToken: AbortToken
-        );
+        await bus.PublishAsync(PriceChanged.Topic, new PriceChanged(failingSku), cancellationToken: AbortToken);
         await bus.PublishAsync(PriceChanged.Topic, new PriceChanged("sku-2"), cancellationToken: AbortToken);
         await Eventually.UntilAsync(
             () => probe.Consumed.Contains("sku-2", StringComparer.Ordinal) && factory.Commits(PriceCache.Identity) == 2,
@@ -135,7 +134,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         );
 
         // then
-        probe.Consumed.Should().Equal(PriceCache.FailingSku, "sku-2");
+        probe.Consumed.Should().Equal(failingSku, "sku-2");
         factory
             .Rejects(PriceCache.Identity)
             .Should()
@@ -458,7 +457,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
             .GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<StockChanged>(
                 StockChanged.Topic,
-                (_, _, _) => ValueTask.CompletedTask,
+                (_, _, _) => ValueTask.FromResult(Result.Success),
                 new RuntimeSubscriptionOptions
                 {
                     HandlerId = "tests.joining-stock",
@@ -521,7 +520,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
             .GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PriceChanged>(
                 PriceChanged.Topic,
-                (_, _, _) => ValueTask.CompletedTask,
+                (_, _, _) => ValueTask.FromResult(Result.Success),
                 new RuntimeSubscriptionOptions { HandlerId = "tests.runtime-price", EveryInstance = true },
                 AbortToken
             );
@@ -556,7 +555,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
                 .GetRequiredService<IRuntimeSubscriber>()
                 .SubscribeAsync<PriceChanged>(
                     PriceChanged.Topic,
-                    (_, _, _) => ValueTask.CompletedTask,
+                    (_, _, _) => ValueTask.FromResult(Result.Success),
                     new RuntimeSubscriptionOptions
                     {
                         HandlerId = failing,
@@ -589,7 +588,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
             .GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PriceChanged>(
                 PriceChanged.Topic,
-                (_, _, _) => ValueTask.CompletedTask,
+                (_, _, _) => ValueTask.FromResult(Result.Success),
                 new RuntimeSubscriptionOptions { HandlerId = "tests.runtime-price", EveryInstance = true },
                 AbortToken
             );
@@ -637,7 +636,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
         var act = async () =>
             await subscriber.SubscribeAsync<PriceChanged>(
                 PriceChanged.Topic,
-                (_, _, _) => ValueTask.CompletedTask,
+                (_, _, _) => ValueTask.FromResult(Result.Success),
                 new RuntimeSubscriptionOptions { HandlerId = "tests.runtime-price", EveryInstance = true },
                 AbortToken
             );
@@ -661,7 +660,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
             .GetRequiredService<IRuntimeSubscriber>()
             .SubscribeAsync<PriceChanged>(
                 PriceChanged.Topic,
-                (_, _, _) => ValueTask.CompletedTask,
+                (_, _, _) => ValueTask.FromResult(Result.Success),
                 new RuntimeSubscriptionOptions
                 {
                     HandlerId = "tests.runtime-price",
@@ -701,7 +700,7 @@ public sealed class EveryInstanceDeliveryTests : TestBase
                 (context, _, _) =>
                 {
                     received.Enqueue(context.Message.Sku);
-                    return ValueTask.CompletedTask;
+                    return ValueTask.FromResult(Result.Success);
                 },
                 new RuntimeSubscriptionOptions { HandlerId = "tests.runtime-price", EveryInstance = true },
                 AbortToken
@@ -1189,14 +1188,18 @@ public sealed class PriceCache(EveryInstanceProbe probe) : IConsume<PriceChanged
 {
     public const string Identity = "tests.price-cache";
     public const string FailingSku = "sku-fails";
+    public const string RefusedSku = "sku-refused";
 
-    public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
     {
         probe.Consume(context.Message.Sku);
 
-        return string.Equals(context.Message.Sku, FailingSku, StringComparison.Ordinal)
-            ? throw new InvalidOperationException("The price cache could not apply the change.")
-            : ValueTask.CompletedTask;
+        return context.Message.Sku switch
+        {
+            FailingSku => throw new InvalidOperationException("The price cache could not apply the change."),
+            RefusedSku => ValueTask.FromResult<Result>(Error.Conflict("price:stale", "The price is stale.")),
+            _ => ValueTask.FromResult(Result.Success),
+        };
     }
 
     public ValueTask OnSubscriptionEstablishedAsync(
@@ -1212,8 +1215,8 @@ public sealed class PriceCache(EveryInstanceProbe probe) : IConsume<PriceChanged
 [BusConsumer("tests.stock")]
 public sealed class StockProjection : IConsume<StockChanged>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<StockChanged> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<StockChanged> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public sealed class PriceCacheModule : IMessagingModule
@@ -1264,8 +1267,8 @@ public sealed class StalledPriceCache(EveryInstanceProbe probe) : IConsume<Price
 {
     public const string Identity = "tests.stalled-price-cache";
 
-    public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 
     // Ignores its token on purpose: the bound has to hold for a hook that never cooperates.
     public async ValueTask OnSubscriptionEstablishedAsync(
@@ -1300,8 +1303,8 @@ public sealed class AttachingPriceCache(IRuntimeSubscriber subscriber, EveryInst
 {
     public const string Identity = "tests.attaching-price-cache";
 
-    public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 
     public async ValueTask OnSubscriptionEstablishedAsync(
         SubscriptionEstablishedContext context,
@@ -1316,7 +1319,7 @@ public sealed class AttachingPriceCache(IRuntimeSubscriber subscriber, EveryInst
 
         await subscriber.SubscribeAsync<PriceChanged>(
             PriceChanged.Topic,
-            (_, _, _) => ValueTask.CompletedTask,
+            (_, _, _) => ValueTask.FromResult(Result.Success),
             new RuntimeSubscriptionOptions { HandlerId = "tests.hook-attached", EveryInstance = true },
             cancellationToken
         );

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 
@@ -18,11 +19,11 @@ public sealed class TenantPropagationConsumeMiddlewareTests : TestBase
         string? observedDuringNext = null;
 
         // when
-        await middleware.InvokeAsync(context, () =>
-        {
-            observedDuringNext = currentTenant.Id;
-            return ValueTask.CompletedTask;
-        });
+        (await middleware.InvokeAsync(context, () =>
+            {
+                observedDuringNext = currentTenant.Id;
+                return ValueTask.FromResult(Result.Success);
+            })).ThrowIfFailed();
 
         // then
         observedDuringNext.Should().Be("acme");
@@ -39,11 +40,11 @@ public sealed class TenantPropagationConsumeMiddlewareTests : TestBase
         string? observedDuringNext = "not run";
 
         // when
-        await middleware.InvokeAsync(context, () =>
-        {
-            observedDuringNext = currentTenant.Id;
-            return ValueTask.CompletedTask;
-        });
+        (await middleware.InvokeAsync(context, () =>
+            {
+                observedDuringNext = currentTenant.Id;
+                return ValueTask.FromResult(Result.Success);
+            })).ThrowIfFailed();
 
         // then
         observedDuringNext.Should().BeNull();
@@ -61,7 +62,7 @@ public sealed class TenantPropagationConsumeMiddlewareTests : TestBase
         // when
         var act = async () =>
             await middleware.InvokeAsync(context, () =>
-                ValueTask.FromException(new InvalidOperationException("handler failed"))
+                ValueTask.FromException<Result>(new InvalidOperationException("handler failed"))
             );
 
         // then
@@ -79,7 +80,9 @@ public sealed class TenantPropagationConsumeMiddlewareTests : TestBase
 
         // when
         var act = async () =>
-            await middleware.InvokeAsync(context, () => ValueTask.FromCanceled(new CancellationToken(canceled: true)));
+            await middleware.InvokeAsync(context, () =>
+                ValueTask.FromCanceled<Result>(new CancellationToken(canceled: true))
+            );
 
         // then
         await act.Should().ThrowAsync<OperationCanceledException>();

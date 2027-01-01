@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Tests.Helpers;
 
 namespace Tests;
@@ -119,18 +120,26 @@ public sealed class HandlerRunLedger
 /// </summary>
 public sealed class BacklogConsumer(HandlerRunLedger ledger) : IConsume<BacklogMessage>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<BacklogMessage> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<BacklogMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         ledger.RecordStarted(context.Message.Id);
         await ledger.WaitForGateAsync(cancellationToken).ConfigureAwait(false);
         ledger.RecordCompleted(context.Message.Id);
+
+        return Result.Success;
     }
 }
 
 /// <summary>Records each attempt, then fails with an exception the retry classification treats as transient.</summary>
 public sealed class TerminalFailureConsumer(HandlerRunLedger ledger) : IConsume<TerminalFailureMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<TerminalFailureMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<TerminalFailureMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         ledger.RecordStarted(context.Message.Id);
 

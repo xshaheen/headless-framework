@@ -1,16 +1,17 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 
 namespace Demo;
 
 public sealed class CustomConsumerMiddleware : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask InvokeAsync(ConsumeContext context, Func<ValueTask> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
     {
         try
         {
-            await next();
+            return await next();
         }
         catch (Exception ex) when (ex.InnerException is TimeoutException)
         {

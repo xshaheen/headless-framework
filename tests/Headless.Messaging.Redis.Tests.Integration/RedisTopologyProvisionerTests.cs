@@ -4,6 +4,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Redis;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
@@ -455,11 +456,11 @@ public sealed class RedisTopologyProvisionerTests(RedisMessagingFixture fixture)
     {
         public TaskCompletionSource Received { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ValueTask ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<Order> context, CancellationToken cancellationToken)
         {
             Received.TrySetResult();
 
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 }

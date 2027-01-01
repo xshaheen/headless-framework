@@ -288,7 +288,7 @@ internal static partial class SnippetCompiler
                 HasModule: true
             ),
             ['H', 'M', ..] => new(
-                ["Headless.Messaging", "Headless.Reliability"],
+                ["Headless.Messaging", "Headless.Primitives", "Headless.Reliability"],
                 () => new AppModuleGenerator().AsSourceGenerator(),
                 [],
                 HasModule: true

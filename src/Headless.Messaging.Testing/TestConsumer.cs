@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using Headless.Primitives;
 
 namespace Headless.Messaging.Testing;
 
@@ -38,9 +39,9 @@ public sealed class TestConsumer<TMessage> : IConsume<TMessage>
     }
 
     /// <inheritdoc />
-    public ValueTask ConsumeAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken)
     {
         _receivedContexts.Enqueue(context);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

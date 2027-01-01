@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Tests.Helpers;
 using Tests.Ledger;
 
@@ -87,7 +88,7 @@ public sealed class HostBehavior(string name, int seed)
 public sealed class ChaosWorkConsumer(MessageLedger ledger, HostBehavior host, WorkEffects? effects = null)
     : IConsume<ChaosWork>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<ChaosWork> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<ChaosWork> context, CancellationToken cancellationToken)
     {
         var key = context.Message.Key;
         var attempt = ledger.RecordStarted(key, host.Name);
@@ -101,12 +102,14 @@ public sealed class ChaosWorkConsumer(MessageLedger ledger, HostBehavior host, W
         if (effects is null)
         {
             await _WorkAsync(key, cancellationToken).ConfigureAwait(false);
-            return;
+            return Result.Success;
         }
 
         await effects
             .ApplyAsync(context, () => _WorkAsync(key, cancellationToken), cancellationToken)
             .ConfigureAwait(false);
+
+        return Result.Success;
     }
 
     private async Task _WorkAsync(string key, CancellationToken cancellationToken)
@@ -128,7 +131,10 @@ public sealed class ChaosWorkConsumer(MessageLedger ledger, HostBehavior host, W
 /// <summary>Answers a <see cref="ChaosRequest"/> with one <see cref="ChaosReply"/> per handler run.</summary>
 public sealed class ChaosRequestConsumer(MessageLedger ledger, HostBehavior host, IQueue queue) : IConsume<ChaosRequest>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<ChaosRequest> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<ChaosRequest> context,
+        CancellationToken cancellationToken
+    )
     {
         var key = context.Message.Key;
         ledger.RecordStarted(key, host.Name);
@@ -143,16 +149,18 @@ public sealed class ChaosRequestConsumer(MessageLedger ledger, HostBehavior host
             .ConfigureAwait(false);
 
         ledger.RecordCompleted(key, host.Name);
+
+        return Result.Success;
     }
 }
 
 /// <summary>Counts the replies that reach the caller's side.</summary>
 public sealed class ChaosReplyConsumer(MessageLedger ledger) : IConsume<ChaosReply>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<ChaosReply> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<ChaosReply> context, CancellationToken cancellationToken)
     {
         ledger.RecordReply(context.Message.Key);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

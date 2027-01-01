@@ -15,8 +15,11 @@ internal sealed record ConsumeBatchExecution(
 )
 {
     /// <summary>
-    /// The members the handler failed, each with its exception; read it once
-    /// <see cref="IConsumeBatchMiddlewarePipeline.ExecuteAsync"/> returned, when the batch is sealed.
+    /// The failure of one member as it is recorded, or <see langword="null"/> when the handler did not fail it; read it
+    /// once <see cref="IConsumeBatchMiddlewarePipeline.ExecuteAsync"/> returned, when the batch is sealed.
     /// </summary>
-    public IReadOnlyDictionary<ConsumeContext, Exception> Failures => Batch.Failures;
+    public Exception? FailureOf(ConsumeContext member)
+    {
+        return Batch.Failures.TryGetValue(member, out var failure) ? failure.Exception : null;
+    }
 }

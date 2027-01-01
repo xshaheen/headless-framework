@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.RequestReply;
 
@@ -227,7 +228,10 @@ internal sealed class KeySequencingProbe
 
 internal sealed class KeySequencedOrderConsumer(KeySequencingProbe probe) : IConsume<KeySequencedOrder>
 {
-    public async ValueTask ConsumeAsync(ConsumeContext<KeySequencedOrder> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(
+        ConsumeContext<KeySequencedOrder> context,
+        CancellationToken cancellationToken
+    )
     {
         var release = probe.Enter(context.Message);
         try
@@ -239,6 +243,8 @@ internal sealed class KeySequencedOrderConsumer(KeySequencingProbe probe) : ICon
         {
             probe.Exit(context.Message);
         }
+
+        return Result.Success;
     }
 }
 

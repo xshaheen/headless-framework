@@ -6,6 +6,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -720,30 +721,38 @@ public sealed record BatchQuote(decimal Price);
 /// <summary>A batch consumer of two messages under one identity.</summary>
 public sealed class ShipmentBatchLedger : IConsumeBatch<BatchOrderPlaced>, IConsumeBatch<BatchOrderShipped>
 {
-    public ValueTask ConsumeAsync(ConsumeBatchContext<BatchOrderPlaced> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeBatchContext<BatchOrderPlaced> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(Result.Success);
 
-    public ValueTask ConsumeAsync(
+    public ValueTask<Result> ConsumeAsync(
         ConsumeBatchContext<BatchOrderShipped> context,
         CancellationToken cancellationToken
-    ) => ValueTask.CompletedTask;
+    ) => ValueTask.FromResult(Result.Success);
 }
 
 /// <summary>Handles one message in batches and another one at a time, which one identity cannot do.</summary>
 public sealed class MixedOrderLedger : IConsumeBatch<BatchOrderPlaced>, IConsume<BatchOrderShipped>
 {
-    public ValueTask ConsumeAsync(ConsumeBatchContext<BatchOrderPlaced> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeBatchContext<BatchOrderPlaced> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(Result.Success);
 
-    public ValueTask ConsumeAsync(ConsumeContext<BatchOrderShipped> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<BatchOrderShipped> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(Result.Success);
 }
 
 /// <summary>Answers quote requests and handles orders in batches under one identity.</summary>
 public sealed class QuoteBatchDesk : IConsumeBatch<BatchOrderPlaced>, IRespond<BatchQuoteRequest, BatchQuote>
 {
-    public ValueTask ConsumeAsync(ConsumeBatchContext<BatchOrderPlaced> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeBatchContext<BatchOrderPlaced> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(Result.Success);
 
     public ValueTask<BatchQuote> RespondAsync(
         ConsumeContext<BatchQuoteRequest> context,
@@ -754,20 +763,23 @@ public sealed class QuoteBatchDesk : IConsumeBatch<BatchOrderPlaced>, IRespond<B
 /// <summary>A single-message consumer of the message <see cref="OrderBatchProjection"/> handles in batches.</summary>
 public sealed class BatchOrderAuditor : IConsume<BatchOrderPlaced>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<BatchOrderPlaced> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<BatchOrderPlaced> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(Result.Success);
 }
 
 /// <summary>Batch middleware a test attaches to one consumer through <c>Tune</c>.</summary>
 public sealed class BatchAuditMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext>
 {
-    public ValueTask InvokeAsync(ConsumeBatchContext context, Func<ValueTask> next) => next();
+    public ValueTask<Result> InvokeAsync(ConsumeBatchContext context, Func<ValueTask<Result>> next) => next();
 }
 
 /// <summary>Per-message consume middleware registered for <see cref="BatchOrderPlaced"/>.</summary>
 public sealed class OrderPlacedMiddleware : IConsumeMiddleware<ConsumeContext<BatchOrderPlaced>>
 {
-    public ValueTask InvokeAsync(ConsumeContext<BatchOrderPlaced> context, Func<ValueTask> next) => next();
+    public ValueTask<Result> InvokeAsync(ConsumeContext<BatchOrderPlaced> context, Func<ValueTask<Result>> next) =>
+        next();
 }
 
 public sealed class EveryInstanceBatchModule : IMessagingModule
@@ -841,7 +853,7 @@ public sealed class BatchResponderModule : IMessagingModule
 
         catalog.AddQueueBatchConsumer<QuoteBatchDesk, BatchOrderPlaced>(Identity, BatchConsumers.Dispatch);
         catalog.AddQueueResponder<QuoteBatchDesk, BatchQuoteRequest, BatchQuote>(Identity, static (_, _, _) =>
-            ValueTask.CompletedTask
+            ValueTask.FromResult(Result.Success)
         );
     }
 }

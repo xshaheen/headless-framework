@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.InMemory;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -124,19 +125,19 @@ public sealed class HostProbe
 
 public sealed class RateCache(HostProbe probe) : IConsume<RateChanged>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<RateChanged> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<RateChanged> context, CancellationToken cancellationToken)
     {
         probe.RecordEveryInstance(context.Message.Currency);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 public sealed class RateProjection(HostProbe probe) : IConsume<RateChanged>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<RateChanged> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<RateChanged> context, CancellationToken cancellationToken)
     {
         probe.RecordCompeting(context.Message.Currency);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

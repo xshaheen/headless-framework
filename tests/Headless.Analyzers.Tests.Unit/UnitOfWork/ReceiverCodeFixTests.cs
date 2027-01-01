@@ -80,11 +80,12 @@ public sealed class ReceiverCodeFixTests : TestBase
         "await context.GetRequiredUnitOfWork().Jobs.EnqueueAsync(new OrderPlaced(2), ct);",
         "context.GetRequiredUnitOfWork()"
     )]
-    [InlineData("if (context.UnitOfWork is null) { return; }", "context.UnitOfWork")]
+    [InlineData("if (context.UnitOfWork is null) { return Result.Success; }", "context.UnitOfWork")]
     public async Task should_write_through_the_consumer_context_that_proves_the_unit(string proof, string unit)
     {
         var fixedSource = await AnalyzerHarness.FixAsync(
             $$"""
+            using Headless.Primitives;
             using System.Threading;
             using System.Threading.Tasks;
             using Headless.Jobs;
@@ -95,10 +96,12 @@ public sealed class ReceiverCodeFixTests : TestBase
 
             public sealed class Consumer(IJobScheduler jobs) : IConsume<OrderPlaced>
             {
-                public async ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken ct)
+                public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken ct)
                 {
                     {{proof}}
                     await jobs.EnqueueAsync(new OrderPlaced(1), ct);
+
+                    return Result.Success;
                 }
             }
             """,
@@ -234,6 +237,7 @@ public sealed class ReceiverCodeFixTests : TestBase
     public async Task should_preserve_verbatim_keyword_consumer_context_identifier_when_rewriting()
     {
         const string source = """
+            using Headless.Primitives;
             using System.Threading;
             using System.Threading.Tasks;
             using Headless.Jobs;
@@ -244,14 +248,16 @@ public sealed class ReceiverCodeFixTests : TestBase
 
             public sealed class Consumer(IJobScheduler jobs) : IConsume<OrderPlaced>
             {
-                public async ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> @event, CancellationToken ct)
+                public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> @event, CancellationToken ct)
                 {
                     if (@event.UnitOfWork is null)
                     {
-                        return;
+                        return Result.Success;
                     }
 
                     await jobs.EnqueueAsync(new OrderPlaced(1), ct);
+
+                    return Result.Success;
                 }
             }
             """;
@@ -336,6 +342,7 @@ public sealed class ReceiverCodeFixTests : TestBase
     public async Task should_preserve_verbatim_contextual_await_consumer_context_identifier_when_rewriting()
     {
         const string source = """
+            using Headless.Primitives;
             using System.Threading;
             using System.Threading.Tasks;
             using Headless.Jobs;
@@ -346,14 +353,16 @@ public sealed class ReceiverCodeFixTests : TestBase
 
             public sealed class Consumer(IJobScheduler jobs) : IConsume<OrderPlaced>
             {
-                public async ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> @await, CancellationToken ct)
+                public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> @await, CancellationToken ct)
                 {
                     if (@await.UnitOfWork is null)
                     {
-                        return;
+                        return Result.Success;
                     }
 
                     await jobs.EnqueueAsync(new OrderPlaced(1), ct);
+
+                    return Result.Success;
                 }
             }
             """;

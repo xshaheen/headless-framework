@@ -609,7 +609,7 @@ internal sealed class MessagingTelemetry(
         Activity? activity,
         ConsumerExecutorDescriptor descriptor,
         IReadOnlyList<ConsumeContext> members,
-        IReadOnlyDictionary<ConsumeContext, Exception> failures,
+        IReadOnlyDictionary<ConsumeContext, ConsumeBatchFailure> failures,
         string? messagingSystem,
         ILogTextMasker? masker,
         long elapsedMs
@@ -619,7 +619,7 @@ internal sealed class MessagingTelemetry(
         string? errorType = null;
         if (failures.Count > 0 && failures.Count == members.Count && failures.TryGetValue(members[0], out var first))
         {
-            errorType = ErrorTypeOf(first);
+            errorType = ErrorTypeOf(first.Exception);
         }
 
         Metrics.RecordProcess(
@@ -640,9 +640,9 @@ internal sealed class MessagingTelemetry(
         {
             foreach (var member in members)
             {
-                if (failures.TryGetValue(member, out var exception))
+                if (failures.TryGetValue(member, out var failure))
                 {
-                    _RecordFailedMember(activity, member.MessageId, exception, masker);
+                    _RecordFailedMember(activity, member.MessageId, failure.Exception, masker);
                 }
             }
         }

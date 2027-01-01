@@ -3,6 +3,7 @@
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -452,9 +453,12 @@ public sealed class MessagingHealthCheckTests : TestBase
     {
         public const string Identity = "payments";
 
-        public ValueTask ConsumeAsync(ConsumeContext<PaymentReceived> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<PaymentReceived> context,
+            CancellationToken cancellationToken
+        )
         {
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 

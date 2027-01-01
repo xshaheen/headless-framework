@@ -10,6 +10,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -1087,7 +1088,10 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
     [BusConsumer("tests.bridge.ship")]
     internal sealed class ShipOrderConsumer(BridgeTestDbContext db, EmissionEvidence evidence) : IConsume<ShipOrder>
     {
-        public async ValueTask ConsumeAsync(ConsumeContext<ShipOrder> context, CancellationToken cancellationToken)
+        public async ValueTask<Result> ConsumeAsync(
+            ConsumeContext<ShipOrder> context,
+            CancellationToken cancellationToken
+        )
         {
             using var emission = EventEmissionScope.Begin(
                 new EventEmissionContext(
@@ -1108,6 +1112,8 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
             saveTrace.SetParentId(ActivityTraceId.CreateRandom(), ActivitySpanId.CreateRandom()).Start();
             evidence.SaveTrace = saveTrace.TraceId;
             await db.SaveChangesAsync(cancellationToken);
+
+            return Result.Success;
         }
     }
 
@@ -1154,10 +1160,13 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
     internal sealed class TenantOrderCompletedConsumer(ICurrentTenant currentTenant, TenantConsumeEvidence evidence)
         : IConsume<TenantOrderCompleted>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<TenantOrderCompleted> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<TenantOrderCompleted> context,
+            CancellationToken cancellationToken
+        )
         {
             evidence.Observed.Add((context.Message.UniqueId, context.TenantId, currentTenant.Id));
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 

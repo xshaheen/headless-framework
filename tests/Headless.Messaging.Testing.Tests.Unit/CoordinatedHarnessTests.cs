@@ -19,9 +19,12 @@ public sealed record CoordinatedOrderPlaced(string Id)
 
 public sealed class CoordinatedOrderPlacedConsumer : IConsume<CoordinatedOrderPlaced>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<CoordinatedOrderPlaced> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<CoordinatedOrderPlaced> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -32,9 +35,12 @@ public sealed record StandaloneOrderPlaced(string Id)
 
 public sealed class StandaloneOrderPlacedConsumer : IConsume<StandaloneOrderPlaced>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<StandaloneOrderPlaced> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<StandaloneOrderPlaced> context,
+        CancellationToken cancellationToken
+    )
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

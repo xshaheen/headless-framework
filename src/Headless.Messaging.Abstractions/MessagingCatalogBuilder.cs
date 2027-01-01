@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Headless.Checks;
+using Headless.Primitives;
 using Headless.Reliability;
 
 namespace Headless.Messaging;
@@ -397,9 +398,9 @@ public sealed class MessagingCatalogBuilder
 /// <param name="services">The service provider of the delivery's scope.</param>
 /// <param name="context">The typed <see cref="ConsumeContext{TMessage}"/> of the delivery.</param>
 /// <param name="cancellationToken">Cancelled when the delivery is abandoned.</param>
-/// <returns>A <see cref="ValueTask"/> that completes when the consumer has handled the message.</returns>
+/// <returns>What the consumer returned for the message.</returns>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public delegate ValueTask MessageConsumerDispatch(
+public delegate ValueTask<Result> MessageConsumerDispatch(
     IServiceProvider services,
     ConsumeContext context,
     CancellationToken cancellationToken
@@ -414,9 +415,9 @@ public delegate ValueTask MessageConsumerDispatch(
 /// <param name="services">The service provider of the batch's scope.</param>
 /// <param name="context">The typed <see cref="ConsumeBatchContext{TMessage}"/> of the batch.</param>
 /// <param name="cancellationToken">Cancelled when the batch is abandoned.</param>
-/// <returns>A <see cref="ValueTask"/> that completes when the consumer has handled the batch.</returns>
+/// <returns>What the consumer returned for the batch.</returns>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public delegate ValueTask MessageConsumerBatchDispatch(
+public delegate ValueTask<Result> MessageConsumerBatchDispatch(
     IServiceProvider services,
     ConsumeBatchContext context,
     CancellationToken cancellationToken

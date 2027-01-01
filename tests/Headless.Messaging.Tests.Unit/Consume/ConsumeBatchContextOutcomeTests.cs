@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 
@@ -27,7 +28,24 @@ public sealed class ConsumeBatchContextOutcomeTests : TestBase
 
         // then
         context.Failures.Should().ContainSingle();
-        context.Failures.Should().ContainKey(failed).WhoseValue.Should().BeSameAs(exception);
+        context.Failures.Should().ContainKey(failed).WhoseValue.Exception.Should().BeSameAs(exception);
+    }
+
+    [Fact]
+    public void should_report_a_member_failed_with_an_error_with_that_error()
+    {
+        // given
+        var failed = _Message("msg-1");
+        var error = Error.Conflict("order:closed", "The order is closed.");
+        var context = new ConsumeBatchContext<BatchOrderPlaced> { Messages = [failed] };
+
+        // when
+        context.Fail(failed, error);
+        var again = () => context.Fail(failed, error);
+
+        // then
+        again.Should().Throw<InvalidOperationException>().WithMessage("*already failed*");
+        context.Failures.Should().ContainSingle().Which.Value.Error.Should().BeSameAs(error);
     }
 
     [Fact]

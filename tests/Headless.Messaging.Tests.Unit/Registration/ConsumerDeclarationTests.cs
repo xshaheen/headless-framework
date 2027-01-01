@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests.Registration;
@@ -163,7 +164,8 @@ public sealed class ConsumerDeclarationTests : TestBase
     }
 
     // Stands in for a generated dispatcher; these tests only read the declarations.
-    private static readonly MessageConsumerDispatch _NoDispatch = static (_, _, _) => ValueTask.CompletedTask;
+    private static readonly MessageConsumerDispatch _NoDispatch = static (_, _, _) =>
+        ValueTask.FromResult(Result.Success);
 
     // Stands in for a generated subscription hook.
     private static readonly SubscriptionEstablishedDispatch _NoHook = static (_, _, _) => ValueTask.CompletedTask;
@@ -181,8 +183,10 @@ public sealed class ConsumerDeclarationTests : TestBase
     [BusConsumer("billing.price-cache", EveryInstance = true)]
     public sealed class PriceCacheConsumer : IConsume<PriceChanged>, IOnSubscriptionEstablished
     {
-        public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<PriceChanged> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
 
         public ValueTask OnSubscriptionEstablishedAsync(
             SubscriptionEstablishedContext context,
@@ -193,8 +197,10 @@ public sealed class ConsumerDeclarationTests : TestBase
     [QueueConsumer("billing.issue-invoice")]
     public sealed class IssueInvoiceConsumer : IConsume<IssueInvoice>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<IssueInvoice> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ConsumeAsync(
+            ConsumeContext<IssueInvoice> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed record GetQuote(string Sku);

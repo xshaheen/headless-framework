@@ -5,6 +5,7 @@ using DotNet.Testcontainers.Containers;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.RabbitMq;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -364,7 +365,7 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         /// <summary>Gets or sets whether the first delivery fails the way a timed-out dependency does.</summary>
         public bool FailFirstDelivery { get; set; }
 
-        public ValueTask ConsumeAsync(ConsumeContext<CancelledRun> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<CancelledRun> context, CancellationToken cancellationToken)
         {
             if (FailFirstDelivery && Interlocked.Increment(ref _deliveries) == 1)
             {
@@ -372,7 +373,7 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
             }
 
             Ledger.Add(context.Message.Id);
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
 
         public Task WaitForAsync(string id, TimeSpan timeout, CancellationToken cancellationToken) =>
@@ -383,10 +384,10 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
     {
         public RunLedger Ledger { get; } = new();
 
-        public ValueTask ConsumeAsync(ConsumeContext<SurvivorRun> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<SurvivorRun> context, CancellationToken cancellationToken)
         {
             Ledger.Add(context.Message.Id);
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
 
         public Task WaitForAsync(string id, TimeSpan timeout, CancellationToken cancellationToken) =>

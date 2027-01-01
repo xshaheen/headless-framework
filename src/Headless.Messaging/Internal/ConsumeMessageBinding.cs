@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Messaging.Internal;
 
 /// <summary>
@@ -38,7 +40,11 @@ internal abstract class ConsumeMessageBinding
     );
 
     /// <summary>Calls typed middleware, which <see cref="MiddlewareServiceType"/> resolved, with a context of this type.</summary>
-    public abstract ValueTask InvokeMiddlewareAsync(object middleware, ConsumeContext context, Func<ValueTask> next);
+    public abstract ValueTask<Result> InvokeMiddlewareAsync(
+        object middleware,
+        ConsumeContext context,
+        Func<ValueTask<Result>> next
+    );
 
     /// <summary>
     /// Builds the typed batch context over <paramref name="messages"/>, each a context
@@ -49,10 +55,10 @@ internal abstract class ConsumeMessageBinding
     /// <summary>
     /// Calls batch middleware registered for this message type's typed batch context, with a batch context of this type.
     /// </summary>
-    public abstract ValueTask InvokeBatchMiddlewareAsync(
+    public abstract ValueTask<Result> InvokeBatchMiddlewareAsync(
         object middleware,
         ConsumeBatchContext context,
-        Func<ValueTask> next
+        Func<ValueTask<Result>> next
     );
 
     private protected static string? ResolveCorrelationId(IDictionary<string, string?> headers)
@@ -143,7 +149,11 @@ internal sealed class ConsumeMessageBinding<TMessage> : ConsumeMessageBinding
         };
     }
 
-    public override ValueTask InvokeMiddlewareAsync(object middleware, ConsumeContext context, Func<ValueTask> next)
+    public override ValueTask<Result> InvokeMiddlewareAsync(
+        object middleware,
+        ConsumeContext context,
+        Func<ValueTask<Result>> next
+    )
     {
         return ((IConsumeMiddleware<ConsumeContext<TMessage>>)middleware).InvokeAsync(
             (ConsumeContext<TMessage>)context,
@@ -162,10 +172,10 @@ internal sealed class ConsumeMessageBinding<TMessage> : ConsumeMessageBinding
         return new ConsumeBatchContext<TMessage> { Messages = typed, TenantId = tenantId };
     }
 
-    public override ValueTask InvokeBatchMiddlewareAsync(
+    public override ValueTask<Result> InvokeBatchMiddlewareAsync(
         object middleware,
         ConsumeBatchContext context,
-        Func<ValueTask> next
+        Func<ValueTask<Result>> next
     )
     {
         return ((IConsumeBatchMiddleware<ConsumeBatchContext<TMessage>>)middleware).InvokeAsync(

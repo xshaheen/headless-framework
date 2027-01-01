@@ -6,6 +6,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.RequestReply;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -386,7 +387,7 @@ public sealed class SubscribeExecutorReplyTests : TestBase
             {
                 observedTenant = services.GetRequiredService<ICurrentTenant>().Id;
                 ((ConsumeContext<PriceQuoteRequest>)context).RecordReply(new PriceQuote(1));
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             }
         );
 
@@ -418,7 +419,7 @@ public sealed class SubscribeExecutorReplyTests : TestBase
             (services, _, _) =>
             {
                 observedTenant = services.GetRequiredService<ICurrentTenant>().Id;
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             }
         );
 
@@ -466,7 +467,7 @@ public sealed class SubscribeExecutorReplyTests : TestBase
             (services, _, _) =>
             {
                 observedTenant = services.GetRequiredService<ICurrentTenant>().Id;
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             }
         );
         var message = host.Request(TimeSpan.FromSeconds(30), tenantId: "tenant-a", asRequest: false);
@@ -502,7 +503,7 @@ public sealed class SubscribeExecutorReplyTests : TestBase
             (_, context, _) =>
             {
                 context.SetResponse(new PriceQuote(1));
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             },
             FailurePolicyDefinition.None
         );

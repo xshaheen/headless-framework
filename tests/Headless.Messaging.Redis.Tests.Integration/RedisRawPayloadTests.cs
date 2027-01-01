@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Redis;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -155,11 +156,11 @@ public sealed class RedisRawPayloadTests(RedisMessagingFixture fixture) : TestBa
 
         public void Dispose() => _arrived.Dispose();
 
-        public ValueTask ConsumeAsync(ConsumeContext<RawProbe> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<RawProbe> context, CancellationToken cancellationToken)
         {
             _deliveries.Enqueue(new RawDelivery(context.Message.Value, context.MessageId));
             _arrived.Release();
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
 
         public async Task<RawDelivery> NextAsync(TimeSpan timeout, CancellationToken cancellationToken)

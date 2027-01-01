@@ -911,11 +911,11 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
 
     public sealed class OutboxProbeConsumer(ProbeInbox inbox) : IConsume<OutboxProbe>
     {
-        public ValueTask ConsumeAsync(ConsumeContext<OutboxProbe> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ConsumeAsync(ConsumeContext<OutboxProbe> context, CancellationToken cancellationToken)
         {
             inbox.Record(context.Message.Marker);
 
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 

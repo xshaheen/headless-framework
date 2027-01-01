@@ -8,6 +8,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Testing;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Settings;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -360,6 +361,8 @@ public sealed class SettingChangedMessageContractTests : TestBase
 [BusConsumer("tests.settings.changed-watcher", EveryInstance = true)]
 public sealed class AppSettingChangedConsumer : IConsume<SettingChangedMessage>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<SettingChangedMessage> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ConsumeAsync(
+        ConsumeContext<SettingChangedMessage> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(Result.Success);
 }

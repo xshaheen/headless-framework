@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Messaging;
 
 /// <summary>
@@ -17,8 +19,9 @@ namespace Headless.Messaging;
 /// </para>
 /// <para>
 /// Each batch is one handler call over messages of one tenant, committed together on the transactional inbox tier.
-/// Return normally to commit it; call <see cref="ConsumeBatchContext{TMessage}.Fail"/> for a message that must not
-/// commit with the rest. Throw only when the whole batch must roll back. Per-message consume middleware does not run for
+/// Return <see cref="Result.Success"/> to commit it; call
+/// <see cref="ConsumeBatchContext{TMessage}.Fail(ConsumeContext{TMessage}, Error)"/> for a message that must not commit
+/// with the rest. Return an error or throw only when the whole batch must roll back. Per-message consume middleware does not run for
 /// a batch consumer; batch middleware runs once around the handler instead.
 /// </para>
 /// <para>
@@ -26,7 +29,7 @@ namespace Headless.Messaging;
 /// <code>
 /// public sealed class OrderProjection(AppDb db) : IConsumeBatch&lt;OrderPlaced&gt;
 /// {
-///     public async ValueTask ConsumeAsync(
+///     public async ValueTask&lt;Result&gt; ConsumeAsync(
 ///         ConsumeBatchContext&lt;OrderPlaced&gt; context,
 ///         CancellationToken cancellationToken
 ///     )
@@ -35,7 +38,7 @@ namespace Headless.Messaging;
 ///         {
 ///             if (!message.Message.IsValid)
 ///             {
-///                 context.Fail(message, new InvalidOrderException(message.Message.OrderId));
+///                 context.Fail(message, OrderErrors.Invalid(message.Message.OrderId));
 ///                 continue;
 ///             }
 ///
@@ -43,6 +46,8 @@ namespace Headless.Messaging;
 ///         }
 ///
 ///         await db.SaveChangesAsync(cancellationToken);
+///
+///         return Result.Success;
 ///     }
 /// }
 /// </code>
@@ -54,6 +59,9 @@ public interface IConsumeBatch<TMessage>
     /// <summary>Consumes and processes one batch of messages.</summary>
     /// <param name="context">The batch context containing the messages, their unit of work, and their tenant.</param>
     /// <param name="cancellationToken">A cancellation token that can be used to cancel the operation.</param>
-    /// <returns>A <see cref="ValueTask"/> representing the asynchronous operation.</returns>
-    ValueTask ConsumeAsync(ConsumeBatchContext<TMessage> context, CancellationToken cancellationToken);
+    /// <returns>
+    /// <see cref="Result.Success"/> to commit the batch. A returned error rolls the whole batch back, as a throw
+    /// does: every message in it is charged the attempt and runs again, at the end alone.
+    /// </returns>
+    ValueTask<Result> ConsumeAsync(ConsumeBatchContext<TMessage> context, CancellationToken cancellationToken);
 }

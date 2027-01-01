@@ -22,6 +22,7 @@ public sealed class DispatchProbe
 public sealed class GeneratedDispatchTests : TestBase
 {
     private const string _Source = """
+        using Headless.Primitives;
         using System;
         using System.Threading;
         using System.Threading.Tasks;
@@ -36,16 +37,16 @@ public sealed class GeneratedDispatchTests : TestBase
         public sealed class InvoiceProjection(Tests.Messaging.DispatchProbe probe)
             : IConsume<InvoiceIssued>, IConsume<InvoicePaid>, IConsumerLifecycle, IDisposable
         {
-            ValueTask IConsume<InvoiceIssued>.ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken)
+            ValueTask<Result> IConsume<InvoiceIssued>.ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken)
             {
                 probe.Calls.Add("issued:" + context.Message.Number);
-                return default;
+                return ValueTask.FromResult(Result.Success);
             }
 
-            public ValueTask ConsumeAsync(ConsumeContext<InvoicePaid> context, CancellationToken cancellationToken)
+            public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoicePaid> context, CancellationToken cancellationToken)
             {
                 probe.Calls.Add("paid:" + context.Message.Number);
-                return default;
+                return ValueTask.FromResult(Result.Success);
             }
 
             public ValueTask OnStartingAsync(CancellationToken cancellationToken)
@@ -68,10 +69,10 @@ public sealed class GeneratedDispatchTests : TestBase
         [BusConsumer("billing.price-cache", EveryInstance = true)]
         public sealed class PriceCache(Tests.Messaging.DispatchProbe probe) : IConsume<PriceChanged>, IOnSubscriptionEstablished, IDisposable
         {
-            public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
+            public ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
             {
                 probe.Calls.Add("price:" + context.Message.Number);
-                return default;
+                return ValueTask.FromResult(Result.Success);
             }
 
             public ValueTask OnSubscriptionEstablishedAsync(SubscriptionEstablishedContext context, CancellationToken cancellationToken)
@@ -100,6 +101,7 @@ public sealed class GeneratedDispatchTests : TestBase
 
     // Two public constructors and no preferred one: which runs depends on what the delivery's scope can resolve.
     private const string _OverloadedConstructorSource = """
+        using Headless.Primitives;
         using System.Threading;
         using System.Threading.Tasks;
         using Headless.Messaging;
@@ -128,16 +130,17 @@ public sealed class GeneratedDispatchTests : TestBase
                 _constructor = "long";
             }
 
-            public ValueTask ConsumeAsync(ConsumeContext<LedgerPosted> context, CancellationToken cancellationToken)
+            public ValueTask<Result> ConsumeAsync(ConsumeContext<LedgerPosted> context, CancellationToken cancellationToken)
             {
                 _probe.Calls.Add(_constructor + ":" + context.Message.Number);
-                return default;
+                return ValueTask.FromResult(Result.Success);
             }
         }
         """;
 
     // Two public constructors, one preferred: the preferred one runs even where the longer one could resolve.
     private const string _PreferredConstructorSource = """
+        using Headless.Primitives;
         using System.Threading;
         using System.Threading.Tasks;
         using Headless.Messaging;
@@ -168,16 +171,17 @@ public sealed class GeneratedDispatchTests : TestBase
                 _constructor = "long";
             }
 
-            public ValueTask ConsumeAsync(ConsumeContext<LedgerPosted> context, CancellationToken cancellationToken)
+            public ValueTask<Result> ConsumeAsync(ConsumeContext<LedgerPosted> context, CancellationToken cancellationToken)
             {
                 _probe.Calls.Add(_constructor + ":" + context.Message.Number);
-                return default;
+                return ValueTask.FromResult(Result.Success);
             }
         }
         """;
 
     // Two batch contracts on one class, one implemented explicitly, with lifecycle hooks and a disposal.
     private const string _BatchSource = """
+        using Headless.Primitives;
         using System;
         using System.Threading;
         using System.Threading.Tasks;
@@ -192,20 +196,20 @@ public sealed class GeneratedDispatchTests : TestBase
         public sealed class OrderProjection(Tests.Messaging.DispatchProbe probe)
             : IConsumeBatch<OrderPlaced>, IConsumeBatch<OrderCancelled>, IConsumerLifecycle, IDisposable
         {
-            ValueTask IConsumeBatch<OrderPlaced>.ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
+            ValueTask<Result> IConsumeBatch<OrderPlaced>.ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
             {
                 foreach (var member in context.Messages)
                 {
                     probe.Calls.Add("placed:" + member.Message.Number);
                 }
 
-                return default;
+                return ValueTask.FromResult(Result.Success);
             }
 
-            public ValueTask ConsumeAsync(ConsumeBatchContext<OrderCancelled> context, CancellationToken cancellationToken)
+            public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<OrderCancelled> context, CancellationToken cancellationToken)
             {
                 probe.Calls.Add("cancelled:" + context.Messages.Count);
-                return default;
+                return ValueTask.FromResult(Result.Success);
             }
 
             public ValueTask OnStartingAsync(CancellationToken cancellationToken)
@@ -239,8 +243,12 @@ public sealed class GeneratedDispatchTests : TestBase
         var probe = provider.GetRequiredService<DispatchProbe>();
 
         // when
-        await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoicePaid"], "INV-2"), AbortToken);
-        await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoiceIssued"], "INV-1"), AbortToken);
+        (
+            await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoicePaid"], "INV-2"), AbortToken)
+        ).ThrowIfFailed();
+        (
+            await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoiceIssued"], "INV-1"), AbortToken)
+        ).ThrowIfFailed();
 
         // then
         probe
@@ -296,8 +304,12 @@ public sealed class GeneratedDispatchTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         // when
-        await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoicePaid"], "INV-2"), AbortToken);
-        await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoicePaid"], "INV-3"), AbortToken);
+        (
+            await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoicePaid"], "INV-2"), AbortToken)
+        ).ThrowIfFailed();
+        (
+            await declarations[0].Dispatch!(provider, _Context(messageTypes["InvoicePaid"], "INV-3"), AbortToken)
+        ).ThrowIfFailed();
 
         // then - one container instance served both deliveries, and the dispatcher never disposed it
         probe
@@ -363,7 +375,9 @@ public sealed class GeneratedDispatchTests : TestBase
             new SubscriptionEstablishedContext(_PriceCache, ["prices"], IsReconnect: false, 1),
             AbortToken
         );
-        await priceCache.Dispatch!(provider, _Context(messageTypes["PriceChanged"], "SKU-1"), AbortToken);
+        (
+            await priceCache.Dispatch!(provider, _Context(messageTypes["PriceChanged"], "SKU-1"), AbortToken)
+        ).ThrowIfFailed();
 
         // then
         probe.Calls.Should().Equal("resolved", "established:1", "price:SKU-1");
@@ -396,7 +410,7 @@ public sealed class GeneratedDispatchTests : TestBase
         var context = _Context(messageTypes["GetQuote"], "7");
 
         // when
-        await responder.Dispatch!(provider, context, AbortToken);
+        (await responder.Dispatch!(provider, context, AbortToken)).ThrowIfFailed();
 
         // then
         provider.GetRequiredService<DispatchProbe>().Calls.Should().Equal("quote:7");
@@ -417,7 +431,7 @@ public sealed class GeneratedDispatchTests : TestBase
         var context = _Context(messageTypes["GetQuote"], "NONE");
 
         // when
-        await responder.Dispatch!(provider, context, AbortToken);
+        (await responder.Dispatch!(provider, context, AbortToken)).ThrowIfFailed();
 
         // then
         context.Reply.Should().BeNull();
@@ -433,7 +447,7 @@ public sealed class GeneratedDispatchTests : TestBase
         var context = _Context(messageTypes["InvoicePaid"], "INV-2");
 
         // when
-        await declarations[0].Dispatch!(provider, context, AbortToken);
+        (await declarations[0].Dispatch!(provider, context, AbortToken)).ThrowIfFailed();
 
         // then
         context.Reply.Should().BeNull();
@@ -454,8 +468,8 @@ public sealed class GeneratedDispatchTests : TestBase
             .BuildServiceProvider();
 
         // when
-        await dispatch(withoutClock, _Context(messageTypes["LedgerPosted"], "L-1"), AbortToken);
-        await dispatch(withClock, _Context(messageTypes["LedgerPosted"], "L-2"), AbortToken);
+        (await dispatch(withoutClock, _Context(messageTypes["LedgerPosted"], "L-1"), AbortToken)).ThrowIfFailed();
+        (await dispatch(withClock, _Context(messageTypes["LedgerPosted"], "L-2"), AbortToken)).ThrowIfFailed();
 
         // then - the longest resolvable constructor, chosen per delivery, as the container would choose it
         probe.Calls.Should().Equal("short:L-1", "long:L-2");
@@ -474,8 +488,8 @@ public sealed class GeneratedDispatchTests : TestBase
             .BuildServiceProvider();
 
         // when
-        await dispatch(provider, _Context(messageTypes["LedgerPosted"], "L-1"), AbortToken);
-        await dispatch(provider, _Context(messageTypes["LedgerPosted"], "L-2"), AbortToken);
+        (await dispatch(provider, _Context(messageTypes["LedgerPosted"], "L-1"), AbortToken)).ThrowIfFailed();
+        (await dispatch(provider, _Context(messageTypes["LedgerPosted"], "L-2"), AbortToken)).ThrowIfFailed();
 
         // then
         probe.Calls.Should().Equal("preferred:L-1", "preferred:L-2");
@@ -501,8 +515,10 @@ public sealed class GeneratedDispatchTests : TestBase
         await using var provider = new ServiceCollection().AddSingleton<DispatchProbe>().BuildServiceProvider();
 
         // when
-        await dispatch(provider, _BatchContext(messageTypes["OrderPlaced"], "ORD-1", "ORD-2"), AbortToken);
-        await dispatch(provider, _BatchContext(messageTypes["OrderCancelled"], "ORD-3"), AbortToken);
+        (
+            await dispatch(provider, _BatchContext(messageTypes["OrderPlaced"], "ORD-1", "ORD-2"), AbortToken)
+        ).ThrowIfFailed();
+        (await dispatch(provider, _BatchContext(messageTypes["OrderCancelled"], "ORD-3"), AbortToken)).ThrowIfFailed();
 
         // then - the hooks run once per batch, not once per message
         provider

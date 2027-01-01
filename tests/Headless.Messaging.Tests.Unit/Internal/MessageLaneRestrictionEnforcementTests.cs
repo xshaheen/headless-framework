@@ -5,6 +5,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Transactions;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -156,7 +157,7 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
         var subscribe = () =>
             registry.Register(
                 SignalTopic.FromRuntimeName<UnrestrictedOrder>(_QueueOnlyName),
-                (_, _, _) => ValueTask.CompletedTask,
+                (_, _, _) => ValueTask.FromResult(Result.Success),
                 new RuntimeSubscriptionOptions { HandlerId = "runtime.alias" }
             );
 

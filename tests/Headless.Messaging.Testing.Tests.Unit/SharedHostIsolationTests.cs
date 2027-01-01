@@ -3,6 +3,7 @@
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Testing;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -17,9 +18,9 @@ public sealed record AlphaEvent(string Id)
 
 public sealed class AlphaConsumer : IConsume<AlphaEvent>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<AlphaEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<AlphaEvent> context, CancellationToken cancellationToken)
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -30,9 +31,9 @@ public sealed record BetaEvent(string Id)
 
 public sealed class BetaConsumer : IConsume<BetaEvent>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<BetaEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<BetaEvent> context, CancellationToken cancellationToken)
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -54,10 +55,12 @@ public sealed class GatedConsumer : IConsume<GammaEvent>
         _gate.TrySetResult();
     }
 
-    public async ValueTask ConsumeAsync(ConsumeContext<GammaEvent> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<GammaEvent> context, CancellationToken cancellationToken)
     {
         _started.TrySetResult();
         await _gate.Task.WaitAsync(cancellationToken);
+
+        return Result.Success;
     }
 }
 
@@ -82,10 +85,12 @@ public sealed class DeltaGatedConsumer : IConsume<DeltaEvent>
         _gate.TrySetResult();
     }
 
-    public async ValueTask ConsumeAsync(ConsumeContext<DeltaEvent> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ConsumeAsync(ConsumeContext<DeltaEvent> context, CancellationToken cancellationToken)
     {
         _started.TrySetResult();
         await _gate.Task.WaitAsync(cancellationToken);
+
+        return Result.Success;
     }
 }
 

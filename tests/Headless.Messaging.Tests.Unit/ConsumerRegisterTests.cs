@@ -10,6 +10,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -2909,10 +2910,10 @@ public sealed class ConsumerRegisterTests : TestBase
     {
         public const string Identity = "tests.consumer-register.ready";
 
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<BootstrapReadyMessage> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     private sealed record BootstrapReadyMessage
@@ -2925,10 +2926,10 @@ public sealed class ConsumerRegisterTests : TestBase
     {
         public const string Identity = "tests.consumer-register.queue";
 
-        public ValueTask ConsumeAsync(
+        public ValueTask<Result> ConsumeAsync(
             ConsumeContext<BootstrapReadyMessage> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     private sealed record BootstrapReadyReply;
@@ -2951,7 +2952,7 @@ public sealed class ConsumerRegisterTests : TestBase
 
             catalog.AddQueueResponder<QueueResponder, BootstrapReadyMessage, BootstrapReadyReply>(
                 QueueResponder.Identity,
-                static (_, _, _) => ValueTask.CompletedTask
+                static (_, _, _) => ValueTask.FromResult(Result.Success)
             );
         }
     }

@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Messaging;
+using Headless.Primitives;
 using Tests.Fixtures;
 
 namespace Tests.Helpers;
@@ -28,7 +29,7 @@ public sealed class TestSubscriber : IConsume<TestMessage>
     /// <summary>Gets the received messages.</summary>
     public IReadOnlyCollection<TestMessage> ReceivedMessages => _receivedContexts.Select(c => c.Message).ToList();
 
-    public ValueTask ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
     {
         lock (_lock)
         {
@@ -37,7 +38,7 @@ public sealed class TestSubscriber : IConsume<TestMessage>
             _arrivedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 
     /// <summary>Waits for at least one message to be received, or timeout.</summary>

@@ -251,7 +251,10 @@ public sealed partial class OutboxBridgeIntegrationTests
         DeadlineEvidence evidence
     ) : IConsume<OrderShipped>
     {
-        public async ValueTask ConsumeAsync(ConsumeContext<OrderShipped> context, CancellationToken cancellationToken)
+        public async ValueTask<Result> ConsumeAsync(
+            ConsumeContext<OrderShipped> context,
+            CancellationToken cancellationToken
+        )
         {
             await unitOfWorkFactory.RunAsync(
                 db,
@@ -283,6 +286,8 @@ public sealed partial class OutboxBridgeIntegrationTests
                 },
                 cancellationToken: cancellationToken
             );
+
+            return Result.Success;
         }
     }
 

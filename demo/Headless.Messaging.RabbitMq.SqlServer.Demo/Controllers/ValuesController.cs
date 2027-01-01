@@ -1,6 +1,7 @@
 using Dapper;
 using Demo.Messages;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.UnitOfWork;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
@@ -188,7 +189,7 @@ public class ValuesController(IBus producer, IUnitOfWorkFactory unitOfWork) : Co
 [BusConsumer("rabbitmq-sqlserver.person")]
 public sealed class PersonConsumer : IConsume<Person>
 {
-    public ValueTask ConsumeAsync(ConsumeContext<Person> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeContext<Person> context, CancellationToken cancellationToken)
     {
         Console.WriteLine(
             string.Create(
@@ -196,6 +197,6 @@ public sealed class PersonConsumer : IConsume<Person>
                 $"{DateTime.UtcNow} Subscriber invoked, Info: {context.Message}"
             )
         );
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

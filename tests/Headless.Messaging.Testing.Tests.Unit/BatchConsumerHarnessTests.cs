@@ -5,6 +5,7 @@ using System.Data.Common;
 using Headless.Messaging;
 using Headless.Messaging.Testing;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -29,12 +30,15 @@ public sealed class BatchOrderLog
     public void Add(string[] ids) => _batches.Enqueue(ids);
 }
 
-/// <summary>Handles orders in batches, failing each order whose id starts with <c>bad</c>.</summary>
+/// <summary>
+/// Handles orders in batches, failing each order whose id starts with <c>bad</c> with an exception and each whose id
+/// starts with <c>closed</c> with an error.
+/// </summary>
 public sealed class BatchOrderProjection(BatchOrderLog log) : IConsumeBatch<BatchOrder>
 {
     public const string Identity = "tests.messaging-testing.batch-orders";
 
-    public ValueTask ConsumeAsync(ConsumeBatchContext<BatchOrder> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<BatchOrder> context, CancellationToken cancellationToken)
     {
         log.Add([.. context.Messages.Select(static message => message.Message.Id)]);
         foreach (
@@ -44,7 +48,16 @@ public sealed class BatchOrderProjection(BatchOrderLog log) : IConsumeBatch<Batc
             context.Fail(message, new TimeoutException($"order {message.Message.Id} timed out"));
         }
 
-        return ValueTask.CompletedTask;
+        foreach (
+            var message in context.Messages.Where(static m =>
+                m.Message.Id.StartsWith("closed", StringComparison.Ordinal)
+            )
+        )
+        {
+            context.Fail(message, Error.Conflict("order:closed", "The order is closed."));
+        }
+
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -128,6 +141,24 @@ public sealed class BatchConsumerHarnessTests : TestBase
             .BeEquivalentTo(["o-1", "o-3"]);
         // Each attempt records, as for a single-message consumer: an immediate retry of the failed order records again.
         harness.Faulted.Should().OnlyContain(static message => ((BatchOrder)message.Message).Id == "bad-2");
+    }
+
+    [Fact]
+    public async Task should_record_a_message_the_handler_failed_with_an_error_as_faulted_once()
+    {
+        // given
+        await using var harness = await _CreateHarnessAsync(maxSize: 2);
+
+        // when
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("closed-1"), AbortToken);
+        await harness.Queue.EnqueueAsync(BatchOrder.Topic, new BatchOrder("o-2"), AbortToken);
+
+        // then: a business error is not retried, so it records once
+        var faulted = await harness.WaitForFaultedAsync<BatchOrder>(cancellationToken: AbortToken);
+        faulted.Exception.Should().BeOfType<ConflictException>().Which.Message.Should().Contain("The order is closed.");
+        await harness.WaitForInboxStatusAsync<BatchOrder>(StatusName.Failed, cancellationToken: AbortToken);
+        harness.Faulted.Should().ContainSingle();
+        harness.Consumed.Should().ContainSingle();
     }
 
     [Fact]
