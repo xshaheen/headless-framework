@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -211,7 +212,7 @@ public sealed class JobSchedulerExtensionsTests : TestBase
 
     private sealed class CleanupJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

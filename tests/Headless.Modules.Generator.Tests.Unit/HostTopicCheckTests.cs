@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 
@@ -24,7 +25,7 @@ public sealed class HostTopicCheckTests : TestBase
         [Job("clean")]
         public sealed class Clean : IJob
         {
-            public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 

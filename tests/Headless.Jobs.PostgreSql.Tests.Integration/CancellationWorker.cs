@@ -4,6 +4,7 @@ using Headless.Context;
 using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -111,12 +112,14 @@ internal sealed partial class CancellationWorkerModule : IModule;
 [Job(CancellationWorker.FunctionName, FailurePolicy = typeof(NoRetryFailurePolicy))]
 internal sealed class CancellationProcessJob : IJob
 {
-    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         _ = context;
         await Console.Out.WriteLineAsync("USER_CODE".AsMemory(), cancellationToken).ConfigureAwait(false);
         await Console.Out.FlushAsync(cancellationToken).ConfigureAwait(false);
         // real-wait: the job must still be running when the cancellation reaches it.
         await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+
+        return Result.Success;
     }
 }

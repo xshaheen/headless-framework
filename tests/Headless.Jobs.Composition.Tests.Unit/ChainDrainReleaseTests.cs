@@ -8,6 +8,7 @@ using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -151,7 +152,7 @@ public sealed class ChainDrainReleaseTests : TestBase
                 Delegate = (_, _, _) =>
                 {
                     onRun();
-                    return Task.CompletedTask;
+                    return Task.FromResult(Result.Success);
                 },
             }
         );

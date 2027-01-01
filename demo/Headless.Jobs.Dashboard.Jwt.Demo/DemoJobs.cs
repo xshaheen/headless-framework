@@ -1,3 +1,5 @@
+using Headless.Primitives;
+
 namespace Headless.Jobs.Dashboard.Jwt.Demo;
 
 // Demo jobs. Some intentionally fail to populate the dashboard with failed jobs and exception stack traces.
@@ -5,16 +7,18 @@ namespace Headless.Jobs.Dashboard.Jwt.Demo;
 [Job(DemoJobIdentities.OrderProcessing)]
 public sealed class OrderProcessingJob : IJob
 {
-    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         await Task.Delay(Random.Shared.Next(50, 200), cancellationToken);
+
+        return Result.Success;
     }
 }
 
 [Job(DemoJobIdentities.DataSync)]
 public sealed class DataSyncJob : IJob
 {
-    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         // ~25% failure rate — simulates sync timeout
         if (Random.Shared.Next(4) == 0)
@@ -27,22 +31,26 @@ public sealed class DataSyncJob : IJob
         }
 
         await Task.Delay(Random.Shared.Next(100, 400), cancellationToken);
+
+        return Result.Success;
     }
 }
 
 [Job(DemoJobIdentities.ReportGeneration)]
 public sealed class ReportGenerationJob : IJob
 {
-    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         await Task.Delay(Random.Shared.Next(100, 500), cancellationToken);
+
+        return Result.Success;
     }
 }
 
 [Job(DemoJobIdentities.PaymentReconciliation)]
 public sealed class PaymentReconciliationJob : IJob
 {
-    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         // ~20% failure rate — simulates reconciliation issues
         if (Random.Shared.Next(5) == 0)
@@ -61,22 +69,26 @@ public sealed class PaymentReconciliationJob : IJob
         }
 
         await Task.Delay(Random.Shared.Next(80, 300), cancellationToken);
+
+        return Result.Success;
     }
 }
 
 [Job(DemoJobIdentities.CleanupExpiredSessions)]
 public sealed class CleanupExpiredSessionsJob : IJob
 {
-    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         await Task.Delay(Random.Shared.Next(30, 100), cancellationToken);
+
+        return Result.Success;
     }
 }
 
 [Job(DemoJobIdentities.HealthCheck)]
 public sealed class HealthCheckJob : IJob
 {
-    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         // ~10% failure rate
         if (Random.Shared.Next(10) == 0)
@@ -88,6 +100,8 @@ public sealed class HealthCheckJob : IJob
         }
 
         await Task.Delay(Random.Shared.Next(10, 50), cancellationToken);
+
+        return Result.Success;
     }
 }
 

@@ -7,6 +7,7 @@ using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -1608,6 +1609,8 @@ public sealed class CompensationTestModule : IJobsModule
                                 }
                                 break;
                         }
+
+                        return Result.Success;
                     },
                 },
                 [UndoFunction] = new()
@@ -1633,7 +1636,7 @@ public sealed class CompensationTestModule : IJobsModule
                                 await undoGate.Release.Task.ConfigureAwait(false);
                             }
 
-                            return;
+                            return Result.Success;
                         }
 
                         if (string.Equals(args.UndoLabel, "u-branch-reads", StringComparison.Ordinal))
@@ -1700,6 +1703,8 @@ public sealed class CompensationTestModule : IJobsModule
                         {
                             throw new InvalidOperationException($"simulated undo failure for {args.UndoLabel}");
                         }
+
+                        return Result.Success;
                     },
                 },
             }
@@ -1716,13 +1721,13 @@ public sealed class CompensationTestModule : IJobsModule
 
     public sealed class CompStepJob : IJob<CompStepArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<CompStepArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext<CompStepArgs> context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class CompUndoJob : IJob<CompUndoArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<CompUndoArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext<CompUndoArgs> context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

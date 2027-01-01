@@ -197,13 +197,15 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
 
         // Run the job directly to prove the job executes ExecuteConfirmAsync cleanly.
         var job = ActivatorUtilities.CreateInstance<TabularImportConfirmJob>(sp);
-        await job.ExecuteAsync(
-            new JobContext<TabularImportConfirmArgs>(
-                new JobContext { FunctionName = "tabular.import-confirm" },
-                new TabularImportConfirmArgs(staged.TenantId, staged.ImportId)
-            ),
-            AbortToken
-        );
+        (
+            await job.ExecuteAsync(
+                new JobContext<TabularImportConfirmArgs>(
+                    new JobContext { FunctionName = "tabular.import-confirm" },
+                    new TabularImportConfirmArgs(staged.TenantId, staged.ImportId)
+                ),
+                AbortToken
+            )
+        ).ThrowIfFailed();
 
         var inspector = sp.GetRequiredService<ITabularImportInspector>();
         var finalRun = await inspector.GetAsync(staged.ImportId, AbortToken);
@@ -1838,13 +1840,15 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         using (currentTenant.Change("ambient-tenant"))
         {
             var job = ActivatorUtilities.CreateInstance<TabularImportConfirmJob>(sp);
-            await job.ExecuteAsync(
-                new JobContext<TabularImportConfirmArgs>(
-                    new JobContext { FunctionName = "tabular.import-confirm" },
-                    new TabularImportConfirmArgs(string.Empty, jobStaged.ImportId)
-                ),
-                AbortToken
-            );
+            (
+                await job.ExecuteAsync(
+                    new JobContext<TabularImportConfirmArgs>(
+                        new JobContext { FunctionName = "tabular.import-confirm" },
+                        new TabularImportConfirmArgs(string.Empty, jobStaged.ImportId)
+                    ),
+                    AbortToken
+                )
+            ).ThrowIfFailed();
             currentTenant.Id.Should().Be("ambient-tenant");
 
             var consumer = ActivatorUtilities.CreateInstance<TabularImportConfirmConsumer>(sp);
@@ -2383,13 +2387,15 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
 
         // Execute through TabularImportConfirmJob to prove background job execution flows ambient context and hooks.
         var job = ActivatorUtilities.CreateInstance<TabularImportConfirmJob>(sp);
-        await job.ExecuteAsync(
-            new JobContext<TabularImportConfirmArgs>(
-                new JobContext { FunctionName = "tabular.import-confirm" },
-                new TabularImportConfirmArgs(staged.TenantId, staged.ImportId)
-            ),
-            AbortToken
-        );
+        (
+            await job.ExecuteAsync(
+                new JobContext<TabularImportConfirmArgs>(
+                    new JobContext { FunctionName = "tabular.import-confirm" },
+                    new TabularImportConfirmArgs(staged.TenantId, staged.ImportId)
+                ),
+                AbortToken
+            )
+        ).ThrowIfFailed();
 
         var finalRun = await inspector.GetAsync(staged.ImportId, AbortToken);
         finalRun!.Status.Should().Be(TabularImportStatus.Completed);
@@ -2817,13 +2823,15 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
 
         // Executing the fresh confirm job completes the import cleanly.
         var job = ActivatorUtilities.CreateInstance<TabularImportConfirmJob>(sp);
-        await job.ExecuteAsync(
-            new JobContext<TabularImportConfirmArgs>(
-                new JobContext { FunctionName = "tabular.import-confirm" },
-                new TabularImportConfirmArgs(staged.TenantId, staged.ImportId)
-            ),
-            AbortToken
-        );
+        (
+            await job.ExecuteAsync(
+                new JobContext<TabularImportConfirmArgs>(
+                    new JobContext { FunctionName = "tabular.import-confirm" },
+                    new TabularImportConfirmArgs(staged.TenantId, staged.ImportId)
+                ),
+                AbortToken
+            )
+        ).ThrowIfFailed();
 
         var finalRun = await inspector.GetAsync(staged.ImportId, AbortToken);
         finalRun!.Status.Should().Be(TabularImportStatus.Completed);

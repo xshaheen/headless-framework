@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.UnitOfWork;
 
@@ -14,9 +15,9 @@ internal sealed class SinglePoolJob : IJob<SinglePoolJobArgs>
 {
     public const string Function = "tests.single-pool";
 
-    public ValueTask ExecuteAsync(JobContext<SinglePoolJobArgs> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ExecuteAsync(JobContext<SinglePoolJobArgs> context, CancellationToken cancellationToken)
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

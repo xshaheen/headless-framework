@@ -24,7 +24,7 @@ packages:
 [Job("payments.sync", ClusterMaxConcurrency = 2, MaxConcurrency = 1)]
 public sealed class PaymentsSync : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 
 options.Tune("payments.sync", job => job.ClusterConcurrency(3)); // or Headless:Jobs:Jobs:payments.sync:ClusterConcurrency
@@ -53,7 +53,7 @@ Report how far a long-running job has got with `JobContext.ReportProgress(percen
 [Job("customers.import")]
 public sealed class ImportCustomers : IJob
 {
-    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         const int batches = 40;
         for (var batch = 1; batch <= batches; batch++)
@@ -61,6 +61,8 @@ public sealed class ImportCustomers : IJob
             await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken); // import one batch
             context.ReportProgress(100d * batch / batches, $"batch {batch} of {batches}");
         }
+
+        return Result.Success;
     }
 }
 ```
@@ -97,6 +99,7 @@ Lease renewal proves the worker process is alive, not that a handler is making p
 
 ```csharp
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 
 public sealed class TimeoutFailFastPolicy : FailurePolicy
@@ -108,14 +111,14 @@ public sealed class TimeoutFailFastPolicy : FailurePolicy
 [Job("reports.export", TimeoutSeconds = 60, FailurePolicy = typeof(TimeoutFailFastPolicy))]
 public sealed class ExportReportJob : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 
 // Opt one job out of a host default on its attribute with TimeoutSeconds = 0.
 [Job("reports.annual-backfill", TimeoutSeconds = 0)]
 public sealed class AnnualBackfillJob : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 
 // Host default, per-job tuning, and explicit opt-out:

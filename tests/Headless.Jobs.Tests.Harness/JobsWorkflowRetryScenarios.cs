@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -1871,6 +1872,8 @@ public sealed class WorkflowRetryTestModule : IJobsModule
                             ctrl.RecordStep(args.StepLabel);
                             await ctrl.InvokeAsync(args.StepLabel, ctx, ct).ConfigureAwait(false);
                         }
+
+                        return Result.Success;
                     },
                 },
                 [UndoFunction] = new()
@@ -1889,6 +1892,8 @@ public sealed class WorkflowRetryTestModule : IJobsModule
                         {
                             ctrl.RecordUndo(args.UndoLabel);
                         }
+
+                        return Result.Success;
                     },
                 },
             }
@@ -1905,13 +1910,13 @@ public sealed class WorkflowRetryTestModule : IJobsModule
 
     public sealed class RetryStepJob : IJob<RetryStepArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<RetryStepArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext<RetryStepArgs> context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class RetryUndoJob : IJob<RetryUndoArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<RetryUndoArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext<RetryUndoArgs> context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

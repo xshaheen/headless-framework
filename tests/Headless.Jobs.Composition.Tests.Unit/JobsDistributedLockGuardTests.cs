@@ -8,6 +8,7 @@ using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Coordination;
 using Headless.Jobs.Internal;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -497,7 +498,7 @@ public sealed class JobsDistributedLockGuardTests : TestBase
                     {
                         CronExpression = cronExpression,
                         Priority = JobPriority.Normal,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 0,
                         TimeZoneId = timeZoneId,
                         OnMissedRun = onMissedRun,

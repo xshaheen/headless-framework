@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Modules.Generator;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -34,6 +35,7 @@ public sealed class JobIncrementalCachingTests : TestBase
     ];
 
     private const string _JobsSource = """
+        using Headless.Primitives;
         using System.Threading;
         using System.Threading.Tasks;
         using Headless.Jobs;
@@ -47,7 +49,7 @@ public sealed class JobIncrementalCachingTests : TestBase
 
         public sealed class AuditMiddleware : IJobExecuteMiddleware
         {
-            public Task InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+            public Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
         }
 
         public sealed class TraceMiddleware : IJobScheduleMiddleware
@@ -59,17 +61,18 @@ public sealed class JobIncrementalCachingTests : TestBase
         [JobExecuteMiddleware<AuditMiddleware>]
         public sealed class SendInvoice : IJob<Invoice>
         {
-            public ValueTask ExecuteAsync(JobContext<Invoice> context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> ExecuteAsync(JobContext<Invoice> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
 
         [Job("invoice.cleanup")]
         public sealed class Cleanup : IJob
         {
-            public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 
     private const string _ProducerSource = """
+        using Headless.Primitives;
         using System.Threading;
         using System.Threading.Tasks;
         using Headless.Jobs;
@@ -79,7 +82,7 @@ public sealed class JobIncrementalCachingTests : TestBase
         [Job("producer.run")]
         public sealed class ProducerJob : IJob
         {
-            public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 

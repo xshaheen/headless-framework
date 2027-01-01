@@ -2,6 +2,7 @@
 
 using System.Reflection;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute.ExceptionExtensions;
@@ -442,8 +443,8 @@ public sealed class JobWorkflowEnqueueTests : TestBase
 
     private abstract class NoopJob : Headless.Jobs.IJob
     {
-        public ValueTask ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     private sealed class CleanupJob : NoopJob;

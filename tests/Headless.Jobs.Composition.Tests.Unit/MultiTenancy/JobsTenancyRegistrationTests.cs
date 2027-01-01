@@ -2,6 +2,7 @@
 
 using Headless.Jobs;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -91,21 +92,23 @@ public sealed class JobsTenancyRegistrationTests : TestBase
             AbortToken
         );
 
-        await middleware.DispatchExecuteAsync(
-            new JobExecuteContext(
-                _Descriptor,
-                new JobExecutionState { FunctionName = _Descriptor.FunctionName },
-                new JobContext { FunctionName = _Descriptor.FunctionName },
-                attempt: 0,
-                provider
-            ),
-            _ =>
-            {
-                executeNext = true;
-                return Task.CompletedTask;
-            },
-            AbortToken
-        );
+        (
+            await middleware.DispatchExecuteAsync(
+                new JobExecuteContext(
+                    _Descriptor,
+                    new JobExecutionState { FunctionName = _Descriptor.FunctionName },
+                    new JobContext { FunctionName = _Descriptor.FunctionName },
+                    attempt: 0,
+                    provider
+                ),
+                _ =>
+                {
+                    executeNext = true;
+                    return Task.FromResult(Result.Success);
+                },
+                AbortToken
+            )
+        ).ThrowIfFailed();
 
         scheduleNext.Should().BeTrue();
         executeNext.Should().BeTrue();

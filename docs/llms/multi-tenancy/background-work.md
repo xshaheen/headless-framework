@@ -70,6 +70,7 @@ Cron definitions and occurrences are always system scope. Scheduling a cron defi
 
 ```csharp
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.MultiTenancy; // ITenantDirectory — only when a tenant catalog is configured
 
 // A tenant-scoped time job. When it runs, the execute middleware has already restored
@@ -80,8 +81,12 @@ public sealed record TenantReportRequest(string ReportKind);
 [Job("reports.tenant-report")]
 public sealed class GenerateTenantReportJob(IReportService reports) : IJob<TenantReportRequest>
 {
-    public async ValueTask ExecuteAsync(JobContext<TenantReportRequest> context, CancellationToken ct) =>
+    public async ValueTask<Result> ExecuteAsync(JobContext<TenantReportRequest> context, CancellationToken ct)
+    {
         await reports.BuildAsync(context.Request.ReportKind, ct);
+
+        return Result.Success;
+    }
 }
 
 // A system-scope cron that fans out one tenant-scoped time job per tenant.
@@ -90,7 +95,7 @@ public sealed class GenerateTenantReportJob(IReportService reports) : IJob<Tenan
 [Job("reports.nightly-fan-out", Cron = "0 0 2 * * *")]
 public sealed class NightlyReportFanOutJob(IJobScheduler scheduler, ITenantDirectory tenants) : IJob
 {
-    public async ValueTask ExecuteAsync(JobContext context, CancellationToken ct)
+    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken ct)
     {
         // ScheduledFor is the occurrence's own instant: every run of this occurrence sees the same value,
         // and the next night's occurrence sees a new one.
@@ -120,6 +125,8 @@ public sealed class NightlyReportFanOutJob(IJobScheduler scheduler, ITenantDirec
                 ct
             );
         }
+
+        return Result.Success;
     }
 }
 ```

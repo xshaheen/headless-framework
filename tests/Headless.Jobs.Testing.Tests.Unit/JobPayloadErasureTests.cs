@@ -2,6 +2,7 @@
 
 using Headless.Jobs;
 using Headless.Jobs.Testing;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -106,11 +107,11 @@ public sealed class JobPayloadErasureTests : TestBase
             {
                 context.SetResult(_ReserveKey, new Reservation($"hold-{context.Request.OrderId}"));
 
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             })
             .AddJob<ChargeArgs>("erasure.charge", (_, _) => throw new InvalidOperationException("charge declined"))
             .AddJob<UndoArgs>("erasure.release", (_, _) =>
-                undoFails ? throw new InvalidOperationException("release failed") : ValueTask.CompletedTask
+                undoFails ? throw new InvalidOperationException("release failed") : ValueTask.FromResult(Result.Success)
             )
             .Build();
     }

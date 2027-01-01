@@ -2,6 +2,7 @@
 
 using Headless.Coordination;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -90,7 +91,7 @@ public sealed class ClusterJobsModule : IJobsModule
     /// Records the start, does the work, and records how it ended. A body that ignores its token reads its own row
     /// before it returns, so the oracle can tell whether its completion should have been refused.
     /// </summary>
-    public static async Task RunAsync(
+    public static async Task<Result> RunAsync(
         IServiceProvider services,
         JobContext context,
         CancellationToken cancellationToken
@@ -148,6 +149,8 @@ public sealed class ClusterJobsModule : IJobsModule
             }
 
             attempt?.End(AttemptEnd.Completed);
+
+            return Result.Success;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

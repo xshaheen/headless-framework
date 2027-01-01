@@ -75,7 +75,7 @@ The default path:
 | Read run state from application code, or check whether a job is still live | `IJobInspector`, or `unit.JobInspector` inside a unit | `IJobPersistenceProvider` or your own queries on the job tables |
 | Remove the stored request data of finished runs | `IJobScheduler.ErasePayloadsAsync` | Deleting the runs, or editing job tables |
 | Bring back a failed run | `RequeueAsync` or `RequeueOccurrenceAsync` | Re-enqueueing a copy |
-| Fail a run permanently without retrying | `context.Fail("reason")` | Swallowing the exception or letting retries burn |
+| Fail a run without retrying | `return OrderErrors.Closed();`, the same `Error` a request handler returns | Returning `Result.Success` after a failure, or throwing and letting the retries burn |
 | Stop a run with an explicit status (e.g., `Skipped`) without retrying | `throw new TerminateExecutionException(...)` | Swallowing the exception and returning |
 
 ## Headless.Jobs
@@ -96,6 +96,7 @@ Declare a job, register Jobs on PostgreSQL, and schedule:
 ```csharp
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.EntityFrameworkCore;
 
@@ -118,10 +119,10 @@ builder.Services.AddHeadlessJobs(options =>
 [Job("maintenance.cleanup", Cron = "0 */5 * * * *", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class CleanupJob(ILogger<CleanupJob> logger) : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken ct)
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken ct)
     {
         logger.LogInformation("Running cleanup");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -129,8 +130,12 @@ public sealed class CleanupJob(ILogger<CleanupJob> logger) : IJob
 [Job("orders.process")]
 public sealed class ProcessOrderJob(IOrderService orders) : IJob<OrderRequest>
 {
-    public async ValueTask ExecuteAsync(JobContext<OrderRequest> context, CancellationToken ct) =>
+    public async ValueTask<Result> ExecuteAsync(JobContext<OrderRequest> context, CancellationToken ct)
+    {
         await orders.ProcessAsync(context.Request, ct);
+
+        return Result.Success;
+    }
 }
 
 public sealed class OrderService(IJobScheduler scheduler)

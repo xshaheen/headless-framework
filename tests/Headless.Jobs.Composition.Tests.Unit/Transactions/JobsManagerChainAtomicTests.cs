@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.UnitOfWork;
 
 namespace Tests.Transactions;
@@ -144,7 +145,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
 
     private sealed class RoutingJob : Headless.Jobs.IJob
     {
-        public ValueTask ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

@@ -60,7 +60,7 @@ public sealed class JobsManagerDeleteResultTests : TestBase
     [Fact]
     public void should_not_promise_non_null_result_when_job_result_succeeds()
     {
-        var property = typeof(JobResult<TimeJobEntity>).GetProperty(nameof(JobResult<TimeJobEntity>.IsSucceeded))!;
+        var property = typeof(JobResult<TimeJobEntity>).GetProperty(nameof(JobResult<>.IsSucceeded))!;
         var attributes = property
             .GetCustomAttributes(typeof(MemberNotNullWhenAttribute), inherit: false)
             .Cast<MemberNotNullWhenAttribute>()

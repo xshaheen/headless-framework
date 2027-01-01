@@ -13,6 +13,7 @@ using Headless.Jobs.Internal;
 using Headless.Jobs.JobsThreadPool;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -74,6 +75,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
             {
                 attempt1Entered.TrySetResult();
                 await attempt1Release.Task; // Ignores CancellationToken.
+
+                return Result.Success;
             });
             job.Retries = 1;
             job.RetryDelays = [TimeSpan.FromSeconds(10)];
@@ -121,6 +124,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
             {
                 attempt2Entered.TrySetResult();
                 await attempt2Release.Task;
+
+                return Result.Success;
             });
             retryJob.RetryCount = 1;
             retryJob.Retries = 1;
@@ -194,6 +199,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 Interlocked.Increment(ref invocations);
                 entered.TrySetResult();
                 await release.Task;
+
+                return Result.Success;
             });
             job.Retries = 3;
             job.RetryDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(3)];
@@ -241,6 +248,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 observedCancel.TrySetResult();
                 throw;
             }
+
+            return Result.Success;
         });
         job.Retries = 0;
 
@@ -273,6 +282,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
         {
             entered1.TrySetResult();
             await gate1.Task;
+
+            return Result.Success;
         });
 
         var task1 = harness.ExecuteAsync(job1);
@@ -298,6 +309,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
             {
                 // Intentionally swallow and return normally.
             }
+
+            return Result.Success;
         });
         job2.Retries = 0;
 
@@ -329,7 +342,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 entered.TrySetResult();
                 unblock.Wait(CancellationToken.None);
                 exited.TrySetResult();
-                return Task.CompletedTask;
+                return Task.FromResult(Result.Success);
             });
             job.Retries = 0;
 
@@ -525,6 +538,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 entered.TrySetResult();
                 await release.Task;
                 scoped.AssertNotDisposed();
+
+                return Result.Success;
             });
             job1.Retries = 0;
 
@@ -545,7 +560,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
             {
                 seenAmbient = ambient.Value;
                 seenCulture = CultureInfo.CurrentCulture.Name;
-                return Task.CompletedTask;
+                return Task.FromResult(Result.Success);
             });
 
             await harness.ExecuteAsync(job2).Bounded();
@@ -601,6 +616,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
             {
                 handlerEntered.TrySetResult();
                 await handlerRelease.Task;
+
+                return Result.Success;
             });
             job.Retries = 0;
 
@@ -651,6 +668,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
         {
             entered.TrySetResult();
             await Task.Delay(Timeout.Infinite, ct);
+
+            return Result.Success;
         });
         job.Retries = 0;
 
@@ -700,6 +719,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
             {
                 entered.TrySetResult();
                 await release.Task;
+
+                return Result.Success;
             });
             job.Retries = 0;
 
@@ -758,6 +779,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 {
                     entered.TrySetResult();
                     await release.Task;
+
+                    return Result.Success;
                 });
                 job.Retries = 0;
 
@@ -813,6 +836,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
             {
                 entered.TrySetResult();
                 await Task.Delay(Timeout.Infinite, ct);
+
+                return Result.Success;
             });
             job.Retries = 0;
             job.ClaimOwner = "node-1";
@@ -876,6 +901,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
             {
                 entered.TrySetResult();
                 await release.Task;
+
+                return Result.Success;
             });
             job.WorkflowId = Guid.NewGuid();
             job.Retries = 0;
@@ -922,6 +949,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
             {
                 entered.TrySetResult();
                 await release.Task;
+
+                return Result.Success;
             });
             undo.CompensationForStepId = Guid.NewGuid();
             undo.CompensationAttemptTimeoutTicks = TimeSpan.FromSeconds(10).Ticks;
@@ -958,6 +987,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 {
                     entered.TrySetResult();
                     await release.Task;
+
+                    return Result.Success;
                 });
                 undo.CompensationForStepId = Guid.NewGuid();
                 undo.CompensationAttemptTimeoutTicks = TimeSpan.FromSeconds(30).Ticks;
@@ -1020,6 +1051,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
             {
                 entered.TrySetResult();
                 await release.Task;
+
+                return Result.Success;
             });
             job.Retries = 0;
 
@@ -1066,11 +1099,13 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 entered1.TrySetResult();
                 await release1.Task;
                 exited1.TrySetResult();
+
+                return Result.Success;
             });
             job1.Retries = 0;
 
             var job2Finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var job2 = _Job(TimeoutHarness.DefaultFunction, static (_, _, _) => Task.CompletedTask);
+            var job2 = _Job(TimeoutHarness.DefaultFunction, static (_, _, _) => Task.FromResult(Result.Success));
             job2.Retries = 0;
 
             await taskScheduler.QueueAsync(
@@ -1104,7 +1139,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
 
             // A third job still acquires and releases cleanly.
             var job3Finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var job3 = _Job(TimeoutHarness.DefaultFunction, static (_, _, _) => Task.CompletedTask);
+            var job3 = _Job(TimeoutHarness.DefaultFunction, static (_, _, _) => Task.FromResult(Result.Success));
             await taskScheduler.QueueAsync(
                 async ct =>
                 {
@@ -1180,6 +1215,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
             {
                 entered.TrySetResult();
                 await release.Task;
+
+                return Result.Success;
             });
             job.Retries = 0;
 
@@ -1247,7 +1284,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
             }
         );
 
-        var job = _Job(TimeoutHarness.DefaultFunction, static (_, _, _) => Task.CompletedTask);
+        var job = _Job(TimeoutHarness.DefaultFunction, static (_, _, _) => Task.FromResult(Result.Success));
         await harness.ExecuteAsync(job).Bounded();
 
         job.Status.Should().Be(JobStatus.Succeeded);
@@ -1291,6 +1328,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
                             {
                                 occ2Ran.TrySetResult();
                             }
+
+                            return Result.Success;
                         },
                     }
                 ),
@@ -1458,6 +1497,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 );
                 throw;
             }
+
+            return Result.Success;
         });
         job.ClaimGeneration = 1;
 
@@ -1496,7 +1537,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
                             try
                             {
                                 // Middleware ignores cancellation and calls next(CancellationToken.None) after timeout.
-                                await next(CancellationToken.None);
+                                return await next(CancellationToken.None);
                             }
                             finally
                             {
@@ -1510,7 +1551,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
             var job = _Job(TimeoutHarness.DefaultFunction, (_, _, _) =>
             {
                 Interlocked.Increment(ref handlerInvoked);
-                return Task.CompletedTask;
+                return Task.FromResult(Result.Success);
             });
             job.Retries = 0;
 
@@ -1576,6 +1617,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
                     "v1",
                     CancellationToken.None
                 );
+
+                return Result.Success;
             });
             parent.ClaimGeneration = 1;
             parent.Retries = 0;
@@ -1592,7 +1635,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
                     CachedDelegate = (_, _, _) =>
                     {
                         childRan = true;
-                        return Task.CompletedTask;
+                        return Task.FromResult(Result.Success);
                     },
                 }
             );
@@ -1650,6 +1693,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
         {
             entered.TrySetResult();
             await Task.Delay(Timeout.Infinite, ct);
+
+            return Result.Success;
         });
         job.Retries = 0;
 
@@ -1692,6 +1737,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
                     await release.Task;
                     throw;
                 }
+
+                return Result.Success;
             });
             job.Retries = 3;
             job.RetryDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(3)];
@@ -1738,6 +1785,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
             {
                 entered.TrySetResult();
                 await release.Task; // Ignores CancellationToken.
+
+                return Result.Success;
             });
             job.Retries = 0;
 
@@ -1822,6 +1871,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
                     );
                     throw;
                 }
+
+                return Result.Success;
             });
             job.ClaimGeneration = 1;
 
@@ -1920,6 +1971,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
                         );
                         throw;
                     }
+
+                    return Result.Success;
                 });
                 job.ClaimGeneration = 1;
 
@@ -1994,6 +2047,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 {
                     entered.TrySetResult();
                     await release.Task; // Ignores durable cancellation.
+
+                    return Result.Success;
                 });
                 job1.JobId = job1Id;
                 var run1 = harness.ExecuteAsync(job1);
@@ -2011,7 +2066,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 job1.Status.Should().Be(JobStatus.Cancelled);
 
                 // Slot is free even while abandoned handler remains blocked.
-                var job2 = _Job(TimeoutHarness.DefaultFunction, static (_, _, _) => Task.CompletedTask);
+                var job2 = _Job(TimeoutHarness.DefaultFunction, static (_, _, _) => Task.FromResult(Result.Success));
                 await harness.ExecuteAsync(job2).Bounded();
                 job2.Status.Should().Be(JobStatus.Succeeded);
             }
@@ -2045,6 +2100,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
             {
                 entered.TrySetResult();
                 await release.Task;
+
+                return Result.Success;
             });
 
             var runTask = harness.Handler.ExecuteTaskAsync(job, isDue: false, cancellationToken: hostStopCts.Token);
@@ -2077,7 +2134,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
         var longRunningJob = _Job(TimeoutHarness.DefaultFunction, (_, _, _) =>
         {
             longRunningOnPool = Thread.CurrentThread.IsThreadPoolThread;
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
         longRunningJob.CachedPriority = JobPriority.LongRunning;
         await harness.ExecuteAsync(longRunningJob).Bounded();
@@ -2086,7 +2143,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
         var normalJob = _Job(TimeoutHarness.DefaultFunction, (_, _, _) =>
         {
             normalOnPool = Thread.CurrentThread.IsThreadPoolThread;
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
         normalJob.CachedPriority = JobPriority.Normal;
         await harness.ExecuteAsync(normalJob).Bounded();
@@ -2110,7 +2167,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
                         Priority = JobPriority.Normal,
                         MaxConcurrency = 0,
                         ExecutionTimeout = TimeSpan.FromSeconds(2),
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                     }
                 ),
             ],
@@ -2207,9 +2264,10 @@ public sealed class JobExecutionTimeoutTests : TestBase
         subMs.TimeoutMilliseconds.Should().Be(1, "sub-millisecond timeout must not truncate to 0 / No limit");
     }
 
-    private sealed class DelayedMiddleware(Func<JobExecuteNext, CancellationToken, Task> invoke) : IJobExecuteMiddleware
+    private sealed class DelayedMiddleware(Func<JobExecuteNext, CancellationToken, Task<Result>> invoke)
+        : IJobExecuteMiddleware
     {
-        public Task InvokeAsync(
+        public Task<Result> InvokeAsync(
             JobExecuteContext context,
             JobExecuteNext next,
             CancellationToken cancellationToken = default
@@ -2303,7 +2361,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
                             Priority = JobPriority.Normal,
                             MaxConcurrency = maxConcurrency,
                             ExecutionTimeout = timeout,
-                            Delegate = static (_, _, _) => Task.CompletedTask,
+                            Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         }
                     ),
                 ],
@@ -2434,7 +2492,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
 
     private sealed class CountingMiddleware(Action onInvoke) : IJobExecuteMiddleware
     {
-        public Task InvokeAsync(
+        public Task<Result> InvokeAsync(
             JobExecuteContext context,
             JobExecuteNext next,
             CancellationToken cancellationToken = default

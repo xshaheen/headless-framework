@@ -4,6 +4,7 @@ using System.Diagnostics.Metrics;
 using System.Text.Json.Serialization.Metadata;
 using Headless.Jobs;
 using Headless.Jobs.Testing;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -39,9 +40,9 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             .AddJob<ReserveArgs>("orders.reserve", (ctx, _) =>
             {
                 ctx.SetResult(_ReserveKey, new ReservationResult($"real-{ctx.Request.OrderId}"));
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             })
-            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         ReservationResult? observed = null;
@@ -50,6 +51,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         {
             var prior = await ctx.GetStepResultAsync(_ReserveKey, ct);
             prior.TryGetValue(out observed).Should().BeTrue();
+
+            return Result.Success;
         });
 
         var builder = JobWorkflow.Named("order-flow").Start(new ReserveArgs("ord-1"));
@@ -75,8 +78,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
     {
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         var builder = JobWorkflow
@@ -131,7 +134,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
     {
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         var validate = () => harness.ValidateStartupAsync(AbortToken);
@@ -148,8 +151,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             .ConfigureJobs(jobs =>
                 jobs.ConfigureRequestJsonOptions(json => json.TypeInfoResolver = JsonTypeInfoResolver.Combine())
             )
-            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         var validate = () => harness.ValidateStartupAsync(AbortToken);
@@ -219,7 +222,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                     {
                         CronExpression = string.Empty,
                         Priority = JobPriority.Normal,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 0,
                     },
                 }
@@ -238,13 +241,13 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
     {
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.start", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.start", (_, _) => ValueTask.FromResult(Result.Success))
             .AddJob<LineArgs>("orders.price-line", (ctx, _) =>
             {
                 ctx.SetResult(_LineKey, new LineSubtotal(ctx.Request.Sku, ctx.Request.Price));
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             })
-            .AddJob<SummaryArgs>("orders.summarize", (_, _) => ValueTask.CompletedTask)
+            .AddJob<SummaryArgs>("orders.summarize", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         var builder = JobWorkflow.Named("fanout-flow").Start(new ReserveArgs("ord-2"));
@@ -266,13 +269,15 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         harness.Stub("line-b", branchB.Id, (ctx, _) =>
         {
             ctx.SetResult(_LineKey, new LineSubtotal("SKU-B", 99m));
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         });
 
         IReadOnlyList<JobJoinBranchResult<LineSubtotal>>? joinResults = null;
         harness.Stub("join-summary", async (ctx, ct) =>
         {
             joinResults = await ctx.GetJoinBranchResultsAsync(_LineKey, ct);
+
+            return Result.Success;
         });
 
         await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
@@ -301,7 +306,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
     {
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.chunked", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.chunked", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         var attemptSeen = 0;
@@ -318,6 +323,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             }
 
             existing.TryGetValue(out resumedCursor).Should().BeTrue();
+
+            return Result.Success;
         });
 
         var jobId = await harness.Scheduler.EnqueueAsync(
@@ -347,8 +354,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
     {
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.flaky", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CaptureArgs>("orders.fatal", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.flaky", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CaptureArgs>("orders.fatal", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         var flakyAttempts = 0;
@@ -360,12 +367,12 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                 throw new TimeoutException("transient");
             }
 
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         });
         harness.Stub("fatal", (ctx, _) =>
         {
             ctx.Fail("permanent business refusal");
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         });
 
         var builder = JobWorkflow
@@ -410,7 +417,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.multi-retry", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.multi-retry", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         var startTime = harness.Clock.GetUtcNow();
@@ -422,6 +429,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             {
                 throw new TimeoutException("transient");
             }
+
+            return Result.Success;
         });
 
         var jobId = await harness.Scheduler.EnqueueAsync(
@@ -449,13 +458,15 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.step1", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CaptureArgs>("orders.step2", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.step1", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CaptureArgs>("orders.step2", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         harness.StubFunction("orders.step1", async (_, ct) =>
         {
             secondJobId = await harness.Scheduler.EnqueueAsync(new CaptureArgs("ord-6"), ct);
+
+            return Result.Success;
         });
 
         await harness.Scheduler.EnqueueAsync(new ReserveArgs("ord-6"), AbortToken);
@@ -484,11 +495,11 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                 services.AddScoped(_ => new ThrowingDisposable(() => disposeFault));
             })
             .AddJob<ScopeFaultJob, ReserveArgs>("orders.term")
-            .AddJob<CaptureArgs>("orders.reader", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.reader", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         JobStepResult<ReservationResult>? observed = null;
-        harness.Stub(_ReserveKey, ValueTask (ctx, _) =>
+        harness.Stub(_ReserveKey, ValueTask<Result> (ctx, _) =>
         {
             ctx.SetResult(_ReserveKey, new ReservationResult("early-ok"));
             throw new TerminateExecutionException(JobStatus.Succeeded, "done early");
@@ -496,6 +507,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         harness.Stub("reader", async (ctx, ct) =>
         {
             observed = await ctx.GetStepResultAsync(_ReserveKey, ct);
+
+            return Result.Success;
         });
 
         var wf1 = JobWorkflow.Named("term-succeeded").Start(new ReserveArgs("ord-7"));
@@ -508,7 +521,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         earlyVal.Should().Be(new ReservationResult("early-ok"));
 
         // TerminateExecutionException(Skipped) must discard buffered result.
-        harness.Stub(_ReserveKey, ValueTask (ctx, _) =>
+        harness.Stub(_ReserveKey, ValueTask<Result> (ctx, _) =>
         {
             ctx.SetResult(_ReserveKey, new ReservationResult("must-discard"));
             throw new TerminateExecutionException(JobStatus.Skipped, "skipped");
@@ -564,11 +577,11 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
     private sealed class ScopeFaultJob(ThrowingDisposable disposable) : IJob<ReserveArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<ReserveArgs> context, CancellationToken cancellationToken)
+        public ValueTask<Result> ExecuteAsync(JobContext<ReserveArgs> context, CancellationToken cancellationToken)
         {
             _ = disposable;
             context.SetResult(_ReserveKey, new ReservationResult("discard-on-dispose"));
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 
@@ -590,8 +603,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.long-retry", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CaptureArgs>("orders.after", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.long-retry", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CaptureArgs>("orders.after", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         var startTime = harness.Clock.GetUtcNow();
@@ -605,7 +618,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                 throw new TimeoutException("transient");
             }
 
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         });
 
         // Workflow root with a 6-minute in-process retry exceeds the default 5-minute lease; lease renewal must keep
@@ -636,8 +649,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
     {
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.parent", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CaptureArgs>("orders.child", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.parent", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CaptureArgs>("orders.child", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         var childStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -652,12 +665,14 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                 throw new TimeoutException("parent-retry");
             }
 
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         });
         harness.StubFunction("orders.child", async (_, ct) =>
         {
             childStarted.TrySetResult();
             await releaseChild.Task.WaitAsync(ct);
+
+            return Result.Success;
         });
 
         var root = new TimeJobEntity
@@ -713,8 +728,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                     })
                 );
             })
-            .AddJob<ReserveArgs>("orders.time", (_, _) => ValueTask.CompletedTask)
-            .AddJob("orders.cron", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.time", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob("orders.cron", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         var overdueAt = harness.Clock.GetUtcNow().AddMinutes(-1);
@@ -810,7 +825,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.import-pages", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.import-pages", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         harness.StubFunction("orders.import-pages", async (ctx, ct) =>
@@ -834,6 +849,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
                 await ctx.SaveCheckpointAsync(_CursorKey, new CheckpointCursor(page + 1), ct);
             }
+
+            return Result.Success;
         });
 
         var jobId = await harness.Scheduler.EnqueueAsync(
@@ -873,10 +890,10 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.score", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CaptureArgs>("orders.ship", (_, _) => ValueTask.CompletedTask)
-            .AddJob<LineArgs>("orders.review-branch", (_, _) => ValueTask.CompletedTask)
-            .AddJob<SummaryArgs>("orders.review-join", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.score", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CaptureArgs>("orders.ship", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<LineArgs>("orders.review-branch", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<SummaryArgs>("orders.review-join", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         harness.StubDecision("score", approve);
@@ -946,9 +963,9 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.decide", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CaptureArgs>("orders.proceed", (_, _) => ValueTask.CompletedTask)
-            .AddJob<SummaryArgs>("orders.catch", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.decide", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CaptureArgs>("orders.proceed", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<SummaryArgs>("orders.catch", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         // 1. Dynamic selector picks empty path -> all other paths pruned, workflow succeeds.
@@ -981,7 +998,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         harness.Stub("decide", (ctx, _) =>
         {
             ctx.Fail("risk engine unavailable");
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         });
 
         var failWfId = await harness.Scheduler.EnqueueAsync(workflow, AbortToken);
@@ -1005,9 +1022,9 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.score", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CaptureArgs>("orders.branch", (_, _) => ValueTask.CompletedTask)
-            .AddJob<SummaryArgs>("orders.catch", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.score", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CaptureArgs>("orders.branch", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<SummaryArgs>("orders.catch", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         // 1. Attempt 1 calls SetResult + Decide(reject) then crashes before settlement; attempt 2 picks approve and
@@ -1026,12 +1043,14 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
             ctx.SetResult(_ReserveKey, new ReservationResult("committed-hold"));
             ctx.Decide(approve);
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         });
         harness.Stub("approve-step", async (ctx, ct) =>
         {
             var res = await ctx.GetStepResultAsync(_ReserveKey, ct);
             res.TryGetValue(out downstreamResult).Should().BeTrue();
+
+            return Result.Success;
         });
 
         var builder = JobWorkflow
@@ -1090,6 +1109,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         {
             (await ctx.RequestCancellationAsync(ct)).Should().BeTrue();
             ctx.Decide(unknown);
+
+            return Result.Success;
         });
 
         var cancelWfId = await harness.Scheduler.EnqueueAsync(wf, AbortToken);
@@ -1133,16 +1154,18 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.FromResult(Result.Success))
             .AddJob<CaptureArgs>("orders.fulfill", async (ctx, ct) =>
             {
                 var sig = await ctx.GetSignalAsync(_PaymentSignalKey, ct);
                 sig.TryGetValue(out observed).Should().BeTrue();
+
+                return Result.Success;
             })
             .AddJob<SummaryArgs>("orders.cancel-unpaid", (_, _) =>
             {
                 timedOutCaught = true;
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             })
             .Build();
 
@@ -1264,11 +1287,11 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.FromResult(Result.Success))
             .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) =>
             {
                 executedUndos.Add("orders.release-stock");
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             })
             .AddJob<CaptureArgs>("orders.capture", async (ctx, ct) =>
             {
@@ -1277,6 +1300,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                     new JobCompensationOptions { OperationKey = "refund", Retries = 0 },
                     ct
                 );
+
+                return Result.Success;
             })
             .AddJob<UndoCaptureArgs>("orders.refund-payment", (_, _) =>
             {
@@ -1286,9 +1311,9 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                     throw new InvalidOperationException("gateway 503");
                 }
 
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             })
-            .AddJob<SummaryArgs>("orders.ship", (_, _) => ValueTask.CompletedTask)
+            .AddJob<SummaryArgs>("orders.ship", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         // 1. Crash before arming: static undo never runs when step fails permanently without retries.
@@ -1414,9 +1439,9 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
-            .AddJob<SummaryArgs>("orders.ship", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<SummaryArgs>("orders.ship", (_, _) => ValueTask.FromResult(Result.Success))
             .AddJob<UndoReserveArgs>("orders.release-stock", async (_, ct) =>
             {
                 bool isFirst;
@@ -1434,6 +1459,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                 {
                     undoBFinished.TrySetResult();
                 }
+
+                return Result.Success;
             })
             .AddJob<UndoCaptureArgs>("orders.refund-payment", async (_, ct) =>
             {
@@ -1452,6 +1479,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                 {
                     undoBFinished.TrySetResult();
                 }
+
+                return Result.Success;
             })
             .Build();
 
@@ -1488,7 +1517,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             .AddJob<ReserveArgs>("orders.reserve", (_, _) =>
                 throw new TerminateExecutionException(JobStatus.Succeeded, "explicit-done")
             )
-            .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) => ValueTask.CompletedTask)
+            .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
         explicitHarness.CrashAfterEffect("reserve-explicit");
 
@@ -1518,9 +1547,9 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
     {
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
-            .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         // 1. Deadline expires while waiting for a delayed step with an armed undo -> Compensated (Cause: Deadline).
@@ -1589,10 +1618,10 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             .AddJob<ReserveArgs>("orders.reserve", (_, _) =>
             {
                 chainHarness!.Clock.Advance(TimeSpan.FromSeconds(45));
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             })
-            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
-            .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         await using (chainHarness)
@@ -1670,7 +1699,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             .AddJob<ReserveArgs>("orders.reserve", (ctx, _) =>
             {
                 ctx.SetResult(_ReserveKey, new ReservationResult("res-retry-1"));
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             })
             .AddJob<CaptureArgs>("orders.charge", async (ctx, ct) =>
             {
@@ -1688,18 +1717,22 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                 {
                     await ctx.SaveCheckpointAsync(checkpointKey, 42, ct);
                     ctx.Fail("gateway down attempt 1");
-                    return;
+                    return Result.Success;
                 }
 
                 if (chargeAttempt == 2)
                 {
                     ctx.Fail("gateway down attempt 2");
                 }
+
+                return Result.Success;
             })
             .AddJob<SummaryArgs>("orders.ship", async (ctx, ct) =>
             {
                 var sig = await ctx.GetSignalAsync(_PaymentSignalKey, ct);
                 sig.TryGetValue(out signalSeenAfterRetry).Should().BeTrue();
+
+                return Result.Success;
             })
             .ConfigureServices(services => services.AddMetrics())
             .Build();
@@ -1822,7 +1855,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                         ctx.Fail("boom");
                     }
 
-                    return ValueTask.CompletedTask;
+                    return ValueTask.FromResult(Result.Success);
                 })
                 .Build()
         )
@@ -1893,7 +1926,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                     if (failReserve)
                     {
                         ctx.Fail("reserve down");
-                        return;
+                        return Result.Success;
                     }
 
                     await ctx.RegisterCompensationAsync(
@@ -1901,14 +1934,16 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                         new JobCompensationOptions { OperationKey = "dyn-1", Retries = 0 },
                         ct
                     );
+
+                    return Result.Success;
                 })
-                .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
+                .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.FromResult(Result.Success))
                 .AddJob<SummaryArgs>("orders.ship", (ctx, _) =>
                 {
                     ctx.Fail("ship down");
-                    return ValueTask.CompletedTask;
+                    return ValueTask.FromResult(Result.Success);
                 })
-                .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) => ValueTask.CompletedTask)
+                .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) => ValueTask.FromResult(Result.Success))
                 .Build()
         )
         {
@@ -1962,8 +1997,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         await using var harness = JobWorkflowTestHarness
             .Create()
             .ConfigureJobs(jobs => jobs.DefaultTimeout(TimeSpan.FromSeconds(30)))
-            .AddJob<ReserveArgs>("orders.slow", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CaptureArgs>("orders.fast", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveArgs>("orders.slow", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CaptureArgs>("orders.fast", (_, _) => ValueTask.FromResult(Result.Success))
             .ConfigureJobs(jobs => jobs.Tune("orders.slow", j => j.Timeout(TimeSpan.FromSeconds(5))))
             .Build();
 
@@ -1978,6 +2013,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                 timeoutObserved.TrySetResult();
                 throw;
             }
+
+            return Result.Success;
         });
 
         var slowId = await harness.Scheduler.EnqueueAsync(new ReserveArgs("ord-to-1"), AbortToken);
@@ -2034,7 +2071,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob("orders.parent-fast", (_, _) => ValueTask.CompletedTask)
+            .AddJob("orders.parent-fast", (_, _) => ValueTask.FromResult(Result.Success))
             .AddJob("orders.child-retry", (_, _) =>
             {
                 if (Interlocked.Increment(ref childAttempts) == 1)
@@ -2042,7 +2079,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                     throw new TimeoutException("child-transient");
                 }
 
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             })
             .Build();
 
@@ -2124,6 +2161,8 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
                 entered.TrySetResult();
                 await release.Task.WaitAsync(ct);
                 ctx.ReportProgress(100);
+
+                return Result.Success;
             })
             .Build();
 

@@ -5,6 +5,7 @@ using Headless.Coordination;
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -287,8 +288,8 @@ public sealed partial class OutboxBridgeIntegrationTests
 
     private sealed class DeadlineJob : Headless.Jobs.IJob
     {
-        public ValueTask ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     private static class DeadlineRegistration
@@ -318,7 +319,7 @@ public sealed partial class OutboxBridgeIntegrationTests
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         MaxConcurrency = 1,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         JobType = typeof(DeadlineJob),
                     },
                 }

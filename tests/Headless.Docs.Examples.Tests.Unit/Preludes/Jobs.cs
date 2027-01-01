@@ -9,6 +9,7 @@ global using Headless.Caching;
 global using Headless.Coordination;
 global using Headless.Jobs;
 global using Headless.MultiTenancy;
+global using Headless.Primitives;
 global using Headless.UnitOfWork;
 
 namespace DocsPrelude
@@ -66,8 +67,8 @@ namespace DocsPrelude
 
     public sealed class CleanupJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public interface IOrderService
@@ -117,7 +118,7 @@ namespace DocsPrelude
 
     public sealed class ExternalInvoiceMiddleware : IJobExecuteMiddleware
     {
-        public Task InvokeAsync(
+        public Task<Result> InvokeAsync(
             JobExecuteContext context,
             JobExecuteNext next,
             CancellationToken cancellationToken = default
@@ -126,7 +127,7 @@ namespace DocsPrelude
 
     public sealed class InvoiceExecutionMiddleware : IJobExecuteMiddleware
     {
-        public Task InvokeAsync(
+        public Task<Result> InvokeAsync(
             JobExecuteContext context,
             JobExecuteNext next,
             CancellationToken cancellationToken = default

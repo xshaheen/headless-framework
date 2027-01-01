@@ -4,6 +4,7 @@ using System.Reflection.Metadata;
 using Headless.AppMap.Generator;
 using Headless.Modules.Generator;
 using Headless.Modules.Generator.Host;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Emit;
@@ -53,7 +54,7 @@ public sealed class AppMapAgreementTests : TestBase
             [Job("orders.sweep")]
             public sealed class Sweep : IJob
             {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             public static class Calls

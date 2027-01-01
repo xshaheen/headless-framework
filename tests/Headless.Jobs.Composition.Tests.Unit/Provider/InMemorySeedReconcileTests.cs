@@ -7,6 +7,7 @@ using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Provider;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
@@ -914,20 +915,20 @@ public sealed class InMemorySeedReconcileTests : TestBase
 
     public sealed class ReportJob : IJob<ReportArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<ReportArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext<ReportArgs> context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class NightlyJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class UnregisteredJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class SeedJobsModule : IJobsModule
@@ -944,7 +945,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
                         CronExpression = "",
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 0,
                         JobType = typeof(ReportJob),
                     },
@@ -953,7 +954,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
                         CronExpression = _NightlyAttributeCron,
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 0,
                         JobType = typeof(NightlyJob),
                     },

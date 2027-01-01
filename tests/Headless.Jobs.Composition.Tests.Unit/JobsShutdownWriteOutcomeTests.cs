@@ -3,6 +3,7 @@
 using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -227,7 +228,11 @@ public sealed class JobsShutdownWriteOutcomeTests : TestBase
                 RetryCount = 0,
                 Status = JobStatus.InProgress,
                 ClaimOwner = "node-a@1",
-                CachedDelegate = (_, execution, token) => body(execution, token),
+                CachedDelegate = async (_, execution, token) =>
+                {
+                    await body(execution, token);
+                    return Result.Success;
+                },
             };
         }
 

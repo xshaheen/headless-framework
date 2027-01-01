@@ -3,6 +3,7 @@
 using Headless.Jobs;
 using Headless.Jobs.Internal;
 using Headless.Jobs.Managers;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -605,7 +606,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
                             CronExpression = "",
                             Priority = JobPriority.Normal,
                             MaxConcurrency = 0,
-                            Delegate = (_, _, _) => Task.CompletedTask,
+                            Delegate = (_, _, _) => Task.FromResult(Result.Success),
                         }
                     ),
                 ],
@@ -793,7 +794,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
                         CronExpression = d.CronExpression,
                         Priority = JobPriority.Normal,
                         MaxConcurrency = 0,
-                        Delegate = (_, _, _) => Task.CompletedTask,
+                        Delegate = (_, _, _) => Task.FromResult(Result.Success),
                         JobType = d.RequestType is null ? typeof(RequestlessJob) : null,
                     },
                     StringComparer.Ordinal
@@ -863,7 +864,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
 
     private sealed class RequestlessJob : Headless.Jobs.IJob
     {
-        public ValueTask ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

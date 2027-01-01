@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -676,6 +677,8 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
                         {
                             probe.ExecutedTags.Add(args.Tag);
                         }
+
+                        return Result.Success;
                     },
                     MaxConcurrency = 0,
                     JobType = typeof(StepJob),
@@ -720,6 +723,8 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
                             probe.HeldStarted.TrySetResult();
                             await probe.ReleaseHeld.Task.WaitAsync(ct).ConfigureAwait(false);
                         }
+
+                        return Result.Success;
                     },
                     MaxConcurrency = 0,
                     JobType = typeof(HeldStepJob),
@@ -743,6 +748,8 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
                             // Intentionally ignores CancellationToken and completes normally once released.
                             await probe.ReleaseHeld.Task.ConfigureAwait(false);
                         }
+
+                        return Result.Success;
                     },
                     MaxConcurrency = 0,
                     JobType = typeof(StubbornStepJob),
@@ -763,6 +770,8 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
                             probe.ExecutedTags.Add(args.Tag);
                             probe.JoinBranches = branches;
                         }
+
+                        return Result.Success;
                     },
                     MaxConcurrency = 0,
                     JobType = typeof(JoinJob),
@@ -772,7 +781,7 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
                     CronExpression = string.Empty,
                     FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
-                    Delegate = static (_, _, _) => Task.CompletedTask,
+                    Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                     MaxConcurrency = 0,
                     JobType = typeof(UnrelatedJob),
                 },
@@ -806,42 +815,48 @@ public sealed class WorkflowInstanceTestModule : IJobsModule
 
     public sealed class StepJob : IJob<WorkflowStepArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<WorkflowStepArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(
+            JobContext<WorkflowStepArgs> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class FailingStepJob : IJob<WorkflowFailingStepArgs>
     {
-        public ValueTask ExecuteAsync(
+        public ValueTask<Result> ExecuteAsync(
             JobContext<WorkflowFailingStepArgs> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class HeldStepJob : IJob<WorkflowHeldStepArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<WorkflowHeldStepArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(
+            JobContext<WorkflowHeldStepArgs> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class StubbornStepJob : IJob<WorkflowStubbornStepArgs>
     {
-        public ValueTask ExecuteAsync(
+        public ValueTask<Result> ExecuteAsync(
             JobContext<WorkflowStubbornStepArgs> context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class JoinJob : IJob<WorkflowJoinArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<WorkflowJoinArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(
+            JobContext<WorkflowJoinArgs> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class UnrelatedJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }
 

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -92,7 +93,7 @@ public sealed class JobsExecutionContextCacheTests : TestBase
                 CronExpression = "",
                 Priority = priority,
                 MaxConcurrency = maxConcurrency,
-                Delegate = (_, _, _) => Task.CompletedTask,
+                Delegate = (_, _, _) => Task.FromResult(Result.Success),
             }
         );
 

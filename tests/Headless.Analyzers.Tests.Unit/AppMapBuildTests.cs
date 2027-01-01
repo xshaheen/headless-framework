@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -324,10 +325,10 @@ public sealed class AppMapBuildTests(AnalyzerDeliveryTests.PackageFeed feed) : T
         [Headless.Jobs.Job("{{identity}}")]
         public sealed class {{name}} : Headless.Jobs.IJob
         {
-            public System.Threading.Tasks.ValueTask ExecuteAsync(
+            public System.Threading.Tasks.ValueTask<Headless.Primitives.Result> ExecuteAsync(
                 Headless.Jobs.JobContext context,
                 System.Threading.CancellationToken cancellationToken
-            ) => default;
+            ) => new(Headless.Primitives.Result.Success);
         }
         """;
 }

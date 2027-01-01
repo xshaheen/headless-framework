@@ -7,6 +7,7 @@ using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -324,8 +325,8 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
 
     private sealed class AdmissionStepJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     private sealed class AdmissionTestJobs : IJobsModule
@@ -355,7 +356,7 @@ public sealed class JobsManagerPostCommitAdmissionTests : TestBase
             {
                 CronExpression = string.Empty,
                 Priority = JobPriority.Normal,
-                Delegate = static (_, _, _) => Task.CompletedTask,
+                Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                 MaxConcurrency = 0,
                 JobType = jobType,
                 FailurePolicy = static () => new NoRetryFailurePolicy(),

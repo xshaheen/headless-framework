@@ -6,6 +6,7 @@ using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -272,7 +273,7 @@ public sealed class JobStateObserverTests : TestBase
                         Delegate = (_, execution, _) =>
                             execution.RetryCount == 0
                                 ? throw new InvalidOperationException("first attempt fails")
-                                : Task.CompletedTask,
+                                : Task.FromResult(Result.Success),
                     }
                 ),
             ],

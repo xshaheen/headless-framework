@@ -2,6 +2,7 @@
 
 using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -39,7 +40,7 @@ public sealed class CrashRecoveryExhaustionTests : TestBase
         var state = _Job(retries: 2, retryCount: 3, (_, _, _) =>
         {
             invoked = true;
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
 
         await handler.ExecuteTaskAsync(state, isDue: false, cancellationToken: AbortToken);
@@ -62,7 +63,7 @@ public sealed class CrashRecoveryExhaustionTests : TestBase
         var state = _Job(retries: 2, retryCount: 2, (_, _, _) =>
         {
             invoked = true;
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
 
         await handler.ExecuteTaskAsync(state, isDue: false, cancellationToken: AbortToken);
@@ -93,7 +94,7 @@ public sealed class CrashRecoveryExhaustionTests : TestBase
             }
         );
 
-        var state = _Job(retries: 1, retryCount: 5, (_, _, _) => Task.CompletedTask);
+        var state = _Job(retries: 1, retryCount: 5, (_, _, _) => Task.FromResult(Result.Success));
 
         await handler.ExecuteTaskAsync(state, isDue: false, cancellationToken: AbortToken);
 

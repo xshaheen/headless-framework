@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -242,7 +243,7 @@ public sealed class JobsHostCatalogTests : TestBase
             {
                 CronExpression = cronExpression,
                 Priority = JobPriority.Normal,
-                Delegate = (_, _, _) => Task.CompletedTask,
+                Delegate = (_, _, _) => Task.FromResult(Result.Success),
                 MaxConcurrency = 0,
             }
         );

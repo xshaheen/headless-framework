@@ -2,6 +2,7 @@
 
 using System.Reflection;
 using System.Text.Json;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -275,6 +276,7 @@ public sealed class JobRequestSchemaTests : TestBase
     private static Generated _Generate(string declarations)
     {
         var source = $$"""
+            using Headless.Primitives;
             using System.Collections.Generic;
             using System.ComponentModel.DataAnnotations;
             using System.Text.Json.Serialization;
@@ -301,7 +303,7 @@ public sealed class JobRequestSchemaTests : TestBase
                 [Job("app.run")]
                 public sealed class Run : IJob<Request>
                 {
-                    public ValueTask ExecuteAsync(JobContext<Request> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ExecuteAsync(JobContext<Request> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
             }
             """;

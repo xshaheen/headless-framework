@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Primitives;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Jobs;
@@ -16,7 +17,7 @@ public sealed class CultureRestoreExecuteMiddleware(ILogger<CultureRestoreExecut
     : IJobExecuteMiddleware
 {
     /// <inheritdoc/>
-    public async Task InvokeAsync(
+    public async Task<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken = default
@@ -31,6 +32,6 @@ public sealed class CultureRestoreExecuteMiddleware(ILogger<CultureRestoreExecut
             logger
         );
 
-        await next(cancellationToken).ConfigureAwait(false);
+        return await next(cancellationToken).ConfigureAwait(false);
     }
 }

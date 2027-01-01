@@ -22,6 +22,7 @@ internal static class JobGeneratorTestHelper
             .. _References(
                 typeof(IModule).Assembly,
                 typeof(JobAttribute).Assembly,
+                typeof(Headless.Primitives.Result).Assembly,
                 typeof(Headless.Reliability.FailurePolicy).Assembly
             ),
         ]

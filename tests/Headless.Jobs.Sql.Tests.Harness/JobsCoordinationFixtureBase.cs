@@ -14,6 +14,7 @@ using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Sql;
 using Headless.Testing;
@@ -1893,7 +1894,8 @@ public sealed record CoordinatedFacadeRequest(Guid Id, string Value);
 /// </summary>
 public sealed class CoordinatedJob : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 internal static class CoordinatedEnqueueJobs
@@ -1951,8 +1953,12 @@ public sealed class CoordinatedJobsModule : IJobsModule
             new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
             {
                 [JobsCoordinationFixtureExtensions.CoordinatedFunctionName] = registration(
-                    static (_, context, cancellationToken) =>
-                        CoordinatedEnqueueJobs.RunAsync(context, cancellationToken),
+                    static async (_, context, cancellationToken) =>
+                    {
+                        await CoordinatedEnqueueJobs.RunAsync(context, cancellationToken);
+
+                        return Result.Success;
+                    },
                     typeof(CoordinatedJob)
                 ),
                 [JobsCoordinationFixtureExtensions.CoordinatedProgressFunctionName] = registration(
@@ -1968,6 +1974,8 @@ public sealed class CoordinatedJobsModule : IJobsModule
                             // real-wait: the reports must arrive spread over real time, because the throttle under test is the progress writer's interval wait on the host's system clock; back to back, a writer with no throttle would also finish with one write and the test could not tell
                             await Task.Delay(1, cancellationToken).ConfigureAwait(false);
                         }
+
+                        return Result.Success;
                     }
                 ),
                 [JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName] = registration(
@@ -1979,6 +1987,8 @@ public sealed class CoordinatedJobsModule : IJobsModule
                         await CoordinatedEnqueueJobs
                             .RunAsync(new JobContext<CoordinatedFacadeRequest>(context, request), cancellationToken)
                             .ConfigureAwait(false);
+
+                        return Result.Success;
                     }
                 ),
             }

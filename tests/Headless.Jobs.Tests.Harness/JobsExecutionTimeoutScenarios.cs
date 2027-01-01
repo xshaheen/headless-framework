@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -442,6 +443,8 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
                                 probe.SyncBlockRelease.Wait(CancellationToken.None);
                                 break;
                         }
+
+                        return Result.Success;
                     },
                 },
                 [FailFastFunction] = new()
@@ -463,6 +466,8 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
                         probe.NextAttempt();
                         probe.Attempt1Entered.TrySetResult();
                         await probe.ReleaseAttempt1.Task.ConfigureAwait(false);
+
+                        return Result.Success;
                     },
                 },
                 [LongStepFunction] = new()
@@ -484,6 +489,8 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
                         probe.NextAttempt();
                         probe.Attempt1Entered.TrySetResult();
                         await probe.ReleaseAttempt1.Task.ConfigureAwait(false);
+
+                        return Result.Success;
                     },
                 },
                 [ClusteredFunction] = new()
@@ -509,6 +516,8 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
                         {
                             await probe.ReleaseAttempt1.Task.ConfigureAwait(false);
                         }
+
+                        return Result.Success;
                     },
                 },
                 [NoTimeoutFunction] = new()
@@ -524,6 +533,8 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
                             await JobsRequestProvider.GetRequestAsync<NoTimeoutArgs>(ctx, ct).ConfigureAwait(false)
                         )!;
                         _Probes[args.Correlation].NextAttempt();
+
+                        return Result.Success;
                     },
                 },
             }
@@ -567,31 +578,39 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
 
     public sealed class TimeoutTestJob : IJob<TimeoutTestArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<TimeoutTestArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(
+            JobContext<TimeoutTestArgs> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class TimeoutFailFastJob : IJob<TimeoutFailFastArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<TimeoutFailFastArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(
+            JobContext<TimeoutFailFastArgs> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class TimeoutLongStepJob : IJob<TimeoutLongStepArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<TimeoutLongStepArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(
+            JobContext<TimeoutLongStepArgs> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class TimeoutClusteredJob : IJob<TimeoutClusteredArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<TimeoutClusteredArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(
+            JobContext<TimeoutClusteredArgs> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class NoTimeoutJob : IJob<NoTimeoutArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<NoTimeoutArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext<NoTimeoutArgs> context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

@@ -3,6 +3,7 @@
 using System.Reflection;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,8 +22,8 @@ public sealed class JobDecisionTests : TestBase
 
     private sealed class NoArgJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     private static readonly JobDecisionPath _Approve = new("approve");
@@ -650,7 +651,7 @@ public sealed class JobDecisionTests : TestBase
                         CronExpression = string.Empty,
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 0,
                     },
                     ["unit.decision.step"] = new()
@@ -658,7 +659,7 @@ public sealed class JobDecisionTests : TestBase
                         CronExpression = string.Empty,
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 0,
                     },
                     ["unit.decision.fallback"] = new()
@@ -666,7 +667,7 @@ public sealed class JobDecisionTests : TestBase
                         CronExpression = string.Empty,
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 0,
                     },
                 }

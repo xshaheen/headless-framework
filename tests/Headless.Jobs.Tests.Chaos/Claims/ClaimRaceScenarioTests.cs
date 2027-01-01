@@ -5,6 +5,7 @@ using System.Data.Common;
 using System.Globalization;
 using Headless;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -374,7 +375,7 @@ public sealed class ClaimChaosJobsModule : IJobsModule
                             .GetRequiredService<ClaimLedger>()
                             .Start(context.Id, services.GetService<ChaosNodeName>()?.Value ?? "local");
 
-                        return Task.CompletedTask;
+                        return Task.FromResult(Result.Success);
                     },
                     MaxConcurrency = 0,
                 },

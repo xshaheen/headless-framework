@@ -3,6 +3,7 @@
 using Headless.Context;
 using Headless.Coordination;
 using Headless.Hosting;
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -99,11 +100,13 @@ internal static class Program
 [Job(Program.FunctionName, FailurePolicy = typeof(NoRetryFailurePolicy))]
 internal sealed class CancellationProcessJob : IJob
 {
-    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         _ = context;
         await Console.Out.WriteLineAsync("USER_CODE", cancellationToken).ConfigureAwait(false);
         await Console.Out.FlushAsync(cancellationToken).ConfigureAwait(false);
         await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+
+        return Result.Success;
     }
 }

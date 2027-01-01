@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using Headless.Checks;
+using Headless.Primitives;
 
 namespace Headless.Jobs.Testing.Internal;
 
@@ -10,16 +11,18 @@ internal sealed class HarnessStubRegistry
     private readonly Lock _gate = new();
     private readonly Dictionary<
         (string Label, Guid BranchId),
-        Func<JobContext, CancellationToken, ValueTask>
+        Func<JobContext, CancellationToken, ValueTask<Result>>
     > _byLabelAndId = [];
-    private readonly Dictionary<Guid, Func<JobContext, CancellationToken, ValueTask>> _byJobId = [];
-    private readonly Dictionary<(string Name, string Version), Func<JobContext, CancellationToken, ValueTask>> _byKey =
-    [];
-    private readonly Dictionary<string, Func<JobContext, CancellationToken, ValueTask>> _byLabel =
+    private readonly Dictionary<Guid, Func<JobContext, CancellationToken, ValueTask<Result>>> _byJobId = [];
+    private readonly Dictionary<
+        (string Name, string Version),
+        Func<JobContext, CancellationToken, ValueTask<Result>>
+    > _byKey = [];
+    private readonly Dictionary<string, Func<JobContext, CancellationToken, ValueTask<Result>>> _byLabel =
     [
         with(StringComparer.Ordinal),
     ];
-    private readonly Dictionary<string, Func<JobContext, CancellationToken, ValueTask>> _byFunction =
+    private readonly Dictionary<string, Func<JobContext, CancellationToken, ValueTask<Result>>> _byFunction =
     [
         with(StringComparer.Ordinal),
     ];
@@ -42,7 +45,7 @@ internal sealed class HarnessStubRegistry
 
     public long NextSequence() => Interlocked.Increment(ref _nextSequence);
 
-    public void StubByKey(string name, string version, Func<JobContext, CancellationToken, ValueTask> handler)
+    public void StubByKey(string name, string version, Func<JobContext, CancellationToken, ValueTask<Result>> handler)
     {
         lock (_gate)
         {
@@ -50,7 +53,7 @@ internal sealed class HarnessStubRegistry
         }
     }
 
-    public void StubByLabel(string label, Func<JobContext, CancellationToken, ValueTask> handler)
+    public void StubByLabel(string label, Func<JobContext, CancellationToken, ValueTask<Result>> handler)
     {
         lock (_gate)
         {
@@ -58,7 +61,11 @@ internal sealed class HarnessStubRegistry
         }
     }
 
-    public void StubByLabelAndId(string label, Guid branchId, Func<JobContext, CancellationToken, ValueTask> handler)
+    public void StubByLabelAndId(
+        string label,
+        Guid branchId,
+        Func<JobContext, CancellationToken, ValueTask<Result>> handler
+    )
     {
         lock (_gate)
         {
@@ -66,7 +73,7 @@ internal sealed class HarnessStubRegistry
         }
     }
 
-    public void StubById(Guid jobId, Func<JobContext, CancellationToken, ValueTask> handler)
+    public void StubById(Guid jobId, Func<JobContext, CancellationToken, ValueTask<Result>> handler)
     {
         lock (_gate)
         {
@@ -74,7 +81,7 @@ internal sealed class HarnessStubRegistry
         }
     }
 
-    public void StubByFunction(string functionName, Func<JobContext, CancellationToken, ValueTask> handler)
+    public void StubByFunction(string functionName, Func<JobContext, CancellationToken, ValueTask<Result>> handler)
     {
         lock (_gate)
         {
@@ -102,7 +109,7 @@ internal sealed class HarnessStubRegistry
         }
     }
 
-    public bool TryResolve(JobContext context, out Func<JobContext, CancellationToken, ValueTask> handler)
+    public bool TryResolve(JobContext context, out Func<JobContext, CancellationToken, ValueTask<Result>> handler)
     {
         lock (_gate)
         {

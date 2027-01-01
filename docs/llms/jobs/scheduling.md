@@ -21,16 +21,17 @@ Use `IJobScheduler` for routine immediate, delayed, and recurring scheduling. Ad
 
 ```csharp
 using Headless.Jobs;
+using Headless.Primitives;
 
 public sealed record OrderReminderRequest(string OrderId);
 
 [Job("orders.send-reminder")]
 public sealed class SendOrderReminderJob : IJob<OrderReminderRequest>
 {
-    public ValueTask ExecuteAsync(JobContext<OrderReminderRequest> context, CancellationToken ct)
+    public ValueTask<Result> ExecuteAsync(JobContext<OrderReminderRequest> context, CancellationToken ct)
     {
         // context.Request.OrderId, context.RetryCount, and context.ScheduledFor are available.
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -318,6 +319,7 @@ Declare typed output contracts with `JobStepKey<T>(name, version)` and per-job c
 
 ```csharp
 using Headless.Jobs;
+using Headless.Primitives;
 
 public sealed record ReserveStockArgs(string OrderId);
 public sealed record ChargeCardArgs(string OrderId);
@@ -333,28 +335,30 @@ public static class OrderWorkflowKeys
 [Job("orders.reserve-stock")]
 public sealed class ReserveStockJob : IJob<ReserveStockArgs>
 {
-    public ValueTask ExecuteAsync(JobContext<ReserveStockArgs> context, CancellationToken ct)
+    public ValueTask<Result> ExecuteAsync(JobContext<ReserveStockArgs> context, CancellationToken ct)
     {
         context.SetResult(OrderWorkflowKeys.StockHold, new StockHold($"hold-{context.Request.OrderId}"));
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
 [Job("orders.charge-card")]
 public sealed class ChargeCardJob : IJob<ChargeCardArgs>
 {
-    public async ValueTask ExecuteAsync(JobContext<ChargeCardArgs> context, CancellationToken ct)
+    public async ValueTask<Result> ExecuteAsync(JobContext<ChargeCardArgs> context, CancellationToken ct)
     {
         var hold = await context.GetStepResultAsync(OrderWorkflowKeys.StockHold, ct);
         if (!hold.TryGetValue(out var reservation))
         {
-            context.Fail("Cannot charge card without a stock hold.");
+            return Error.Conflict("orders:no_stock_hold", "The card cannot be charged without a stock hold.");
         }
 
         // Persist resumable progress across retries or crash reclaims; cleared automatically on success.
         var cursor = await context.GetCheckpointAsync(OrderWorkflowKeys.Cursor, ct);
         var nextIndex = cursor.TryGetValue(out var saved) ? saved.LastProcessedIndex + 1 : 0;
         await context.SaveCheckpointAsync(OrderWorkflowKeys.Cursor, new BatchCursor(nextIndex), ct);
+
+        return Result.Success;
     }
 }
 ```
@@ -369,6 +373,7 @@ Use `Decide(...)` on a workflow node to choose one exclusive continuation path a
 
 ```csharp
 using Headless.Jobs;
+using Headless.Primitives;
 
 public sealed record ScoreRiskArgs(string OrderId);
 public sealed record HoldForReviewArgs(string OrderId);
@@ -383,10 +388,10 @@ public static class OrderDecisionPaths
 [Job("orders.score-risk")]
 public sealed class ScoreRiskJob : IJob<ScoreRiskArgs>
 {
-    public ValueTask ExecuteAsync(JobContext<ScoreRiskArgs> context, CancellationToken ct)
+    public ValueTask<Result> ExecuteAsync(JobContext<ScoreRiskArgs> context, CancellationToken ct)
     {
         context.Decide(OrderDecisionPaths.Approve);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -423,6 +428,7 @@ Use `WaitFor(key, occurrence, timeout)` on a workflow node or decision path buil
 
 ```csharp
 using Headless.Jobs;
+using Headless.Primitives;
 
 public sealed record PaymentCaptured(string ProviderRef, decimal Amount);
 public sealed record RequestPaymentArgs(string OrderId, string OperationId);
@@ -437,15 +443,17 @@ public static class PaymentSignalKeys
 [Job("orders.fulfil-after-payment")]
 public sealed class FulfilAfterPaymentJob : IJob<FulfilOrderArgs>
 {
-    public async ValueTask ExecuteAsync(JobContext<FulfilOrderArgs> context, CancellationToken ct)
+    public async ValueTask<Result> ExecuteAsync(JobContext<FulfilOrderArgs> context, CancellationToken ct)
     {
         var signal = await context.GetSignalAsync(PaymentSignalKeys.Captured, ct);
         if (!signal.TryGetValue(out var captured))
         {
-            context.Fail("Payment capture signal was missing.");
+            return Error.Conflict("orders:payment_missing", "The payment signal is missing.");
         }
 
         _ = captured.ProviderRef;
+
+        return Result.Success;
     }
 }
 
@@ -501,6 +509,7 @@ Attach undo actions to workflow steps so an unhandled failure or explicit cancel
 
 ```csharp
 using Headless.Jobs;
+using Headless.Primitives;
 
 public sealed record ReleaseStockArgs(string OrderId, string ReservationOperationId);
 public sealed record CapturePaymentStepArgs(string OrderId, string ChargeOperationId);
@@ -509,7 +518,7 @@ public sealed record RefundPaymentOperationArgs(string OrderId, string ChargeOpe
 [Job("orders.capture-payment")]
 public sealed class CapturePaymentStepJob : IJob<CapturePaymentStepArgs>
 {
-    public async ValueTask ExecuteAsync(JobContext<CapturePaymentStepArgs> context, CancellationToken ct)
+    public async ValueTask<Result> ExecuteAsync(JobContext<CapturePaymentStepArgs> context, CancellationToken ct)
     {
         // Register and await the undo BEFORE dispatching the idempotent external effect under the same OperationKey.
         await context.RegisterCompensationAsync(
@@ -522,6 +531,8 @@ public sealed class CapturePaymentStepJob : IJob<CapturePaymentStepArgs>
             },
             ct
         );
+
+        return Result.Success;
     }
 }
 
@@ -767,11 +778,12 @@ The generated invoker uses the delegate shape `JobFunctionDelegate(IServiceProvi
 
 ```csharp
 using Headless.Jobs;
+using Headless.Primitives;
 
 JobFunctionDelegate handler = static (serviceProvider, context, cancellationToken) =>
 {
     cancellationToken.ThrowIfCancellationRequested();
-    return Task.CompletedTask;
+    return Task.FromResult(Result.Success);
 };
 ```
 

@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -477,6 +478,8 @@ public sealed class SchedulePolicyTestModule : IJobsModule
                         {
                             throw new InvalidOperationException("This run is asked to fail.");
                         }
+
+                        return Result.Success;
                     },
                 },
             }
@@ -492,7 +495,7 @@ public sealed class SchedulePolicyTestModule : IJobsModule
 
     public sealed class PolicyJob : IJob<PolicyArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<PolicyArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext<PolicyArgs> context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using Headless.Fencing;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -1502,7 +1503,7 @@ public sealed class StepValuesRunProbe(int branchBarrierCount = 0)
 /// </summary>
 public sealed class SwallowingFailMiddleware : IJobExecuteMiddleware
 {
-    public async Task InvokeAsync(
+    public async Task<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken = default
@@ -1510,12 +1511,13 @@ public sealed class SwallowingFailMiddleware : IJobExecuteMiddleware
     {
         try
         {
-            await next(cancellationToken).ConfigureAwait(false);
+            return await next(cancellationToken).ConfigureAwait(false);
         }
         catch (JobFailedException)
             when (string.Equals(context.FunctionContext.StepName, "failing-step", StringComparison.Ordinal))
         {
             // Intentionally swallow to prove the executor's attempt-local fatal verdict still fails the attempt.
+            return Result.Success;
         }
     }
 }
@@ -1847,6 +1849,8 @@ public sealed class StepValuesTestModule : IJobsModule
 
                                 break;
                         }
+
+                        return Result.Success;
                     },
                     MaxConcurrency = 0,
                     JobType = typeof(StepValuesJob),
@@ -1871,7 +1875,9 @@ public sealed class StepValuesTestModule : IJobsModule
 
     public sealed class StepValuesJob : IJob<StepValuesArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<StepValuesArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(
+            JobContext<StepValuesArgs> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 }

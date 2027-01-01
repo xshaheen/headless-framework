@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Shop.Orders;
 
 #region job
@@ -15,12 +17,17 @@ public sealed class OrderJobFailurePolicy : FailurePolicy
 public sealed class ConfirmOrder(ShopDbContext db, ICache cache) : IJob<ConfirmOrderArgs>
 {
     // A job can run more than once, so a second run must leave the same result as the first.
-    public async ValueTask ExecuteAsync(JobContext<ConfirmOrderArgs> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ExecuteAsync(
+        JobContext<ConfirmOrderArgs> context,
+        CancellationToken cancellationToken
+    )
     {
         var order = await db.Orders.FirstAsync(x => x.Id == context.Request.OrderId, cancellationToken);
         order.Confirm();
         await db.SaveChangesAsync(cancellationToken);
         await cache.RemoveAsync(OrderCache.View, (order.TenantId, order.Id), cancellationToken);
+
+        return Result.Success;
     }
 }
 

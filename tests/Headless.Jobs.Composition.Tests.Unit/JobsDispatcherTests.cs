@@ -4,6 +4,7 @@ using Headless.Jobs;
 using Headless.Jobs.Dispatcher;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -45,6 +46,8 @@ public sealed class JobsDispatcherTests : TestBase
         {
             await release.Task.ConfigureAwait(false);
             completed.TrySetResult(ct.IsCancellationRequested);
+
+            return Result.Success;
         });
 
         var callerCts = new CancellationTokenSource();
@@ -93,6 +96,8 @@ public sealed class JobsDispatcherTests : TestBase
             }
 
             observed.TrySetResult(ct.IsCancellationRequested);
+
+            return Result.Success;
         });
 
         await dispatcher.DispatchAsync([context], admitted: null, AbortToken);
@@ -132,12 +137,12 @@ public sealed class JobsDispatcherTests : TestBase
         var first = _Job("fn-c", (_, _, _) =>
         {
             Interlocked.Increment(ref ran);
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
         var second = _Job("fn-c", (_, _, _) =>
         {
             Interlocked.Increment(ref ran);
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
         using var callerCts = new CancellationTokenSource();
         await callerCts.CancelAsync();
@@ -167,9 +172,9 @@ public sealed class JobsDispatcherTests : TestBase
         var gate = Substitute.For<IJobFunctionConcurrencyGate>();
         gate.GetSemaphoreOrNull("fn-broken", Arg.Any<int>()).Returns(_ => throw boom);
         var dispatcher = _Dispatcher(taskScheduler, handler, manager, gate);
-        var started = _Job("fn-started", (_, _, _) => Task.CompletedTask);
-        var broken = _Job("fn-broken", (_, _, _) => Task.CompletedTask);
-        var behind = _Job("fn-behind", (_, _, _) => Task.CompletedTask);
+        var started = _Job("fn-started", (_, _, _) => Task.FromResult(Result.Success));
+        var broken = _Job("fn-broken", (_, _, _) => Task.FromResult(Result.Success));
+        var behind = _Job("fn-behind", (_, _, _) => Task.FromResult(Result.Success));
         var admitted = new List<JobExecutionState>();
 
         var dispatch = () => dispatcher.DispatchAsync([started, broken, behind], admitted.Add, AbortToken);
@@ -206,14 +211,16 @@ public sealed class JobsDispatcherTests : TestBase
         {
             started.TrySetResult();
             await unblock.Task.ConfigureAwait(false);
+
+            return Result.Success;
         });
         await dispatcher.DispatchAsync([running], admitted: null, AbortToken);
         await started.Task.WaitAsync(_waitBudget, AbortToken);
 
         // One slot, so the backlog holds two parked admissions; the third is over the cap.
-        var parkedA = _LongRunningJob("fn-long", (_, _, _) => Task.CompletedTask);
-        var parkedB = _LongRunningJob("fn-long", (_, _, _) => Task.CompletedTask);
-        var rejected = _LongRunningJob("fn-long", (_, _, _) => Task.CompletedTask);
+        var parkedA = _LongRunningJob("fn-long", (_, _, _) => Task.FromResult(Result.Success));
+        var parkedB = _LongRunningJob("fn-long", (_, _, _) => Task.FromResult(Result.Success));
+        var rejected = _LongRunningJob("fn-long", (_, _, _) => Task.FromResult(Result.Success));
 
         try
         {
@@ -265,6 +272,8 @@ public sealed class JobsDispatcherTests : TestBase
         {
             started.TrySetResult();
             await unblock.Task.ConfigureAwait(false);
+
+            return Result.Success;
         });
         await dispatcher.DispatchAsync([running], admitted: null, AbortToken);
         await started.Task.WaitAsync(_waitBudget, AbortToken);
@@ -273,7 +282,7 @@ public sealed class JobsDispatcherTests : TestBase
         var parked = _LongRunningJob("fn-long", (_, _, _) =>
         {
             parkedRan = true;
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
 
         try

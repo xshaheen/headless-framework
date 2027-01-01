@@ -345,6 +345,21 @@ internal sealed class JobAttemptState : IDisposable
         }
     }
 
+    /// <summary>
+    /// Records an error the handler returned as this attempt's non-retryable fatal failure verdict, so nothing that
+    /// fails while the attempt unwinds, such as a scoped service that throws when it disposes, turns it into a retry.
+    /// </summary>
+    internal void RecordReturnedError(Exception exception, string failureFingerprint)
+    {
+        Argument.IsNotNull(exception);
+
+        lock (_stateLock)
+        {
+            _EnsureActiveLocked();
+            _fatalVerdict ??= new FatalFailure(exception.Message, failureFingerprint, exception);
+        }
+    }
+
     internal void EnsureForwardWorkflowStep(string errorMessage)
     {
         lock (_stateLock)

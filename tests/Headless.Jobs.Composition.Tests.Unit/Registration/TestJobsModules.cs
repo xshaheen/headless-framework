@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 
 namespace Tests.Registration;
@@ -12,29 +13,32 @@ public sealed record InvoiceArgs(string InvoiceId);
 
 public sealed class BillingCloseDay : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public sealed class BillingSendInvoice : IJob<InvoiceArgs>
 {
-    public ValueTask ExecuteAsync(JobContext<InvoiceArgs> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<InvoiceArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public sealed class OrdersShip : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public sealed class RivalCloseDay : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 public sealed class RivalSendInvoice : IJob<InvoiceArgs>
 {
-    public ValueTask ExecuteAsync(JobContext<InvoiceArgs> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<InvoiceArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 internal static class TestJobs
@@ -63,7 +67,7 @@ internal static class TestJobs
                     CronExpression = cron,
                     FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = priority,
-                    Delegate = static (_, _, _) => Task.CompletedTask,
+                    Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                     MaxConcurrency = maxConcurrency,
                     JobType = jobType,
                 },
@@ -136,5 +140,6 @@ public sealed class BillingNightlyJobsModule : IJobsModule
 
 public sealed class BillingNightly : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }

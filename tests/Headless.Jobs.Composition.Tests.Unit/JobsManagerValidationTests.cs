@@ -5,6 +5,7 @@ using Headless;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Managers;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -54,7 +55,7 @@ public sealed class JobsManagerValidationTests : TestBase
                             {
                                 CronExpression = "",
                                 Priority = JobPriority.Normal,
-                                Delegate = (_, _, _) => Task.CompletedTask,
+                                Delegate = (_, _, _) => Task.FromResult(Result.Success),
                                 MaxConcurrency = 0,
                             }
                         ),
@@ -367,7 +368,7 @@ public sealed class JobsManagerValidationTests : TestBase
                     {
                         CronExpression = string.Empty,
                         Priority = JobPriority.Normal,
-                        Delegate = (_, _, _) => Task.CompletedTask,
+                        Delegate = (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 0,
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                     },

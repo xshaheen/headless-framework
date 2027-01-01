@@ -5,6 +5,7 @@ using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
 using Headless.Jobs.Provider;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -319,7 +320,7 @@ public sealed class InMemoryCronOccurrenceLifecycleTests : TestBase
                 {
                     CronExpression = "0 * * * * *",
                     Priority = JobPriority.Normal,
-                    Delegate = static (_, _, _) => Task.CompletedTask,
+                    Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                     MaxConcurrency = 0,
                     ClusterMaxConcurrency = 1,
                 },

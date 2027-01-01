@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Modules.Generator;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -15,6 +16,7 @@ public sealed class JobModuleTests : TestBase
         using System.Threading;
         using System.Threading.Tasks;
         using Headless.Jobs;
+        using Headless.Primitives;
 
         """;
 
@@ -22,7 +24,7 @@ public sealed class JobModuleTests : TestBase
         [Job("shop.cleanup")]
         public sealed class Cleanup : IJob
         {
-            public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
 
         """;
@@ -40,7 +42,7 @@ public sealed class JobModuleTests : TestBase
                 [Job("shop.ship")]
                 public sealed class ShipOrderJob : IJob<ShipOrder>
                 {
-                    public ValueTask ExecuteAsync(JobContext<ShipOrder> context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ExecuteAsync(JobContext<ShipOrder> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -84,7 +86,7 @@ public sealed class JobModuleTests : TestBase
     [Theory]
     [InlineData("[Job(\"shop.broken\")] public sealed class Broken;", "HF009")]
     [InlineData(
-        "[Job(\"shop.cleanup\")] public sealed class Broken : IJob { public ValueTask ExecuteAsync(JobContext c, CancellationToken t) => default; }",
+        "[Job(\"shop.cleanup\")] public sealed class Broken : IJob { public ValueTask<Result> ExecuteAsync(JobContext c, CancellationToken t) => default; }",
         "HF005"
     )]
     public void should_keep_the_module_when_a_rule_reports_a_job(string broken, string id)
@@ -123,7 +125,7 @@ public sealed class JobModuleTests : TestBase
                 [Job("shop.report")]
                 public sealed class Report(Generated.Clock clock) : IJob
                 {
-                    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
 
@@ -183,7 +185,7 @@ public sealed class JobModuleTests : TestBase
 
                 public sealed class Audit : IJobExecuteMiddleware
                 {
-                    public Task InvokeAsync(JobExecuteContext c, JobExecuteNext next, CancellationToken t) => next(t);
+                    public Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext next, CancellationToken t) => next(t);
                 }
                 """;
         var compilation = JobGeneratorTestHelper.CreateCompilation("Shop.App", [("Host.cs", host)], [package]);
@@ -236,7 +238,7 @@ public sealed class JobModuleTests : TestBase
                 [Job("shop.report")]
                 public sealed class Report : IJob
                 {
-                    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """;
         var compilation = JobGeneratorTestHelper.CreateCompilation("Shop.App", [("Host.cs", source)], [package]);

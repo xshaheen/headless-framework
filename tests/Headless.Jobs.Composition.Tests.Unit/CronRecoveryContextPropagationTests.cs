@@ -3,6 +3,7 @@
 using System.Reflection;
 using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -112,7 +113,7 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
                 throw new TimeoutException("transient");
             }
 
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
 
         await _ExecuteAsync(state, new FakeTimeProvider(now));
@@ -132,7 +133,7 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
         var state = _ExecutionState(recoveredFrom: null, retries: 0, (_, context, _) =>
         {
             observed = context;
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
         state.ScheduledAt = now.AddMilliseconds(1);
 

@@ -4,6 +4,7 @@ using Headless;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Managers;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 
@@ -124,7 +125,7 @@ public sealed class KeyedScheduleTenantRestoreTests : TestBase
                     {
                         CronExpression = "",
                         Priority = JobPriority.Normal,
-                        Delegate = (_, _, _) => Task.CompletedTask,
+                        Delegate = (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 0,
                     }
                 ),

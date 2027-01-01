@@ -617,10 +617,10 @@ public sealed class CountSales(ShopDbContext db) : IConsume<OrderPlaced>
 
 - **Choose the lane by who reacts.** On the bus, every consumer gets its own copy: `[BusConsumer]` with `unit.Outbox.PublishAsync`. On a queue, one consumer handles each message: `[QueueConsumer]` with `unit.Outbox.EnqueueAsync`. A message announces what happened, so the bus is the usual choice.
 - **Choose the topic by what the message means.** A `CommittedTopic<T>` states a change you saved, and only `unit.Outbox` takes it. A `SignalTopic<T>` is worth sending even when nothing was saved, and only `IBus` and `IQueue` take it.
-- The runtime restores the tenant of the publisher, so the consumer reads and writes that tenant's rows.
+- The runtime restores the publisher's tenant, so the consumer reads and writes that tenant's rows.
 - A consumer can get a message more than once. On the deployed storage above, its writes commit with the record of the message, so a repeated message changes nothing. An effect outside that transaction, such as an email or an HTTP call, needs its own protection: pass the message id as its idempotency key.
 - To publish or schedule from a consumer, call `RunAsync(db, ...)` as the command does, with every read and write of the consumer inside the block. On the deployed storage above it joins the transaction of the message. On the in-memory store it commits alone, so a retry can publish twice.
-- Never put a secret in a message or in the arguments of a job. Both are stored.
+- Never put a secret in a message or in a job's arguments. Both are stored.
 
 ### A job
 
@@ -638,19 +638,24 @@ public sealed class OrderJobFailurePolicy : FailurePolicy
 public sealed class ConfirmOrder(ShopDbContext db, ICache cache) : IJob<ConfirmOrderArgs>
 {
     // A job can run more than once, so a second run must leave the same result as the first.
-    public async ValueTask ExecuteAsync(JobContext<ConfirmOrderArgs> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ExecuteAsync(
+        JobContext<ConfirmOrderArgs> context,
+        CancellationToken cancellationToken
+    )
     {
         var order = await db.Orders.FirstAsync(x => x.Id == context.Request.OrderId, cancellationToken);
         order.Confirm();
         await db.SaveChangesAsync(cancellationToken);
         await cache.RemoveAsync(OrderCache.View, (order.TenantId, order.Id), cancellationToken);
+
+        return Result.Success;
     }
 }
 ```
 
 - Schedule inside a unit with `unit.Jobs.EnqueueAsync(args, ct)`, or `ScheduleAfterAsync` for later. Outside a unit, inject `IJobScheduler`.
 - A job on a schedule implements `IJob` and carries `[Job("orders.sweep", Cron = "0 0 2 * * *", FailurePolicy = ...)]`: six fields, seconds first. **It runs with no tenant**, so it reads no tenant's rows. Let it list the tenants and schedule one job for each, with `JobOptions.TenantId` and an idempotency key, as in [Cron fan-out](jobs/tenancy.md#cron-fan-out).
-- The SQLite job store of the host above supports neither idempotency keys nor keyed scheduling, and such a write throws `NotSupportedException`. Run a job that uses one on the PostgreSQL or SQL Server store, in development and tests too.
+- The SQLite job store of the host above supports neither idempotency keys nor keyed scheduling, and the write throws `NotSupportedException`. Run such a job on the PostgreSQL or SQL Server store, in development and tests too.
 
 ## What happens when it fails
 
@@ -661,9 +666,10 @@ public sealed class ConfirmOrder(ShopDbContext db, ICache cache) : IJob<ConfirmO
 | Consumer | The attempt rolls back, and the message stays stored. | The framework: 2 times at once, then 5 times from 30 seconds up to 15 minutes. `FailurePolicy` on the attribute replaces it. |
 | Job | The attempt fails. | Your `FailurePolicy`. There is no default: a job without one stops the start. |
 
-- A consumer and a job report a failure by throwing. For a `Result`, call `GetValueOrThrow()` or `ThrowIfFailed()`, or the failure is lost.
+- A job returns its error, and only an `UnavailableError` or a `RateLimitedError` retries.
+- A consumer throws: call `GetValueOrThrow()` or `ThrowIfFailed()` on a result.
 - Never write a retry loop in a handler. `NoRetryFailurePolicy` turns the retries off. A job whose host dies still runs again, unless you also set [`OnNodeDeath`](jobs/failures.md#node-death-policy-onnodedeath).
-- An error that can never succeed should not wait for its retries: add `.FailOn<ConflictException>()` to the policy.
+- To end a thrown error at once, add `.FailOn<ConflictException>()` to the policy.
 
 ## Test it
 

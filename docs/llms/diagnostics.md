@@ -513,6 +513,7 @@ Two teams chose the same identity.
 ```csharp
 // Orders.Application/CleanUpOrders.cs
 using Headless.Jobs;
+using Headless.Primitives;
 
 namespace Orders.Application;
 
@@ -521,13 +522,14 @@ public sealed partial class OrdersModule : IModule;
 [Job("shop.clean-up")]
 public sealed class CleanUpOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
 ```csharp
 // Billing.Application/CleanUpInvoices.cs
 using Headless.Jobs;
+using Headless.Primitives;
 
 namespace Billing.Application;
 
@@ -536,7 +538,7 @@ public sealed partial class BillingModule : IModule;
 [Job("shop.clean-up")]
 public sealed class CleanUpInvoices : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -557,6 +559,7 @@ The rule compares what modules declare. A handler that you register by hand besi
 ```csharp
 // Orders.Application/CleanUpOrders.cs
 using Headless.Jobs;
+using Headless.Primitives;
 
 namespace Orders.Application;
 
@@ -565,13 +568,14 @@ public sealed partial class OrdersModule : IModule;
 [Job("orders.clean-up")]
 public sealed class CleanUpOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
 ```csharp
 // Billing.Application/CleanUpInvoices.cs
 using Headless.Jobs;
+using Headless.Primitives;
 
 namespace Billing.Application;
 
@@ -580,7 +584,7 @@ public sealed partial class BillingModule : IModule;
 [Job("billing.clean-up")]
 public sealed class CleanUpInvoices : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1327,7 +1331,7 @@ The [standard middleware order](api.md#standard-middleware-order) is right for e
 [Job("orders.cleanup")]
 file sealed class CleanupOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1337,7 +1341,7 @@ file sealed class CleanupOrders : IJob
 [Job("orders.cleanup")]
 public sealed class CleanupOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1355,7 +1359,7 @@ Month and day names follow the [cron rules](jobs/recurring.md#cron-expressions-a
 [Job("orders.cleanup", Cron = "0 * * * *")]
 public sealed class CleanupOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1365,7 +1369,7 @@ public sealed class CleanupOrders : IJob
 [Job("orders.cleanup", Cron = "0 0 * * * *")]
 public sealed class CleanupOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1381,7 +1385,7 @@ public sealed class CleanupOrders : IJob
 [Job("cleanup")]
 public sealed class CleanupOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1391,7 +1395,7 @@ public sealed class CleanupOrders : IJob
 [Job("orders.cleanup")]
 public sealed class CleanupOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1407,13 +1411,13 @@ public sealed class CleanupOrders : IJob
 [Job("orders.cleanup")]
 public sealed class CleanupOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 
 [Job("orders.cleanup")]
 public sealed class ArchiveOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1425,13 +1429,13 @@ To version one job, change `ContractVersion` on it instead of adding a second id
 [Job("orders.cleanup")]
 public sealed class CleanupOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 
 [Job("orders.archive")]
 public sealed class ArchiveOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1447,7 +1451,7 @@ public sealed class ArchiveOrders : IJob
 [Job("orders.export")]
 public sealed class ExportJob<TRow> : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1457,7 +1461,7 @@ public sealed class ExportJob<TRow> : IJob
 [Job("orders.export")]
 public sealed class ExportOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1475,8 +1479,8 @@ public static class OrderJobs
     [Job("orders.cleanup")]
     public sealed class Cleanup : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }
 ```
@@ -1487,7 +1491,7 @@ public static class OrderJobs
 [Job("orders.cleanup")]
 public sealed class CleanupOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1505,8 +1509,8 @@ public sealed record SendReceiptArgs(Guid OrderId);
 [Job("orders.send-receipt")]
 public sealed class SendReceipt
 {
-    public ValueTask ExecuteAsync(JobContext<SendReceiptArgs> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<SendReceiptArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1518,8 +1522,8 @@ public sealed record SendReceiptArgs(Guid OrderId);
 [Job("orders.send-receipt")]
 public sealed class SendReceipt : IJob<SendReceiptArgs>
 {
-    public ValueTask ExecuteAsync(JobContext<SendReceiptArgs> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<SendReceiptArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1537,15 +1541,15 @@ public sealed record OrderArgs(Guid OrderId);
 [Job("orders.send-receipt")]
 public sealed class SendReceipt : IJob<OrderArgs>
 {
-    public ValueTask ExecuteAsync(JobContext<OrderArgs> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<OrderArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 [Job("orders.archive")]
 public sealed class ArchiveOrder : IJob<OrderArgs>
 {
-    public ValueTask ExecuteAsync(JobContext<OrderArgs> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<OrderArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1559,15 +1563,15 @@ public sealed record ArchiveOrderArgs(Guid OrderId);
 [Job("orders.send-receipt")]
 public sealed class SendReceipt : IJob<SendReceiptArgs>
 {
-    public ValueTask ExecuteAsync(JobContext<SendReceiptArgs> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<SendReceiptArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 [Job("orders.archive")]
 public sealed class ArchiveOrder : IJob<ArchiveOrderArgs>
 {
-    public ValueTask ExecuteAsync(JobContext<ArchiveOrderArgs> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<ArchiveOrderArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1583,7 +1587,7 @@ public sealed class ArchiveOrder : IJob<ArchiveOrderArgs>
 [Job("orders.rebuild", Priority = (JobPriority)9)]
 public sealed class RebuildOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1593,7 +1597,7 @@ public sealed class RebuildOrders : IJob
 [Job("orders.rebuild", Priority = JobPriority.LongRunning)]
 public sealed class RebuildOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1609,7 +1613,7 @@ public sealed class RebuildOrders : IJob
 [Job("orders.rebuild", MaxConcurrency = -1)]
 public sealed class RebuildOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1619,7 +1623,7 @@ public sealed class RebuildOrders : IJob
 [Job("orders.rebuild", MaxConcurrency = 1)]
 public sealed class RebuildOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1636,7 +1640,7 @@ public sealed class RebuildOrders : IJob
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task InvokeAsync(
+    public Task<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken = default
@@ -1652,7 +1656,7 @@ The job lives in this project or a referenced one:
 [Job("orders.cleanup")]
 public sealed class CleanupOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1663,7 +1667,7 @@ The assembly-level attribute names its identity:
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task InvokeAsync(
+    public Task<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken = default
@@ -1685,7 +1689,7 @@ public sealed class AuditMiddleware : IJobExecuteMiddleware
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task InvokeAsync(
+    public Task<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken = default
@@ -1700,7 +1704,7 @@ public sealed class AuditMiddleware : IJobExecuteMiddleware
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task InvokeAsync(
+    public Task<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken = default
@@ -1720,12 +1724,12 @@ public sealed class AuditMiddleware : IJobExecuteMiddleware
 [JobExecuteMiddleware<AuditMiddleware>]
 public sealed class CleanupOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task InvokeAsync(
+    public Task<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken = default
@@ -1740,12 +1744,12 @@ public sealed class AuditMiddleware : IJobExecuteMiddleware
 [JobExecuteMiddleware<AuditMiddleware>]
 public sealed class CleanupOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task InvokeAsync(
+    public Task<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken = default
@@ -1766,12 +1770,12 @@ public sealed class AuditMiddleware : IJobExecuteMiddleware
 [JobExecuteMiddleware<AuditMiddleware>(Function = "orders.cleanup")]
 public sealed class CleanupOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task InvokeAsync(
+    public Task<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken = default
@@ -1786,12 +1790,12 @@ public sealed class AuditMiddleware : IJobExecuteMiddleware
 [JobExecuteMiddleware<AuditMiddleware>]
 public sealed class CleanupOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 
 public sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task InvokeAsync(
+    public Task<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken = default
@@ -1812,7 +1816,7 @@ public sealed class AuditMiddleware : IJobExecuteMiddleware
 
 file sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task InvokeAsync(
+    public Task<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken = default
@@ -1827,7 +1831,7 @@ file sealed class AuditMiddleware : IJobExecuteMiddleware
 
 internal sealed class AuditMiddleware : IJobExecuteMiddleware
 {
-    public Task InvokeAsync(
+    public Task<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken = default
@@ -1847,7 +1851,7 @@ internal sealed class AuditMiddleware : IJobExecuteMiddleware
 [Job("orders.report", Cron = "0 0 6 * * *", OnMissedRun = (MissedRunPolicy)7)]
 public sealed class DailyReport : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1857,7 +1861,7 @@ public sealed class DailyReport : IJob
 [Job("orders.report", Cron = "0 0 6 * * *", OnMissedRun = MissedRunPolicy.Skip)]
 public sealed class DailyReport : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1873,7 +1877,7 @@ public sealed class DailyReport : IJob
 [Job("orders.report", Cron = "0 0 6 * * *", MissedRunGraceSeconds = 0)]
 public sealed class DailyReport : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1883,7 +1887,7 @@ public sealed class DailyReport : IJob
 [Job("orders.report", Cron = "0 0 6 * * *", MissedRunGraceSeconds = 300)]
 public sealed class DailyReport : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1899,7 +1903,7 @@ public sealed class DailyReport : IJob
 [Job("orders.report", Cron = "0 0 6 * * *", OnOverlap = (CronOverlapPolicy)7)]
 public sealed class DailyReport : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1909,7 +1913,7 @@ public sealed class DailyReport : IJob
 [Job("orders.report", Cron = "0 0 6 * * *", OnOverlap = CronOverlapPolicy.Skip)]
 public sealed class DailyReport : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1930,7 +1934,7 @@ public sealed class ExportFailures(int retries) : FailurePolicy
 [Job("orders.export", FailurePolicy = typeof(ExportFailures))]
 public sealed class ExportOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1945,7 +1949,7 @@ public sealed class ExportFailures : FailurePolicy
 [Job("orders.export", FailurePolicy = typeof(ExportFailures))]
 public sealed class ExportOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1961,7 +1965,7 @@ public sealed class ExportOrders : IJob
 [Job("orders.export", TimeoutSeconds = -1)]
 public sealed class ExportOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1971,7 +1975,7 @@ public sealed class ExportOrders : IJob
 [Job("orders.export", TimeoutSeconds = 600)]
 public sealed class ExportOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1987,7 +1991,7 @@ public sealed class ExportOrders : IJob
 [Job("orders.export", ContractVersion = " 1 ")]
 public sealed class ExportOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -1997,7 +2001,7 @@ public sealed class ExportOrders : IJob
 [Job("orders.export", ContractVersion = "2")]
 public sealed class ExportOrders : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -2025,7 +2029,7 @@ public sealed record ExportRequest([property: JsonConverter(typeof(CodeConverter
 [Job("orders.export")]
 public sealed class ExportOrders : IJob<ExportRequest>
 {
-    public ValueTask ExecuteAsync(JobContext<ExportRequest> context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<ExportRequest> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -2037,7 +2041,7 @@ public sealed record ExportRequest(string Code);
 [Job("orders.export")]
 public sealed class ExportOrders : IJob<ExportRequest>
 {
-    public ValueTask ExecuteAsync(JobContext<ExportRequest> context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<ExportRequest> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -2055,7 +2059,7 @@ public sealed record ExportRequest(object Filter);
 [Job("orders.export")]
 public sealed class ExportOrders : IJob<ExportRequest>
 {
-    public ValueTask ExecuteAsync(JobContext<ExportRequest> context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<ExportRequest> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -2067,7 +2071,7 @@ public sealed record ExportRequest(string Filter);
 [Job("orders.export")]
 public sealed class ExportOrders : IJob<ExportRequest>
 {
-    public ValueTask ExecuteAsync(JobContext<ExportRequest> context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<ExportRequest> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -2801,7 +2805,7 @@ public sealed class CancelOrder(IOrders orders)
 
 **Right**
 
-Follow the guidance in the error message: return the `Result`, check `TryGetError`, throw with `ThrowIfFailed()` (`GetValueOrThrow()` on `Result<T>`), check `Success` or `Status` on a send response, or assign the returned query. In a job or a consumer, throwing lets the retry policy see the error.
+Follow the guidance in the error message: return the `Result`, check `TryGetError`, throw with `ThrowIfFailed()` (`GetValueOrThrow()` on `Result<T>`), check `Success` or `Status` on a send response, or assign the returned query. A job returns the error. In a consumer, throwing lets the retry policy see it.
 
 ```csharp
 public interface IOrders

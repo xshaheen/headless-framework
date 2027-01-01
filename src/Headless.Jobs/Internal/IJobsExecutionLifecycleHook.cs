@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Jobs.Internal;
 
 /// <summary>
@@ -33,5 +35,5 @@ internal interface IJobsExecutionLifecycleHook
 
     IDisposable? EnterTimerScope(Guid jobId, JobsLifecycleTimerKind kind) => null;
 
-    Func<JobContext, CancellationToken, ValueTask>? TryResolveHandlerOverride(JobContext context) => null;
+    Func<JobContext, CancellationToken, ValueTask<Result>>? TryResolveHandlerOverride(JobContext context) => null;
 }

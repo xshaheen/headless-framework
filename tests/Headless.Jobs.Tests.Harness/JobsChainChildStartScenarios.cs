@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -136,9 +137,16 @@ public sealed class ChainChildStartJobsModule : IJobsModule
         catalog.AddFunctions(
             new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
             {
-                [RootFunction] = _Registration(static (_, _, _) => Task.CompletedTask, typeof(ChainRootJob)),
+                [RootFunction] = _Registration(
+                    static (_, _, _) => Task.FromResult(Result.Success),
+                    typeof(ChainRootJob)
+                ),
                 [ChildFunction] = _Registration(
-                    static (_, context, cancellationToken) => _RunChildAsync(context.CorrelationId, cancellationToken),
+                    static async (_, context, cancellationToken) =>
+                    {
+                        await _RunChildAsync(context.CorrelationId, cancellationToken);
+                        return Result.Success;
+                    },
                     typeof(ChainChildJob)
                 ),
             }
@@ -179,13 +187,13 @@ public sealed class ChainChildStartJobsModule : IJobsModule
 
     public sealed class ChainRootJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class ChainChildJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

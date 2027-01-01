@@ -63,6 +63,7 @@ Cron is system scope, so tenant-scoped recurring work is application code: a sys
 
 ```csharp
 using Headless.Jobs;
+using Headless.Primitives;
 
 // A tenant-scoped time job. When it runs, ICurrentTenant is already the job's TenantId,
 // so tenant-scoped services (EF global filters, permission cache) see the right tenant.
@@ -71,8 +72,12 @@ public sealed record TenantReportRequest(string ReportKind);
 [Job("reports.tenant-report")]
 public sealed class TenantReportJob(IReportService reports) : IJob<TenantReportRequest>
 {
-    public async ValueTask ExecuteAsync(JobContext<TenantReportRequest> context, CancellationToken ct) =>
+    public async ValueTask<Result> ExecuteAsync(JobContext<TenantReportRequest> context, CancellationToken ct)
+    {
         await reports.BuildAsync(context.Request.ReportKind, ct);
+
+        return Result.Success;
+    }
 }
 
 // A system-scope cron that fans out one tenant-scoped time job per tenant.
@@ -82,7 +87,7 @@ public sealed class NightlyReportFanOutJob(
     IAppTenantDirectory tenants // application-owned enumeration
 ) : IJob
 {
-    public async ValueTask ExecuteAsync(JobContext context, CancellationToken ct)
+    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken ct)
     {
         // ScheduledFor is the occurrence's own instant: every run of this occurrence sees the same value,
         // and the next night's occurrence sees a new one.
@@ -106,6 +111,8 @@ public sealed class NightlyReportFanOutJob(
                 ct
             );
         }
+
+        return Result.Success;
     }
 }
 ```

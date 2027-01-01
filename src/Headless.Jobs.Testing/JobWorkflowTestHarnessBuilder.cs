@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Jobs.Internal;
 using Headless.Jobs.Testing.Internal;
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -64,7 +65,7 @@ public sealed class JobWorkflowTestHarnessBuilder
     /// <summary>Registers an inline requestless job function for testing without requiring a generated module.</summary>
     public JobWorkflowTestHarnessBuilder AddJob(
         string functionName,
-        Func<JobContext, CancellationToken, ValueTask> handler,
+        Func<JobContext, CancellationToken, ValueTask<Result>> handler,
         JobPriority priority = JobPriority.Normal,
         Func<FailurePolicy>? failurePolicy = null,
         string contractVersion = JobContract.InitialVersion
@@ -115,7 +116,7 @@ public sealed class JobWorkflowTestHarnessBuilder
     /// </summary>
     public JobWorkflowTestHarnessBuilder AddJob<TArgs>(
         string functionName,
-        Func<JobContext<TArgs>, CancellationToken, ValueTask> handler,
+        Func<JobContext<TArgs>, CancellationToken, ValueTask<Result>> handler,
         JobPriority priority = JobPriority.Normal,
         Func<FailurePolicy>? failurePolicy = null,
         string contractVersion = JobContract.InitialVersion
@@ -141,7 +142,7 @@ public sealed class JobWorkflowTestHarnessBuilder
                                     .GetRequestAsync<TArgs>(ctx, ct)
                                     .ConfigureAwait(false);
                                 var typedContext = new JobContext<TArgs>(ctx, request!);
-                                await handler(typedContext, ct).ConfigureAwait(false);
+                                return await handler(typedContext, ct).ConfigureAwait(false);
                             },
                             MaxConcurrency = 0,
                             FailurePolicy = failurePolicy ?? unstatedPolicy,
@@ -251,7 +252,7 @@ public sealed class JobWorkflowTestHarnessBuilder
                                     .GetRequestAsync<TArgs>(ctx, ct)
                                     .ConfigureAwait(false);
                                 var typedContext = new JobContext<TArgs>(ctx, request!);
-                                await sp.GetRequiredService<TJob>()
+                                return await sp.GetRequiredService<TJob>()
                                     .ExecuteAsync(typedContext, ct)
                                     .ConfigureAwait(false);
                             },

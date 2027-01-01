@@ -3,6 +3,7 @@
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Reliability;
 
 namespace Headless.Tabular;
@@ -41,7 +42,7 @@ internal sealed class TabularImportConfirmFailurePolicy : FailurePolicy
 internal sealed class TabularImportConfirmJob(ITabularImportPipeline pipeline, ICurrentTenant currentTenant)
     : IJob<TabularImportConfirmArgs>
 {
-    public async ValueTask ExecuteAsync(
+    public async ValueTask<Result> ExecuteAsync(
         JobContext<TabularImportConfirmArgs> context,
         CancellationToken cancellationToken
     )
@@ -49,6 +50,8 @@ internal sealed class TabularImportConfirmJob(ITabularImportPipeline pipeline, I
         var args = context.Request;
         using var _ = currentTenant.Change(string.IsNullOrEmpty(args.TenantId) ? null : args.TenantId);
         await pipeline.ExecuteConfirmAsync(args.ImportId, cancellationToken).ConfigureAwait(false);
+
+        return Result.Success;
     }
 }
 
@@ -64,9 +67,11 @@ internal sealed class TabularImportConfirmJob(ITabularImportPipeline pipeline, I
 )]
 internal sealed class TabularImportSweepJob(ITabularImportSweeper sweeper) : IJob
 {
-    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         await sweeper.SweepExpiredAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        return Result.Success;
     }
 }
 

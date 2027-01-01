@@ -27,6 +27,7 @@ The seed has two sources, reconciled as one set:
 ```csharp
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 
 public sealed record ReportRequest(string Region);
@@ -34,8 +35,8 @@ public sealed record ReportRequest(string Region);
 [Job("reports.regional", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class RegionalReportJob : IJob<ReportRequest>
 {
-    public ValueTask ExecuteAsync(JobContext<ReportRequest> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<ReportRequest> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 builder.Services.AddModule<MyApp.AppModule>();
@@ -169,6 +170,7 @@ When a cron job publishes a message through `IBus`, set the publish's `MessageId
 ```csharp
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Primitives;
 
 public sealed record InvoiceRunDue(DateTimeOffset DueAt);
 
@@ -180,7 +182,7 @@ public static class BillingTopics
 [Job("billing.invoice-run", Cron = "0 0 2 * * *", TimeZone = "Europe/Berlin")]
 public sealed class InvoiceRunJob(IBus bus) : IJob
 {
-    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         var message = new InvoiceRunDue(context.ScheduledFor);
 
@@ -191,6 +193,8 @@ public sealed class InvoiceRunJob(IBus bus) : IJob
             new PublishOptions { MessageId = $"billing.invoice-run:{context.Id:N}" },
             cancellationToken
         );
+
+        return Result.Success;
     }
 }
 ```
@@ -243,7 +247,7 @@ Configure it on the job, or set scheduler-wide defaults for definitions that dec
 [Job("reports.nightly", Cron = "0 0 2 * * *", OnMissedRun = MissedRunPolicy.Skip, MissedRunGraceSeconds = 300)]
 public sealed class NightlyReportJob : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -260,17 +264,19 @@ options.ConfigureScheduler(scheduler =>
 ### What a recovery run sees
 
 ```csharp
-public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
 {
     if (context.IsRecoveryRun)
     {
         // One coalesced run stands in for EVERY occurrence missed during the outage, not just this instant.
         // Treat RecoveredFrom as the lower bound of the window to process.
         await ProcessSinceAsync(context.RecoveredFrom!.Value, cancellationToken);
-        return;
+        return Result.Success;
     }
 
     await ProcessSinceAsync(context.ScheduledFor, cancellationToken);
+
+    return Result.Success;
 }
 
 private static Task ProcessSinceAsync(DateTimeOffset since, CancellationToken cancellationToken) =>
@@ -308,7 +314,7 @@ Example, an hourly definition with `Skip`: the 02:00 occurrence is still `InProg
 [Job("reports.nightly", Cron = "0 0 2 * * *", OnOverlap = CronOverlapPolicy.Skip)]
 public sealed class NightlyReportJob : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 

@@ -8,6 +8,7 @@ using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Internal;
 using Headless.Jobs.JobsThreadPool;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -1483,13 +1484,15 @@ internal sealed class JobsExecutionTaskHandler
                             async Task invokeAttemptInScopeAsync(AsyncServiceScope scope, CancellationToken token)
                             {
                                 attemptContext.SetServiceScope(scope);
+                                Result result;
                                 if (_functionRegistry.Descriptors.TryGetValue(context.FunctionName, out var descriptor))
                                 {
-                                    async Task terminal(CancellationToken innerToken)
+                                    async Task<Result> terminal(CancellationToken innerToken)
                                     {
                                         if (!await armBeforeInvokeAsync(innerToken).ConfigureAwait(false))
                                         {
-                                            return;
+                                            // The refusal is recorded, and the attempt reads it once it unwinds.
+                                            return Result.Success;
                                         }
 
                                         // Re-check after middleware and compensation arming so an attempt that timed
@@ -1505,16 +1508,16 @@ internal sealed class JobsExecutionTaskHandler
                                             { } handlerOverride
                                         )
                                         {
-                                            await handlerOverride(attemptContext, innerToken).ConfigureAwait(false);
-                                            return;
+                                            return await handlerOverride(attemptContext, innerToken)
+                                                .ConfigureAwait(false);
                                         }
 
-                                        await context
+                                        return await context
                                             .CachedDelegate(scope.ServiceProvider, attemptContext, innerToken)
                                             .ConfigureAwait(false);
                                     }
 
-                                    await _functionRegistry
+                                    result = await _functionRegistry
                                         .Middleware.DispatchExecuteAsync(
                                             new(descriptor, context, attemptContext, retryCount, scope.ServiceProvider),
                                             terminal,
@@ -1530,6 +1533,7 @@ internal sealed class JobsExecutionTaskHandler
                                     using (_EnterTenantScope(context))
                                     using (_EnterCultureScope(context))
                                     {
+                                        result = Result.Success;
                                         if (await armBeforeInvokeAsync(token).ConfigureAwait(false))
                                         {
                                             token.ThrowIfCancellationRequested();
@@ -1538,11 +1542,18 @@ internal sealed class JobsExecutionTaskHandler
                                                 throw new OperationCanceledException(token);
                                             }
 
-                                            await context
+                                            result = await context
                                                 .CachedDelegate(scope.ServiceProvider, attemptContext, token)
                                                 .ConfigureAwait(false);
                                         }
                                     }
+                                }
+
+                                // Thrown inside the scope, so the attempt unwinds and is recorded the way a thrown
+                                // failure is.
+                                if (result.TryGetError(out var error))
+                                {
+                                    throw _FailureOf(error, attemptState);
                                 }
                             }
 
@@ -3534,6 +3545,21 @@ internal sealed class JobsExecutionTaskHandler
         }
 
         return timeout;
+    }
+
+    private static ErrorException _FailureOf(Error error, JobAttemptState attemptState)
+    {
+        var exception = error.ToException();
+
+        // A dependency that is unavailable and a rate limit pass with time, so the job's failure policy decides. Any
+        // other error is an answer, which every attempt would repeat.
+        if (error is not (UnavailableError or RateLimitedError))
+        {
+            // Computed before the throw: the only frames it would add are the executor's own.
+            attemptState.RecordReturnedError(exception, FailureFingerprint.Compute(exception));
+        }
+
+        return exception;
     }
 
     private static string _ComputeFailureFingerprint(Exception exception) =>
