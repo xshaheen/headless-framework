@@ -199,7 +199,9 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
     }
 
     [Theory]
-    [InlineData("SELECT COUNT(*) FROM (SELECT 1 FROM {0} WHERE send_status = 3 LIMIT 10001) AS counted;")]
+    [InlineData(
+        "SELECT COUNT(*) FROM (SELECT 1 AS hit FROM {0} WHERE send_status = 3 ORDER BY (SELECT NULL) LIMIT 10001) AS counted;"
+    )]
     [InlineData("SELECT id FROM {0} WHERE send_status = 3 ORDER BY created_at DESC, id DESC LIMIT 51;")]
     public async Task should_read_one_status_from_its_index_without_sorting(string query)
     {
@@ -262,6 +264,21 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
             .CommandText!.Split("@CountLimit")
             .Should()
             .HaveCount(Enum.GetValues<NotificationSendStatus>().Length + 1, "every status has its own row limit");
+
+        using var oneStatusProbe = new CommandProbe(static () => Task.CompletedTask);
+        var onlyFailed = await provider
+            .GetRequiredService<INotificationLedgerInspector>()
+            .CountAsync(
+                new NotificationLedgerQuery
+                {
+                    Tenant = NotificationTenantFilter.Of("t-cap"),
+                    SendStatus = NotificationSendStatus.Failed,
+                },
+                AbortToken
+            );
+
+        onlyFailed.Total.Should().Be(counts.Failed);
+        oneStatusProbe.CommandText.Should().Contain("@CountLimit").And.NotContain("@QuerySendStatus");
     }
 
     private async Task<long> _CountOutboxMessagesAsync(string publishedTable, Guid sendId)

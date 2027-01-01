@@ -271,7 +271,9 @@ public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotific
     }
 
     [Theory]
-    [InlineData("SELECT COUNT(*) FROM (SELECT TOP (10001) 1 AS hit FROM {0} WHERE [SendStatus] = 3) AS counted;")]
+    [InlineData(
+        "SELECT COUNT(*) FROM (SELECT 1 AS hit FROM {0} WHERE [SendStatus] = 3 ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 10001 ROWS ONLY) AS counted;"
+    )]
     [InlineData("SELECT TOP (51) [Id] FROM {0} WHERE [SendStatus] = 3 ORDER BY [CreatedAt] DESC, [Id] DESC;")]
     public async Task should_read_one_status_from_its_index_without_sorting(string text)
     {
@@ -349,6 +351,21 @@ public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotific
             .CommandText!.Split("@CountLimit")
             .Should()
             .HaveCount(Enum.GetValues<NotificationSendStatus>().Length + 1, "every status has its own row limit");
+
+        using var oneStatusProbe = new CommandProbe(static () => Task.CompletedTask);
+        var onlyFailed = await provider
+            .GetRequiredService<INotificationLedgerInspector>()
+            .CountAsync(
+                new NotificationLedgerQuery
+                {
+                    Tenant = NotificationTenantFilter.Of("t-cap"),
+                    SendStatus = NotificationSendStatus.Failed,
+                },
+                AbortToken
+            );
+
+        onlyFailed.Total.Should().Be(counts.Failed);
+        oneStatusProbe.CommandText.Should().Contain("@CountLimit").And.NotContain("@QuerySendStatus");
     }
 
     [Fact]

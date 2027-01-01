@@ -1029,8 +1029,10 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             _storage.CreateConnection,
             async (connection, ct) =>
             {
+                // Each branch already names its status as a literal, so the parameter would only repeat it.
+                var filterQuery = query with { SendStatus = null };
                 var conditions = new List<string>();
-                _AppendQueryConditions(query, conditions);
+                _AppendQueryConditions(filterQuery, conditions);
                 var filter = string.Concat(conditions.Select(static condition => $" AND {condition}"));
 
                 // One row limit per status: a single GROUP BY reads every matching row before a cap can apply. The
@@ -1048,7 +1050,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                 );
 
                 await using var command = _CreateCommand(connection, transaction: null, sql + ";");
-                _BindQueryParameters(command, query);
+                _BindQueryParameters(command, filterQuery);
                 _dialect.AddParameter(
                     command,
                     "CountLimit",
