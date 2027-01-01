@@ -1,9 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Messaging;
 
 /// <summary>
-/// Sends a request on the Queue lane and awaits the one typed response its responder returns.
+/// Sends a request on the Queue lane and awaits the one result its responder returns.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -31,7 +33,7 @@ public interface IRequestClient
     /// <param name="request">The request payload.</param>
     /// <param name="options">Optional per-call timeout, tenant, correlation, and custom headers.</param>
     /// <param name="cancellationToken">A token that ends the wait. It does not recall a request already sent.</param>
-    /// <returns>The responder's response. Never <see langword="null"/>.</returns>
+    /// <returns>The responder's response, or the error it returned.</returns>
     /// <exception cref="ArgumentNullException">
     /// <paramref name="topic"/> or <paramref name="request"/> is <see langword="null"/>.
     /// </exception>
@@ -40,7 +42,9 @@ public interface IRequestClient
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     /// <exception cref="RequestTimeoutException">No reply arrived before the timeout.</exception>
-    /// <exception cref="RequestFaultedException">The responder answered with a fault reply.</exception>
+    /// <exception cref="RequestFaultedException">
+    /// The responder threw, or the request never reached one. A returned error is the result, not this exception.
+    /// </exception>
     /// <exception cref="ResponseContractMismatchException">
     /// The reply carries a response contract other than the one expected for <typeparamref name="TResponse"/>.
     /// </exception>
@@ -57,7 +61,7 @@ public interface IRequestClient
     /// The call runs inside a transactional inbox unit, or <see cref="RequestOptions.Headers"/> contains a reserved
     /// messaging header or control characters.
     /// </exception>
-    Task<TResponse> RequestAsync<TRequest, TResponse>(
+    Task<Result<TResponse>> RequestAsync<TRequest, TResponse>(
         SignalTopic<TRequest> topic,
         TRequest request,
         RequestOptions? options = null,
@@ -79,7 +83,7 @@ public interface IRequestClient
     /// <param name="request">The request payload.</param>
     /// <param name="options">Optional per-call timeout, tenant, correlation, and custom headers.</param>
     /// <param name="cancellationToken">A token that ends the wait. It does not recall a request already sent.</param>
-    /// <returns>The reply. Never <see langword="null"/>.</returns>
+    /// <returns>The reply, or the error the responder returned, which carries no headers.</returns>
     /// <exception cref="ArgumentNullException">
     /// <paramref name="topic"/> or <paramref name="request"/> is <see langword="null"/>.
     /// </exception>
@@ -88,7 +92,9 @@ public interface IRequestClient
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     /// <exception cref="RequestTimeoutException">No reply arrived before the timeout.</exception>
-    /// <exception cref="RequestFaultedException">The responder answered with a fault reply.</exception>
+    /// <exception cref="RequestFaultedException">
+    /// The responder threw, or the request never reached one. A returned error is the result, not this exception.
+    /// </exception>
     /// <exception cref="ResponseContractMismatchException">
     /// The reply carries a response contract other than the one expected for <typeparamref name="TResponse"/>.
     /// </exception>
@@ -104,7 +110,7 @@ public interface IRequestClient
     /// The call runs inside a transactional inbox unit, or <see cref="RequestOptions.Headers"/> contains a reserved
     /// messaging header or control characters.
     /// </exception>
-    Task<Reply<TResponse>> GetReplyAsync<TRequest, TResponse>(
+    Task<Result<Reply<TResponse>>> GetReplyAsync<TRequest, TResponse>(
         SignalTopic<TRequest> topic,
         TRequest request,
         RequestOptions? options = null,

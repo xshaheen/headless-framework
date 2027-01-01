@@ -5,11 +5,11 @@ packages:
 
 # Messaging request/reply
 
-> Part of [Messaging](../messaging.md). Send a typed request on the Queue lane and await one typed response, with deadlines, faults, and provider limits.
+> Part of [Messaging](../messaging.md). Send a typed request on the Queue lane and await one typed result, with deadlines, faults, and provider limits.
 
 ## Request/reply
 
-A caller sends a typed request on the Queue lane and awaits one typed response. `IRequestClient.RequestAsync<TRequest, TResponse>` sends the request, the request's one Queue consumer answers through `IRespond<TRequest, TResponse>`, and the reply returns over a reply channel that belongs to the calling process. Use it for latency-tolerant commands whose caller cannot continue without the answer, such as a quote, a validation result, or a reservation.
+A caller sends a typed request on the Queue lane and awaits a `Result` of one typed response. `IRequestClient.RequestAsync<TRequest, TResponse>` sends the request, the request's one Queue consumer answers through `IRespond<TRequest, TResponse>`, and the reply returns over a reply channel that belongs to the calling process. Use it for latency-tolerant commands whose caller cannot continue without the answer, such as a quote, a validation result, or a reservation.
 
 It is not a durable workflow. The pending call lives only in the calling process, so durable multi-step coordination stays with [Jobs](../jobs.md). Only InMemory, RabbitMQ, NATS, and Redis support it; see [Provider support](#provider-support).
 
@@ -55,7 +55,7 @@ public interface IPriceBook
 [QueueConsumer("pricing.get-quote")]
 public sealed class GetQuoteResponder(IPriceBook prices, TimeProvider clock) : IRespond<GetQuote, Quote>
 {
-    public async ValueTask<Quote> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken)
+    public async ValueTask<Result<Quote>> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken)
     {
         var unitPrice = await prices.GetUnitPriceAsync(context.Message.Sku, cancellationToken);
 
@@ -98,7 +98,7 @@ builder.Services.ConfigureMessaging(messaging => messaging.Message(PricingTopics
 
 public sealed class CheckoutPricing(IRequestClient requests)
 {
-    public Task<Quote> QuoteAsync(string sku, int quantity, CancellationToken cancellationToken) =>
+    public Task<Result<Quote>> QuoteAsync(string sku, int quantity, CancellationToken cancellationToken) =>
         requests.RequestAsync<GetQuote, Quote>(
             PricingTopics.GetQuote,
             new GetQuote(sku, quantity),
@@ -117,7 +117,7 @@ public static class PricingTopics
 }
 ```
 
-**Verify:** a host on a transport without request/reply fails startup with `MessagingConfigurationException` naming the transport. On a supported transport, the RabbitMQ, NATS, and Redis listeners log `ReplyListenerReady` (EventId 4117, Debug) with the reply address once the channel opens. In a test, `RequestAsync` against an in-memory host returns the responder's value.
+**Verify:** a host on a transport without request/reply fails startup with `MessagingConfigurationException` naming the transport. On a supported transport, the RabbitMQ, NATS, and Redis listeners log `ReplyListenerReady` (EventId 4117, Debug) with the reply address once the channel opens. In a test, `RequestAsync` against an in-memory host returns the responder's result.
 
 - **`AddRequestReply` is for callers only.** It registers `IRequestClient` and a reply listener that opens when messaging starts, before any consumer, and closes when it stops. A host that never calls it has no `IRequestClient` registration. Calling it twice is harmless.
 - **Share the request, its topic, and the response in one contracts project.** The request's topic names the destination, and it is a `SignalTopic<TRequest>`. A `CommittedTopic<TRequest>` does not compile, because a request is never stored with a transaction.
@@ -133,7 +133,7 @@ public static class PricingTopics
 
 - **Declaration.** A responder is a `[QueueConsumer]` class that implements `IRespond<TRequest, TResponse>`. It is the request's one Queue consumer: a second Queue consumer or responder for the same request fails the build ([HM004](../diagnostics.md#hm004)) or startup. `[BusConsumer]` on a responder is HM011. `IConsume<T>` (or `IConsumeBatch<T>`) and `IRespond<T, TResponse>` on one class for the same `T` is HM012, and mixing `IRespond<TRequest, TResponse>` with `IConsumeBatch<T>` is HM015. Two response types for one request is HM013. A `RequestAsync` or `GetReplyAsync` call whose `TResponse` differs from what a visible responder answers is HM014, a warning. A caller that sees no responder, the usual case for another service, is not checked. See [Consumer build rules](../messaging.md#consumer-build-rules).
 - **Cancellation.** The `RespondAsync` token is canceled when the host stops. It is not tied to the request deadline or the caller's cancellation, because accepted work continues after the caller stops waiting.
-- **Never return null.** A `null` result ends the request at once, with no retry, and the caller gets a `null_response` fault.
+- **Never return null.** A result cannot hold `null`: converting one throws `ArgumentNullException`, so the caller gets a `handler_failed` fault. Return a `NotFoundError` when there is nothing to answer.
 - **No callbacks.** In a responder, `SetResponse`, `SetResponseCallbackName`, and `SetResponseDestination` throw `InvalidOperationException`. The return value is the only answer. A `CallbackName` the request carries is ignored.
 - **A plain enqueue still runs it.** `IQueue.EnqueueAsync` of the request type reaches the responder like any Queue consumer. It runs and its result is discarded.
 - **Only a Queue message is a request.** A Bus message that carries the request headers is consumed as an ordinary Bus message, with no deadline check and no reply.
@@ -142,25 +142,21 @@ public static class PricingTopics
 - **The reply leaves only after the outcome is durable.** Under the `Transactional` inbox guarantee the reply is sent after the attempt's transaction commits. A rolled-back or indeterminate commit sends nothing. Under a weaker guarantee it is sent after the success write. Only the attempt whose state write won replies. A crash between the durable outcome and the reply leaves the caller with a timeout. Sending a reply is best effort: a failure is logged and never retried. Each send is bounded by `MessagingOptions.TransportPublishTimeout`.
 - **Tenant.** With messaging tenant propagation registered (`AddHeadlessTenancy(t => t.Messaging(m => m.PropagateTenant()))`), every Queue consumer, responder included, runs inside the envelope tenant's scope. The reply carries the request's tenant verbatim.
 
-## Model expected outcomes in the response
+## Return an error for an expected outcome
 
-Return an expected business outcome, such as "not found", "rejected", or "out of stock", as part of `TResponse`. Throw only for failures. A thrown exception is retried inline and then reaches the caller as a `handler_failed` fault with no detail by default, so the caller cannot tell "not found" from a crash.
+Return an error for an answer you expect, such as "not found" or "rejected", and throw only for a fault. The caller gets a `Result<TResponse>` with the same kind of error, as if it had called a handler in its own process.
 
 ```csharp
+using Headless.Primitives;
+
 public sealed record FindCustomer(Guid CustomerId);
+
+public sealed record CustomerSummary(Guid Id, string DisplayName);
 
 public static class CustomerTopics
 {
     public static readonly SignalTopic<FindCustomer> Find = new("customers.find-customer");
 }
-
-// "Not found" is an expected answer, so the response carries it instead of the responder throwing.
-public sealed record CustomerLookup(CustomerSummary? Customer)
-{
-    public static CustomerLookup NotFound { get; } = new(Customer: null);
-}
-
-public sealed record CustomerSummary(Guid Id, string DisplayName);
 
 public interface ICustomerDirectory
 {
@@ -168,33 +164,44 @@ public interface ICustomerDirectory
 }
 
 [QueueConsumer("customers.find-customer")]
-public sealed class FindCustomerResponder(ICustomerDirectory directory) : IRespond<FindCustomer, CustomerLookup>
+public sealed class FindCustomerResponder(ICustomerDirectory directory) : IRespond<FindCustomer, CustomerSummary>
 {
-    public async ValueTask<CustomerLookup> RespondAsync(
+    public async ValueTask<Result<CustomerSummary>> RespondAsync(
         ConsumeContext<FindCustomer> context,
         CancellationToken cancellationToken
     )
     {
         var customer = await directory.FindAsync(context.Message.CustomerId, cancellationToken);
 
-        return customer is null ? CustomerLookup.NotFound : new CustomerLookup(customer);
+        if (customer is null)
+        {
+            return new NotFoundError("customer:not_found", "The customer does not exist.");
+        }
+
+        return customer;
     }
 }
 
 public sealed class CustomerNames(IRequestClient requests)
 {
-    public async Task<string?> GetDisplayNameAsync(Guid customerId, CancellationToken cancellationToken)
+    public async Task<Result<string>> GetDisplayNameAsync(Guid customerId, CancellationToken cancellationToken)
     {
-        var lookup = await requests.RequestAsync<FindCustomer, CustomerLookup>(
+        var customer = await requests.RequestAsync<FindCustomer, CustomerSummary>(
             CustomerTopics.Find,
             new FindCustomer(customerId),
             cancellationToken: cancellationToken
         );
 
-        return lookup.Customer?.DisplayName;
+        return customer.Map(found => found.DisplayName);
     }
 }
 ```
+
+- **What crosses the wire.** The reply carries the error's kind, code, message, and `Params`, the fields of a `ValidationError`, and the wait and limits of a `RateLimitedError` or an `UnavailableError`. A `Params` value arrives as a string, a number, a Boolean, or a `JsonElement`. The message can reach the caller's own clients, so keep internal details out of it.
+- **A custom error arrives as a `ConflictError`** with its code, message, and `Params`, because the caller does not know the responder's type. Match on the code.
+- **The attempt rolls back**, and the request ends `Failed` in the responder's inbox, like the error of [any consumer](retries.md#classification). An `UnavailableError` or a `RateLimitedError` is retried first while the deadline allows, and reaches the caller when the retries are spent.
+- **Throw for a fault.** The caller gets a `RequestFaultedException` with `handler_failed` and no detail by default. A thrown `Error` is a fault too.
+- **Update both services together.** A caller on an older version reads an error reply as a `ResponseContractMismatchException`.
 
 ### Outcomes that carry different data
 
@@ -228,7 +235,7 @@ public interface IStockLedger
 [QueueConsumer("inventory.reserve-stock")]
 public sealed class ReserveStockResponder(IStockLedger ledger) : IRespond<ReserveStock, StockReservation>
 {
-    public async ValueTask<StockReservation> RespondAsync(
+    public async ValueTask<Result<StockReservation>> RespondAsync(
         ConsumeContext<ReserveStock> context,
         CancellationToken cancellationToken
     )
@@ -244,7 +251,7 @@ public sealed class ReserveStockResponder(IStockLedger ledger) : IRespond<Reserv
 
 public sealed class Checkout(IRequestClient requests)
 {
-    public async Task<Guid?> TryReserveAsync(string sku, int quantity, CancellationToken cancellationToken)
+    public async Task<Result<Guid?>> ReserveAsync(string sku, int quantity, CancellationToken cancellationToken)
     {
         var reservation = await requests.RequestAsync<ReserveStock, StockReservation>(
             InventoryTopics.ReserveStock,
@@ -252,11 +259,13 @@ public sealed class Checkout(IRequestClient requests)
             cancellationToken: cancellationToken
         );
 
-        return reservation switch
-        {
-            StockReserved reserved => reserved.ReservationId,
-            StockShort => null,
-        };
+        return reservation.Map(outcome =>
+            outcome switch
+            {
+                StockReserved reserved => reserved.ReservationId,
+                StockShort => (Guid?)null,
+            }
+        );
     }
 }
 ```
@@ -288,7 +297,7 @@ public interface IPriceBook
 [QueueConsumer("pricing.get-price")]
 public sealed class GetPriceResponder(IPriceBook prices) : IRespond<GetPrice, Price>
 {
-    public async ValueTask<Price> RespondAsync(ConsumeContext<GetPrice> context, CancellationToken cancellationToken)
+    public async ValueTask<Result<Price>> RespondAsync(ConsumeContext<GetPrice> context, CancellationToken cancellationToken)
     {
         var (price, fromCache) = await prices.FindAsync(context.Message.Sku, cancellationToken);
 
@@ -300,16 +309,15 @@ public sealed class GetPriceResponder(IPriceBook prices) : IRespond<GetPrice, Pr
 
 public sealed class PriceReader(IRequestClient requests)
 {
-    public async Task<(Price Price, string? Source)> GetAsync(string sku, CancellationToken cancellationToken)
+    public async Task<Result<(Price Price, string? Source)>> GetAsync(string sku, CancellationToken cancellationToken)
     {
         var reply = await requests.GetReplyAsync<GetPrice, Price>(
             PriceTopics.GetPrice,
             new GetPrice(sku),
             cancellationToken: cancellationToken
         );
-        reply.Headers.TryGetValue("x-price-source", out var source);
 
-        return (reply.Message, source);
+        return reply.Map(answer => (answer.Message, answer.Headers.GetValueOrDefault("x-price-source")));
     }
 }
 ```
@@ -317,7 +325,7 @@ public sealed class PriceReader(IRequestClient requests)
 - `SetResponseHeader` throws at once, because the reply is sent after the outcome is durable and cannot fail then:
   - `ArgumentException` for a name the reply protocol or trace propagation owns (any `headless-` name, `traceparent`, `tracestate`, `baggage`, case-insensitive), a name outside the header-name rule (1 to 255 printable ASCII characters other than `:`), a name that differs only in case from one already set, a value with a control character, or a header that brings the UTF-8 bytes of all reply header names and values past 16 KiB.
   - `ArgumentNullException` for a `null` value.
-- Only an ok reply carries the headers. A fault reply does not.
+- Only a successful reply carries the headers. A returned error and a fault do not.
 - `Reply<TResponse>` carries `Message`, `Headers`, `MessageId` (the reply's own id), and `CorrelationId` (the request's correlation id, or its message id when it had none).
 - The caller removes every `headless-*` and trace propagation header and drops headers without a value. A header a transport or broker plugin adds on the way arrives too. The values come from another service, so validate them before you act on them.
 - When the response cannot be serialized, or the transport refuses the reply (for example a body over NATS `max_payload`), the caller gets a `response_not_sent` fault instead of a timeout.
@@ -336,11 +344,12 @@ public sealed class PriceReader(IRequestClient requests)
 
 ## Outcomes and exceptions
 
-A call that passes argument validation ends in exactly one outcome below and never returns `null`. Every failure except the caller's own cancellation and an unreadable response body derives from `RequestReplyException`, which exposes `RequestId`, so one `catch` covers them.
+A call that passes argument validation ends in exactly one outcome below. Every exception except the caller's own cancellation and an unreadable response body derives from `RequestReplyException`, which exposes `RequestId`, so one `catch` covers them.
 
 | Outcome | Surfaces as | Did the responder run? | Safe to retry? |
 | --- | --- | --- | --- |
-| Response | The `TResponse` value | Yes, and its outcome is durable | Not needed |
+| Response | A successful `Result<TResponse>` | Yes, and its outcome is durable | Not needed |
+| Returned error | A failed `Result<TResponse>` with the responder's error | Yes, and its work rolled back | Only an `UnavailableError` or a `RateLimitedError` |
 | Timeout | `RequestTimeoutException` (`Timeout`) | Unknown: it may have finished, or its reply was lost | Only when the responder is idempotent |
 | Fault | `RequestFaultedException` (`Code`, plus `RemoteExceptionType` and `Detail` when the responder host opts in) | Depends on `Code` | Depends on `Code` |
 | Contract mismatch | `ResponseContractMismatchException` (expected and actual name and version) | Yes, it completed | No: deploy the two services with one response contract |
@@ -355,18 +364,18 @@ Fault codes are stable wire values in `RequestFaultCodes`:
 
 | Code | Meaning | Did work run? |
 | --- | --- | --- |
-| `handler_failed` | The responder failed terminally before the deadline: immediate retries ran out or the deadline cut them short, or its failure policy ended the failure at once | It ran and failed; effects may be partial |
+| `handler_failed` | The responder threw and failed terminally before the deadline: immediate retries ran out or the deadline cut them short, or its failure policy ended the failure at once | It ran and failed; effects may be partial |
 | `no_responder` | The request reached a consumer that does not respond, or a host with no consumer for it | No. Safe to retry once a responder is deployed |
 | `request_rejected` | The responding host rejected the request on arrival: a contract version mismatch, an undeserializable body, or receive middleware that rejected it | No |
-| `null_response` | The responder returned `null` | It ran to completion |
+| `null_response` | The responder ended without a response, for example because consume middleware replaced its error with a success | It ran to completion |
 | `response_not_sent` | The responder completed, but its response could not be serialized or the transport refused the reply | Yes; its effects stand |
 
-A fault body is never empty, and an unreadable one surfaces as `handler_failed`. `RemoteExceptionType` and `Detail` stay `null` unless the responding host sets `RequestReply.IncludeExceptionDetailsInFaults`, because exception messages can carry internal details. When `AddHeadlessRedaction()` on the responding host registers a text redactor, `Detail` is masked before it is sent.
+A fault body is never empty. An unreadable fault, or an unreadable error, surfaces as `handler_failed`. `RemoteExceptionType` and `Detail` stay `null` unless the responding host sets `RequestReply.IncludeExceptionDetailsInFaults`, because exception messages can carry internal details. When `AddHeadlessRedaction()` on the responding host registers a text redactor, `Detail` is masked before it is sent.
 
 ```csharp
 public sealed class QuoteGateway(IRequestClient requests)
 {
-    public async Task<Quote?> TryQuoteAsync(GetQuote request, CancellationToken cancellationToken)
+    public async Task<Result<Quote>> QuoteAsync(GetQuote request, CancellationToken cancellationToken)
     {
         try
         {
@@ -379,17 +388,17 @@ public sealed class QuoteGateway(IRequestClient requests)
         catch (RequestNotSentException)
         {
             // Nothing reached a responder, so a retry cannot repeat work.
-            return null;
+            return Error.Unavailable();
         }
         catch (RequestFaultedException e) when (e.Code == RequestFaultCodes.NoResponder)
         {
             // The request reached a consumer that does not respond, so no work ran.
-            return null;
+            return Error.Unavailable();
         }
         catch (RequestTimeoutException)
         {
             // Ambiguous: the responder may have finished. Retry only when GetQuote is idempotent.
-            return null;
+            return Error.Unavailable();
         }
     }
 }
@@ -420,9 +429,9 @@ public static class PricingTopics
 
 A request uses the responder's [failure policy](retries.md#consumer-failure-policy) and fail rules, but only its immediate retries. It never takes a delayed retry, because its caller waits only until the deadline.
 
-- **Immediate retries run while the deadline allows.** When they are spent, or the deadline passes, the request ends as exhausted even when the policy declares delayed retries. The caller gets `handler_failed`, then `RetryPolicy.OnTerminal` fires with `RetriesExhausted`. The reply is sent before the callback runs.
-- **A permanent failure ends at once** with `handler_failed`, and `OnTerminal` fires with `PermanentFailure`.
-- **A null response** fires `OnTerminal` with `PermanentFailure`. **An expired request** ends with no reply and fires `OnTerminal` with `DeliveryDeadlineExpired`.
+- **Immediate retries run while the deadline allows.** When they are spent, or the deadline passes, the request ends as exhausted even when the policy declares delayed retries. The caller gets the returned error, or `handler_failed` after a throw, then `RetryPolicy.OnTerminal` fires with `RetriesExhausted`. The reply is sent before the callback runs.
+- **A permanent failure ends at once.** A returned error other than `UnavailableError` and `RateLimitedError` reaches the caller as it is, and a permanent exception as `handler_failed`. Either way, `OnTerminal` fires with `PermanentFailure`.
+- **A missing response** fires `OnTerminal` with `PermanentFailure`. **An expired request** ends with no reply and fires `OnTerminal` with `DeliveryDeadlineExpired`.
 - **A failure before the handler runs** always counts against the budget for a request, whatever `RetryPolicy.MaxPreEntryFailures` says.
 - **A request rejected on arrival** gets a `request_rejected` fault, and `OnTerminal` fires with `PermanentFailure`.
 - **A replayed request** follows the full failure policy, including delayed retries, and never sends a fault.
@@ -432,7 +441,7 @@ A request uses the responder's [failure policy](retries.md#consumer-failure-poli
 
 | Instrument | Kind | Dimension and values |
 | --- | --- | --- |
-| `headless.messaging.request_reply.requests` | Counter | `headless.messaging.request_reply.outcome`: `replied`, `faulted`, `contract_mismatch`, `timed_out`, `canceled`, `aborted`, `not_sent`, `failed` |
+| `headless.messaging.request_reply.requests` | Counter | `headless.messaging.request_reply.outcome`: `replied`, `returned_error`, `faulted`, `contract_mismatch`, `timed_out`, `canceled`, `aborted`, `not_sent`, `failed` |
 | `headless.messaging.request_reply.duration` | Histogram (s) | `headless.messaging.request_reply.outcome` |
 | `headless.messaging.request_reply.dropped_replies` | Counter | `headless.messaging.request_reply.drop_reason`: `late` (the call already ended), `duplicate` (the call already had its reply), `unknown` (no call of this process sent it), `tenant_mismatch`, `invalid_reply_address` (counted on the responding host, which wrote nothing) |
 | `headless.messaging.receive.outcomes` | Counter | `headless.messaging.receive.outcome`: `expired` for a request dropped on arrival after its deadline; `no_responder` for a request that reached a plain consumer; `skipped` only for a receive-middleware skip |

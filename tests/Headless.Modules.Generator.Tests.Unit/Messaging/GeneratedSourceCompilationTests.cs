@@ -252,7 +252,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
             [QueueConsumer("billing.total")]
             public sealed class TotalResponder : IRespond<GetTotal, Total>
             {
-                public ValueTask<Total> RespondAsync(ConsumeContext<GetTotal> context, CancellationToken cancellationToken) => new(new Total(1m));
+                public ValueTask<Result<Total>> RespondAsync(ConsumeContext<GetTotal> context, CancellationToken cancellationToken) => new(new Total(1m));
             }
 
             [QueueConsumer("billing.lines")]

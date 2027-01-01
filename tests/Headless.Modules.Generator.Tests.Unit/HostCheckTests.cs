@@ -58,7 +58,7 @@ public sealed class HostCheckTests : TestBase
         [QueueConsumer("{{identity}}")]
         public sealed class {{name}} : IRespond<{{request}}, Quote>
         {
-            public ValueTask<Quote> RespondAsync(ConsumeContext<{{request}}> context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result<Quote>> RespondAsync(ConsumeContext<{{request}}> context, CancellationToken cancellationToken) => default;
         }
         """;
 

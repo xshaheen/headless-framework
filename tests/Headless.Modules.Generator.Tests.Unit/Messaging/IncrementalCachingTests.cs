@@ -74,7 +74,7 @@ public sealed class IncrementalCachingTests : TestBase
         // Exercises the request-call steps, so they are tracked and must be reused too.
         public sealed class InvoiceLookup(IRequestClient requests)
         {
-            public Task<InvoiceIssued> FindAsync(InvoicePaid paid) => requests.RequestAsync<InvoicePaid, InvoiceIssued>(BillingTopics.Paid, paid);
+            public Task<global::Headless.Primitives.Result<InvoiceIssued>> FindAsync(InvoicePaid paid) => requests.RequestAsync<InvoicePaid, InvoiceIssued>(BillingTopics.Paid, paid);
         }
         """;
 

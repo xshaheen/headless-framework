@@ -209,8 +209,10 @@ public sealed class ConsumerDeclarationTests : TestBase
 
     public sealed class GetQuoteResponder : IRespond<GetQuote, Quote>
     {
-        public ValueTask<Quote> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(new Quote(1m));
+        public ValueTask<Result<Quote>> RespondAsync(
+            ConsumeContext<GetQuote> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult<Result<Quote>>(new Quote(1m));
     }
 
     // Stands in for the module the source generator emits per assembly.

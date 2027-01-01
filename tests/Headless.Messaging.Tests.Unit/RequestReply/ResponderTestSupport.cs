@@ -7,6 +7,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.RequestReply;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -76,12 +77,12 @@ public sealed class QuoteResponder : IRespond<PriceQuoteRequest, PriceQuote>
 {
     public const string Identity = "tests.quote-responder";
 
-    public ValueTask<PriceQuote> RespondAsync(
+    public ValueTask<Result<PriceQuote>> RespondAsync(
         ConsumeContext<PriceQuoteRequest> context,
         CancellationToken cancellationToken
     )
     {
-        return ValueTask.FromResult(new PriceQuote(42));
+        return ValueTask.FromResult<Result<PriceQuote>>(new PriceQuote(42));
     }
 }
 

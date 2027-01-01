@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit.Sdk;
@@ -66,7 +67,8 @@ internal sealed class RequestReplyConformanceHost : IAsyncDisposable
         RequestReplyConformanceContracts contracts
     ) => _Build(driver, contracts, isCaller: false, clock: null);
 
-    public Task<ConformanceQuote> RequestAsync<TRequest>(
+    /// <summary>Sends a request the responder is expected to answer, and throws when it returned an error.</summary>
+    public async Task<ConformanceQuote> RequestAsync<TRequest>(
         SignalTopic<TRequest> topic,
         TRequest request,
         RequestOptions options,
@@ -74,12 +76,14 @@ internal sealed class RequestReplyConformanceHost : IAsyncDisposable
     )
         where TRequest : class
     {
-        return Services
+        var result = await Services
             .GetRequiredService<IRequestClient>()
             .RequestAsync<TRequest, ConformanceQuote>(topic, request, options, cancellationToken);
+        return result.GetValueOrThrow();
     }
 
-    public Task<Reply<ConformanceQuote>> GetReplyAsync<TRequest>(
+    /// <summary>Sends a request like <see cref="RequestAsync"/>, and returns the whole reply.</summary>
+    public async Task<Reply<ConformanceQuote>> GetReplyAsync<TRequest>(
         SignalTopic<TRequest> topic,
         TRequest request,
         RequestOptions options,
@@ -87,9 +91,10 @@ internal sealed class RequestReplyConformanceHost : IAsyncDisposable
     )
         where TRequest : class
     {
-        return Services
+        var result = await Services
             .GetRequiredService<IRequestClient>()
             .GetReplyAsync<TRequest, ConformanceQuote>(topic, request, options, cancellationToken);
+        return result.GetValueOrThrow();
     }
 
     public ValueTask DisposeAsync()
@@ -252,6 +257,7 @@ internal sealed class RequestReplyConformanceContracts
         QuoteRequested = SignalTopic.FromRuntimeName<ConformanceQuoteRequest>($"conformance.rr.{run}.quote");
         FailingRequested = SignalTopic.FromRuntimeName<ConformanceFailingRequest>($"conformance.rr.{run}.failing");
         HeldRequested = SignalTopic.FromRuntimeName<ConformanceHeldRequest>($"conformance.rr.{run}.held");
+        RefusedRequested = SignalTopic.FromRuntimeName<ConformanceRefusedRequest>($"conformance.rr.{run}.refused");
         PlainRequested = SignalTopic.FromRuntimeName<ConformancePlainRequest>($"conformance.rr.{run}.plain");
         Audited = SignalTopic.FromRuntimeName<ConformanceAuditMessage>($"conformance.rr.{run}.audit");
         Quoted = SignalTopic.FromRuntimeName<ConformanceQuote>($"conformance.rr.{run}.response");
@@ -263,6 +269,8 @@ internal sealed class RequestReplyConformanceContracts
     public SignalTopic<ConformanceFailingRequest> FailingRequested { get; }
 
     public SignalTopic<ConformanceHeldRequest> HeldRequested { get; }
+
+    public SignalTopic<ConformanceRefusedRequest> RefusedRequested { get; }
 
     public SignalTopic<ConformancePlainRequest> PlainRequested { get; }
 
@@ -280,6 +288,7 @@ internal sealed class RequestReplyConformanceContracts
         messaging.Message(QuoteRequested, MessageLanes.Queue);
         messaging.Message(FailingRequested, MessageLanes.Queue);
         messaging.Message(HeldRequested, MessageLanes.Queue);
+        messaging.Message(RefusedRequested, MessageLanes.Queue);
         messaging.Message(PlainRequested, MessageLanes.Queue);
         messaging.Message(Audited, MessageLanes.Queue);
         messaging.Message(Quoted, MessageLanes.Queue);

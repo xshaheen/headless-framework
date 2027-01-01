@@ -14,6 +14,9 @@ internal sealed record ConformanceFailingRequest(string Sku);
 /// <summary>A request whose responder waits for the scenario's release before it answers.</summary>
 internal sealed record ConformanceHeldRequest(string Sku);
 
+/// <summary>A request whose responder returns an error.</summary>
+internal sealed record ConformanceRefusedRequest(string Sku);
+
 /// <summary>A request whose only consumer is a plain consumer, not a responder.</summary>
 internal sealed record ConformancePlainRequest(string Sku);
 
@@ -48,7 +51,7 @@ internal sealed class ConformanceStockDesk(RequestReplyConformanceProbe probe)
 
     public const int Quantity = 7;
 
-    public ValueTask<ConformanceStock> RespondAsync(
+    public ValueTask<Result<ConformanceStock>> RespondAsync(
         ConsumeContext<ConformanceStockRequest> context,
         CancellationToken cancellationToken
     )
@@ -59,29 +62,32 @@ internal sealed class ConformanceStockDesk(RequestReplyConformanceProbe probe)
         ConformanceStock answer = sku.StartsWith(OutOfStockPrefix, StringComparison.Ordinal)
             ? new ConformanceOutOfStock(sku, RestockOn)
             : new ConformanceInStock(sku, Quantity);
-        return ValueTask.FromResult(answer);
+        return ValueTask.FromResult<Result<ConformanceStock>>(answer);
     }
 }
 
 internal sealed class ConformanceQuoteDesk(RequestReplyConformanceProbe probe)
     : IRespond<ConformanceQuoteRequest, ConformanceQuote>,
         IRespond<ConformanceFailingRequest, ConformanceQuote>,
-        IRespond<ConformanceHeldRequest, ConformanceQuote>
+        IRespond<ConformanceHeldRequest, ConformanceQuote>,
+        IRespond<ConformanceRefusedRequest, ConformanceQuote>
 {
     /// <summary>The reply header the quote responder sets, which the caller must read back unchanged.</summary>
     public const string SkuHeader = "x-conformance-sku";
 
-    public ValueTask<ConformanceQuote> RespondAsync(
+    public ValueTask<Result<ConformanceQuote>> RespondAsync(
         ConsumeContext<ConformanceQuoteRequest> context,
         CancellationToken cancellationToken
     )
     {
         probe.Record("quote:" + context.Message.Sku, context);
         context.SetResponseHeader(ConformanceQuoteDesk.SkuHeader, context.Message.Sku);
-        return ValueTask.FromResult(new ConformanceQuote(context.Message.Sku, context.TenantId));
+        return ValueTask.FromResult<Result<ConformanceQuote>>(
+            new ConformanceQuote(context.Message.Sku, context.TenantId)
+        );
     }
 
-    public ValueTask<ConformanceQuote> RespondAsync(
+    public ValueTask<Result<ConformanceQuote>> RespondAsync(
         ConsumeContext<ConformanceFailingRequest> context,
         CancellationToken cancellationToken
     )
@@ -90,7 +96,21 @@ internal sealed class ConformanceQuoteDesk(RequestReplyConformanceProbe probe)
         throw new ArgumentException("The pricing table has no row for this SKU.", nameof(context));
     }
 
-    public async ValueTask<ConformanceQuote> RespondAsync(
+    public ValueTask<Result<ConformanceQuote>> RespondAsync(
+        ConsumeContext<ConformanceRefusedRequest> context,
+        CancellationToken cancellationToken
+    )
+    {
+        probe.Record("refused:" + context.Message.Sku, context);
+        return ValueTask.FromResult<Result<ConformanceQuote>>(
+            new NotFoundError("conformance:sku_not_found", "The pricing table has no row for this SKU.")
+            {
+                Params = new Dictionary<string, object?>(StringComparer.Ordinal) { ["sku"] = context.Message.Sku },
+            }
+        );
+    }
+
+    public async ValueTask<Result<ConformanceQuote>> RespondAsync(
         ConsumeContext<ConformanceHeldRequest> context,
         CancellationToken cancellationToken
     )
@@ -149,19 +169,21 @@ internal sealed class RequestReplyConformanceModule : IMessagingModule
             "conformance.request-reply.quote-desk",
             _Respond<ConformanceHeldRequest>()
         );
+        catalog.AddQueueResponder<ConformanceQuoteDesk, ConformanceRefusedRequest, ConformanceQuote>(
+            "conformance.request-reply.quote-desk",
+            _Respond<ConformanceRefusedRequest>()
+        );
         catalog.AddQueueResponder<ConformanceStockDesk, ConformanceStockRequest, ConformanceStock>(
             "conformance.request-reply.stock-desk",
             static async (services, context, cancellationToken) =>
             {
                 var typed = (ConsumeContext<ConformanceStockRequest>)context;
-                typed.RecordReply(
+                return typed.RecordReply(
                     await ActivatorUtilities
                         .CreateInstance<ConformanceStockDesk>(services)
                         .RespondAsync(typed, cancellationToken)
                         .ConfigureAwait(false)
                 );
-
-                return Result.Success;
             }
         );
         catalog.AddQueueConsumer<ConformancePlainConsumer, ConformancePlainRequest>(
@@ -188,8 +210,6 @@ internal sealed class RequestReplyConformanceModule : IMessagingModule
                 (IRespond<TRequest, ConformanceQuote>)
                     (object)ActivatorUtilities.CreateInstance<ConformanceQuoteDesk>(services);
             var typed = (ConsumeContext<TRequest>)context;
-            typed.RecordReply(await responder.RespondAsync(typed, cancellationToken).ConfigureAwait(false));
-
-            return Result.Success;
+            return typed.RecordReply(await responder.RespondAsync(typed, cancellationToken).ConfigureAwait(false));
         };
 }

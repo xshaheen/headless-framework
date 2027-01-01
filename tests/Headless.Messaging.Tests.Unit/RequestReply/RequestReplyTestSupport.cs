@@ -7,7 +7,9 @@ using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
+using Headless.Messaging.RequestReply;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.RequestReply;
@@ -151,6 +153,12 @@ internal static class Replies
         var headers = _Headers(request, "fault");
         customize?.Invoke(headers);
         await _SendAsync(provider, request, new TransportMessage(headers, Encoding.UTF8.GetBytes(faultBody)));
+    }
+
+    public static async Task SendErrorAsync(IServiceProvider provider, TransportMessage request, Error error)
+    {
+        var headers = _Headers(request, ReplyProtocol.StatusError);
+        await _SendAsync(provider, request, new TransportMessage(headers, ReplyProtocol.WriteError(error)));
     }
 
     private static Dictionary<string, string?> _Headers(TransportMessage request, string status)

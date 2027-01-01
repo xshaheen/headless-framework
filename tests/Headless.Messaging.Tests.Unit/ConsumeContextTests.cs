@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 
 namespace Tests;
 
@@ -329,9 +330,10 @@ public sealed class ConsumeContextTests
         var reply = new ConcreteResponse("quoted");
 
         // when
-        context.RecordReply<IResponseContract>(reply);
+        var outcome = context.RecordReply<IResponseContract>(reply);
 
         // then
+        outcome.IsSuccess.Should().BeTrue();
         context.Reply.Should().BeSameAs(reply);
         context.ReplyType.Should().Be<IResponseContract>();
         context.Response.Should().BeNull();
@@ -339,17 +341,20 @@ public sealed class ConsumeContextTests
     }
 
     [Fact]
-    public void should_record_a_null_reply_as_a_reply()
+    public void should_return_the_error_of_a_responder_without_recording_a_reply()
     {
         // given
         var context = _CreateContext();
+        var error = new NotFoundError("quote:not_found", "There is no quote.");
 
         // when
-        context.RecordReply<ConcreteResponse>(null);
+        var outcome = context.RecordReply<ConcreteResponse>(error);
 
         // then
+        outcome.TryGetError(out var returned).Should().BeTrue();
+        returned.Should().BeSameAs(error);
         context.Reply.Should().BeNull();
-        context.ReplyType.Should().Be<ConcreteResponse>();
+        context.ReplyType.Should().BeNull();
     }
 
     [Fact]
@@ -371,7 +376,7 @@ public sealed class ConsumeContextTests
         context.MarkCompleted();
 
         // when
-        var act = () => context.RecordReply(new ConcreteResponse("too-late"));
+        var act = () => context.RecordReply<ConcreteResponse>(new ConcreteResponse("too-late"));
 
         // then
         act.Should().Throw<InvalidOperationException>();

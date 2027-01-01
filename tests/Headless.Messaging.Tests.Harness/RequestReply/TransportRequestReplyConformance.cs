@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Capabilities;
@@ -111,16 +112,70 @@ public static class TransportRequestReplyConformance
         );
 
         inStock
+            .GetValueOrThrow()
             .Should()
             .BeOfType<ConformanceInStock>()
             .Which.Should()
             .Be(new ConformanceInStock("sku-1", ConformanceStockDesk.Quantity));
         outOfStock
+            .GetValueOrThrow()
             .Should()
             .BeOfType<ConformanceOutOfStock>()
             .Which.Should()
             .Be(new ConformanceOutOfStock(outOfStockSku, ConformanceStockDesk.RestockOn));
         responder.Probe.Handled.Should().Equal("stock:sku-1", "stock:" + outOfStockSku);
+    }
+
+    /// <summary>
+    /// An error the responder returns reaches the caller as the same kind of error, with its code, message, and
+    /// parameters, through both methods of the request client, and the responder runs once per call.
+    /// </summary>
+    public static async Task AssertReturnedErrorReachesTheCallerAsync(
+        TransportProviderConformanceDriver driver,
+        CancellationToken cancellationToken
+    )
+    {
+        _RequireSupport(driver);
+        var contracts = new RequestReplyConformanceContracts();
+        await using var responder = await RequestReplyConformanceHost.StartResponderAsync(
+            driver,
+            contracts,
+            cancellationToken
+        );
+        await using var caller = await RequestReplyConformanceHost.StartCallerAsync(
+            driver,
+            contracts,
+            cancellationToken
+        );
+        var requests = caller.Services.GetRequiredService<IRequestClient>();
+
+        var response = await requests.RequestAsync<ConformanceRefusedRequest, ConformanceQuote>(
+            contracts.RefusedRequested,
+            new ConformanceRefusedRequest("sku-1"),
+            _Patient,
+            cancellationToken
+        );
+        var reply = await requests.GetReplyAsync<ConformanceRefusedRequest, ConformanceQuote>(
+            contracts.RefusedRequested,
+            new ConformanceRefusedRequest("sku-2"),
+            _Patient,
+            cancellationToken
+        );
+
+        response.TryGetError(out var responseError).Should().BeTrue();
+        var error = responseError.Should().BeOfType<NotFoundError>().Subject;
+        error.Code.Should().Be("conformance:sku_not_found");
+        error.Message.Should().Be("The pricing table has no row for this SKU.");
+        error.Params.Should().ContainKey("sku").WhoseValue.Should().Be("sku-1");
+        reply.TryGetError(out var replyError).Should().BeTrue();
+        replyError
+            .Should()
+            .BeOfType<NotFoundError>()
+            .Which.Params.Should()
+            .ContainKey("sku")
+            .WhoseValue.Should()
+            .Be("sku-2");
+        responder.Probe.Handled.Should().Equal("refused:sku-1", "refused:sku-2");
     }
 
     /// <summary>

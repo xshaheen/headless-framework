@@ -3,6 +3,7 @@
 using System.Reflection;
 using System.Runtime.Loader;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
@@ -90,11 +91,11 @@ public sealed class GeneratedDispatchTests : TestBase
         [QueueConsumer("pricing.get-quote")]
         public sealed class GetQuoteResponder(Tests.Messaging.DispatchProbe probe) : IRespond<GetQuote, Quote>
         {
-            async ValueTask<Quote> IRespond<GetQuote, Quote>.RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken)
+            async ValueTask<Result<Quote>> IRespond<GetQuote, Quote>.RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken)
             {
                 await Task.Yield();
                 probe.Calls.Add("quote:" + context.Message.Number);
-                return string.Equals(context.Message.Number, "NONE", StringComparison.Ordinal) ? null! : new Quote("Q-" + context.Message.Number);
+                return string.Equals(context.Message.Number, "NONE", StringComparison.Ordinal) ? new NotFoundError("quote:not_found", "There is no quote.") : new Quote("Q-" + context.Message.Number);
             }
         }
         """;
@@ -422,7 +423,7 @@ public sealed class GeneratedDispatchTests : TestBase
     }
 
     [Fact]
-    public async Task should_record_a_null_result_as_a_reply_so_messaging_can_tell_it_from_no_reply()
+    public async Task should_return_the_error_of_a_responder_without_recording_a_reply()
     {
         // given
         var declarations = _RegisterGeneratedModule(out var messageTypes);
@@ -431,11 +432,13 @@ public sealed class GeneratedDispatchTests : TestBase
         var context = _Context(messageTypes["GetQuote"], "NONE");
 
         // when
-        (await responder.Dispatch!(provider, context, AbortToken)).ThrowIfFailed();
+        var outcome = await responder.Dispatch!(provider, context, AbortToken);
 
         // then
+        outcome.TryGetError(out var error).Should().BeTrue();
+        error.Should().Be(new NotFoundError("quote:not_found", "There is no quote."));
         context.Reply.Should().BeNull();
-        context.ReplyType.Should().Be(messageTypes["Quote"]);
+        context.ReplyType.Should().BeNull();
     }
 
     [Fact]

@@ -3377,10 +3377,10 @@ public sealed record OrderSummary(Guid OrderId);
 [BusConsumer("orders.get")]
 public sealed class GetOrderResponder : IRespond<GetOrder, OrderSummary>
 {
-    public ValueTask<OrderSummary> RespondAsync(
+    public ValueTask<Result<OrderSummary>> RespondAsync(
         ConsumeContext<GetOrder> context,
         CancellationToken cancellationToken
-    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+    ) => ValueTask.FromResult<Result<OrderSummary>>(new OrderSummary(context.Message.OrderId));
 }
 ```
 
@@ -3394,10 +3394,10 @@ public sealed record OrderSummary(Guid OrderId);
 [QueueConsumer("orders.get")]
 public sealed class GetOrderResponder : IRespond<GetOrder, OrderSummary>
 {
-    public ValueTask<OrderSummary> RespondAsync(
+    public ValueTask<Result<OrderSummary>> RespondAsync(
         ConsumeContext<GetOrder> context,
         CancellationToken cancellationToken
-    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+    ) => ValueTask.FromResult<Result<OrderSummary>>(new OrderSummary(context.Message.OrderId));
 }
 ```
 
@@ -3420,10 +3420,10 @@ public sealed class GetOrderHandler : IConsume<GetOrder>, IRespond<GetOrder, Ord
     public ValueTask<Result> ConsumeAsync(ConsumeContext<GetOrder> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 
-    public ValueTask<OrderSummary> RespondAsync(
+    public ValueTask<Result<OrderSummary>> RespondAsync(
         ConsumeContext<GetOrder> context,
         CancellationToken cancellationToken
-    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+    ) => ValueTask.FromResult<Result<OrderSummary>>(new OrderSummary(context.Message.OrderId));
 }
 ```
 
@@ -3437,10 +3437,10 @@ public sealed record OrderSummary(Guid OrderId);
 [QueueConsumer("orders.get")]
 public sealed class GetOrderResponder : IRespond<GetOrder, OrderSummary>
 {
-    public ValueTask<OrderSummary> RespondAsync(
+    public ValueTask<Result<OrderSummary>> RespondAsync(
         ConsumeContext<GetOrder> context,
         CancellationToken cancellationToken
-    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+    ) => ValueTask.FromResult<Result<OrderSummary>>(new OrderSummary(context.Message.OrderId));
 }
 ```
 
@@ -3462,15 +3462,15 @@ public sealed record OrderDetails(Guid OrderId);
 [QueueConsumer("orders.get")]
 public sealed class GetOrderResponder : IRespond<GetOrder, OrderSummary>, IRespond<GetOrder, OrderDetails>
 {
-    ValueTask<OrderSummary> IRespond<GetOrder, OrderSummary>.RespondAsync(
+    ValueTask<Result<OrderSummary>> IRespond<GetOrder, OrderSummary>.RespondAsync(
         ConsumeContext<GetOrder> context,
         CancellationToken cancellationToken
-    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+    ) => ValueTask.FromResult<Result<OrderSummary>>(new OrderSummary(context.Message.OrderId));
 
-    ValueTask<OrderDetails> IRespond<GetOrder, OrderDetails>.RespondAsync(
+    ValueTask<Result<OrderDetails>> IRespond<GetOrder, OrderDetails>.RespondAsync(
         ConsumeContext<GetOrder> context,
         CancellationToken cancellationToken
-    ) => ValueTask.FromResult(new OrderDetails(context.Message.OrderId));
+    ) => ValueTask.FromResult<Result<OrderDetails>>(new OrderDetails(context.Message.OrderId));
 }
 ```
 
@@ -3486,10 +3486,10 @@ public sealed record OrderSummary(Guid OrderId);
 [QueueConsumer("orders.get-summary")]
 public sealed class GetOrderSummaryResponder : IRespond<GetOrderSummary, OrderSummary>
 {
-    public ValueTask<OrderSummary> RespondAsync(
+    public ValueTask<Result<OrderSummary>> RespondAsync(
         ConsumeContext<GetOrderSummary> context,
         CancellationToken cancellationToken
-    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+    ) => ValueTask.FromResult<Result<OrderSummary>>(new OrderSummary(context.Message.OrderId));
 }
 ```
 
@@ -3516,15 +3516,15 @@ public sealed record OrderDetails(Guid OrderId);
 [QueueConsumer("orders.get")]
 public sealed class GetOrderResponder : IRespond<GetOrder, OrderSummary>
 {
-    public ValueTask<OrderSummary> RespondAsync(
+    public ValueTask<Result<OrderSummary>> RespondAsync(
         ConsumeContext<GetOrder> context,
         CancellationToken cancellationToken
-    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+    ) => ValueTask.FromResult<Result<OrderSummary>>(new OrderSummary(context.Message.OrderId));
 }
 
 public sealed class OrderReader(IRequestClient client)
 {
-    public Task<OrderDetails> ReadAsync(Guid orderId, CancellationToken cancellationToken) =>
+    public Task<Result<OrderDetails>> ReadAsync(Guid orderId, CancellationToken cancellationToken) =>
         client.RequestAsync<GetOrder, OrderDetails>(
             OrderTopics.Get,
             new GetOrder(orderId),
@@ -3548,15 +3548,15 @@ public sealed record OrderSummary(Guid OrderId);
 [QueueConsumer("orders.get")]
 public sealed class GetOrderResponder : IRespond<GetOrder, OrderSummary>
 {
-    public ValueTask<OrderSummary> RespondAsync(
+    public ValueTask<Result<OrderSummary>> RespondAsync(
         ConsumeContext<GetOrder> context,
         CancellationToken cancellationToken
-    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+    ) => ValueTask.FromResult<Result<OrderSummary>>(new OrderSummary(context.Message.OrderId));
 }
 
 public sealed class OrderReader(IRequestClient client)
 {
-    public Task<OrderSummary> ReadAsync(Guid orderId, CancellationToken cancellationToken) =>
+    public Task<Result<OrderSummary>> ReadAsync(Guid orderId, CancellationToken cancellationToken) =>
         client.RequestAsync<GetOrder, OrderSummary>(
             OrderTopics.Get,
             new GetOrder(orderId),

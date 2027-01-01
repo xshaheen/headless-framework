@@ -60,7 +60,7 @@ public sealed class HostTopicCheckTests : TestBase
         [QueueConsumer("orders.desk")]
         public sealed class Desk : IRespond<Placed, Quote>
         {
-            public ValueTask<Quote> RespondAsync(ConsumeContext<Placed> context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result<Quote>> RespondAsync(ConsumeContext<Placed> context, CancellationToken cancellationToken) => default;
         }
         """;
 

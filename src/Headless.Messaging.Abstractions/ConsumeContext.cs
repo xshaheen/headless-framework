@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Text;
 using Headless.Checks;
+using Headless.Primitives;
 using Headless.UnitOfWork;
 
 namespace Headless.Messaging;
@@ -320,7 +321,7 @@ public record ConsumeContext
     }
 
     /// <summary>
-    /// Records the value an <see cref="IRespond{TRequest, TResponse}"/> responder returned, so messaging can reply to the
+    /// Records what an <see cref="IRespond{TRequest, TResponse}"/> responder returned, so messaging can reply to the
     /// request's caller. Generated dispatch calls this; application code does not.
     /// </summary>
     /// <remarks>
@@ -328,10 +329,11 @@ public record ConsumeContext
     /// new Bus message nobody awaits, while a reply goes only to the process that sent the request.
     /// </remarks>
     /// <typeparam name="TResponse">The responder's declared response type.</typeparam>
-    /// <param name="reply">The value the responder returned. May be <see langword="null"/>, which faults the request.</param>
+    /// <param name="reply">What the responder returned.</param>
+    /// <returns>The outcome of the dispatch: success, or the responder's error.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the context is completed.</exception>
     [EditorBrowsable(EditorBrowsableState.Never)]
-    public void RecordReply<TResponse>(TResponse? reply)
+    public Result RecordReply<TResponse>(Result<TResponse> reply)
         where TResponse : class
     {
         if (_isCompleted)
@@ -339,8 +341,15 @@ public record ConsumeContext
             throw new InvalidOperationException("ConsumeContext is read-only after the consumer has completed.");
         }
 
-        Reply = reply;
+        if (!reply.TryGetValue(out var response, out var error))
+        {
+            return error;
+        }
+
+        Reply = response;
         ReplyType = typeof(TResponse);
+
+        return Result.Success;
     }
 
     internal void MarkCompleted()

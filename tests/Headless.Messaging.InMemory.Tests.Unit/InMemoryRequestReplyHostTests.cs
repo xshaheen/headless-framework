@@ -201,16 +201,19 @@ public sealed class ResponderProbe
 
 public sealed class QuoteDesk(ResponderProbe probe) : IRespond<GetQuote, Quote>, IRespond<GetLegacyQuote, Quote>
 {
-    public ValueTask<Quote> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken)
+    public ValueTask<Result<Quote>> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken)
     {
         probe.Handled.Enqueue("quote:" + context.Message.Sku);
-        return ValueTask.FromResult(new Quote(context.Message.Sku, 42m));
+        return ValueTask.FromResult<Result<Quote>>(new Quote(context.Message.Sku, 42m));
     }
 
-    public ValueTask<Quote> RespondAsync(ConsumeContext<GetLegacyQuote> context, CancellationToken cancellationToken)
+    public ValueTask<Result<Quote>> RespondAsync(
+        ConsumeContext<GetLegacyQuote> context,
+        CancellationToken cancellationToken
+    )
     {
         probe.Handled.Enqueue("legacy:" + context.Message.Sku);
-        return ValueTask.FromResult(new Quote(context.Message.Sku, 1m));
+        return ValueTask.FromResult<Result<Quote>>(new Quote(context.Message.Sku, 1m));
     }
 }
 
@@ -232,8 +235,6 @@ public sealed class PricingModule : IMessagingModule
         {
             var responder = (IRespond<TRequest, Quote>)(object)ActivatorUtilities.CreateInstance<QuoteDesk>(services);
             var typed = (ConsumeContext<TRequest>)context;
-            typed.RecordReply(await responder.RespondAsync(typed, cancellationToken).ConfigureAwait(false));
-
-            return Result.Success;
+            return typed.RecordReply(await responder.RespondAsync(typed, cancellationToken).ConfigureAwait(false));
         };
 }

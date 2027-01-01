@@ -295,15 +295,14 @@ internal static class MessagingSourceEmitter
         }
 
         // The reply is recorded under the declared response type, which names the reply's contract, rather than the
-        // runtime type of the returned value. A null result is recorded too, so messaging can tell it from no reply.
+        // runtime type of the returned value.
         foreach (var responder in consumer.Responders)
         {
             writer.AppendLine($"case {_ConsumeContext}<{responder.RequestTypeName}> typed:");
             writer.IncreaseIndentation();
             writer.AppendLine(
-                $"typed.RecordReply<{responder.ResponseTypeName}>(await (({_Respond}<{responder.RequestTypeName}, {responder.ResponseTypeName}>)consumer).RespondAsync(typed, cancellationToken).ConfigureAwait(false));"
+                $"return typed.RecordReply<{responder.ResponseTypeName}>(await (({_Respond}<{responder.RequestTypeName}, {responder.ResponseTypeName}>)consumer).RespondAsync(typed, cancellationToken).ConfigureAwait(false));"
             );
-            writer.AppendLine($"return {_Result}.Success;");
             writer.RemoveIndentations();
         }
 

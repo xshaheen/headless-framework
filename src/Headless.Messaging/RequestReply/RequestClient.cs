@@ -3,6 +3,7 @@
 using System.Globalization;
 using Headless.Checks;
 using Headless.Messaging.Internal;
+using Headless.Primitives;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Messaging.RequestReply;
@@ -25,7 +26,7 @@ internal sealed class RequestClient(
 
     private readonly TimeSpan _defaultTimeout = messagingOptions.Value.RequestReply.DefaultTimeout;
 
-    public async Task<TResponse> RequestAsync<TRequest, TResponse>(
+    public async Task<Result<TResponse>> RequestAsync<TRequest, TResponse>(
         SignalTopic<TRequest> topic,
         TRequest request,
         RequestOptions? options = null,
@@ -36,10 +37,10 @@ internal sealed class RequestClient(
     {
         var reply = await GetReplyAsync<TRequest, TResponse>(topic, request, options, cancellationToken)
             .ConfigureAwait(false);
-        return reply.Message;
+        return reply.Map(static received => received.Message);
     }
 
-    public async Task<Reply<TResponse>> GetReplyAsync<TRequest, TResponse>(
+    public async Task<Result<Reply<TResponse>>> GetReplyAsync<TRequest, TResponse>(
         SignalTopic<TRequest> topic,
         TRequest request,
         RequestOptions? options = null,
@@ -82,7 +83,9 @@ internal sealed class RequestClient(
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            outcome = MessagingMetrics.RequestOutcomeReplied;
+            outcome = reply.IsSuccess
+                ? MessagingMetrics.RequestOutcomeReplied
+                : MessagingMetrics.RequestOutcomeReturnedError;
             return reply;
         }
         catch (Exception e)
@@ -128,7 +131,7 @@ internal sealed class RequestClient(
         return remaining.Min(timeout);
     }
 
-    private async Task<Reply<TResponse>> _RequestAsync<TRequest, TResponse>(
+    private async Task<Result<Reply<TResponse>>> _RequestAsync<TRequest, TResponse>(
         SignalTopic<TRequest> topic,
         TRequest request,
         RequestOptions? options,
@@ -202,7 +205,7 @@ internal sealed class RequestClient(
             // of a send whose connection the stop closed: the broker may have taken the request either way. The outcome is
             // the abort, or a reply that came first.
             sending.Forget();
-            return _ToReply<TResponse>(await call.Outcome.ConfigureAwait(false));
+            return (await call.Outcome.ConfigureAwait(false)).Map(_ToReply<TResponse>);
         }
 
         PublishReceipt receipt;
@@ -214,7 +217,7 @@ internal sealed class RequestClient(
         {
             // The transport publish timed out, not the caller: the broker may have taken the request, so its reply can
             // still arrive. The call stays armed and ends with that reply or with its own timeout.
-            return _ToReply<TResponse>(await call.Outcome.ConfigureAwait(false));
+            return (await call.Outcome.ConfigureAwait(false)).Map(_ToReply<TResponse>);
         }
         catch (MessageSendFailedException e)
         {
@@ -240,7 +243,7 @@ internal sealed class RequestClient(
             );
         }
 
-        return _ToReply<TResponse>(await call.Outcome.ConfigureAwait(false));
+        return (await call.Outcome.ConfigureAwait(false)).Map(_ToReply<TResponse>);
     }
 
     private static Reply<TResponse> _ToReply<TResponse>(ReceivedReply received)

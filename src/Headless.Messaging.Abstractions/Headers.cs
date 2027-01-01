@@ -235,8 +235,9 @@ public static class Headers
     public const string InReplyTo = "headless-in-reply-to";
 
     /// <summary>
-    /// Outcome a reply reports: <c>"ok"</c> when the body is the response, or <c>"fault"</c> when the body describes a
-    /// failure with a <c>RequestFaultCodes</c> code. This header is framework-owned and cannot be overridden.
+    /// Outcome a reply reports: <c>"ok"</c> when the body is the response, <c>"error"</c> when it is the error the
+    /// responder returned, or <c>"fault"</c> when it describes a failure with a <c>RequestFaultCodes</c> code. This
+    /// header is framework-owned and cannot be overridden.
     /// Value: "headless-reply-status"
     /// </summary>
     public const string ReplyStatus = "headless-reply-status";

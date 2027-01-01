@@ -18,6 +18,7 @@ public sealed class RequestCallCheckTests : TestBase
         using System.Threading;
         using System.Threading.Tasks;
         using Headless.Messaging;
+        using Headless.Primitives;
 
         """;
 
@@ -42,7 +43,7 @@ public sealed class RequestCallCheckTests : TestBase
             [QueueConsumer("pricing.get-quote")]
             public sealed class GetQuoteResponder : IRespond<GetQuote, Quote>
             {
-                public ValueTask<Quote> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
+                public ValueTask<Result<Quote>> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
                     new(new Quote(1m));
             }
         }
@@ -179,7 +180,7 @@ public sealed class RequestCallCheckTests : TestBase
                         where TRequest : class
                         where TResponse : class
                     {
-                        public abstract ValueTask<TResponse> RespondAsync(ConsumeContext<TRequest> context, CancellationToken cancellationToken);
+                        public abstract ValueTask<Result<TResponse>> RespondAsync(ConsumeContext<TRequest> context, CancellationToken cancellationToken);
                     }
                 }
                 """;
@@ -189,7 +190,7 @@ public sealed class RequestCallCheckTests : TestBase
                 [QueueConsumer("pricing.get-quote")]
                 public sealed class GetQuoteResponder : Bases.Responder<GetQuote, Quote>
                 {
-                    public override ValueTask<Quote> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
+                    public override ValueTask<Result<Quote>> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
                         new(new Quote(1m));
                 }
             }
@@ -271,7 +272,7 @@ public sealed class RequestCallCheckTests : TestBase
                 {
                     public sealed class Pricing(IRequestClient? requests)
                     {
-                        public Task<global::Pricing.OtherQuote>? QuoteAsync() =>
+                        public Task<global::Headless.Primitives.Result<global::Pricing.OtherQuote>>? QuoteAsync() =>
                             requests?.RequestAsync<global::Pricing.GetQuote, global::Pricing.OtherQuote>(global::Pricing.PricingTopics.GetQuote, new global::Pricing.GetQuote("sku"));
                     }
                 }
@@ -297,7 +298,7 @@ public sealed class RequestCallCheckTests : TestBase
                 {
                     public sealed class Requests(IRequestClient requests)
                     {
-                        public Task<TResponse> SendAsync<TRequest, TResponse>(SignalTopic<TRequest> topic, TRequest request)
+                        public Task<global::Headless.Primitives.Result<TResponse>> SendAsync<TRequest, TResponse>(SignalTopic<TRequest> topic, TRequest request)
                             where TRequest : class
                             where TResponse : class => requests.RequestAsync<TRequest, TResponse>(topic, request);
                     }
@@ -382,7 +383,7 @@ public sealed class RequestCallCheckTests : TestBase
         {
             public sealed class CheckoutPricing(IRequestClient requests)
             {
-                public Task<Reply<global::{{responseType}}>> QuoteAsync(CancellationToken cancellationToken) =>
+                public Task<global::Headless.Primitives.Result<Reply<global::{{responseType}}>>> QuoteAsync(CancellationToken cancellationToken) =>
                     requests.GetReplyAsync<global::Pricing.GetQuote, global::{{responseType}}>(global::Pricing.PricingTopics.GetQuote, new global::Pricing.GetQuote("sku"), cancellationToken: cancellationToken);
             }
         }
@@ -397,7 +398,7 @@ public sealed class RequestCallCheckTests : TestBase
         {
             public sealed class CheckoutPricing(IRequestClient requests)
             {
-                public Task<global::{{responseType}}> QuoteAsync(CancellationToken cancellationToken) =>
+                public Task<global::Headless.Primitives.Result<global::{{responseType}}>> QuoteAsync(CancellationToken cancellationToken) =>
                     requests.RequestAsync<global::Pricing.GetQuote, global::{{responseType}}>(global::Pricing.PricingTopics.GetQuote, new global::Pricing.GetQuote("sku"), cancellationToken: cancellationToken);
             }
         }
