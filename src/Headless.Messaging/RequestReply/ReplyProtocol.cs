@@ -3,20 +3,25 @@
 using System.Text.Json.Serialization;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 
 namespace Headless.Messaging.RequestReply;
 
 /// <summary>
-/// The reply envelope both sides of a request agree on: the <see cref="Headers.ReplyStatus"/> values and the fault body.
+/// The reply envelope both sides of a request agree on: the <see cref="Headers.ReplyStatus"/> values, and the bodies of an
+/// error and a fault.
 /// </summary>
 /// <remarks>
-/// The fault body is framework-owned, so it is written with fixed JSON settings rather than the host serializer: two
-/// hosts with different serializer settings, or a custom serializer, still read each other's faults.
+/// Both bodies are framework-owned, so they are written with fixed JSON settings rather than the host serializer: two
+/// hosts with different serializer settings, or a custom serializer, still read each other's errors and faults.
 /// </remarks>
 internal static class ReplyProtocol
 {
     /// <summary>The <see cref="Headers.ReplyStatus"/> of a reply whose body is the response.</summary>
     public const string StatusOk = "ok";
+
+    /// <summary>The <see cref="Headers.ReplyStatus"/> of a reply whose body is a <see cref="ReplyError"/>.</summary>
+    public const string StatusError = "error";
 
     /// <summary>The <see cref="Headers.ReplyStatus"/> of a reply whose body is a <see cref="ReplyFault"/>.</summary>
     public const string StatusFault = "fault";
@@ -28,7 +33,7 @@ internal static class ReplyProtocol
     private const int _MaxFaultCodeLength = 64;
     private const int _MaxFaultExceptionTypeLength = 256;
 
-    private static readonly JsonSerializerOptions _FaultJsonOptions = new()
+    private static readonly JsonSerializerOptions _JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
@@ -44,10 +49,34 @@ internal static class ReplyProtocol
         return LogSanitizer.Sanitize(requestId, ReplyAddresses.MaxLength);
     }
 
+    /// <summary>Serializes the error a responder returned. It is never empty, so every transport carries it.</summary>
+    public static byte[] WriteError(Error error)
+    {
+        return JsonSerializer.SerializeToUtf8Bytes(ReplyError.From(error), _JsonOptions);
+    }
+
+    /// <summary>Reads an error body, or returns <see langword="null"/> when the body is not a readable error.</summary>
+    public static Error? ReadError(ReadOnlyMemory<byte> body)
+    {
+        if (body.IsEmpty)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<ReplyError>(body.Span, _JsonOptions)?.ToError();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Serializes a fault body. It is never empty, so every transport carries it.</summary>
     public static byte[] WriteFault(ReplyFault fault)
     {
-        return JsonSerializer.SerializeToUtf8Bytes(fault, _FaultJsonOptions);
+        return JsonSerializer.SerializeToUtf8Bytes(fault, _JsonOptions);
     }
 
     /// <summary>
@@ -68,7 +97,7 @@ internal static class ReplyProtocol
         ReplyFault? fault;
         try
         {
-            fault = JsonSerializer.Deserialize<ReplyFault>(body.Span, _FaultJsonOptions);
+            fault = JsonSerializer.Deserialize<ReplyFault>(body.Span, _JsonOptions);
         }
         catch (JsonException)
         {

@@ -259,7 +259,7 @@ public sealed class RetryPolicyOptions
     /// <see cref="MessageTerminalReason.PermanentFailure"/>: a failure the publish retry classification calls
     /// non-retryable, a send the transport reports as <see cref="OperateResult.IsPermanent"/>, a consumer fail rule, the built-in permanent set (for example an argument validation error), a
     /// payload that fails to deserialize, a runtime subscription no host attached within
-    /// <see cref="MessagingOptions.MissingSubscriptionTimeout"/>, a responder's null response, or a message poisoned on
+    /// <see cref="MessagingOptions.MissingSubscriptionTimeout"/>, a responder that ended without a response, or a message poisoned on
     /// arrival.
     /// </description></item>
     /// <item><description>

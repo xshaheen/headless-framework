@@ -48,8 +48,7 @@ namespace Messaging.SourceGenerator.Tests
                         case global::Headless.Messaging.ConsumeContext<global::Pricing.RefreshPrices> typed:
                             return await ((global::Headless.Messaging.IConsume<global::Pricing.RefreshPrices>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
                         case global::Headless.Messaging.ConsumeContext<global::Pricing.GetPriceList> typed:
-                            typed.RecordReply<global::Pricing.PriceList>(await ((global::Headless.Messaging.IRespond<global::Pricing.GetPriceList, global::Pricing.PriceList>)consumer).RespondAsync(typed, cancellationToken).ConfigureAwait(false));
-                            return global::Headless.Primitives.Result.Success;
+                            return typed.RecordReply<global::Pricing.PriceList>(await ((global::Headless.Messaging.IRespond<global::Pricing.GetPriceList, global::Pricing.PriceList>)consumer).RespondAsync(typed, cancellationToken).ConfigureAwait(false));
                         default:
                             throw new global::System.InvalidOperationException("Consumer Pricing.PricingDesk does not consume " + context.MessageType.FullName + ".");
                     }
@@ -90,8 +89,7 @@ namespace Messaging.SourceGenerator.Tests
             switch (context)
             {
                 case global::Headless.Messaging.ConsumeContext<global::Pricing.GetQuote> typed:
-                    typed.RecordReply<global::Pricing.Quote>(await ((global::Headless.Messaging.IRespond<global::Pricing.GetQuote, global::Pricing.Quote>)consumer).RespondAsync(typed, cancellationToken).ConfigureAwait(false));
-                    return global::Headless.Primitives.Result.Success;
+                    return typed.RecordReply<global::Pricing.Quote>(await ((global::Headless.Messaging.IRespond<global::Pricing.GetQuote, global::Pricing.Quote>)consumer).RespondAsync(typed, cancellationToken).ConfigureAwait(false));
                 default:
                     throw new global::System.InvalidOperationException("Consumer Pricing.GetQuoteResponder does not consume " + context.MessageType.FullName + ".");
             }

@@ -279,10 +279,10 @@ public sealed class SubscribeExecutorCancellationTests : TestBase
         var invoker = Substitute.For<ISubscribeInvoker>();
         invoker
             .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
-            .Returns<Task<ConsumerExecutedResult>>(async _ =>
+            .Returns<Task<ConsumerExecutedResult>>(async __ =>
             {
                 awaiting.TrySetResult();
-                await call.Outcome;
+                _ = await call.Outcome;
                 return new ConsumerExecutedResult(null, null, "message-id", null, null);
             });
 

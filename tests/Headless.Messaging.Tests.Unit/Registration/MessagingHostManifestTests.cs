@@ -552,10 +552,10 @@ public sealed class MessagingHostManifestTests : TestBase
 
     public sealed class DescribedQuoteDesk : IRespond<DescribedQuoteRequest, DescribedQuote>
     {
-        public ValueTask<DescribedQuote> RespondAsync(
+        public ValueTask<Result<DescribedQuote>> RespondAsync(
             ConsumeContext<DescribedQuoteRequest> context,
             CancellationToken cancellationToken
-        ) => ValueTask.FromResult(new DescribedQuote(1m));
+        ) => ValueTask.FromResult<Result<DescribedQuote>>(new DescribedQuote(1m));
     }
 
     /// <summary>One Queue responder, which answers through <c>RespondAsync</c> rather than <c>ConsumeAsync</c>.</summary>

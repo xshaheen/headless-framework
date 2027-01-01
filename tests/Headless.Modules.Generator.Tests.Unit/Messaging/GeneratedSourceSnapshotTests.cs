@@ -141,14 +141,14 @@ public sealed class GeneratedSourceSnapshotTests
             [QueueConsumer("pricing.get-quote")]
             public sealed class GetQuoteResponder : IRespond<GetQuote, Quote>
             {
-                public ValueTask<Quote> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
+                public ValueTask<Result<Quote>> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
                     new(new Quote(1m));
             }
 
             [QueueConsumer("pricing.desk")]
             public sealed class PricingDesk : IRespond<GetPriceList, PriceList>, IConsume<RefreshPrices>, IConsumerLifecycle, IAsyncDisposable
             {
-                ValueTask<PriceList> IRespond<GetPriceList, PriceList>.RespondAsync(ConsumeContext<GetPriceList> context, CancellationToken cancellationToken) =>
+                ValueTask<Result<PriceList>> IRespond<GetPriceList, PriceList>.RespondAsync(ConsumeContext<GetPriceList> context, CancellationToken cancellationToken) =>
                     new(new PriceList(2));
                 public ValueTask<Result> ConsumeAsync(ConsumeContext<RefreshPrices> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 public ValueTask OnStartingAsync(CancellationToken cancellationToken) => default;

@@ -9,6 +9,7 @@ using Headless.Messaging.Processor;
 using Headless.Messaging.RequestReply;
 using Headless.Messaging.Retry;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -789,7 +790,7 @@ internal sealed class SubscribeExecutor(
         }
         catch (Exception ex) when (_HasCause<ResponderNullResponseException>(ex))
         {
-            // Retrying cannot turn a null response into one, so the request ends here, whatever the host's retry
+            // Retrying cannot produce the missing response, so the request ends here, whatever the host's retry
             // classification says, and its caller gets the null_response fault.
             logger.ConsumerExecuteFailed(
                 ex,
@@ -1242,7 +1243,7 @@ internal sealed class SubscribeExecutor(
             && _GetResponderReplies() is { } replies
         )
         {
-            await replies.SendFaultAsync(message.Origin, ResponderReplies.FaultCodeFor(ex), ex).ConfigureAwait(false);
+            await replies.SendFailureAsync(message.Origin, ex).ConfigureAwait(false);
         }
 
         // Every terminal write that landed reaches the callback once: a spent budget, a permanent failure, and an
@@ -1583,7 +1584,8 @@ internal sealed class SubscribeExecutor(
             return null;
         }
 
-        // A responder that returned null and one whose dispatch recorded nothing both leave the caller without an answer.
+        // A middleware that turned the responder's error into a success, and a dispatch that recorded nothing, both leave
+        // the caller without an answer.
         if (result.Reply is null)
         {
             throw new ResponderNullResponseException(descriptor.ConsumerType);

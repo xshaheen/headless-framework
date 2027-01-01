@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using Headless.Primitives;
 
 namespace Headless.Messaging.RequestReply;
 
@@ -307,7 +308,7 @@ internal sealed class PendingRequestEntry(string requestId, PendingRequest call)
 /// <summary>One call waiting for its reply. Exactly one terminal transition wins; every other one is a no-op.</summary>
 internal sealed class PendingRequest
 {
-    private readonly TaskCompletionSource<ReceivedReply> _outcome = new(
+    private readonly TaskCompletionSource<Result<ReceivedReply>> _outcome = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
 
@@ -366,7 +367,7 @@ internal sealed class PendingRequest
     public string? TenantId => Volatile.Read(ref _tenantId);
 
     /// <summary>Completes with the received reply, or faults with the call's typed exception.</summary>
-    public Task<ReceivedReply> Outcome => _outcome.Task;
+    public Task<Result<ReceivedReply>> Outcome => _outcome.Task;
 
     /// <summary>Records the final envelope's tenant, before the request leaves the process.</summary>
     public void Prepare(string? tenantId)
@@ -451,7 +452,7 @@ internal sealed class PendingRequest
     }
 
     /// <summary>Completes a call this thread claimed with <see cref="TryClaimForReply"/>.</summary>
-    public void CompleteClaimed(ReceivedReply reply)
+    public void CompleteClaimed(Result<ReceivedReply> reply)
     {
         _outcome.TrySetResult(reply);
     }

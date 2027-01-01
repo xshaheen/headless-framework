@@ -754,10 +754,10 @@ public sealed class QuoteBatchDesk : IConsumeBatch<BatchOrderPlaced>, IRespond<B
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);
 
-    public ValueTask<BatchQuote> RespondAsync(
+    public ValueTask<Result<BatchQuote>> RespondAsync(
         ConsumeContext<BatchQuoteRequest> context,
         CancellationToken cancellationToken
-    ) => ValueTask.FromResult(new BatchQuote(1));
+    ) => ValueTask.FromResult<Result<BatchQuote>>(new BatchQuote(1));
 }
 
 /// <summary>A single-message consumer of the message <see cref="OrderBatchProjection"/> handles in batches.</summary>

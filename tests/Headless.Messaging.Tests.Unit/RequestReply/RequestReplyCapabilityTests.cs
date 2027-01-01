@@ -232,9 +232,12 @@ public sealed class RequestReplyCapabilityTests : TestBase
 
     private sealed class GetQuoteResponder : IRespond<GetQuote, Quote>
     {
-        public ValueTask<Quote> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken)
+        public ValueTask<Result<Quote>> RespondAsync(
+            ConsumeContext<GetQuote> context,
+            CancellationToken cancellationToken
+        )
         {
-            return ValueTask.FromResult(new Quote(1m));
+            return ValueTask.FromResult<Result<Quote>>(new Quote(1m));
         }
     }
 }

@@ -95,7 +95,7 @@ public sealed class ExpiredRequestTests : TestBase
             .Be(0);
     }
 
-    private static Task<ExpiringQuote> _RequestAsync(SimulationHost host, string sku)
+    private static Task<Result<ExpiringQuote>> _RequestAsync(SimulationHost host, string sku)
     {
         return host.GetRequiredService<IRequestClient>()
             .RequestAsync<ExpiringQuoteRequest, ExpiringQuote>(
@@ -177,7 +177,7 @@ public sealed class ExpiringQuoteDesk : IRespond<ExpiringQuoteRequest, ExpiringQ
 
     public int Attempts => Volatile.Read(ref _attempts);
 
-    public async ValueTask<ExpiringQuote> RespondAsync(
+    public async ValueTask<Result<ExpiringQuote>> RespondAsync(
         ConsumeContext<ExpiringQuoteRequest> context,
         CancellationToken cancellationToken
     )
@@ -232,9 +232,7 @@ internal sealed class ExpiringQuoteModule : IMessagingModule
                     .GetRequiredService<ExpiringQuoteDesk>()
                     .RespondAsync(typed, cancellationToken)
                     .ConfigureAwait(false);
-                typed.RecordReply(reply);
-
-                return Result.Success;
+                return typed.RecordReply(reply);
             }
         );
     }

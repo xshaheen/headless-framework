@@ -2938,10 +2938,10 @@ public sealed class ConsumerRegisterTests : TestBase
     {
         public const string Identity = "tests.consumer-register.queue-responder";
 
-        public ValueTask<BootstrapReadyReply> RespondAsync(
+        public ValueTask<Result<BootstrapReadyReply>> RespondAsync(
             ConsumeContext<BootstrapReadyMessage> context,
             CancellationToken cancellationToken
-        ) => ValueTask.FromResult(new BootstrapReadyReply());
+        ) => ValueTask.FromResult<Result<BootstrapReadyReply>>(new BootstrapReadyReply());
     }
 
     private sealed class QueueResponderModule : IMessagingModule

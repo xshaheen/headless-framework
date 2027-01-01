@@ -214,6 +214,108 @@ public sealed class SubscribeExecutorReplyTests : TestBase
     }
 
     [Fact]
+    public async Task should_reply_with_the_returned_error_after_one_attempt_and_the_failed_write()
+    {
+        // given
+        await using var host = ResponderExecutorHost.Create(realInvoker: true);
+        var error = new NotFoundError("quote:not_found", "There is no quote.");
+        var repliesAtFailedWrite = -1;
+        host.OnStateWrite(StatusName.Failed, () => repliesAtFailedWrite = host.Replies.Sent.Count);
+        var attempts = 0;
+        var message = host.Request(TimeSpan.FromSeconds(30), tenantId: "tenant-a", correlationId: "chain-1");
+
+        // when
+        var result = await host.ExecuteAsync(
+            message,
+            AbortToken,
+            ResponderExecutorHost.ResponderDescriptor(_Returning(error, () => attempts++))
+        );
+
+        // then
+        result.Succeeded.Should().BeFalse();
+        attempts.Should().Be(1, "a retry cannot change an expected error");
+        repliesAtFailedWrite.Should().Be(0, "the reply leaves only after the failed write");
+        host.StateWrites().Should().ContainSingle().Which.Should().Be((StatusName.Failed, (RetryDelay?)null));
+        host.Exhausted.Should().ContainSingle().Which.Reason.Should().Be(MessageTerminalReason.PermanentFailure);
+        var (_, reply) = host.Replies.Sent.Should().ContainSingle().Subject;
+        reply.Headers[Headers.ReplyStatus].Should().Be(ReplyProtocol.StatusError);
+        reply.Headers[Headers.InReplyTo].Should().Be(message.Origin.Headers[Headers.RequestId]);
+        reply.Headers[Headers.TenantId].Should().Be("tenant-a");
+        reply.Headers[Headers.CorrelationId].Should().Be("chain-1");
+        reply.Headers.Should().NotContainKey(Headers.MessageName);
+        ReplyProtocol.ReadError(reply.Body).Should().Be(error);
+    }
+
+    [Fact]
+    public async Task should_spend_the_immediate_retries_before_it_replies_with_a_transient_error()
+    {
+        // given
+        await using var host = ResponderExecutorHost.Create(realInvoker: true);
+        var attempts = 0;
+        var descriptor = ResponderExecutorHost.ResponderDescriptor(
+            _Returning(new UnavailableError("pricing:down", "Pricing is down."), () => attempts++),
+            new FailurePolicyBuilder().Immediate(2).Build()
+        );
+
+        // when
+        await host.ExecuteAsync(host.Request(TimeSpan.FromSeconds(30)), AbortToken, descriptor);
+
+        // then
+        attempts.Should().Be(3);
+        host.Exhausted.Should().ContainSingle().Which.Reason.Should().Be(MessageTerminalReason.RetriesExhausted);
+        var (_, reply) = host.Replies.Sent.Should().ContainSingle().Subject;
+        ReplyProtocol
+            .ReadError(reply.Body)
+            .Should()
+            .BeOfType<UnavailableError>()
+            .Which.Code.Should()
+            .Be("pricing:down");
+    }
+
+    [Fact]
+    public async Task should_fault_when_the_returned_error_cannot_be_written()
+    {
+        // given — a parameter JSON cannot write
+        await using var host = ResponderExecutorHost.Create(realInvoker: true);
+        var error = new NotFoundError("quote:not_found", "There is no quote.")
+        {
+            Params = new Dictionary<string, object?>(StringComparer.Ordinal) { ["type"] = typeof(PriceQuote) },
+        };
+
+        // when
+        await host.ExecuteAsync(
+            host.Request(TimeSpan.FromSeconds(30)),
+            AbortToken,
+            ResponderExecutorHost.ResponderDescriptor(_Returning(error))
+        );
+
+        // then — the caller learns of the failure instead of waiting out its timeout
+        host.Replies.Sent.Should().ContainSingle();
+        host.FaultCodes().Should().Equal(RequestFaultCodes.HandlerFailed);
+    }
+
+    [Fact]
+    public async Task should_fault_when_the_responder_throws_an_error_instead_of_returning_it()
+    {
+        // given
+        await using var host = ResponderExecutorHost.Create(realInvoker: true);
+
+        // when
+        await host.ExecuteAsync(
+            host.Request(TimeSpan.FromSeconds(30)),
+            AbortToken,
+            ResponderExecutorHost.ResponderDescriptor(
+                static (_, _, _) => throw new NotFoundError("quote:not_found", "There is no quote."),
+                new FailurePolicyBuilder().Immediate(1).Build()
+            )
+        );
+
+        // then
+        host.Replies.Sent.Should().ContainSingle();
+        host.FaultCodes().Should().Equal(RequestFaultCodes.HandlerFailed);
+    }
+
+    [Fact]
     public async Task should_not_fault_when_the_terminal_write_finds_the_row_already_terminal()
     {
         // given
@@ -228,7 +330,7 @@ public sealed class SubscribeExecutorReplyTests : TestBase
     }
 
     [Fact]
-    public async Task should_fault_with_null_response_after_one_attempt_when_the_responder_returns_null()
+    public async Task should_fault_with_null_response_after_one_attempt_when_the_attempt_ends_without_a_response()
     {
         // given — the failure policy would retry a transient failure, but a null response is not one
         await using var host = ResponderExecutorHost.Create();
@@ -386,8 +488,9 @@ public sealed class SubscribeExecutorReplyTests : TestBase
             (services, context, _) =>
             {
                 observedTenant = services.GetRequiredService<ICurrentTenant>().Id;
-                ((ConsumeContext<PriceQuoteRequest>)context).RecordReply(new PriceQuote(1));
-                return ValueTask.FromResult(Result.Success);
+                return ValueTask.FromResult(
+                    ((ConsumeContext<PriceQuoteRequest>)context).RecordReply<PriceQuote>(new PriceQuote(1))
+                );
             }
         );
 
@@ -489,6 +592,15 @@ public sealed class SubscribeExecutorReplyTests : TestBase
         runner!.TenantAtStart.Should().Be("tenant-a", "the inbox runner resolves under the envelope tenant");
         observedTenant.Should().Be("tenant-a");
         host.Provider.GetRequiredService<ICurrentTenant>().Id.Should().BeNull("the tenant scope ends with the attempt");
+    }
+
+    private static MessageConsumerDispatch _Returning(Error error, Action? onAttempt = null)
+    {
+        return (_, context, _) =>
+        {
+            onAttempt?.Invoke();
+            return ValueTask.FromResult(((ConsumeContext<PriceQuoteRequest>)context).RecordReply<PriceQuote>(error));
+        };
     }
 
     [Fact]

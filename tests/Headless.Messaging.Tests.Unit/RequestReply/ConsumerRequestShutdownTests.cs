@@ -34,7 +34,7 @@ public sealed class ConsumerRequestShutdownTests : TestBase
                 if (attempt == 1)
                 {
                     running!.Faults.HangPublishes(1);
-                    await running
+                    _ = await running
                         .GetRequiredService<IRequestClient>()
                         .RequestAsync<ExpiringQuoteRequest, ExpiringQuote>(
                             ExpiringQuoteRequest.Topic,

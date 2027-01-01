@@ -2,6 +2,7 @@
 
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Messaging.RequestReply;
@@ -59,8 +60,8 @@ internal sealed class ReplyDispatcher(
 
         try
         {
-            var response = await _ReadResponseAsync(request, reply, cancellationToken).ConfigureAwait(false);
-            request.CompleteClaimed(response);
+            var outcome = await _ReadReplyAsync(request, reply, cancellationToken).ConfigureAwait(false);
+            request.CompleteClaimed(outcome);
         }
         catch (RequestReplyException e)
         {
@@ -84,13 +85,20 @@ internal sealed class ReplyDispatcher(
         }
     }
 
-    private async ValueTask<ReceivedReply> _ReadResponseAsync(
+    private async ValueTask<Result<ReceivedReply>> _ReadReplyAsync(
         PendingRequest request,
         TransportMessage reply,
         CancellationToken cancellationToken
     )
     {
         reply.Headers.TryGetValue(Headers.ReplyStatus, out var status);
+
+        if (string.Equals(status, ReplyProtocol.StatusError, StringComparison.Ordinal))
+        {
+            // An unreadable error body still means the responder failed; the generic fault says so without guessing.
+            return ReplyProtocol.ReadError(reply.Body)
+                ?? throw new RequestFaultedException(request.RequestId, RequestFaultCodes.HandlerFailed);
+        }
 
         if (string.Equals(status, ReplyProtocol.StatusFault, StringComparison.Ordinal))
         {
@@ -123,7 +131,7 @@ internal sealed class ReplyDispatcher(
             .DeserializeAsync(reply, request.ResponseType, cancellationToken)
             .ConfigureAwait(false);
 
-        // A responder that returns null sends a null_response fault instead, so an empty ok reply breaks the protocol;
+        // A responder without a response sends a null_response fault instead, so an empty ok reply breaks the protocol;
         // it still surfaces as that fault rather than as a null response.
         var response = message.Value
             ?? throw new RequestFaultedException(request.RequestId, RequestFaultCodes.NullResponse);

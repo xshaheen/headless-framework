@@ -160,6 +160,7 @@ internal sealed class MessagingMetrics
     // --- Request/reply call outcomes --------------------------------------------------------------------------
 
     internal const string RequestOutcomeReplied = "replied";
+    internal const string RequestOutcomeReturnedError = "returned_error";
     internal const string RequestOutcomeFaulted = "faulted";
     internal const string RequestOutcomeContractMismatch = "contract_mismatch";
     internal const string RequestOutcomeTimedOut = "timed_out";

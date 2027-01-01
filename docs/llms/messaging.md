@@ -334,7 +334,7 @@ public sealed class Thumbnails(IQueue queue)
 ### Behavior
 
 - `IQueue` behaves as `IBus` does, on the Queue lane: it takes only a `SignalTopic<T>`, and it is a singleton, never enlisted, `Durable` by default. Enqueue a `CommittedTopic<T>` with `unit.Outbox.EnqueueAsync`.
-- `IRequestClient.RequestAsync<TRequest, TResponse>` and `GetReplyAsync<TRequest, TResponse>` send a request under a `SignalTopic<TRequest>` and await one response. `RequestOptions` carries `Timeout`, `TenantId`, `CorrelationId`, and `Headers` only. Failures derive from `RequestReplyException`, except the caller's own cancellation (`OperationCanceledException`) and an unreadable response body (`MessageDeserializationException`). Only `setup.AddRequestReply()` registers `IRequestClient`. See [Request/reply](messaging/request-reply.md#requestreply).
+- `IRequestClient.RequestAsync<TRequest, TResponse>` and `GetReplyAsync<TRequest, TResponse>` send a request under a `SignalTopic<TRequest>` and return a `Result` of one response: a responder's returned error arrives as the failed result. `RequestOptions` carries `Timeout`, `TenantId`, `CorrelationId`, and `Headers` only. Everything else throws an exception that derives from `RequestReplyException`, except the caller's own cancellation (`OperationCanceledException`) and an unreadable response body (`MessageDeserializationException`). Only `setup.AddRequestReply()` registers `IRequestClient`. See [Request/reply](messaging/request-reply.md#requestreply).
 - The package registers no services; runtime wiring comes from `Headless.Messaging`.
 
 ## Headless.Messaging

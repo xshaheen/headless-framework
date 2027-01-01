@@ -455,10 +455,10 @@ public sealed class NamedTransportRegistrationTests : TestBase
 
     public sealed class NamedTransportQuoteDesk : IRespond<NamedTransportGetQuote, NamedTransportQuote>
     {
-        public ValueTask<NamedTransportQuote> RespondAsync(
+        public ValueTask<Result<NamedTransportQuote>> RespondAsync(
             ConsumeContext<NamedTransportGetQuote> context,
             CancellationToken cancellationToken
-        ) => ValueTask.FromResult(new NamedTransportQuote(1));
+        ) => ValueTask.FromResult<Result<NamedTransportQuote>>(new NamedTransportQuote(1));
     }
 
     public sealed class NamedTransportOrdersModule : IMessagingModule

@@ -61,7 +61,7 @@ public abstract partial class MessagingIntegrationTestsBase
 
         // and: once the row is free the write lands, then the reply arrives
         await receivedRow.ReleaseAsync(AbortToken);
-        (await reply.WaitAsync(_DeliveryTimeout, AbortToken)).Sku.Should().Be("sku-1");
+        (await reply.WaitAsync(_DeliveryTimeout, AbortToken)).GetValueOrThrow().Sku.Should().Be("sku-1");
         var row = await host.GetRequiredService<IDataStorage>()
             .GetMonitoringApi()
             .GetReceivedMessageAsync(storageId, AbortToken);
@@ -153,7 +153,7 @@ public sealed class ReplyOrderingGate
 
 public sealed class ReplyOrderingResponder(ReplyOrderingGate gate) : IRespond<ReplyOrderingRequest, ReplyOrderingAnswer>
 {
-    public async ValueTask<ReplyOrderingAnswer> RespondAsync(
+    public async ValueTask<Result<ReplyOrderingAnswer>> RespondAsync(
         ConsumeContext<ReplyOrderingRequest> context,
         CancellationToken cancellationToken
     )
@@ -180,9 +180,7 @@ internal sealed class ReplyOrderingModule : IMessagingModule
                     .CreateInstance<ReplyOrderingResponder>(services)
                     .RespondAsync(typed, cancellationToken)
                     .ConfigureAwait(false);
-                typed.RecordReply(answer);
-
-                return Result.Success;
+                return typed.RecordReply(answer);
             }
         );
     }

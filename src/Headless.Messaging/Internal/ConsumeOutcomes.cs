@@ -298,7 +298,7 @@ internal sealed class ConsumeOutcomes(
 
     // A silent expiry ends a request whose caller gave up or a message past its delivery deadline. An Exhausted decision
     // that spent no budget comes from a fail rule, the built-in permanent set, a payload that cannot deserialize, or an
-    // unregistered consumer; any other Stop (a responder's null response) cannot succeed on retry either.
+    // unregistered consumer; any other Stop (a responder that ended without a response) cannot succeed on retry either.
     private static MessageTerminalReason _TerminalReasonOf(MessagingRetryDecision decision, bool budgetSpent)
     {
         return decision.IsSilentExpiry ? MessageTerminalReason.DeliveryDeadlineExpired

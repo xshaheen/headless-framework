@@ -4,6 +4,7 @@ using System.Diagnostics;
 using Headless.Hosting;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -16,7 +17,7 @@ namespace Headless.Messaging.RequestReply;
 /// host's registry, and is sent at most once and never retried.
 /// </summary>
 /// <remarks>
-/// Neither method throws: a reply is sent after the request's outcome is durable, so a failure to build or send it can
+/// No method throws: a reply is sent after the request's outcome is durable, so a failure to build or send it can
 /// never cost the consumed message. A response the host cannot build, or one the transport refuses, is replaced by a
 /// <see cref="RequestFaultCodes.ResponseNotSent"/> fault, so the caller learns the work ran instead of waiting out its
 /// timeout. A send that times out is not replaced, because the broker may have taken it.
@@ -46,6 +47,19 @@ internal sealed class ResponderReplies(
             )
             : null
     );
+
+    /// <summary>
+    /// Answers the caller of a request that failed for good: with the error its responder returned, or with a fault when
+    /// it failed any other way.
+    /// </summary>
+    /// <param name="request">The request envelope that failed.</param>
+    /// <param name="exception">The failure the attempt ended with.</param>
+    public ValueTask SendFailureAsync(Message request, Exception exception)
+    {
+        return exception is SubscriberExecutionFailedException { ReturnedError: { } error }
+            ? _SendErrorAsync(request, error)
+            : SendFaultAsync(request, FaultCodeFor(exception), exception);
+    }
 
     /// <summary>The fault code a consume failure maps to: what the caller can conclude about the work.</summary>
     public static string FaultCodeFor(Exception exception)
@@ -140,6 +154,33 @@ internal sealed class ResponderReplies(
             var headers = _CreateHeaders(request, ReplyProtocol.StatusFault, Activity.Current?.Context ?? default);
             _ = await _SendAsync(request, new TransportMessage(headers, ReplyProtocol.WriteFault(fault)))
                 .ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            logger.ReplyBuildFailed(e, _RequestId(request));
+        }
+    }
+
+    private async ValueTask _SendErrorAsync(Message request, Error error)
+    {
+        byte[] body;
+        try
+        {
+            body = ReplyProtocol.WriteError(error);
+        }
+        catch (Exception e)
+        {
+            // A parameter of the error can hold a value JSON cannot write. The attempt rolled back all the same, so the
+            // caller learns that the responder failed.
+            logger.ReplyBuildFailed(e, _RequestId(request));
+            await SendFaultAsync(request, RequestFaultCodes.HandlerFailed, e).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            var headers = _CreateHeaders(request, ReplyProtocol.StatusError, Activity.Current?.Context ?? default);
+            _ = await _SendAsync(request, new TransportMessage(headers, body)).ConfigureAwait(false);
         }
         catch (Exception e)
         {

@@ -96,24 +96,28 @@ public sealed class InMemoryCultureFlowTests : TestBase
         CultureReply overrideReply;
         using (CultureHelper.Use("fr-FR", "ar-EG"))
         {
-            ambientReply = await client.RequestAsync<EchoCultureRequest, CultureReply>(
-                EchoCultureRequest.Topic,
-                new EchoCultureRequest("ambient"),
-                new RequestOptions { Timeout = TimeSpan.FromSeconds(10) },
-                AbortToken
-            );
+            ambientReply = (
+                await client.RequestAsync<EchoCultureRequest, CultureReply>(
+                    EchoCultureRequest.Topic,
+                    new EchoCultureRequest("ambient"),
+                    new RequestOptions { Timeout = TimeSpan.FromSeconds(10) },
+                    AbortToken
+                )
+            ).GetValueOrThrow();
 
-            overrideReply = await client.RequestAsync<EchoCultureRequest, CultureReply>(
-                EchoCultureRequest.Topic,
-                new EchoCultureRequest("override"),
-                new RequestOptions
-                {
-                    Timeout = TimeSpan.FromSeconds(10),
-                    Culture = "de-DE",
-                    UICulture = "es-ES",
-                },
-                AbortToken
-            );
+            overrideReply = (
+                await client.RequestAsync<EchoCultureRequest, CultureReply>(
+                    EchoCultureRequest.Topic,
+                    new EchoCultureRequest("override"),
+                    new RequestOptions
+                    {
+                        Timeout = TimeSpan.FromSeconds(10),
+                        Culture = "de-DE",
+                        UICulture = "es-ES",
+                    },
+                    AbortToken
+                )
+            ).GetValueOrThrow();
         }
 
         // then
@@ -426,12 +430,12 @@ public sealed class LocalizedQueueConsumer(CultureFlowProbe probe) : IConsume<Lo
 
 public sealed class EchoCultureResponder : IRespond<EchoCultureRequest, CultureReply>
 {
-    public ValueTask<CultureReply> RespondAsync(
+    public ValueTask<Result<CultureReply>> RespondAsync(
         ConsumeContext<EchoCultureRequest> context,
         CancellationToken cancellationToken
     )
     {
-        return ValueTask.FromResult(
+        return ValueTask.FromResult<Result<CultureReply>>(
             new CultureReply(
                 CultureInfo.CurrentCulture.Name,
                 CultureInfo.CurrentUICulture.Name,
@@ -543,9 +547,7 @@ public sealed class CultureFlowModule : IMessagingModule
                     .CreateInstance<EchoCultureResponder>(services)
                     .RespondAsync((ConsumeContext<EchoCultureRequest>)context, cancellationToken)
                     .ConfigureAwait(false);
-                context.RecordReply(reply);
-
-                return Result.Success;
+                return context.RecordReply(reply);
             }
         );
         catalog.AddBusConsumer<FlakyCallbackConsumer, FlakyCallbackTrigger>(

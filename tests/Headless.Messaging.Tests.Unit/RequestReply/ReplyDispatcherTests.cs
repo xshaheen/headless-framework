@@ -3,6 +3,7 @@
 using System.Text;
 using Headless.Messaging;
 using Headless.Messaging.RequestReply;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -50,7 +51,7 @@ public sealed class ReplyDispatcherTests : TestBase
         await _dispatcher.DispatchAsync(_Ok("request-1", """{"Price":12.5}"""), AbortToken);
 
         // then
-        (await call.Outcome).Message.Should().Be(new PriceQuote(12.5m));
+        (await call.Outcome).GetValueOrThrow().Message.Should().Be(new PriceQuote(12.5m));
         call.State.Should().Be(PendingRequestState.Replied);
     }
 
@@ -100,7 +101,7 @@ public sealed class ReplyDispatcherTests : TestBase
 
         // then
         measurements.Drops.Should().Equal("duplicate");
-        (await call.Outcome).Message.Should().Be(new PriceQuote(1m));
+        (await call.Outcome).GetValueOrThrow().Message.Should().Be(new PriceQuote(1m));
     }
 
     [Fact]
@@ -150,7 +151,7 @@ public sealed class ReplyDispatcherTests : TestBase
         await _dispatcher.DispatchAsync(_Ok("request-1", """{"Price":4}""", "tenant-a"), AbortToken);
 
         // then
-        (await call.Outcome).Message.Should().Be(new PriceQuote(4m));
+        (await call.Outcome).GetValueOrThrow().Message.Should().Be(new PriceQuote(4m));
     }
 
     [Fact]
@@ -183,6 +184,42 @@ public sealed class ReplyDispatcherTests : TestBase
         await _dispatcher.DispatchAsync(_Fault("request-1", body), AbortToken);
 
         // then
+        var thrown = await call.Awaiting(x => x.Outcome).Should().ThrowAsync<RequestFaultedException>();
+        thrown.Which.Code.Should().Be(RequestFaultCodes.HandlerFailed);
+    }
+
+    [Fact]
+    public async Task should_complete_the_call_with_the_error_of_an_error_reply()
+    {
+        // given
+        var call = _Register("request-1", tenantId: null);
+
+        // when
+        await _dispatcher.DispatchAsync(
+            _Error("request-1", """{"kind":"conflict","code":"quote:expired","message":"The quote expired."}"""),
+            AbortToken
+        );
+
+        // then
+        (await call.Outcome).TryGetError(out var error).Should().BeTrue();
+        error.Should().Be(new ConflictError("quote:expired", "The quote expired."));
+        call.State.Should().Be(PendingRequestState.Replied);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("""{"kind":"conflict","code":"","message":"m"}""")]
+    [InlineData("""{"kind":"from_a_newer_version","code":"c","message":"m"}""")]
+    public async Task should_fail_with_handler_failed_when_the_error_body_is_unreadable(string body)
+    {
+        // given
+        var call = _Register("request-1", tenantId: null);
+
+        // when
+        await _dispatcher.DispatchAsync(_Error("request-1", body), AbortToken);
+
+        // then — the caller must never mistake an error it cannot read for a success
         var thrown = await call.Awaiting(x => x.Outcome).Should().ThrowAsync<RequestFaultedException>();
         thrown.Which.Code.Should().Be(RequestFaultCodes.HandlerFailed);
     }
@@ -340,7 +377,7 @@ public sealed class ReplyDispatcherTests : TestBase
         await _dispatcher.DispatchAsync(reply, AbortToken);
 
         // then
-        var received = await call.Outcome;
+        var received = (await call.Outcome).GetValueOrThrow();
         received
             .Headers.Should()
             .Equal(new Dictionary<string, string?>(StringComparer.Ordinal) { ["x-quote-source"] = "cache" });
@@ -354,6 +391,11 @@ public sealed class ReplyDispatcherTests : TestBase
         headers[Headers.MessageName] = _ResponseName;
         headers[Headers.ContractVersion] = _ResponseVersion;
         return new TransportMessage(headers, Encoding.UTF8.GetBytes(body));
+    }
+
+    private static TransportMessage _Error(string requestId, string body)
+    {
+        return new TransportMessage(_Headers(requestId, "error", tenantId: null), Encoding.UTF8.GetBytes(body));
     }
 
     private static TransportMessage _Fault(string requestId, string body)

@@ -32,6 +32,13 @@ public abstract class TransportRequestReplyConformanceTestsBase : TestBase
         );
 
     [Fact]
+    public async Task should_return_the_error_the_responder_returned() =>
+        await TransportRequestReplyConformance.AssertReturnedErrorReachesTheCallerAsync(
+            await CreateDriverAsync(),
+            AbortToken
+        );
+
+    [Fact]
     public async Task should_carry_the_responder_headers_back_to_the_caller() =>
         await TransportRequestReplyConformance.AssertReplyHeadersRoundTripAsync(await CreateDriverAsync(), AbortToken);
 

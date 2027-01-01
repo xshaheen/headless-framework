@@ -8,7 +8,10 @@ namespace Headless.Messaging;
 /// </summary>
 public static class RequestFaultCodes
 {
-    /// <summary>The responder ran and failed terminally before the request's deadline.</summary>
+    /// <summary>
+    /// The responder threw, and no retry before the request's deadline succeeded. An error it returned is the result of the
+    /// call instead.
+    /// </summary>
     public const string HandlerFailed = "handler_failed";
 
     /// <summary>
@@ -23,7 +26,9 @@ public static class RequestFaultCodes
     /// </summary>
     public const string RequestRejected = "request_rejected";
 
-    /// <summary>The responder returned <see langword="null"/> instead of a response.</summary>
+    /// <summary>
+    /// The responder ended without a response, for example because a consume middleware replaced its error with a success.
+    /// </summary>
     public const string NullResponse = "null_response";
 
     /// <summary>
