@@ -67,7 +67,10 @@ public sealed record RetentionTargetOutcome
     /// <summary>Gets the pass status.</summary>
     public required RetentionTargetStatus Status { get; init; }
 
-    /// <summary>Gets the total rows deleted by this pass.</summary>
+    /// <summary>
+    /// Gets the total rows deleted by this pass, without the rows of the partitions in
+    /// <see cref="DroppedPartitionCount"/>.
+    /// </summary>
     public int DeletedCount { get; init; }
 
     /// <summary>Gets the number of batches executed.</summary>
@@ -78,6 +81,9 @@ public sealed record RetentionTargetOutcome
 
     /// <summary>Gets the number of transient external side-effect cleanup failures.</summary>
     public int FailedSideEffects { get; init; }
+
+    /// <summary>Gets the number of whole table partitions dropped by this pass.</summary>
+    public int DroppedPartitionCount { get; init; }
 
     /// <summary>Gets the monotonic wall duration of the pass.</summary>
     public required TimeSpan Duration { get; init; }

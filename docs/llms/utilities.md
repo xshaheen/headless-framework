@@ -1082,7 +1082,7 @@ The `seed` verb:
 | `--timeout <seconds>` | Bounds `seed` and `seed verify` (1 to 4,294,967 seconds; not accepted on `seed list`). Default 300. |
 
 - **Output.** One line per seeder: name, status, duration, and message. `seed` prints `Ok`, `Failed`, or `Skipped`. A failed seeder stops the run and the rest are `Skipped`, because a later seeder may need what an earlier one writes.
-- **`seed verify` output.** `Current`, `Stale`, `Unknown`, or `Failed` per seeder. `Unknown` comes from a seeder that cannot tell (the `ISeeder.VerifyAsync` default) and does not fail the command. The Features, Permissions, and Settings seeders compare their store with the code-declared definitions.
+- **`seed verify` output.** `Current`, `Stale`, `Unknown`, or `Failed` per seeder. `Unknown` comes from a seeder that cannot tell (the `ISeeder.VerifyAsync` default) and does not fail the command. The Features, Permissions, and Settings seeders compare their store with the code-declared definitions. The `AuditLogPartitions` seeder compares a [partitioned audit log](audit-log.md#monthly-partitions-postgresql) on EF storage with the months it should have.
 - **Exit codes.** `0` on success. `1` on a failed seeder, a `Stale` or `Failed` verify result, or failed startup validation. `2` for invalid arguments or an unknown seeder name.
 
 ### Warm-up
@@ -1168,7 +1168,7 @@ The two process-start measurements are skipped on a platform that does not repor
 
 ### Operational retention
 
-Framework persistence modules register bounded-batch row purgers as `IRetentionTarget` implementations (`services.AddRetentionTarget<TTarget>()`). `IRetentionRunner` discovers every registered target, isolates failures per target, and exposes three ways to drive retention without coupling storage packages to a scheduler:
+Framework persistence modules register bounded-batch row purgers as `IRetentionTarget` implementations (`services.AddRetentionTarget<TTarget>()`). Two targets work on whole months of a [partitioned audit log](audit-log.md#monthly-partitions-postgresql) instead of rows: `audit_log.partitions` creates the missing ones in every run, even with retention disabled, and `audit_log` drops the expired ones when its `Window` is set. `IRetentionRunner` discovers every registered target, isolates failures per target, and exposes three ways to drive retention without coupling storage packages to a scheduler:
 
 1. **Scheduled via `Headless.Jobs`:** when any `IRetentionTarget` is registered in a host that calls `AddHeadlessJobs`, `Headless.Jobs` registers the recurring job `headless.retention` (default cron `0 0 * * * *`, `CronOverlapPolicy.Skip`) to run `IRetentionRunner.RunAllAsync`. Configure or disable it via `JobsRetentionOptions.ScheduleCron` and `EnableRetentionJob`.
 2. **External cron / Kubernetes CronJob:** invoke the built-in host verb without starting the host: `dotnet MyApp.dll retention list`, `dotnet MyApp.dll retention run`, or `dotnet MyApp.dll retention run --target notifications.sends --timeout 60`. `retention run` exits `0` when every targeted pass succeeds or is skipped, `1` when any target fails, and `2` on invalid arguments or an unknown `--target`.
@@ -1185,8 +1185,11 @@ Retention metrics publish under the `Headless.Retention` meter (`RetentionDiagno
 | Instrument | Kind | Unit | Attributes | Meaning |
 | --- | --- | --- | --- | --- |
 | `headless.retention.deleted` | Counter | `{row}` | `headless.retention.target` | Rows deleted by a retention target pass (recorded only when count > 0). |
+| `headless.retention.partitions.dropped` | Counter | `{partition}` | `headless.retention.target` | Whole table partitions dropped by a retention target pass (recorded only when count > 0). Their rows are not in `headless.retention.deleted`. |
 | `headless.retention.duration` | Histogram | `ms` | `headless.retention.target`, `headless.retention.outcome` (`succeeded`, `failed`) | Monotonic wall duration of one target pass. |
 | `headless.retention.failures` | Counter | `{run}` | `headless.retention.target` | Target passes that ended with an unhandled exception. |
+
+`RetentionTargetResult` and `RetentionTargetOutcome` carry the two counts apart, as `DeletedCount` and `DroppedPartitionCount`, and `RetentionRunSummary.TotalDeletedCount` sums rows only. `retention run` prints dropped partitions in the note beside the row count.
 
 Logs and metrics carry only canonical target names and aggregate counts — never tenant IDs, user keys, or row payloads.
 

@@ -162,9 +162,9 @@ public static class HeadlessPostgreSqlAuditLogMigrationBuilderExtensions
     /// </para>
     /// <para>
     /// Both functions run with their owner's rights and are closed to <c>PUBLIC</c>: grant <c>EXECUTE</c> on them to
-    /// the application's login with <see cref="PostgreSqlAuditLogPartitionFunctions.GrantExecuteStatement"/>. A row
-    /// whose <c>created_at</c> falls in no partition fails its insert, so schedule
-    /// <see cref="IAuditLogPartitions{TContext}.EnsureAsync"/>. Use
+    /// the login that runs the retention and the <c>seed</c> step with
+    /// <see cref="PostgreSqlAuditLogPartitionFunctions.GrantExecuteStatement"/>. A row whose <c>created_at</c> falls in
+    /// no partition fails its insert; both of those keep the months ahead from then on. Use
     /// <see cref="DropHeadlessPostgreSqlAuditLogPartitions"/> in <c>Down</c>.
     /// </para>
     /// </remarks>

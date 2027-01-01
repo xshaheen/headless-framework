@@ -5,6 +5,7 @@ using Headless.Hosting;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
@@ -35,6 +36,103 @@ public sealed class PostgreSqlEntityFrameworkAuditLogSetupTests : TestBase
             .Name.Should()
             .StartWith("PostgreSqlEfAuditLogPartitions");
         provider.GetRequiredService<IReadAuditLog<AuditDbContext>>().Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_offer_one_partitions_seeder_by_its_public_name_beside_a_second_audited_context()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddDbContextFactory<AuditDbContext>(_UseNpgsql);
+        services.AddDbContextFactory<SecondaryAuditDbContext>(_UseNpgsql);
+
+        // when
+        services.AddHeadlessAuditLog(setup =>
+        {
+            setup.UsePostgreSqlEntityFramework<AuditDbContext>();
+            setup.AddAuditContext<SecondaryAuditDbContext>();
+        });
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+
+        // then - the name is a contract: another seeder's DependsOn selects it
+        SetupAuditLogPostgreSqlEntityFramework.PartitionsSeederName.Should().Be("AuditLogPartitions");
+        scope
+            .ServiceProvider.GetServices<ISeeder>()
+            .Should()
+            .ContainSingle()
+            .Which.Name.Should()
+            .Be(SetupAuditLogPostgreSqlEntityFramework.PartitionsSeederName);
+    }
+
+    [Fact]
+    public async Task should_run_the_partitions_target_before_the_retention_that_may_use_up_the_time()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddDbContextFactory<AuditDbContext>(_UseNpgsql);
+        services.AddHeadlessAuditLog(setup => setup.UsePostgreSqlEntityFramework<AuditDbContext>());
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var targets = await provider.GetRequiredService<IRetentionRunner>().ListTargetsAsync(AbortToken);
+
+        // then
+        targets
+            .Should()
+            .Equal(
+                new RetentionTargetInfo { Name = "audit_log.partitions", IsEnabled = true },
+                new RetentionTargetInfo { Name = "audit_log", IsEnabled = false }
+            );
+    }
+
+    [Fact]
+    public async Task should_add_no_partitions_target_or_seeder_to_the_provider_neutral_storage()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddDbContextFactory<AuditDbContext>(_UseNpgsql);
+
+        // when
+        services.AddHeadlessAuditLog(setup => setup.UseEntityFramework<AuditDbContext>());
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var targets = await provider.GetRequiredService<IRetentionRunner>().ListTargetsAsync(AbortToken);
+
+        // then
+        targets.Should().Equal(new RetentionTargetInfo { Name = "audit_log", IsEnabled = false });
+        scope.ServiceProvider.GetServices<ISeeder>().Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(30)]
+    public async Task should_drop_nothing_when_the_period_and_its_margin_reach_past_the_first_instant(
+        int minutesAfterTheFirstInstant
+    )
+    {
+        // given - a context that cannot connect, so a call that reaches the database fails
+        var clock = new FakeTimeProvider(DateTimeOffset.MinValue.AddMinutes(minutesAfterTheFirstInstant));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddDbContextFactory<AuditDbContext>(_UseNpgsql);
+        services.AddHeadlessAuditLog(setup => setup.UsePostgreSqlEntityFramework<AuditDbContext>());
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var dropped = await provider
+            .GetRequiredService<IAuditLogPartitions<AuditDbContext>>()
+            .DropExpiredAsync(TimeSpan.FromMinutes(1), AbortToken);
+
+        // then
+        dropped.Should().Be(0);
     }
 
     [Fact]

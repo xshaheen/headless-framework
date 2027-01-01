@@ -861,13 +861,18 @@ internal sealed class RetentionRunner : IRetentionRunner, IAsyncDisposable, IDis
             var result = await target.RunAsync(budgetToken).ConfigureAwait(false);
             var duration = _timeProvider.GetElapsedTime(started);
 
-            _metrics.RecordCompleted(target.Name, result.DeletedCount, duration);
+            _metrics.RecordCompleted(target.Name, result.DeletedCount, result.DroppedPartitionCount, duration);
+
+            if (result.DroppedPartitionCount > 0)
+            {
+                _logger.LogRetentionPartitionsDropped(target.Name, result.DroppedPartitionCount);
+            }
 
             if (result.DeletedCount > 0 || result.FailedSideEffects > 0)
             {
                 _logger.LogRetentionDeleted(target.Name, result.DeletedCount, result.BatchesExecuted, result.HasMore);
             }
-            else
+            else if (result.DroppedPartitionCount == 0)
             {
                 _logger.LogRetentionEmpty(target.Name, result.BatchesExecuted);
             }
@@ -880,6 +885,7 @@ internal sealed class RetentionRunner : IRetentionRunner, IAsyncDisposable, IDis
                 BatchesExecuted = result.BatchesExecuted,
                 HasMore = result.HasMore,
                 FailedSideEffects = result.FailedSideEffects,
+                DroppedPartitionCount = result.DroppedPartitionCount,
                 Duration = duration,
             };
         }
@@ -939,4 +945,16 @@ internal static partial class RetentionRunnerLog
         Message = "Retention target '{TargetName}' failed; remaining targets will continue and this target will retry on the next pass."
     )]
     internal static partial void LogRetentionFailed(this ILogger logger, string targetName, Exception exception);
+
+    [LoggerMessage(
+        EventId = 103,
+        EventName = "RetentionPartitionsDropped",
+        Level = LogLevel.Information,
+        Message = "Retention target '{TargetName}' dropped {DroppedPartitionCount} whole partition(s)."
+    )]
+    internal static partial void LogRetentionPartitionsDropped(
+        this ILogger logger,
+        string targetName,
+        int droppedPartitionCount
+    );
 }

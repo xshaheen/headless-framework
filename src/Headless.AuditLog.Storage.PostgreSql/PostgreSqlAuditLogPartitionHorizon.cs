@@ -44,19 +44,30 @@ internal static class PostgreSqlAuditLogPartitionHorizon
         var maxAddableMonths = ((9999 - graceMonth.Year) * 12) + (12 - graceMonth.Month);
         var last = monthsAhead >= maxAddableMonths ? maxMonth : graceMonth.AddMonths(monthsAhead);
 
-        if (last < current)
-        {
-            last = current;
-        }
+        return _Months(current, last < current ? current : last);
+    }
 
+    /// <summary>The UTC months an upkeep run at <paramref name="now"/> leaves a partition for.</summary>
+    public static IReadOnlyList<DateOnly> EnsuredMonths(DateTimeOffset now, int monthsAhead)
+    {
+        Argument.IsGreaterThanOrEqualTo(monthsAhead, 0);
+
+        var current = MonthOf(now);
+
+        return _Months(current, current.AddMonths(monthsAhead));
+    }
+
+    private static List<DateOnly> _Months(DateOnly first, DateOnly last)
+    {
         var months = new List<DateOnly>();
-        var month = current;
+        var month = first;
 
+        // The last month is checked before the step: nothing follows December 9999.
         while (true)
         {
             months.Add(month);
 
-            if (month >= last || month == maxMonth)
+            if (month >= last)
             {
                 break;
             }
@@ -130,7 +141,7 @@ internal static class PostgreSqlAuditLogPartitionHorizon
             if (!missing.Contains(currentPartition, StringComparer.Ordinal))
             {
                 return HealthCheckResult.Degraded(
-                    $"The audit log table {schema}.{tableName} is missing {missing.Count} future partition(s); its partition upkeep job has not kept the horizon.",
+                    $"The audit log table {schema}.{tableName} is missing {missing.Count} future partition(s); no retention run has kept the horizon.",
                     data: data
                 );
             }

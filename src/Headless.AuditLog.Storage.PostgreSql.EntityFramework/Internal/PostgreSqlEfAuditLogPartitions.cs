@@ -27,16 +27,14 @@ internal sealed class PostgreSqlEfAuditLogPartitions<TContext>(
     {
         Argument.IsPositive(olderThan);
 
-        var now = timeProvider.GetUtcNow();
-
-        if (olderThan >= now - DateTimeOffset.MinValue)
+        if (PostgreSqlAuditLogPartitionCommands.DropCutoff(timeProvider.GetUtcNow(), olderThan) is not { } cutoff)
         {
             return 0;
         }
 
         // The change commits on its own, so the caller's TransactionScope must not be able to undo it.
         return await AmbientTransaction
-            .RunSuppressedAsync((self: this, cutoff: (now - olderThan).UtcDateTime, cancellationToken), static state =>
+            .RunSuppressedAsync((self: this, cutoff: cutoff.UtcDateTime, cancellationToken), static state =>
                 state.self._DropExpiredCoreAsync(state.cutoff, state.cancellationToken)
             )
             .ConfigureAwait(false);

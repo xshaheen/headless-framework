@@ -207,6 +207,53 @@ public sealed class RetentionRunnerTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task should_report_dropped_partitions_apart_from_deleted_rows()
+    {
+        // given
+        var measurements = new List<(string Instrument, long Value, string? Target)>();
+        using var meterFactory = new TestMeterFactory();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (meterFactory.Owns(instrument.Meter))
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>(
+            (instrument, value, tags, _) =>
+            {
+                tags.Length.Should().Be(1);
+                measurements.Add((instrument.Name, value, tags[0].Value as string));
+            }
+        );
+        listener.Start();
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IMeterFactory>(meterFactory);
+        services.AddRetentionTarget<PartitionDroppingTarget>();
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var summary = await provider.GetRequiredService<IRetentionRunner>().RunAllAsync(AbortToken);
+
+        // then
+        summary.TotalDeletedCount.Should().Be(0);
+        summary.Outcomes.Should().ContainSingle().Which.DroppedPartitionCount.Should().Be(2);
+        measurements.Should().Equal((RetentionMetrics.PartitionsDroppedName, 2L, "partitioned.store"));
+    }
+
+    private sealed class PartitionDroppingTarget : IRetentionTarget
+    {
+        public string Name => "partitioned.store";
+
+        public bool IsEnabled => true;
+
+        public ValueTask<RetentionTargetResult> RunAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(RetentionTargetResult.Empty with { DroppedPartitionCount = 2 });
+    }
+
     private sealed class ScopedStoreDependency
     {
         public int Count => 1;

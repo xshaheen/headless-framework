@@ -8,11 +8,13 @@ namespace Headless.AuditLog;
 
 /// <summary>
 /// Registers opt-in audit-log retention with <see cref="IRetentionRunner"/> under target name <c>audit_log</c>.
-/// Disabled while <see cref="AuditLogRetentionOptions.Window"/> is <see langword="null"/>.
+/// Disabled while <see cref="AuditLogRetentionOptions.Window"/> is <see langword="null"/>. It drops whole months of a
+/// partitioned table, and deletes rows of any other.
 /// </summary>
 internal sealed class AuditLogRetentionTarget(
     IOptionsMonitor<AuditLogRetentionOptions> options,
     IAuditLogRetentionExecutor? executor = null,
+    IAuditLogPartitionsExecutor? partitions = null,
     TimeProvider? timeProvider = null
 ) : IRetentionTarget
 {
@@ -28,6 +30,16 @@ internal sealed class AuditLogRetentionTarget(
         if (current.Window is not { } window)
         {
             return RetentionTargetResult.Empty;
+        }
+
+        if (partitions is not null && await partitions.IsPartitionedAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return RetentionTargetResult.Empty with
+            {
+                DroppedPartitionCount = await partitions
+                    .DropExpiredAsync(window, cancellationToken)
+                    .ConfigureAwait(false),
+            };
         }
 
         if (executor is null)

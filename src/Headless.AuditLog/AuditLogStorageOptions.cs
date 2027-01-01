@@ -122,8 +122,9 @@ public sealed class AuditLogStorageOptions
     public AuditLogPartitioning Partitioning { get; set; }
 
     /// <summary>
-    /// How many months after the current one <see cref="IAuditLogPartitions{TContext}.EnsureAsync"/> and
-    /// <c>resources provision</c> keep a partition for. Default: 3. Range: 0 to 120.
+    /// How many months after the current one <see cref="IAuditLogPartitions{TContext}.EnsureAsync"/>, every retention
+    /// run, and the deployment (<c>resources provision</c>, or <c>seed</c> with Entity Framework storage) keep a
+    /// partition for. Default: 3. Range: 0 to 120.
     /// </summary>
     public int PartitionMonthsAhead { get; set; } = 3;
 

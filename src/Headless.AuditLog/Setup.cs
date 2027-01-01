@@ -40,7 +40,6 @@ public static class SetupAuditLog
             services.AddMetrics();
             services.TryAddSingleton<AuditLogMetrics>();
             services.TryAddSingleton(TimeProvider.System);
-            services.AddRetentionTarget<AuditLogRetentionTarget>();
 
             if (configure is not null)
             {
@@ -76,6 +75,9 @@ public static class SetupAuditLog
 
             var storageExtension = setup.Extensions[0];
             storageExtension.AddServices(services);
+            // Targets run in registration order and share one time budget. Registered after the storage's own, so a
+            // slow purge never takes the time of the target that creates the months audited writes need.
+            services.AddRetentionTarget<AuditLogRetentionTarget>();
 
             foreach (var postStorageAction in setup.PostStorageActions)
             {

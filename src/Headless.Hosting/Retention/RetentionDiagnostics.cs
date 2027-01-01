@@ -6,8 +6,9 @@ namespace Headless.Hosting;
 
 /// <summary>
 /// Names the OpenTelemetry <see cref="Meter"/> of the unified retention runner (<c>Headless.Retention</c>):
-/// <c>headless.retention.deleted</c> (rows deleted), <c>headless.retention.duration</c> (ms), and
-/// <c>headless.retention.failures</c> (failed runs), tagged only with low-cardinality target name and outcome.
+/// <c>headless.retention.deleted</c> (rows deleted), <c>headless.retention.partitions.dropped</c> (whole table
+/// partitions dropped), <c>headless.retention.duration</c> (ms), and <c>headless.retention.failures</c> (failed runs),
+/// tagged only with low-cardinality target name and outcome.
 /// Subscribe via <see cref="MeterName"/> or <c>AddRetentionInstrumentation()</c>.
 /// </summary>
 public static class RetentionDiagnostics

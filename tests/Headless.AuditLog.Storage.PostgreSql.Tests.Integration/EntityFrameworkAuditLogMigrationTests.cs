@@ -29,7 +29,8 @@ internal static class EntityFrameworkAuditLogServices
         Action<AuditLogStorageOptions>? configureStorage = null,
         TimeProvider? clock = null,
         CommandTimeoutInterceptor? interceptor = null,
-        IAuditLogEntryEnricher? enricher = null
+        IAuditLogEntryEnricher? enricher = null,
+        Action<IServiceCollection>? configureServices = null
     )
         where TContext : DbContext
     {
@@ -72,6 +73,7 @@ internal static class EntityFrameworkAuditLogServices
             });
             setup.UsePostgreSqlEntityFramework<TContext>();
         });
+        configureServices?.Invoke(services);
 
         return services.BuildServiceProvider();
     }

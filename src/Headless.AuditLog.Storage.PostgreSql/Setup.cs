@@ -210,6 +210,8 @@ public static class SetupAuditLogPostgreSql
                 PostgreSqlAuditLogSchemaContribution.Create
             );
             services.TryAddSingleton(typeof(IAuditLogPartitions<>), typeof(PostgreSqlAuditLogPartitions<>));
+            services.TryAddSingleton<IAuditLogPartitionsExecutor, PostgreSqlAuditLogPartitionsExecutor>();
+            services.AddRetentionTarget<AuditLogPartitionsRetentionTarget>();
             services.AddResourceProvisionerSource<PostgreSqlAuditLogPartitionsProvisionerSource>();
         }
     }
