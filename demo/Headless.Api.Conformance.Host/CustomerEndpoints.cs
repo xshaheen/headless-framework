@@ -50,6 +50,7 @@ public sealed class CustomerEndpoints : IEndpointGroup
         customers
             .MapPost<PrepareCustomerExport>("/{id:guid}/export")
             .Accepted((CustomerExport export) => $"/customers/{export.CustomerId}/export")
+            .WithDataEnvelope()
             .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
 
         // The client sends a bearer token, never a cookie, so the form needs no antiforgery token.

@@ -123,6 +123,38 @@ public static partial class HeadlessRequestEndpointRouteBuilderExtensions
         return builder;
     }
 
+    /// <summary>
+    /// Answers every request mapped in the group with its value in a <see cref="DataEnvelope{T}"/>:
+    /// <c>{ "data": ... }</c>.
+    /// </summary>
+    /// <remarks>
+    /// It covers inner groups, and endpoints mapped before or after the call. A value that is already an envelope or a
+    /// page, such as <see cref="CollectionEnvelope{T}"/> or <see cref="IndexPage{T}"/>, and a request without a value
+    /// answer as they do without it. An endpoint with a handler of your own is not changed.
+    /// </remarks>
+    /// <param name="group">The route group.</param>
+    public static RouteGroupBuilder WithDataEnvelope(this RouteGroupBuilder group)
+    {
+        Argument.IsNotNull(group);
+
+        return group.WithMetadata(DataEnvelopeMetadata.Instance);
+    }
+
+    /// <summary>
+    /// Answers with the handler's value in a <see cref="DataEnvelope{T}"/>: <c>{ "data": ... }</c>. A value that is
+    /// already an envelope or a page, and a request without a value, answer as they do without it.
+    /// </summary>
+    /// <param name="builder">An endpoint mapped for a mediator request, such as <c>MapGet&lt;TRequest&gt;</c>.</param>
+    /// <exception cref="InvalidOperationException">The endpoint is not mapped for a request.</exception>
+    public static RouteHandlerBuilder WithDataEnvelope(this RouteHandlerBuilder builder)
+    {
+        Argument.IsNotNull(builder);
+
+        RequestAnswer.Of(builder).UseDataEnvelope();
+
+        return builder;
+    }
+
     private static RouteHandlerBuilder _Map<TRequest>(IEndpointRouteBuilder endpoints, string pattern, string method)
         where TRequest : IBaseRequest
     {

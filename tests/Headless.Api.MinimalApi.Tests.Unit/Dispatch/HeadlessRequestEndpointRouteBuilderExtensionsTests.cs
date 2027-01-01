@@ -512,10 +512,12 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
         // when
         var created = () => endpoints.MapPost("/items", static () => "a1").Created((string id) => id);
         var accepted = () => endpoints.MapPost("/items", static () => "a1").Accepted();
+        var enveloped = () => endpoints.MapPost("/items", static () => "a1").WithDataEnvelope();
 
         // then
         created.Should().ThrowExactly<InvalidOperationException>().WithMessage("*ToCreatedHttpResult*");
         accepted.Should().ThrowExactly<InvalidOperationException>().WithMessage("*ToAcceptedHttpResult*");
+        enveloped.Should().ThrowExactly<InvalidOperationException>().WithMessage("*DataEnvelope<T>*");
     }
 
     [Fact]

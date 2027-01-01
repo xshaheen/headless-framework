@@ -27,6 +27,7 @@ public sealed class RequestEndpointDocumentTests : TestBase
                 builder.Services.AddHeadlessOpenApi();
                 builder.Services.ConfigureHeadlessMinimalApi();
                 builder.Services.AddUnusedHandler<FindItem, Result<ItemView>>();
+                builder.Services.AddUnusedHandler<FindWrappedItem, Result<ItemView>>();
                 builder.Services.AddUnusedHandler<CreateItem, Result<ItemView>>();
                 builder.Services.AddUnusedHandler<DeleteItem, Result>();
                 builder.Services.AddUnusedHandler<RenameItem, Result<ItemView>>();
@@ -49,6 +50,7 @@ public sealed class RequestEndpointDocumentTests : TestBase
                 items.MapPost<CloseItem>("/{id}/close");
                 items.MapPost<PlaceItem>("/placed");
                 items.MapPut<PlaceItem>("/placed/{shelf:int}");
+                items.MapGroup("/wrapped").WithDataEnvelope().MapGet<FindWrappedItem>("/{id}");
                 items.MapPost("/import", ([FromForm] string name) => TypedResults.Ok(name)).WithName("ImportItem");
             },
             ["v1"],
@@ -79,6 +81,22 @@ public sealed class RequestEndpointDocumentTests : TestBase
             .Should()
             .Be("#/components/schemas/ItemView");
         document.ShouldBeValidOpenApi(path);
+    }
+
+    [Fact]
+    public async Task should_document_the_data_envelope_of_a_group_with_a_required_value()
+    {
+        var document = await _GetDocumentAsync();
+
+        var schema = document.Operation("/items/wrapped/{id}", "get")["responses"]!["200"]!["content"]![
+            "application/json"
+        ]!["schema"]!;
+        var envelope = document["components"]!["schemas"]!["DataEnvelopeOfItemView"]!;
+
+        ((string?)schema["$ref"]).Should().Be("#/components/schemas/DataEnvelopeOfItemView");
+        ((string?)envelope["properties"]!["data"]!["$ref"]).Should().Be("#/components/schemas/ItemView");
+        envelope["required"]!.AsArray().Select(static x => (string?)x).Should().Equal("data");
+        document.ShouldBeValidOpenApi("/items/wrapped/{id}");
     }
 
     [Theory]
@@ -230,6 +248,8 @@ public sealed class RequestEndpointDocumentTests : TestBase
 public sealed record ItemView(string Id, string Name);
 
 public sealed record FindItem(string Id) : IRequest<Result<ItemView>>;
+
+public sealed record FindWrappedItem(string Id) : IRequest<Result<ItemView>>;
 
 public sealed record CreateItem(string Name) : IRequest<Result<ItemView>>;
 
