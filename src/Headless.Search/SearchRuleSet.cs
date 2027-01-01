@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Frozen;
+using System.Text;
 
 namespace Headless.Search;
 
@@ -103,6 +104,63 @@ public sealed class SearchRuleSet
         var length = _Fold(value, buffer, sourceIndexes: []);
 
         return new string(buffer[..length]);
+    }
+
+    /// <summary>
+    /// Says whether <paramref name="text" /> holds a letter this rule set has no rule for, so its search key stands for
+    /// only part of the text. Call it before you compare keys as if they were the whole text.
+    /// </summary>
+    /// <param name="text">The original text, not its search key.</param>
+    /// <returns>
+    /// <see langword="true" /> when at least one letter is neither in <see cref="OutputAlphabet" /> nor in
+    /// <see cref="Mappings" />, <see cref="Expansions" />, or <see cref="Deletions" />; otherwise
+    /// <see langword="false" />, including for <see langword="null" /> and empty text.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// A letter is a character of Unicode category Lu, Ll, Lt, Lm, or Lo, on any plane. Digits of other scripts,
+    /// punctuation, symbols, emoji, white space, and unpaired surrogates are not letters, so they never count, although
+    /// the key leaves them out too. The method stops at the first such letter and allocates nothing.
+    /// </para>
+    /// <para>
+    /// Unlike the search key, the answer depends on the Unicode version of the .NET runtime: a letter assigned in a
+    /// later Unicode version counts only on a runtime that knows it. Do not store it beside a key.
+    /// </para>
+    /// </remarks>
+    public bool HasLetterWithoutKey(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+
+            if (_actions[c] != _SeparatorAction)
+            {
+                continue;
+            }
+
+            if (char.IsLetter(c))
+            {
+                return true;
+            }
+
+            // No rule can name a surrogate, so a letter outside the basic plane never has a key.
+            if (char.IsHighSurrogate(c) && Rune.TryGetRuneAt(text, i, out var rune))
+            {
+                if (Rune.IsLetter(rune))
+                {
+                    return true;
+                }
+
+                i++;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

@@ -4,8 +4,9 @@ namespace Headless.Search;
 
 /// <summary>
 /// Builds the Arabic search key of a text in .NET, with the same rules as the database function that builds stored
-/// keys, and finds where a term matches in the original text. Use it to highlight matches or to search in memory; let
-/// the database normalize query terms, so a stored key and its query can never come from two implementations.
+/// keys, finds where a term matches in the original text, and says when a key leaves letters out. Use it to highlight
+/// matches or to search in memory; let the database normalize query terms, so a stored key and its query can never come
+/// from two implementations.
 /// </summary>
 public static class ArabicSearchNormalizer
 {
@@ -28,6 +29,29 @@ public static class ArabicSearchNormalizer
         var rules = ArabicSearchRuleSet.For(version);
 
         return value is null ? null : rules.Normalize(value);
+    }
+
+    /// <summary>
+    /// Says whether <paramref name="text" /> holds a letter <paramref name="version" />'s rules have no key for, such as
+    /// a Chinese, Cyrillic, or Greek letter. The search key of such a text stands for only part of it, so call this
+    /// before you compare keys as if they were the whole text.
+    /// </summary>
+    /// <param name="text">The original text, not its search key.</param>
+    /// <param name="version">The rule version. Pass the version the stored keys were built with.</param>
+    /// <returns>
+    /// <see langword="true" /> when the key leaves out at least one letter; otherwise <see langword="false" />, including
+    /// for <see langword="null" /> and empty text. Punctuation, symbols, emoji, white space, digits of other scripts, and
+    /// the characters the rules delete on purpose (tatweel, tashkeel) do not count.
+    /// <see cref="SearchRuleSet.HasLetterWithoutKey" /> describes what a letter is.
+    /// </returns>
+    /// <example>
+    /// <c>HasLetterWithoutKey("咖啡 250g", ArabicSearchVersion.V1)</c> returns <see langword="true" />: the key is only
+    /// <c>"250g"</c>.
+    /// </example>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="version" /> is not a defined version.</exception>
+    public static bool HasLetterWithoutKey(string? text, ArabicSearchVersion version)
+    {
+        return ArabicSearchRuleSet.For(version).Rules.HasLetterWithoutKey(text);
     }
 
     /// <summary>

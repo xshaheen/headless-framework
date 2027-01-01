@@ -818,7 +818,7 @@ Connection factories للوصول لـ SQL خام لما تحتاج تنزل ت�
 
 | Package | الوصف |
 |---------|-------|
-| [Headless.Search](src/Headless.Search/README.md) | الـ rules بتاعة البحث العربي بالـ versions، و`ArabicSearchNormalizer` (الـ keys وأماكن الـ matches في النص الأصلي للـ highlighting)، و`AddHeadlessSearch` |
+| [Headless.Search](src/Headless.Search/README.md) | الـ rules بتاعة البحث العربي بالـ versions، و`ArabicSearchNormalizer` (الـ keys وأماكن الـ matches في النص الأصلي للـ highlighting، وcheck للحروف اللي الـ key بيسيبها)، و`AddHeadlessSearch` |
 | [Headless.Search.PostgreSql](src/Headless.Search.PostgreSql/README.md) | الـ function الـ immutable `ar_norm_v1` كـ step في الـ schema runner، من غير dependency على EF Core |
 | [Headless.Search.PostgreSql.EntityFramework](src/Headless.Search.PostgreSql.EntityFramework/README.md) | Helpers لـ EF Core لمفاتيح بحث stored عليها trigram index، والـ function بتاعة الـ query |
 

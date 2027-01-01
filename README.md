@@ -779,7 +779,7 @@ Arabic search keys that ignore hamza seats, tashkeel, tatweel, teh marbuta and a
 
 | Package | Description |
 |---------|-------------|
-| [Headless.Search](src/Headless.Search/README.md) | The versioned Arabic search rules, `ArabicSearchNormalizer` (keys and match ranges for highlighting), and `AddHeadlessSearch` |
+| [Headless.Search](src/Headless.Search/README.md) | The versioned Arabic search rules, `ArabicSearchNormalizer` (keys, match ranges for highlighting, and a check for letters a key leaves out), and `AddHeadlessSearch` |
 | [Headless.Search.PostgreSql](src/Headless.Search.PostgreSql/README.md) | The immutable `ar_norm_v1` function as a schema-runner step, with no EF Core dependency |
 | [Headless.Search.PostgreSql.EntityFramework](src/Headless.Search.PostgreSql.EntityFramework/README.md) | EF Core helpers for stored, trigram-indexed search keys and the query function |
 
