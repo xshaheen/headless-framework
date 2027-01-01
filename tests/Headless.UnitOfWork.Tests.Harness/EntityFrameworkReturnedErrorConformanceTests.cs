@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -44,6 +45,44 @@ public abstract class EntityFrameworkReturnedErrorConformanceTests(
         db.Probes.Add(new ReplayProbeRow { Name = "after" });
         await db.SaveChangesAsync(AbortToken);
         (await _ReadNamesAsync(db)).Should().Equal("after");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(IsolationLevel.Serializable)]
+    public virtual async Task should_commit_or_roll_back_a_block_that_takes_no_unit(IsolationLevel? isolation)
+    {
+        await using var session = await _StartAsync();
+        var (factory, db) = (session.Factory, session.Db);
+
+        Func<CancellationToken, Task> save = async ct =>
+        {
+            db.UnitOfWork().Should().NotBeNull();
+            db.Probes.Add(new ReplayProbeRow { Name = "saved" });
+            await db.SaveChangesAsync(ct);
+        };
+        Func<CancellationToken, Task<Result>> refuse = async ct =>
+        {
+            db.Probes.Add(new ReplayProbeRow { Name = "refused" });
+            await db.SaveChangesAsync(ct);
+
+            return _Refused;
+        };
+
+        await (
+            isolation is { } level
+                ? factory.RunAsync(db, save, level, AbortToken)
+                : factory.RunAsync(db, save, AbortToken)
+        );
+        db.ChangeTracker.Clear();
+        var refused = await (
+            isolation is { } same
+                ? factory.RunAsync(db, refuse, same, AbortToken)
+                : factory.RunAsync(db, refuse, AbortToken)
+        );
+
+        refused.IsSuccess.Should().BeFalse();
+        (await _ReadNamesAsync(db)).Should().Equal("saved");
     }
 
     [Fact]

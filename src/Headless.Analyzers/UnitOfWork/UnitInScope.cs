@@ -7,4 +7,8 @@ namespace Headless.Analyzers;
 /// The expression that reads the unit at the call: the name of a local or parameter, or a member of a consumer's context
 /// such as <c>context.GetRequiredUnitOfWork()</c>.
 /// </param>
-internal sealed record UnitInScope(string Text);
+/// <param name="IsNamed">
+/// Whether the code at the call can write <paramref name="Text"/>. It cannot inside a block that takes no unit, until the
+/// block takes one.
+/// </param>
+internal sealed record UnitInScope(string Text, bool IsNamed = true);

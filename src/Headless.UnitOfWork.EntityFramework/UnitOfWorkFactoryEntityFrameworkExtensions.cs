@@ -330,6 +330,112 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         }
 
         /// <summary>
+        /// Runs <paramref name="operation" /> as a unit of work on <paramref name="db" />, for a block that never
+        /// uses the unit.
+        /// It behaves as the overload whose block receives an <see cref="IUnitOfWork" />. Use that one to enlist
+        /// other work, such as an outbox message or a job.
+        /// </summary>
+        /// <param name="db">The context to operate on.</param>
+        /// <param name="operation">The block receiving the caller's cancellation token.</param>
+        /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
+        /// <exception cref="InvalidOperationException">As the overload whose block receives the unit.</exception>
+        public Task RunAsync(
+            DbContext db,
+            Func<CancellationToken, Task> operation,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return factory.RunAsync(db, operation, IsolationLevel.ReadCommitted, cancellationToken);
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> as a unit of work on <paramref name="db" /> at <paramref name="isolation" />, for a
+        /// block that never uses the unit.
+        /// It behaves as the overload whose block receives an <see cref="IUnitOfWork" />. Use that one to enlist
+        /// other work, such as an outbox message or a job.
+        /// </summary>
+        /// <param name="db">The context to operate on.</param>
+        /// <param name="operation">The block receiving the caller's cancellation token.</param>
+        /// <param name="isolation">The isolation level of a unit this call begins, and the weakest it joins.</param>
+        /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
+        /// <exception cref="InvalidOperationException">As the overload whose block receives the unit.</exception>
+        public Task RunAsync(
+            DbContext db,
+            Func<CancellationToken, Task> operation,
+            IsolationLevel isolation,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Argument.IsNotNull(factory);
+            Argument.IsNotNull(operation);
+
+            return _RunCoreAsync<UnitlessVoidBlock, bool>(
+                factory,
+                db,
+                new UnitlessVoidBlock(operation),
+                UnitOfWorkScopeOption.JoinIfActive,
+                isolation,
+                retry: null,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> as a unit of work on <paramref name="db" />, for a block that never
+        /// uses the unit. The result of the block is returned.
+        /// It behaves as the overload whose block receives an <see cref="IUnitOfWork" />. Use that one to enlist
+        /// other work, such as an outbox message or a job.
+        /// </summary>
+        /// <typeparam name="TResult">Type of the value returned by <paramref name="operation" />.</typeparam>
+        /// <param name="db">The context to operate on.</param>
+        /// <param name="operation">The block receiving the caller's cancellation token.</param>
+        /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
+        /// <returns>The result produced by <paramref name="operation" />. A failed result rolls the unit back first.</returns>
+        /// <exception cref="InvalidOperationException">As the overload whose block receives the unit.</exception>
+        public Task<TResult> RunAsync<TResult>(
+            DbContext db,
+            Func<CancellationToken, Task<TResult>> operation,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return factory.RunAsync(db, operation, IsolationLevel.ReadCommitted, cancellationToken);
+        }
+
+        /// <summary>
+        /// Runs <paramref name="operation" /> as a unit of work on <paramref name="db" /> at <paramref name="isolation" />, for a
+        /// block that never uses the unit. The result of the block is returned.
+        /// It behaves as the overload whose block receives an <see cref="IUnitOfWork" />. Use that one to enlist
+        /// other work, such as an outbox message or a job.
+        /// </summary>
+        /// <typeparam name="TResult">Type of the value returned by <paramref name="operation" />.</typeparam>
+        /// <param name="db">The context to operate on.</param>
+        /// <param name="operation">The block receiving the caller's cancellation token.</param>
+        /// <param name="isolation">The isolation level of a unit this call begins, and the weakest it joins.</param>
+        /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
+        /// <returns>The result produced by <paramref name="operation" />. A failed result rolls the unit back first.</returns>
+        /// <exception cref="InvalidOperationException">As the overload whose block receives the unit.</exception>
+        public Task<TResult> RunAsync<TResult>(
+            DbContext db,
+            Func<CancellationToken, Task<TResult>> operation,
+            IsolationLevel isolation,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Argument.IsNotNull(factory);
+            Argument.IsNotNull(operation);
+
+            return _RunCoreAsync<UnitlessResultBlock<TResult>, TResult>(
+                factory,
+                db,
+                new UnitlessResultBlock<TResult>(operation),
+                UnitOfWorkScopeOption.JoinIfActive,
+                isolation,
+                retry: null,
+                cancellationToken
+            );
+        }
+
+        /// <summary>
         /// Runs <paramref name="operation" /> as a unit of work inside <paramref name="db" />'s execution
         /// strategy, beginning it at <see cref="IsolationLevel.ReadCommitted" />, and returns its result, with the
         /// same replay semantics as the result-less <c>RunAsync</c> overload.
@@ -613,6 +719,24 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         finally
         {
             replayGuard.AfterRun();
+        }
+    }
+
+    // A lambda that drops the unit would cost every call a closure and a delegate.
+    private readonly struct UnitlessResultBlock<TResult>(Func<CancellationToken, Task<TResult>> operation)
+        : IUnitOfWorkBlock<TResult>
+    {
+        public Task<TResult> InvokeAsync(IUnitOfWork unitOfWork, CancellationToken cancellationToken) =>
+            operation(cancellationToken);
+    }
+
+    private readonly struct UnitlessVoidBlock(Func<CancellationToken, Task> operation) : IUnitOfWorkBlock<bool>
+    {
+        public async Task<bool> InvokeAsync(IUnitOfWork unitOfWork, CancellationToken cancellationToken)
+        {
+            await operation(cancellationToken).ConfigureAwait(false);
+
+            return true;
         }
     }
 

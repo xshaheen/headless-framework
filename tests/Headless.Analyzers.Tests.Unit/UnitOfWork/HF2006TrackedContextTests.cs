@@ -56,6 +56,16 @@ public sealed class HF2006TrackedContextTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_a_second_unit_after_a_block_without_a_unit_that_saved()
+    {
+        var diagnostics = await _AnalyzeAsync(
+            $"await factory.RunAsync(db, async token => {{ db.Orders.Add(new Order()); await db.SaveChangesAsync(token); }}, ct);\n{_Run}"
+        );
+
+        _ShouldReport(diagnostics);
+    }
+
+    [Fact]
     public async Task should_report_a_second_unit_after_a_block_that_saved()
     {
         var diagnostics = await _AnalyzeAsync($"{_SavingRun}\n{_Run}");

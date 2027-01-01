@@ -112,6 +112,29 @@ public sealed class ReceiverCodeFixTests : TestBase
     }
 
     [Fact]
+    public async Task should_offer_no_fix_in_a_block_that_takes_no_unit()
+    {
+        const string source = """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Jobs;
+            using Headless.UnitOfWork;
+            using Microsoft.EntityFrameworkCore;
+
+            public sealed record OrderPlaced(int Id);
+
+            public sealed class Handler(IJobScheduler jobs, IUnitOfWorkFactory factory)
+            {
+                public Task Handle(DbContext db, CancellationToken ct) =>
+                    factory.RunAsync(db, async token => { await jobs.EnqueueAsync(new OrderPlaced(1), token); }, ct);
+            }
+            """;
+
+        (await AnalyzerHarness.AnalyzeAsync(source, AbortToken)).Should().ContainSingle(x => x.Id == "HF2002");
+        (await AnalyzerHarness.GetFixesAsync(source, AbortToken)).Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_offer_no_fix_for_a_conditional_call()
     {
         var fixes = await AnalyzerHarness.GetFixesAsync(

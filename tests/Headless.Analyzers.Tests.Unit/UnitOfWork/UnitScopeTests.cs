@@ -51,6 +51,43 @@ public sealed class UnitScopeTests : TestBase
         _ShouldReport(diagnostics, "unit");
     }
 
+    [Theory]
+    [InlineData("async token => await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), token)")]
+    [InlineData(
+        "async token => await Task.WhenAll(Array.ConvertAll(ids, id => bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(id), token)))"
+    )]
+    public async Task should_report_a_publish_inside_a_block_that_takes_no_unit(string block)
+    {
+        var diagnostics = await _AnalyzeAsync(
+            $$"""
+            public sealed class Handler(IBus bus, IUnitOfWorkFactory factory)
+            {
+                public Task Handle(DbContext db, int[] ids, CancellationToken ct) => factory.RunAsync(db, {{block}}, ct);
+            }
+            """
+        );
+
+        _ShouldReport(diagnostics, "unit");
+    }
+
+    [Fact]
+    public async Task should_not_report_a_publish_inside_a_run_async_that_is_not_a_unit_of_work()
+    {
+        var diagnostics = await _AnalyzeAsync(
+            """
+            public sealed class Handler(IBus bus)
+            {
+                private static Task RunAsync(DbContext db, Func<CancellationToken, Task> work, CancellationToken ct) => work(ct);
+
+                public Task Handle(DbContext db, CancellationToken ct) =>
+                    RunAsync(db, async token => await bus.PublishAsync(OrderTopics.Placed, new OrderPlaced(1), token), ct);
+            }
+            """
+        );
+
+        diagnostics.Should().BeEmpty();
+    }
+
     /// <summary>Every way application code can hold a unit, now that no public member opens one by hand.</summary>
     [Theory]
     [InlineData("Task Handle(CancellationToken ct) => factory.RunAsync(async (unit, token) => { CALL }, ct);")]
