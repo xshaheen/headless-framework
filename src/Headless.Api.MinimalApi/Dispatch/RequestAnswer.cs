@@ -17,22 +17,30 @@ internal abstract class RequestAnswer(Type request)
     // Created or Accepted call throw where it is written.
     private static readonly ConditionalWeakTable<RouteHandlerBuilder, RequestAnswer> _Mapped = [];
 
-    private Action<MethodInfo, EndpointBuilder>? _describe;
-
     public static RequestAnswer Of(RouteHandlerBuilder builder)
     {
         return _Mapped.TryGetValue(builder, out var answer)
             ? answer
             : throw new InvalidOperationException(
-                "Created and Accepted apply only to an endpoint mapped for a mediator request, such as MapPost<TRequest>. "
-                    + "In a handler, return result.ToCreatedHttpResult(...) or result.ToAcceptedHttpResult()."
+                "Created, Accepted, and WithDataEnvelope apply only to an endpoint mapped for a mediator request, such as "
+                    + "MapPost<TRequest>. In a handler, return result.ToCreatedHttpResult(...) or "
+                    + "result.ToAcceptedHttpResult(), and wrap the value in a DataEnvelope<T> yourself."
             );
     }
 
     public void Attach(RouteHandlerBuilder builder, MethodInfo handler)
     {
         _Mapped.Add(builder, this);
-        builder.Add(endpoint => _describe!(handler, endpoint));
+        builder.Add(endpoint =>
+        {
+            // The conventions of the route groups have already run, so their metadata is here.
+            if (endpoint.Metadata.Any(static metadata => metadata is DataEnvelopeMetadata))
+            {
+                UseDataEnvelope();
+            }
+
+            Describe(handler, endpoint);
+        });
     }
 
     public abstract void UseCreated<TResponse>(Func<TResponse, string> location);
@@ -41,24 +49,24 @@ internal abstract class RequestAnswer(Type request)
 
     public abstract void UseAccepted<TResponse>(Func<TResponse, string> location);
 
+    /// <summary>Puts the value in a <see cref="DataEnvelope{T}"/>. It changes nothing when there is no value.</summary>
+    public abstract void UseDataEnvelope();
+
+    private protected abstract void Describe(MethodInfo handler, EndpointBuilder endpoint);
+
     // The typed result states its own status and schema, so nothing here repeats them.
-    private protected void Describe<TResult>()
-        where TResult : IEndpointMetadataProvider => _describe = TResult.PopulateMetadata;
+    private static Action<MethodInfo, EndpointBuilder> _Describe<TResult>()
+        where TResult : IEndpointMetadataProvider => TResult.PopulateMetadata;
 
     private InvalidOperationException _Mismatch(Type location, string returned) =>
         new(
             $"The location of '{request}' is built from '{location}', but the handler of the request returns {returned}."
         );
 
-    internal sealed class NoValue : RequestAnswer
+    internal sealed class NoValue(Type request) : RequestAnswer(request)
     {
         private Func<Result, IResult> _answer = static result => result.ToHttpResult();
-
-        public NoValue(Type request)
-            : base(request)
-        {
-            Describe<NoContent>();
-        }
+        private Action<MethodInfo, EndpointBuilder> _describe = _Describe<NoContent>();
 
         public IResult Of(Result result) => _answer(result);
 
@@ -68,48 +76,73 @@ internal abstract class RequestAnswer(Type request)
         public override void UseAccepted()
         {
             _answer = static result => result.ToAcceptedHttpResult();
-            Describe<Accepted>();
+            _describe = _Describe<Accepted>();
         }
 
         public override void UseAccepted<TResponse>(Func<TResponse, string> location) =>
             throw _Mismatch(typeof(TResponse), "no value");
+
+        public override void UseDataEnvelope() { }
+
+        private protected override void Describe(MethodInfo handler, EndpointBuilder endpoint) =>
+            _describe(handler, endpoint);
     }
 
-    internal sealed class Value<T> : RequestAnswer
+    internal sealed class Value<T>(Type request) : RequestAnswer(request)
         where T : notnull
     {
-        private Func<Result<T>, IResult> _answer = static result => result.ToHttpResult();
+        private Shape _plain = new(static result => result.ToHttpResult(), _Describe<Ok<T>>());
 
-        public Value(Type request)
-            : base(request)
-        {
-            Describe<Ok<T>>();
-        }
+        private Shape _enveloped = new(static result => _Wrap(result).ToHttpResult(), _Describe<Ok<DataEnvelope<T>>>());
 
-        public IResult Of(Result<T> result) => _answer(result);
+        // The order of WithDataEnvelope and Created on an endpoint must not matter, so both shapes are kept.
+        private bool _usesEnvelope;
+
+        private Shape Current => _usesEnvelope ? _enveloped : _plain;
+
+        public IResult Of(Result<T> result) => Current.Answer(result);
 
         public override void UseCreated<TResponse>(Func<TResponse, string> location)
         {
             var typed = _Typed(location);
-            _answer = result => result.ToCreatedHttpResult(typed);
-            Describe<Created<T>>();
+            _plain = new(result => result.ToCreatedHttpResult(typed), _Describe<Created<T>>());
+            _enveloped = new(
+                result => _Wrap(result).ToCreatedHttpResult(envelope => typed(envelope.Data)),
+                _Describe<Created<DataEnvelope<T>>>()
+            );
         }
 
         public override void UseAccepted()
         {
-            _answer = static result => result.ToAcceptedHttpResult();
-            Describe<Accepted<T>>();
+            _plain = new(static result => result.ToAcceptedHttpResult(), _Describe<Accepted<T>>());
+            _enveloped = new(
+                static result => _Wrap(result).ToAcceptedHttpResult(),
+                _Describe<Accepted<DataEnvelope<T>>>()
+            );
         }
 
         public override void UseAccepted<TResponse>(Func<TResponse, string> location)
         {
             var typed = _Typed(location);
-            _answer = result => result.ToAcceptedHttpResult(typed);
-            Describe<Accepted<T>>();
+            _plain = new(result => result.ToAcceptedHttpResult(typed), _Describe<Accepted<T>>());
+            _enveloped = new(
+                result => _Wrap(result).ToAcceptedHttpResult(envelope => typed(envelope.Data)),
+                _Describe<Accepted<DataEnvelope<T>>>()
+            );
         }
+
+        public override void UseDataEnvelope() => _usesEnvelope = !DataEnvelopeMetadata.IsEnvelope(typeof(T));
+
+        private protected override void Describe(MethodInfo handler, EndpointBuilder endpoint) =>
+            Current.Describe(handler, endpoint);
+
+        private static Result<DataEnvelope<T>> _Wrap(Result<T> result) =>
+            result.Map(static value => new DataEnvelope<T>(value));
 
         // A function of a base type of T is a function of T too.
         private Func<T, string> _Typed<TResponse>(Func<TResponse, string> location) =>
             location as Func<T, string> ?? throw _Mismatch(typeof(TResponse), $"'{typeof(T)}'");
+
+        private sealed record Shape(Func<Result<T>, IResult> Answer, Action<MethodInfo, EndpointBuilder> Describe);
     }
 }

@@ -93,6 +93,8 @@ public sealed class CustomerEndpointsTests : TestBase
 
         using var accepted = await client.PostAsync($"/customers/{id}/export", content: null, AbortToken);
         accepted.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        var answer = JsonNode.Parse(await accepted.Content.ReadAsStringAsync(AbortToken))!;
+        ((string?)answer["data"]!["customerId"]).Should().Be($"{id}");
         using var export = await client.GetAsync(accepted.Headers.Location, AbortToken);
         export.StatusCode.Should().Be(HttpStatusCode.OK);
 
