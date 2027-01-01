@@ -19,6 +19,8 @@ The entry point is `IUnitOfWorkFactory`, a **singleton**. A controller, a consum
 
 `RunAsync` is the only call that begins a unit's transaction. `RunAsync(operation, ct)` with no resource runs the block as a coordination window with no transaction. The provider packages add `RunAsync(db, …)` for EF Core and `RunAsync(connection, …)` for raw ADO, which begin the transaction, run the block, and commit (**owned mode**): the post-commit work runs in order after the commit, and a block that throws or returns a failed result rolls back. `Enlist(db, transaction)` or `Enlist(connection, transaction)` is the advanced entry point for code that commits the transaction itself (**observed mode**): you get the handle, you commit, and `CompleteAsync` only runs the post-commit work.
 
+On EF Core, a block that only saves may leave the unit out: `factory.RunAsync(db, async ct => { ... }, cancellationToken)`. It commits, rolls back, joins, and replays like the block that receives the unit, and it takes an isolation level too. Take the unit, `async (unit, ct) =>`, as soon as the block publishes a message, schedules a job, or passes a replay policy or `UnitOfWorkScopeOption`. A raw connection has no such form, because its block reads the transaction from the unit.
+
 Pick a provider by what owns the transaction:
 
 - EF Core owns it (`DbContext`): `Headless.UnitOfWork.EntityFramework`.

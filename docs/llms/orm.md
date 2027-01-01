@@ -36,7 +36,7 @@ Neither tier is registered by default. No startup check covers them: a save thro
 - Declare a subclass as `AppDbContext(DbContextOptions<AppDbContext> options) : HeadlessDbContext(options)`; `protected HeadlessDbContext(DbContextOptions options)` is the only base constructor. Override `public abstract string? DefaultSchema { get; }`: `null` or empty uses the provider default, and a non-empty string calls `modelBuilder.HasDefaultSchema`.
 - Call `base.OnModelCreating(modelBuilder)` and `base.ConfigureConventions(configurationBuilder)` in every subclass. Without `ConfigureConventions`, the context loses the audit and concurrency-stamp mapping, client-side Guid keys, `DateTime` normalization, and the soft-delete and tenant filters.
 - Pass model-shaping state (a schema or table name, a feature flag, a tenant-specific mapping) through a primary-constructor parameter, a field initializer, a constant property, or the options. `OnModelCreating` runs during the base constructor, before a derived constructor body, so it sees none of that body's assignments. EF Core caches the model per context type for the life of the process.
-- Run multi-step atomic work through `IUnitOfWorkFactory.RunAsync(db, (unit, ct) => …)`, not a hand-opened transaction. It is the only API that opens a transaction under a retrying execution strategy (for example, SQL Server `EnableRetryOnFailure`), and there is no overload without a unit of work. Inject the singleton `IUnitOfWorkFactory`. See [Resilient Transactions](#resilient-transactions).
+- Run multi-step atomic work through `IUnitOfWorkFactory.RunAsync(db, (unit, ct) => …)`, not a hand-opened transaction. It is the only API that opens a transaction under a retrying execution strategy (for example, SQL Server `EnableRetryOnFailure`), and every overload begins a unit of work. Write `async ct => …` when the block only saves, and `async (unit, ct) => …` when it also publishes or schedules. Inject the singleton `IUnitOfWorkFactory`. See [Resilient Transactions](#resilient-transactions).
 - Chain `.AddDomainEvents()` and `.AddIntegrationEventOutbox()` off `AddHeadlessDbContextServices(...)`, which returns `IHeadlessDbContextBuilder`. `.AddIntegrationEventOutbox()` lives in `Headless.EntityFramework.Messaging` and takes no parameters.
 - Keep domain-event handlers replay-safe and keep external effects out of them. After the first handler returns, a pipeline-owned save no longer retries. See [Retry and replay](#retry-and-replay).
 - Customize the save pipeline with `options.AddSaveEntryProcessor<TProcessor>(ServiceLifetime)` on `HeadlessDbContextOptions`, and opt out of a built-in processor with `options.RemoveSaveEntryProcessor<TProcessor>()`. Replace `IHeadlessSaveChangesPipeline` only when you need full control of the save.
@@ -148,7 +148,7 @@ To change the actor for a whole operation, open a scope. `ICurrentStampActor` is
 ```csharp
 using (stampActor.Change(StampActor.None))
 {
-    await unitOfWorkFactory.RunAsync(db, async (_, ct) =>
+    await unitOfWorkFactory.RunAsync(db, async ct =>
     {
         db.Customers.AddRange(importedCustomers); // CreatedById stays null
         db.Orders.AddRange(importedOrders);       // CreatedById stays null
@@ -391,10 +391,10 @@ To apply the context's EF Core migrations as a deploy step, add `services.AddDbC
 ```csharp
 // unitOfWork is the singleton IUnitOfWorkFactory; dbContext is captured from the enclosing scope.
 
-// No-return form
+// No-return form. The block never uses the unit, so it leaves it out.
 await unitOfWork.RunAsync(
     dbContext,
-    async (unit, ct) =>
+    async ct =>
     {
         dbContext.Products.Add(new Product { Name = "Widget" });
         await dbContext.SaveChangesAsync(ct);

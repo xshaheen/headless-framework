@@ -70,7 +70,7 @@ Call `UseHeadlessTenancy()` after your own `UseAuthentication()` and before your
 
 ## Agent Rules
 
-- Read the tenant from `ICurrentTenant`. Do not pass a tenant id through method parameters once the execution context has one.
+- Read the tenant from `ICurrentTenant`. Call `GetRequiredId()` where the operation cannot run without one, instead of `Id!` or a check of your own. Do not pass a tenant id through method parameters once the execution context has one.
 - Turn tenancy on through `builder.AddHeadlessTenancy(...)`, so the HTTP, authorization, messaging, jobs, EF, and blobs posture sits in one block and is validated at startup.
 - Keep `ICurrentTenant` a singleton. Replace it only with another singleton. `AddHeadlessDbContextServices()` and `AddTenantScopedCache<T>()` fail startup with `InvalidServiceLifetimeException` when it is scoped or transient.
 - To run code under a tenant outside HTTP, wrap it in `using (currentTenant.Change(tenantId)) { ... }`. Without the `using`, the tenant leaks into the rest of the async flow.
@@ -150,7 +150,7 @@ The tenant context and catalog contracts, with their default implementations.
 ### API and behavior
 
 - **Tenant context:**
-    - `ICurrentTenant`: the ambient tenant `Id`, `Name`, and `IsAvailable` for the current async flow. `Change(id, name)` scopes an override and restores the previous tenant on dispose. `EnterOrVerify(tenantId)` enters or checks a named tenant.
+    - `ICurrentTenant`: the ambient tenant `Id`, `Name`, and `IsAvailable` for the current async flow. `Change(id, name)` scopes an override and restores the previous tenant on dispose. `EnterOrVerify(tenantId)` enters or checks a named tenant. `GetRequiredId()` returns the id, and throws `MissingTenantContextException` when no tenant is ambient.
     - `ICurrentTenantAccessor`: the low-level slot that holds the ambient `TenantInformation`. Middleware and framework infrastructure open a scope on it with `Change(tenantInformation)`; it has no setter. Application code reads `ICurrentTenant` and scopes the tenant with `ICurrentTenant.Change(id)`.
     - `ITenantWriteGuardBypass`: an operation-local bypass of the EF write guard for intentional host or admin writes.
     - `MissingTenantContextException`: an operation needs a tenant and none is ambient. Over HTTP it maps to 403 `g:tenant_required`.

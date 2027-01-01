@@ -126,7 +126,12 @@ public sealed class AutonomousReceiverAnalyzer : DiagnosticAnalyzer
         var enlistedMember = ReceiverRule.EnlistedMember(member);
         var isRenamed = !string.Equals(enlistedMember, member, StringComparison.Ordinal);
         var properties = ImmutableDictionary.CreateBuilder<string, string?>(StringComparer.Ordinal);
-        properties[UnitProperty] = unit.Text;
+
+        // The fix writes the unit's name, which does not compile until the block takes the unit.
+        if (unit.IsNamed)
+        {
+            properties[UnitProperty] = unit.Text;
+        }
 
         if (match.Enlisted is { } enlisted && _CanRewrite(enlisted, enlistedMember, model, syntax))
         {

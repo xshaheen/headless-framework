@@ -87,6 +87,7 @@ public sealed class HF2007SendInsideBlockTests : TestBase
 
     [Theory]
     [InlineData("factory.RunAsync(db, async (_, token) => { CALL }, cancellationToken: ct)")]
+    [InlineData("factory.RunAsync(db, async token => { CALL }, ct)")]
     [InlineData("factory.RunAsync(db, (async (unit, token) => { CALL }), cancellationToken: ct)")]
     [InlineData(
         "factory.RunAsync(db, async delegate(IUnitOfWork unit, CancellationToken token) { CALL }, cancellationToken: ct)"

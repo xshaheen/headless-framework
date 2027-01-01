@@ -8,7 +8,7 @@ namespace Headless.Analyzers;
 
 /// <summary>
 /// Finds the unit of work in scope at a call: an <c>IUnitOfWork</c> local or parameter the call can see and still
-/// write through. Scope is lexical because there is no ambient current unit; the explicit handle is the unit's only
+/// write through, or a block around the call that takes no unit. Scope is lexical because there is no ambient current unit; the explicit handle is the unit's only
 /// identity.
 /// </summary>
 internal static class UnitScope
@@ -77,7 +77,45 @@ internal static class UnitScope
             }
         }
 
-        return chosen;
+        return chosen ?? _UnnamedUnit(model, call, unitOfWorkType, cancellationToken);
+    }
+
+    /// <summary>The unit of the innermost block around the call that takes none, under the name a block usually gives it.</summary>
+    private static UnitInScope? _UnnamedUnit(
+        SemanticModel model,
+        InvocationExpressionSyntax call,
+        INamedTypeSymbol unitOfWorkType,
+        CancellationToken cancellationToken
+    )
+    {
+        if (UnitOfWorkBlock.Find(model.Compilation) is not { } blocks)
+        {
+            return null;
+        }
+
+        foreach (var ancestor in call.Ancestors().TakeWhile(node => !ControlFlow.IsMember(node)))
+        {
+            if (!ControlFlow.IsFunction(ancestor))
+            {
+                continue;
+            }
+
+            if (
+                ancestor is AnonymousFunctionExpressionSyntax lambda
+                && blocks.IsBody(model, lambda, out var unit, cancellationToken)
+            )
+            {
+                // A block that takes a unit was already judged by that unit.
+                return unit is null ? new UnitInScope("unit", IsNamed: false) : null;
+            }
+
+            if (IsCompletionCallback(model, ancestor, unitOfWorkType, cancellationToken))
+            {
+                return null;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>

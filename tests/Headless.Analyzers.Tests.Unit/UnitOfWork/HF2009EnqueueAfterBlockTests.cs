@@ -57,6 +57,7 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
 
     [Theory]
     [InlineData(_Block + "Console.WriteLine(); " + _Enqueue)]
+    [InlineData("await factory.RunAsync(db, token => Task.CompletedTask, ct);" + _Enqueue)]
     [InlineData(_Block + "if (flag) { " + _Enqueue + " }")]
     [InlineData(_Block + "foreach (var id in ids) { " + _Enqueue + " }")]
     [InlineData(_Block + "try { " + _Enqueue + " } catch (Exception) { Console.WriteLine(); }")]

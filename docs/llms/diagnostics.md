@@ -2363,7 +2363,7 @@ public sealed partial class Sku : IPrimitive<string>
 
 ## HF2001
 
-**Warning.** `IBus.PublishAsync` or `IQueue.EnqueueAsync` is called while a unit of work is in scope. The message is sent on its own, so it goes out even when the unit rolls back.
+**Warning.** `IBus.PublishAsync` or `IQueue.EnqueueAsync` is called while a unit of work is in scope. The message is sent on its own, so it goes out even when the unit rolls back. In a block that leaves the unit out, `async ct =>`, take the unit first, `async (unit, ct) =>`.
 
 There is no code fix, because `unit.Outbox` takes only a `CommittedTopic<T>`. Change the topic's declaration first, then the call.
 
@@ -2840,7 +2840,7 @@ In a test, a lambda that is expected to throw drops its result too. Declare it w
 
 ## HF3003
 
-**Warning.** A unit-of-work block, which is any delegate that receives an `IUnitOfWork`, returns ASP.NET Core's `Results<...>` or an MVC action result (`IActionResult`, `ActionResult<T>`). The unit cannot see an error inside these types, so a block that answers with one commits. `ToHttpResult()` on a `Result` returns such a union, so a block that ends with it is reported too.
+**Warning.** A unit-of-work block, which is any delegate that receives an `IUnitOfWork` or the block of a `RunAsync` that leaves the unit out, returns ASP.NET Core's `Results<...>` or an MVC action result (`IActionResult`, `ActionResult<T>`). The unit cannot see an error inside these types, so a block that answers with one commits. `ToHttpResult()` on a `Result` returns such a union, so a block that ends with it is reported too.
 
 **Wrong**
 

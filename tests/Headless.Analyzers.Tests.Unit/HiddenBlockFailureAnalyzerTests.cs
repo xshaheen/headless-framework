@@ -53,6 +53,10 @@ public sealed class HiddenBlockFailureAnalyzerTests : TestBase
     [InlineData(
         "Task M(Result result) => factory.RunAsync(connection, (unit, ct) => Task.FromResult(result.ToHttpResult()));"
     )]
+    // A block that never uses the unit leaves it out.
+    [InlineData(
+        "Task M(Microsoft.EntityFrameworkCore.DbContext db, bool ok) => factory.RunAsync(db, ct => Task.FromResult(Answer(ok)));"
+    )]
     // An application's own wrapper takes the same block.
     [InlineData("Task M(bool ok) => InUnitAsync(unit => Task.FromResult(Answer(ok)));")]
     [InlineData("Task M(bool ok) => InUnitAsync(unit => new ValueTask<Results<Ok, ApiErrorHttpResult>>(Answer(ok)));")]

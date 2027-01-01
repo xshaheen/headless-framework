@@ -126,34 +126,37 @@ public sealed class SendInsideBlockAnalyzer : DiagnosticAnalyzer
             || !senders.TryGetValue(type, out var members)
             || !members.Contains(method.Name)
             || Mocks.IsSetupOrCheck(invocation)
-            || _EnclosingUnit(model, call, blocks, context.CancellationToken) is not { } unit
+            || !_IsInsideBlock(model, call, blocks, out var unit, context.CancellationToken)
             || (method.Name is _HttpSend or _HttpSendAsync && _IsHttp(type) && !_Writes(invocation))
         )
         {
             return;
         }
 
-        // A discarded unit has no name to write through, so the message shows the usual one.
-        var unitName = unit.Name.All(character => character == '_') ? "unit" : unit.Name;
+        // A discarded unit, or a block that takes none, has no name to write through, so the message shows the usual one.
+        var unitName = unit?.Name.All(character => character == '_') is false ? unit.Name : "unit";
 
         context.ReportDiagnostic(
             Diagnostic.Create(DiagnosticDescriptors.SendInsideBlock, call.GetLocation(), method.Name, unitName)
         );
     }
 
-    /// <summary>The unit of the block that is sure to run the call, unless the block said it must not run again.</summary>
-    private static IParameterSymbol? _EnclosingUnit(
+    /// <summary>Whether a block that may run again is sure to run the call, with the unit the block receives, if any.</summary>
+    private static bool _IsInsideBlock(
         SemanticModel model,
         InvocationExpressionSyntax call,
         UnitOfWorkBlock blocks,
+        out IParameterSymbol? unit,
         CancellationToken cancellationToken
     )
     {
+        unit = null;
+
         foreach (var ancestor in call.Ancestors())
         {
             if (ControlFlow.IsMember(ancestor))
             {
-                return null;
+                return false;
             }
 
             if (!ControlFlow.IsFunction(ancestor))
@@ -163,14 +166,14 @@ public sealed class SendInsideBlockAnalyzer : DiagnosticAnalyzer
 
             if (UnitScope.IsCompletionCallback(model, ancestor, blocks.UnitOfWorkType, cancellationToken))
             {
-                return null;
+                return false;
             }
 
             if (ancestor is LocalFunctionStatementSyntax local)
             {
                 if (!UnitScope.ReferencesTo(model, local, cancellationToken).Any(_IsCalled))
                 {
-                    return null;
+                    return false;
                 }
 
                 continue;
@@ -181,22 +184,23 @@ public sealed class SendInsideBlockAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            if (blocks.UnitOf(model, lambda, cancellationToken) is { } unit)
+            if (blocks.IsBody(model, lambda, out unit, cancellationToken))
             {
-                return
-                    UnitScope.IsEndedBefore(model, call, unit, cancellationToken)
-                    || _PreventsRetry(model, call, lambda, unit, [], cancellationToken)
-                    ? null
-                    : unit;
+                // Only the unit can end the block early or say that it must not run again.
+                return unit is null
+                    || (
+                        !UnitScope.IsEndedBefore(model, call, unit, cancellationToken)
+                        && !_PreventsRetry(model, call, lambda, unit, [], cancellationToken)
+                    );
             }
 
             if (!_IsRunByItsReceiver(model, lambda, cancellationToken))
             {
-                return null;
+                return false;
             }
         }
 
-        return null;
+        return false;
     }
 
     private static bool _IsCalled(IdentifierNameSyntax reference) => reference.Parent is InvocationExpressionSyntax;

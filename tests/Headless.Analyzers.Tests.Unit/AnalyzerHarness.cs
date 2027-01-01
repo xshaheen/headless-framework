@@ -25,6 +25,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 
 namespace Tests;
 
@@ -72,6 +73,8 @@ internal static class AnalyzerHarness
             typeof(NSubstitute.Substitute).Assembly,
             typeof(IUnitOfWork).Assembly,
             typeof(UnitOfWorkFactorySqliteExtensions).Assembly,
+            typeof(UnitOfWorkFactoryEntityFrameworkExtensions).Assembly,
+            typeof(DbContext).Assembly,
             typeof(SqliteConnection).Assembly,
             typeof(DbConnection).Assembly,
             typeof(ApiErrorHttpResult).Assembly,

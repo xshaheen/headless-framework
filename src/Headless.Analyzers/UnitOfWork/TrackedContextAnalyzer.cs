@@ -580,8 +580,11 @@ public sealed class TrackedContextAnalyzer : DiagnosticAnalyzer
             {
                 // The callback that resolves a conflict takes no unit, and runs only once the block has rolled back.
                 if (
-                    _Block(argument.Value) is { Symbol.Parameters.Length: > 0 } function
-                    && UnitScope.IsUnitOfWork(function.Symbol.Parameters[0].Type, unitOfWorkType)
+                    _Block(argument.Value) is { Symbol.Parameters: { Length: > 0 } parameters } function
+                    && (
+                        UnitScope.IsUnitOfWork(parameters[0].Type, unitOfWorkType)
+                        || run.TargetMethod.Name is "RunAsync"
+                    )
                 )
                 {
                     var body = graph.GetAnonymousFunctionControlFlowGraph(function, context.CancellationToken);

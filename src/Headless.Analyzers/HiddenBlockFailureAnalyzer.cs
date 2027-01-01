@@ -14,8 +14,9 @@ namespace Headless.Analyzers;
 /// </summary>
 /// <remarks>
 /// A block is any delegate argument that receives an <c>IUnitOfWork</c>, so the rule covers every <c>RunAsync</c>
-/// spelling and an application's own wrapper around one. It runs in every consumer project, on every edit. A project that
-/// references no unit of work, or none of the response types, registers no action.
+/// spelling and an application's own wrapper around one. The block of a <c>RunAsync</c> that gives it no unit counts
+/// too. It runs in every consumer project, on every edit. A project that references no unit of work, or none of the
+/// response types, registers no action.
 /// </remarks>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class HiddenBlockFailureAnalyzer : DiagnosticAnalyzer
@@ -37,7 +38,7 @@ public sealed class HiddenBlockFailureAnalyzer : DiagnosticAnalyzer
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.RegisterCompilationStartAction(static start =>
         {
-            if (start.Compilation.GetTypeByMetadataName("Headless.UnitOfWork.IUnitOfWork") is not { } unitOfWork)
+            if (UnitOfWorkBlock.Find(start.Compilation) is not { } blocks)
             {
                 return;
             }
@@ -61,7 +62,7 @@ public sealed class HiddenBlockFailureAnalyzer : DiagnosticAnalyzer
             var hiding = responses.ToImmutable();
 
             start.RegisterOperationAction(
-                operation => _AnalyzeArgument(operation, unitOfWork, hiding, outcome),
+                operation => _AnalyzeArgument(operation, blocks, hiding, outcome),
                 OperationKind.Argument
             );
         });
@@ -69,7 +70,7 @@ public sealed class HiddenBlockFailureAnalyzer : DiagnosticAnalyzer
 
     private static void _AnalyzeArgument(
         OperationAnalysisContext context,
-        INamedTypeSymbol unitOfWork,
+        UnitOfWorkBlock blocks,
         ImmutableArray<INamedTypeSymbol> hiding,
         INamedTypeSymbol? outcome
     )
@@ -77,9 +78,11 @@ public sealed class HiddenBlockFailureAnalyzer : DiagnosticAnalyzer
         var argument = (IArgumentOperation)context.Operation;
 
         if (
-            argument is not { Parameter.Type: INamedTypeSymbol { DelegateInvokeMethod: { } block } }
+            argument is not { Parameter.Type: INamedTypeSymbol { DelegateInvokeMethod: { } block } parameter }
             || argument.Parent is not IInvocationOperation invocation
-            || !_Receives(block, unitOfWork)
+            || !(
+                _Receives(block, blocks.UnitOfWorkType) || blocks.IsBodyWithoutUnit(invocation.TargetMethod, parameter)
+            )
             || block.ReturnType is not INamedTypeSymbol { Arity: 1, Name: "Task" or "ValueTask" } task
             || task.TypeArguments[0] is not INamedTypeSymbol returned
             || !_ImplementsAny(returned, hiding)
