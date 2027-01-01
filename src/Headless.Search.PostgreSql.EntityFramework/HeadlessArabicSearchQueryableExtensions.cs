@@ -60,6 +60,43 @@ public static class HeadlessArabicSearchQueryableExtensions
     }
 
     /// <summary>
+    /// Keeps the rows where at least one of <paramref name="searchKeys" /> matches the search key of
+    /// <paramref name="term" />, as <see cref="WhereArabicSearchMatches{T}" /> does for one key.
+    /// </summary>
+    /// <typeparam name="T">The entity type.</typeparam>
+    /// <param name="query">The query to filter.</param>
+    /// <param name="searchKeys">The stored search key columns, each declared with <c>HasArabicSearchKey</c>.</param>
+    /// <param name="term">The text the user searched for.</param>
+    /// <param name="mode">How each key must match; the same mode applies to every key.</param>
+    /// <returns>The filtered query.</returns>
+    /// <remarks>
+    /// The whole term must match inside one key; words of the term are not spread over several keys. A term with no
+    /// searchable character (<c>"!!!"</c>, only tashkeel, or <see langword="null" />) matches no rows. PostgreSQL can
+    /// combine the trigram indexes of the keys, and scans the table when one of them has no index. Usable only in a
+    /// model that calls <c>HasHeadlessArabicSearch</c>.
+    /// </remarks>
+    /// <example>
+    /// <c>db.Articles.WhereArabicSearchMatchesAny([a => a.TitleSearch, a => a.KeywordSearch], term)</c>
+    /// </example>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="query" /> or <paramref name="searchKeys" /> is <see langword="null" />.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="searchKeys" /> is empty or contains <see langword="null" />.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="mode" /> is not a defined match mode.</exception>
+    [MustUse("assign or enumerate the returned query")]
+    public static IQueryable<T> WhereArabicSearchMatchesAny<T>(
+        this IQueryable<T> query,
+        IReadOnlyCollection<Expression<Func<T, string?>>> searchKeys,
+        string? term,
+        SearchMatchMode mode = SearchMatchMode.Substring
+    )
+    {
+        return query.WhereNormalizedSearchMatchesAny(searchKeys, term, _ArabicNormalizer, mode);
+    }
+
+    /// <summary>
     /// Orders the rows by PostgreSQL <c>pg_trgm</c> word similarity to the normalized <paramref name="term" />,
     /// highest first, so exact word matches rank ahead of fuzzy or partial matches.
     /// </summary>

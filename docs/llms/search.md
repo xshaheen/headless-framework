@@ -32,6 +32,11 @@ var people = await db.People
     .WhereArabicSearchMatches(p => p.NameSearch, term)
     .ToListAsync(ct);
 
+// One term over several keys: a row matches when any key does, with the same empty-term guard.
+var byTitleOrKeyword = await db.Articles
+    .WhereArabicSearchMatchesAny([a => a.TitleSearch, a => a.KeywordSearch], term)
+    .ToListAsync(ct);
+
 // Typo-tolerant matching and relevance ranking (pair with PostgreSqlSearch.WithWordSimilarityThreshold):
 var ranked = await db.People
     .WhereArabicSearchMatches(p => p.NameSearch, term, SearchMatchMode.WordSimilarity)
@@ -63,6 +68,8 @@ var normalized = await db.Articles
 - Match in the database, never in C#. Query with `WhereArabicSearchMatches(p => p.Key, term)`, which normalizes the term with the database function that built the stored keys. Use `ArabicSearchNormalizer` only for highlighting and in-memory filtering, because a term built in C# can silently disagree with the stored keys.
 - Highlight with `ArabicSearchNormalizer.FindMatches(text, term, version)` (or `SearchRuleSet.FindMatches` for a custom rule set), never with `IndexOf` on a normalized key. Deleted marks, expansions, and collapsed separators shift key offsets, so a key offset does not point at the match in the original text.
 - Use `WhereArabicSearchMatches`, not a hand-written `EF.Functions.Like(key, "%" + ArabicSearchFunctions.Key(term) + "%")`. The hand-written form matches every row for a term whose key is empty (`"!!!"`, only tashkeel, `null`), because EF Core turns it into `LIKE '%%'`. The helper adds the guard.
+- To match a term against several keys, call `WhereArabicSearchMatchesAny([a => a.TitleSearch, a => a.KeywordSearch], term)` (or `WhereNormalizedSearchMatchesAny`, `WhereTrigramMatchesAny`), not one subquery per key and not a hand-written `||`.
+- Before you treat two equal or contained keys as the same text (deduplication, import matching, linking records), call `ArabicSearchNormalizer.HasLetterWithoutKey(text, version)` on both texts. When it returns `true`, the key stands for only part of the text: `"咖啡 250g"` has the key `"250g"`, which `"espresso 250g"` contains. Compare such texts another way, or send them to review. `false` means only that no letter was lost: symbols and digits of other scripts still leave no trace in a key (`"C++"` and `"C"` share `"c"`). For a search box, check the term when a partial match would mislead: `"قهوة 咖啡"` searches for `"قهوه"` alone.
 - Never use `string.Contains` on a key. Npgsql translates it to `strpos`, which the trigram index cannot serve.
 - Add no LIKE escaping. A normalized term holds only alphabet characters and single spaces, never `%`, `_`, or `\`.
 - Require a minimum term length where the table is large. A term under three characters gives the trigram index nothing to look up, so the query scans. The helper enforces no minimum.
@@ -80,7 +87,7 @@ var normalized = await db.Articles
 
 1. Each expansion character becomes its string: the lam-alef ligatures `ﻻ ﻷ ﻹ ﻵ` (and their final forms) become `لا`, `ﷲ` becomes `الله`, and `æ œ ĳ þ ß` become `ae oe ij th ss`.
 2. Each mapped character becomes its target, and each deleted character is removed without a space.
-3. Every run of characters outside the alphabet becomes one space. Whitespace, punctuation, hyphens, apostrophes, symbols, emoji, and every other script are separators, so `"عبد-الله"` and `"عبد الله"` share a key.
+3. Every run of characters outside the alphabet becomes one space. Whitespace, punctuation, hyphens, apostrophes, symbols, emoji, and every other script are separators, so `"عبد-الله"` and `"عبد الله"` share a key. `HasLetterWithoutKey` says when a letter was lost this way.
 4. Leading and trailing spaces are trimmed. `null` stays `null`.
 
 | Group | V1 rules |
@@ -154,6 +161,7 @@ foreach (var match in ArabicSearchNormalizer.FindMatches(text, "احذيه", Ara
 - `ArabicSearchNormalizer.Normalize(value, version)` returns `null` for `null`, `""` for text with no alphabet character, and otherwise words separated by single spaces. Normalizing a key again returns it unchanged. It allocates one string per call.
 - `FindMatches(text, term)` on `SearchRuleSet`, and `ArabicSearchNormalizer.FindMatches(text, term, version)`, return `SearchMatchRange(Start, Length)` values in UTF-16 code units of the original text, left to right. They find a match exactly when the text's key contains the term's key, as `WhereArabicSearchMatches` does in `Substring` mode; a match that only `WordSimilarity` finds has no range. A `null` text, a `null` term, or a term with an empty key (`"!!!"`, only tashkeel) returns an empty list.
 - A range covers the deleted characters and separators inside the match and the deleted characters right after its last letter, so a slice keeps the letter's tashkeel. A mark the rule set does not delete is a separator, so one after the last letter stays outside the range. A match that starts or ends inside an expansion covers the whole source character (`ﻻ`, `æ`). Ranges never overlap: an occurrence that shares a source character with the previous match is not reported.
+- `HasLetterWithoutKey(text)` on `SearchRuleSet`, and `ArabicSearchNormalizer.HasLetterWithoutKey(text, version)`, return `true` when the text holds a letter (Unicode category Lu, Ll, Lt, Lm, or Lo, outside the basic plane too) that the rules neither keep, map, expand, nor delete. Punctuation, symbols, emoji, white space, digits of other scripts, deleted characters (tatweel, tashkeel), and unpaired surrogates do not count; `null` and `""` return `false`. Unit and ligature letters do count: V1 has no rule for `µ`, `ª`, `º`, or `ﷺ`. The check stops at the first such letter and allocates nothing, so it can run over every row of a large file. It reads the .NET runtime's Unicode tables, unlike the key, so do not store its answer.
 - `ArabicSearchRuleSet.For(version)` returns a version's rows (`OutputAlphabet`, `Mappings`, `Expansions`, `Deletions`), so another provider can render its own function from the same table. An undefined version throws `ArgumentOutOfRangeException`.
 
 ---
@@ -238,16 +246,19 @@ dotnet add package Headless.Search.PostgreSql.EntityFramework
 | `entity.HasTrigramIndex(e => e.Column)` / `entity.HasTrigramIndex("Column")` | Declares `pg_trgm` on the model and adds a GIN `gin_trgm_ops` index on any text column, with no normalization function required. |
 | `entity.HasNormalizedSearchKey(e => e.Source, e => e.Key, functionName, functionSchema = null, sourceColumn = null)` | A stored generated key column computed by any immutable PostgreSQL function, with a GIN `gin_trgm_ops` index. Supports both `string?` and `LocalizedText?` sources (wrapping `LocalizedText?` in `localized_text_v1`) and shadow `keyProperty` overloads. |
 | `query.WhereTrigramMatches(e => e.Column, term, mode = SearchMatchMode.Substring)` | Language-agnostic case-insensitive `ILIKE` (escaping `%`, `_`, `\`) or `ILIKE` + `pg_trgm` `<%` on any text column. A blank or `null` term matches no rows. |
+| `query.WhereTrigramMatchesAny([e => e.Column1, e => e.Column2], term, mode = SearchMatchMode.Substring)` | `WhereTrigramMatches` over several columns: keeps rows where any column matches. |
 | `query.OrderByTrigramRank(e => e.Column, term)` / `ThenByTrigramRank(...)` | Orders descending by `COALESCE(word_similarity(@term, column), 0.0)`, putting exact matches ahead of typos and `NULL` columns last. |
 | `query.WhereNormalizedSearchMatches(e => e.Key, term, normalizer, mode = SearchMatchMode.Substring)` | Keeps rows whose stored key matches `normalizer(term)` via `LIKE` (`Substring`) or `LIKE` + `pg_trgm` `<%` (`WordSimilarity`), guarding empty normalized keys. |
+| `query.WhereNormalizedSearchMatchesAny([e => e.Key1, e => e.Key2], term, normalizer, mode = SearchMatchMode.Substring)` | `WhereNormalizedSearchMatches` over several keys built with the same function: keeps rows where any key matches. |
 | `query.OrderByNormalizedSearchRank(e => e.Key, term, normalizer)` / `ThenByNormalizedSearchRank(...)` | Orders descending by `COALESCE(word_similarity(normalizer(@term), key), 0.0)`, coalescing nullable keys to `0.0`. |
 | `migrationBuilder.SetNormalizedSearchKeyExpression(table, column, sourceColumn, functionName, schema = null, functionSchema = null)` | Rebuilds a stored normalized search key with another SQL function through `SET EXPRESSION`. |
 | `query.WhereArabicSearchMatches(p => p.Key, term, mode = SearchMatchMode.Substring)` | Keeps rows matching the term's normalized key: `Substring` uses `LIKE`, `WordSimilarity` uses `LIKE` or `pg_trgm` `<%`. A term with an empty key, `null` included, matches no rows. |
+| `query.WhereArabicSearchMatchesAny([p => p.Key1, p => p.Key2], term, mode = SearchMatchMode.Substring)` | `WhereArabicSearchMatches` over several keys: keeps rows where any key matches. A term with an empty key matches no rows. |
 | `query.OrderByArabicSearchRank(p => p.Key, term)` / `ThenByArabicSearchRank(...)` | Orders descending by `COALESCE(word_similarity(ar_norm_v{n}(@term), key), 0.0)`, putting exact matches ahead of typos and nullable keys last. |
 | `ArabicSearchFunctions.Key(term)` | Translates to the mapped function in a query. Throws `InvalidOperationException` when called outside one. |
 | `migrationBuilder.SetArabicSearchKeyExpression(table, column, sourceColumn, version, schema = null, functionSchema = "headless")` | Rebuilds a key with another version's function through `SET EXPRESSION`. |
 
-`WhereTrigramMatches`, `OrderByTrigramRank`, and `ThenByTrigramRank` are in namespace `System.Linq`, holder `HeadlessPostgreSqlSearchQueryableExtensions`. `WhereArabicSearchMatches`, `OrderByArabicSearchRank`, and `ThenByArabicSearchRank` are in namespace `System.Linq`, holder `HeadlessArabicSearchQueryableExtensions`.
+`WhereTrigramMatches`, `WhereTrigramMatchesAny`, `OrderByTrigramRank`, `ThenByTrigramRank`, `WhereNormalizedSearchMatches`, `WhereNormalizedSearchMatchesAny`, `OrderByNormalizedSearchRank`, and `ThenByNormalizedSearchRank` are in namespace `System.Linq`, holder `HeadlessPostgreSqlSearchQueryableExtensions`. `WhereArabicSearchMatches`, `WhereArabicSearchMatchesAny`, `OrderByArabicSearchRank`, and `ThenByArabicSearchRank` are in namespace `System.Linq`, holder `HeadlessArabicSearchQueryableExtensions`.
 
 ### Design and runtime behavior
 
@@ -258,4 +269,5 @@ dotnet add package Headless.Search.PostgreSql.EntityFramework
 - `resources provision` applies EF Core migrations (`AddDbContextMigrations<TContext>()`) after every schema step, whatever the registration order, so a migration that adds a key column finds the function. A script-based deploy applies the exported Headless schema script before the EF Core migration script or bundle.
 - `WhereTrigramMatches` trims `term`, emits `WHERE FALSE` for blank/`null` terms, escapes `\`, `%`, and `_` in the `ILIKE` pattern, and uses `ILIKE` (`Substring`) or `ILIKE ... OR @trimmed <% column` (`WordSimilarity`).
 - `WhereArabicSearchMatches` sends the term as a parameter and emits `key LIKE '%' || COALESCE(headless.ar_norm_v1(@term), '') || '%' ESCAPE '' AND length(headless.ar_norm_v1(@term))::int > 0` in `Substring` mode, or `(key LIKE ... OR headless.ar_norm_v1(@term) <% key) AND length(...) > 0` in `WordSimilarity` mode. The GIN `gin_trgm_ops` index serves both arms via a `Bitmap Index Scan`. The length condition excludes an empty or `null` key.
+- `WhereArabicSearchMatchesAny` and `WhereNormalizedSearchMatchesAny` emit `(key1 LIKE … OR key2 LIKE …)` under one empty-key guard. `WhereTrigramMatchesAny` emits `column1 ILIKE … OR column2 ILIKE …`, or `WHERE FALSE` for a blank or `null` term. PostgreSQL can combine the trigram indexes with a `BitmapOr`; when one key has no trigram index, it scans the table. The whole term must match inside one key, so `"قهوة تركية"` does not match a row with `قهوة` in one key and `تركية` in the other. An empty key list throws `ArgumentException`.
 - `OrderByTrigramRank` / `ThenByTrigramRank` and `OrderByArabicSearchRank` / `ThenByArabicSearchRank` coalesce `word_similarity` to `0.0` so rows with a `NULL` column or key never float above matches under PostgreSQL's default `DESC NULLS FIRST`.
