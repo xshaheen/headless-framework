@@ -56,6 +56,7 @@ public sealed class ProcessOrderJob(IOrderService orders) : IJob<ProcessOrderArg
 ```
 
 - **Class shape.** The class is top-level, non-abstract, non-generic, `public` or `internal`, and implements exactly one of `IJob` or `IJob<TArgs>`. The build rejects any other shape ([diagnostics](../jobs.md#generator-diagnostics)).
+- **The work.** Write it in the job. Send a mediator request instead only when [other code sends it too, or it needs its validator or a behavior](../mediator.md#send-outside-http).
 - **Identity.** The identity is `owner.name`, at most 200 characters, and is the durable function name stored with every run. Its first segment names the owning module. It compares ordinally and case-sensitively, so `Invoice.Send` and `invoice.send` are two jobs.
 - **Attribute properties.** `Cron`, `TimeZone`, `Culture`, `UICulture`, `Priority`, `MaxConcurrency`, `ClusterMaxConcurrency`, `TimeoutSeconds`, `ContractVersion`, `FailurePolicy`, `OnMissedRun`, `MissedRunGraceSeconds`, and `OnOverlap` are named properties of `JobAttribute`. Priority (`JobPriority.Normal`, `High`, `Low`, `LongRunning`), `MaxConcurrency` (per node), `ClusterMaxConcurrency` (across nodes), and `TimeoutSeconds` (per attempt) are the job's defaults. A host overrides them with [`Tune`](#tune-jobs-and-filter-what-a-host-runs).
 - **Addressing.** A job with arguments is addressed by its argument type, because each argument type belongs to exactly one job. A job without arguments is addressed by its class.
