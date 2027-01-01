@@ -135,6 +135,20 @@ public sealed class NotificationCallbackAspNetCoreTests : TestBase
             res.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         }
 
+        // 3b. A verifier that cannot decide now -> 503, so the provider sends the event again (both Minimal API and MVC).
+        foreach (var path in new[] { "/minimal/webhooks/sms/twilio", "/mvc/webhooks/twilio/sms" })
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, path + "?token=tok-http-1");
+            req.Headers.Add("X-Test-Sig", "unavailable");
+            req.Content = new StringContent(
+                "MessageSid=SM999&MessageStatus=delivered",
+                Encoding.UTF8,
+                "application/x-www-form-urlencoded"
+            );
+            var res = await client.SendAsync(req, AbortToken);
+            res.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        }
+
         // 4. Unknown provider -> 404 NotFound.
         using (var req = new HttpRequestMessage(HttpMethod.Post, "/minimal/webhooks/sms/unknown"))
         {
@@ -544,6 +558,11 @@ public sealed class NotificationCallbackAspNetCoreTests : TestBase
         )
         {
             rawBodies.Add(Encoding.UTF8.GetString(request.RawBody.Span));
+
+            if (request.Headers.GetValueOrDefault("X-Test-Sig") is "unavailable")
+            {
+                return ValueTask.FromResult(NotificationWebhookVerificationResult.Unavailable("Try again later"));
+            }
 
             if (
                 !request.Headers.TryGetValue("X-Test-Sig", out var sig)

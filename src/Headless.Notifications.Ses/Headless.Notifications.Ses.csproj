@@ -1,0 +1,12 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Amazon SES delivery callbacks for Headless.Notifications: verifies the SNS signature, confirms the subscription, and moves a notification's delivery status.</Description>
+    <PackageTags>headless;notifications;emails;ses;aws;webhooks;dotnet</PackageTags>
+    <RootNamespace>Headless.Notifications.Ses</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Emails.Aws\Headless.Emails.Aws.csproj" />
+    <ProjectReference Include="..\Headless.Notifications\Headless.Notifications.csproj" />
+  </ItemGroup>
+</Project>

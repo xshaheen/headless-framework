@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Emails": {
+          "type": "object",
+          "properties": {
+            "ResendWebhook": {
+              "type": "object",
+              "description": "Configures how Resend delivery callbacks are verified.",
+              "properties": {
+                "SigningSecret": {
+                  "type": "string",
+                  "description": "Gets or sets the signing secret of the Resend webhook endpoint (whsec_...), shown on the endpoint's page in the Resend dashboard. It is not the API key. Store it in user-secrets or a key vault; never commit it to source control."
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

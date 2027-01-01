@@ -1,0 +1,16 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Twilio SMS delivery callbacks for Headless.Notifications: verifies the request signature and moves a notification's delivery status.</Description>
+    <PackageTags>headless;notifications;sms;twilio;webhooks;dotnet</PackageTags>
+    <RootNamespace>Headless.Notifications.Twilio</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Notifications.Twilio.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+    <ProjectReference Include="..\Headless.Notifications\Headless.Notifications.csproj" />
+    <ProjectReference Include="..\Headless.Sms.Twilio\Headless.Sms.Twilio.csproj" />
+  </ItemGroup>
+</Project>

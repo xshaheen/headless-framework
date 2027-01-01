@@ -215,6 +215,7 @@ internal static class NotificationCallbackHttpExecutor
             NotificationCallbackOutcome.InvalidSignature => StatusCodes.Status401Unauthorized,
             NotificationCallbackOutcome.MalformedPayload => StatusCodes.Status400BadRequest,
             NotificationCallbackOutcome.UnknownProvider => StatusCodes.Status404NotFound,
+            NotificationCallbackOutcome.Unavailable => StatusCodes.Status503ServiceUnavailable,
             _ => StatusCodes.Status400BadRequest,
         };
 

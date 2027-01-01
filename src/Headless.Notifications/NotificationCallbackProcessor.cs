@@ -71,10 +71,12 @@ internal sealed class NotificationCallbackProcessor(
 
         if (!verification.IsValid)
         {
-            var outcome =
-                verification.Status == NotificationWebhookVerificationStatus.InvalidSignature
-                    ? NotificationCallbackOutcome.InvalidSignature
-                    : NotificationCallbackOutcome.MalformedPayload;
+            var outcome = verification.Status switch
+            {
+                NotificationWebhookVerificationStatus.InvalidSignature => NotificationCallbackOutcome.InvalidSignature,
+                NotificationWebhookVerificationStatus.Unavailable => NotificationCallbackOutcome.Unavailable,
+                _ => NotificationCallbackOutcome.MalformedPayload,
+            };
 
             logger.LogCallbackRejected(request.Provider, verifier.Channel, outcome);
 

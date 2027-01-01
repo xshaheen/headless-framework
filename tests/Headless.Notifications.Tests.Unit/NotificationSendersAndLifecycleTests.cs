@@ -18,6 +18,56 @@ namespace Tests;
 public sealed class NotificationSendersAndLifecycleTests : TestBase
 {
     [Fact]
+    public async Task should_add_the_callback_token_as_an_email_tag_and_keep_the_other_tags()
+    {
+        List<SendSingleEmailRequest> requests = [];
+        var sender = Substitute.For<IEmailSender>();
+        sender
+            .SendAsync(Arg.Any<SendSingleEmailRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                requests.Add(call.Arg<SendSingleEmailRequest>());
+
+                return ValueTask.FromResult(SendSingleEmailResponse.Succeeded("em-1"));
+            });
+        var email = new SendSingleEmailRequest
+        {
+            From = "noreply@example.com",
+            Destination = new EmailRequestDestination { ToAddresses = [new("user@example.com")] },
+            Subject = "Hi",
+            MessageText = "World",
+            Tags = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["category"] = "orders",
+                [NotificationEmailTags.CallbackToken] = "token-of-another-send",
+            },
+        };
+        var context = _CreateRenderContext(NotificationChannels.Email, callbackToken: "tok-email");
+        var channelSender = new EmailNotificationChannelSender(sender);
+
+        await channelSender.SendAsync(context, RenderedNotification.ForEmail(email), AbortToken);
+        await channelSender.SendAsync(
+            context with
+            {
+                CallbackToken = null,
+            },
+            RenderedNotification.ForEmail(email),
+            AbortToken
+        );
+
+        requests[0]
+            .Tags.Should()
+            .BeEquivalentTo(
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["category"] = "orders",
+                    [NotificationEmailTags.CallbackToken] = "tok-email",
+                }
+            );
+        requests[1].Should().BeSameAs(email);
+    }
+
+    [Fact]
     public async Task should_handle_email_sms_and_push_channel_sender_branches()
     {
         var context = _CreateRenderContext(NotificationChannels.Email, callbackToken: "tok-1");

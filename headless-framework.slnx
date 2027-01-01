@@ -626,6 +626,9 @@
         <Project Path="src\Headless.Notifications.InMemory\Headless.Notifications.InMemory.csproj" />
         <Project Path="src\Headless.Notifications.PostgreSql\Headless.Notifications.PostgreSql.csproj" />
         <Project Path="src\Headless.Notifications.SqlServer\Headless.Notifications.SqlServer.csproj" />
+        <Project Path="src\Headless.Notifications.Ses\Headless.Notifications.Ses.csproj" />
+        <Project Path="src\Headless.Notifications.Resend\Headless.Notifications.Resend.csproj" />
+        <Project Path="src\Headless.Notifications.Twilio\Headless.Notifications.Twilio.csproj" />
         <Project Path="src\Headless.Notifications.AspNetCore\Headless.Notifications.AspNetCore.csproj" />
         <Project Path="src\Headless.Notifications.Dashboard\Headless.Notifications.Dashboard.csproj" />
         <Project Path="src\Headless.Notifications.Testing\Headless.Notifications.Testing.csproj" />
@@ -634,6 +637,9 @@
         <Project Path="tests\Headless.Notifications.Tests.Harness\Headless.Notifications.Tests.Harness.csproj" />
         <Project Path="tests\Headless.Notifications.Tests.Unit\Headless.Notifications.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Notifications.InMemory.Tests.Unit\Headless.Notifications.InMemory.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Notifications.Ses.Tests.Unit\Headless.Notifications.Ses.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Notifications.Resend.Tests.Unit\Headless.Notifications.Resend.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Notifications.Twilio.Tests.Unit\Headless.Notifications.Twilio.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Notifications.AspNetCore.Tests.Unit\Headless.Notifications.AspNetCore.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Notifications.Dashboard.Tests.Unit\Headless.Notifications.Dashboard.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Notifications.PostgreSql.Tests.Integration\Headless.Notifications.PostgreSql.Tests.Integration.csproj" />

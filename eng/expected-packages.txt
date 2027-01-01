@@ -176,8 +176,11 @@ Headless.Notifications.AspNetCore
 Headless.Notifications.Dashboard
 Headless.Notifications.InMemory
 Headless.Notifications.PostgreSql
+Headless.Notifications.Resend
+Headless.Notifications.Ses
 Headless.Notifications.SqlServer
 Headless.Notifications.Testing
+Headless.Notifications.Twilio
 Headless.OpenApi
 Headless.OpenApi.Scalar
 Headless.Payments.Paymob
