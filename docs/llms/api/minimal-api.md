@@ -22,8 +22,8 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Re
   - A custom error's `Params` reach the body as `error.params`, never as top-level extensions. A property your type adds stays on the server.
   - Before it executes, `ApiErrorHttpResult` reports `IStatusCodeHttpResult.StatusCode` for the framework's errors only. An application error reports `null`, because only the request's mappings know its status.
 - `result.ToAcceptedHttpResult()`, `ToAcceptedHttpResult(value => location)`, and, for a `Result`, `ToAcceptedHttpResult(location)`: 202 Accepted for work that continues after the response, such as an enqueued job. It writes the value, or no body for a `Result`. The `location` overloads add a `Location` field. They return `Results<Accepted<T>, ApiErrorHttpResult>`, or `Results<Accepted, ApiErrorHttpResult>` for a `Result`, which publishes only the 202 response to OpenAPI. On failure they answer the error's problem with no `Location`, and the location callback never runs.
-- `ISender.DispatchAsync(request, ct)`, `ISender.DispatchCreatedAsync(request, value => location, ct)`, and `ISender.DispatchAcceptedAsync(request, ct)` or `DispatchAcceptedAsync(request, location, ct)`: send an `IRequest` of [`Headless.Mediator`](../mediator.md) whose handler returns `Result<T>` or `Result`, and return the matching HTTP result. A `null` request answers 400 without reaching the mediator.
-- `MapGet<TRequest>`, `MapDelete<TRequest>`, `MapPost<TRequest>`, `MapPut<TRequest>`, and `MapPatch<TRequest>`: map a route whose whole handler is bind, dispatch, respond, for an `IRequest` of [`Headless.Mediator`](../mediator.md). The success response follows the handler: 200 with the value of a `Result<T>`, or 204 for a `Result`. `MapPost<TRequest, T>(pattern, value => location)` answers 201 with a `Location` field.
+- `MapGet<TRequest>`, `MapDelete<TRequest>`, `MapPost<TRequest>`, `MapPut<TRequest>`, and `MapPatch<TRequest>`: map a route whose whole handler is bind, dispatch, respond, for an `IRequest` of [`Headless.Mediator`](../mediator.md). The success response follows the handler: 200 with the value of a `Result<T>`, or 204 for a `Result`.
+- `.Created((T value) => location)`, `.Accepted()`, and `.Accepted((T value) => location)` on an endpoint mapped for a request, on any verb: answer 201 or 202 instead. Use 202 for a handler that only starts the work, such as enqueuing a job. The body is the value of a `Result<T>`, or nothing for a `Result`, and the location adds a `Location` field. A failure answers its problem with no `Location`. The OpenAPI document publishes the status you choose.
 - `IEndpointGroup` and `app.MapEndpoints()`: one class declares a set of endpoints, and one call maps every such class of the added modules. See [Endpoint groups](#endpoint-groups).
 - `MapGetLocaleValues<TEnum>(pattern)`: maps a GET route that reads `IEnumLocaleAccessor`, returns 200 OK with `CollectionEnvelope<EnumLocale<TEnum>>` (`{ "items": [...] }`), and applies `VaryByAcceptLanguage()` so shared caches vary by `Accept-Language`.
 - `.ValidateArguments()` on a route group or endpoint: validates each handler argument that has a registered `IValidator<T>`. `.Validate<T>()` on one endpoint: validates one argument type with `MinimalApiValidatorFilter<T>`. Both answer 422. `.Validate<T>()` also answers 400 when the request leaves out an optional argument of that type, and throws `InvalidOperationException` when the handler takes no such argument. `Headless.OpenApi` documents the 400 on every operation that binds a value and the 422 on every operation.
@@ -41,12 +41,14 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Re
 
 ### Design constraints
 
-- **A mapped request needs a registered handler.** The endpoint methods with one type argument read the response type from it when the route is mapped. They throw `InvalidOperationException` when no handler is registered, or when the request has handlers for two response types. A `MapPost` with a location names its type, so there a missing handler fails the first request instead. A test that substitutes `ISender` registers a handler too.
+- **A mapped request needs a registered handler.** The endpoint methods read the response type from it when the route is mapped. They throw `InvalidOperationException` when no handler is registered, or when the request has handlers for two response types. A test that substitutes `ISender` registers a handler too.
+- **`Created` and `Accepted` fail where you call them.** They throw `InvalidOperationException` when the handler does not return the type the location is built from, or when the endpoint was not mapped for a request. In a handler you write, return `result.ToCreatedHttpResult(...)` or `result.ToAcceptedHttpResult()` instead.
+- **A handler of your own sends the request and converts the result.** Write `(await sender.Send(request, ct)).ToHttpResult()`. Declare the body parameter non-nullable, so ASP.NET Core refuses an empty body with 400 before your handler runs.
 - **A thrown `Error` and a returned one answer the same.** A handler returns its failures, and code it calls may throw. The Headless exception handler writes the problem response of a thrown one.
 - **A `Result` has no 201 conversion.** A created resource has at least an id, so return `Result<T>` and use `ToCreatedHttpResult`.
 - **Never return a raw `Result<T>` or `Result` from a handler.** ASP.NET Core cannot turn it into a response. Return `result.ToHttpResult()`, `ToCreatedHttpResult(...)`, or `ToAcceptedHttpResult()`. The build warns about a raw result in every project that reaches `Headless.Checks`, also through another package. [HE004](../diagnostics.md#he004) lists the handlers the rule cannot see and what each of those routes answers.
 - **No envelope-specific dispatch.** A handler that returns `Result<DataEnvelope<T>>`, `Result<CollectionEnvelope<T>>`, or `Result<MessageEnvelope>` gets that envelope as the 200 body and the OpenAPI schema.
-- **The endpoint methods and `Dispatch*Async` take the `IRequest` of `Headless.Mediator` only.** A message type of another mediator library does not compile with them.
+- **The endpoint methods take the `IRequest` of `Headless.Mediator` only.** A message type of another mediator library does not compile with them.
 - **The endpoint methods choose where a request binds from.** ASP.NET Core does the binding.
   - GET and DELETE bind every member from the route and the query string, as `[AsParameters]` does.
   - POST, PUT, and PATCH read the whole request as the JSON body, as for `CreateOrder(string Name)` on `POST /orders`.
@@ -87,7 +89,7 @@ var orders = app.MapGroup("/orders").WithTags("Orders").ValidateArguments();
 
 // Bind, dispatch, respond: GetOrder binds {id} from the route, and CreateOrder is the JSON body.
 orders.MapGet<GetOrder>("/{id:guid}").WithEntityTag();
-orders.MapPost<CreateOrder, OrderView>("/", order => $"/orders/{order.Id}");
+orders.MapPost<CreateOrder>("/").Created((OrderView order) => $"/orders/{order.Id}");
 orders.MapDelete<DeleteOrder>("/{id:guid}");
 
 // Id binds from the route and Body from the JSON body.
@@ -95,6 +97,9 @@ orders.MapPut<RenameOrder>("/{id:guid}");
 
 // A write with only a route value reads no body, and finishes even when the client disconnects.
 orders.MapPost<ArchiveOrder>("/{id:guid}/archive").RunToCompletion();
+
+// The handler only enqueues the job, so it answers 202 with the address where the caller follows it.
+orders.MapPost<StartOrderExport>("/exports").Accepted((OrderExport export) => $"/orders/exports/{export.Id}");
 
 // Without the mediator, convert the service's Result<T> directly.
 orders.MapGet(
@@ -131,6 +136,10 @@ public sealed record RenameOrderBody(string Name);
 public sealed record RenameOrder(Guid Id, RenameOrderBody Body) : IRequest;
 
 public sealed record ArchiveOrder(Guid Id) : IRequest;
+
+public sealed record StartOrderExport(DateOnly From, DateOnly To) : IRequest<Result<OrderExport>>;
+
+public sealed record OrderExport(Guid Id);
 ```
 
 **Verify:** `POST /orders` with an invalid body answers 422 with `errors`, `GET /orders/{id}` answers with an `ETag` header, `PUT /orders/{id}` with an empty body answers 400, and `PUT /orders/{id}/lines` without `If-Match` answers 428 with `g:if_match_required`.
@@ -148,7 +157,7 @@ public sealed class OrderEndpoints : IEndpointGroup
         var orders = endpoints.MapGroup("/orders").WithTags("Orders");
 
         orders.MapGet<GetOrder>("/{id:guid}");
-        orders.MapPost<CreateOrder, OrderView>("/", order => $"/orders/{order.Id}");
+        orders.MapPost<CreateOrder>("/").Created((OrderView order) => $"/orders/{order.Id}");
     }
 }
 
@@ -294,7 +303,7 @@ A controller action moved to a Minimal API endpoint keeps its route but not all 
 | Enum values outside the body | Bind by name in any casing, or by number | Bind only the name exactly as declared, and answer a generic 400 otherwise | Send names as declared, or set one [enum naming](../serialization.md#enum-naming) that both stacks bind alike. See the `RejectEnumNumbers()` constraint under [Headless.Api.MinimalApi](#headlessapiminimalapi) |
 | Argument validation | An MVC filter runs the validators | No validation until the endpoint or group opts in | `.ValidateArguments()` on the route group |
 | MVC filters and filter attributes | Run around the action | Never run: endpoints take endpoint filters and conventions. `RequireIfMatchAttribute` is the exception: as endpoint metadata it is enforced once `AddHeadlessMinimalApiEntityTagConcurrency()` is registered | Use the Minimal API convention, such as `.RequireIfMatch()` and `.WithEntityTag()` for [ETag concurrency](#etag-concurrency) |
-| `Result<T>` | The action converts it to an action result | The endpoint converts it to an HTTP result | `ToHttpResult()`, `sender.DispatchAsync(...)`, or an endpoint method such as `MapGet<GetOrder>` |
+| `Result<T>` | The action converts it to an action result | The endpoint converts it to an HTTP result | `ToHttpResult()`, or an endpoint method such as `MapGet<GetOrder>` |
 
 - **Check every endpoint once, in a test.** Most rows above fail silently or only when a client leaves a value out. `EndpointAssertions.ShouldBeValid(app.Services)` from `Headless.Testing.AspNetCore` starts from the host's endpoints and names each member that does not bind as declared, and each pair of endpoints that ASP.NET Core cannot tell apart. See [testing.md](../testing.md#endpoint-checks).
 - **Keep operation ids with `WithOperationId`, never `WithName`.** `WithName` registers an endpoint name for link generation, and ASP.NET Core requires endpoint names to be unique across the app: a repeated name fails every request with `InvalidOperationException` (`Duplicate endpoint name`). The same id therefore cannot appear in two surface documents through `WithName`. `WithOperationId(...)` registers nothing, wins over an endpoint name, and may repeat across documents, but not inside one: a repeat in one document fails that document. See [openapi.md § Operation ids](../openapi.md#operation-ids).

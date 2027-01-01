@@ -428,7 +428,7 @@ public sealed class EndpointAssertionsTests : TestBase
             app.MapGet("/services", ([AsParameters] ServicePage page) => page.Greeter.GetType().Name);
             app.MapPost("/body", (DefaultedPage page) => page.Size);
             app.MapPost("/form", ([FromForm] RequiredForm form) => form.Name);
-            app.MapGet("/raw", static (HttpContext context) => context.Response.WriteAsync("ok"));
+            app.MapGet("/raw", static context => context.Response.WriteAsync("ok"));
         });
 
         var act = () => EndpointAssertions.ShouldBeValid(app.Services);

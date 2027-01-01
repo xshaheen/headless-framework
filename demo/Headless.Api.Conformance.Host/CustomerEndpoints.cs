@@ -11,7 +11,8 @@ namespace ConformanceHost;
 
 /// <summary>
 /// The request shapes a business API is mostly made of: a paged query, a conditional write that takes its id from the
-/// route, a write with no body, a multipart form with untouched inputs, a localized lookup, and a file download.
+/// route, a write with no body, work that continues after its 202, a multipart form with untouched inputs, a localized
+/// lookup, and a file download.
 /// </summary>
 public sealed class CustomerEndpoints : IEndpointGroup
 {
@@ -32,7 +33,7 @@ public sealed class CustomerEndpoints : IEndpointGroup
             .WithOperationId(_GetCustomerOperationId)
             .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
 
-        customers.MapPost<CreateCustomer, CustomerView>("", customer => $"/customers/{customer.Id}");
+        customers.MapPost<CreateCustomer>("").Created((CustomerView customer) => $"/customers/{customer.Id}");
 
         customers
             .MapPut<UpdateCustomer>("/{id:guid}")
@@ -44,6 +45,11 @@ public sealed class CustomerEndpoints : IEndpointGroup
         customers
             .MapPost<ArchiveCustomer>("/{id:guid}/archive")
             .RunToCompletion()
+            .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
+
+        customers
+            .MapPost<PrepareCustomerExport>("/{id:guid}/export")
+            .Accepted((CustomerExport export) => $"/customers/{export.CustomerId}/export")
             .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
 
         // The client sends a bearer token, never a cookie, so the form needs no antiforgery token.
@@ -90,6 +96,10 @@ public sealed record CreateCustomer(string Name, string[] Tags) : IRequest<Resul
 public sealed record UpdateCustomer(Guid Id, CustomerDetails Details) : IRequest<Result<CustomerView>>;
 
 public sealed record ArchiveCustomer(Guid Id) : IRequest;
+
+public sealed record PrepareCustomerExport(Guid Id) : IRequest<Result<CustomerExport>>;
+
+public sealed record CustomerExport(Guid CustomerId);
 
 public sealed class CustomerDocument
 {
@@ -145,4 +155,14 @@ public sealed class ArchiveCustomerHandler(CustomerStore store) : IRequestHandle
 
         return ValueTask.FromResult(Result.Success);
     }
+}
+
+/// <summary>Stands in for a handler that enqueues a job, because this host runs none.</summary>
+public sealed class PrepareCustomerExportHandler(CustomerStore store)
+    : IRequestHandler<PrepareCustomerExport, Result<CustomerExport>>
+{
+    public ValueTask<Result<CustomerExport>> Handle(
+        PrepareCustomerExport request,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult<Result<CustomerExport>>(new CustomerExport(store.Get(request.Id).Id));
 }

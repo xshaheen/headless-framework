@@ -96,11 +96,7 @@ internal static class ProjectUseScan
         method is "MapGet" or "MapPost" or "MapPut" or "MapPatch" or "MapDelete";
 
     private static bool _IsSend(InvocationExpressionSyntax call) =>
-        SyntaxNames.MethodOf(call)?.Identifier.ValueText switch
-        {
-            "Send" or "DispatchAsync" or "DispatchCreatedAsync" or "DispatchAcceptedAsync" => true,
-            _ => false,
-        };
+        string.Equals(SyntaxNames.MethodOf(call)?.Identifier.ValueText, "Send", StringComparison.Ordinal);
 
     // IRuntimeSubscriber.SubscribeAsync(topic, ...) and ConfigureMessaging(messaging => messaging.Message(topic, ...)).
     private static string? _TopicUseOf(InvocationExpressionSyntax call) =>

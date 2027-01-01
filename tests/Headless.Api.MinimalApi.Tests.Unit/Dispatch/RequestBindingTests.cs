@@ -105,7 +105,7 @@ public sealed class RequestBindingTests : TestBase
         await using var app = await _StartAsync(static app =>
         {
 #pragma warning disable ASP0018 // False positive: the message binds id through [AsParameters], and the lambda only builds the location.
-            app.MapPost<RenameItem, ItemView>("/items/{id}", x => $"/items/{x.Id}");
+            app.MapPost<RenameItem>("/items/{id}").Created((ItemView x) => $"/items/{x.Id}");
 #pragma warning restore ASP0018
         });
 

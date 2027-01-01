@@ -23,6 +23,7 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
             builder =>
             {
                 builder.Services.AddHeadlessOpenApi();
+                builder.Services.AddUnusedHandler<StartJob, Result<JobView>>();
                 builder.Services.AddUnusedHandler<StopJob, Result>();
             },
             app =>
@@ -36,22 +37,8 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
                 jobs.MapPost("/unit", () => Result.Success.ToAcceptedHttpResult());
                 jobs.MapPost("/finished", () => Result.Success.ToHttpResult());
                 jobs.MapPost<StopJob>("/mapped");
-                jobs.MapPost(
-                    "/dispatched",
-                    (
-                        StartJob request,
-                        [FromServices] Headless.Mediator.ISender sender,
-                        CancellationToken cancellationToken
-                    ) => sender.DispatchAcceptedAsync(request, cancellationToken)
-                );
-                jobs.MapPost(
-                    "/dispatched-unit",
-                    (
-                        StopJob request,
-                        [FromServices] Headless.Mediator.ISender sender,
-                        CancellationToken cancellationToken
-                    ) => sender.DispatchAcceptedAsync(request, "/jobs", cancellationToken)
-                );
+                jobs.MapPost<StartJob>("/dispatched").Accepted();
+                jobs.MapPost<StopJob>("/dispatched-unit").Accepted();
             },
             ["v1"],
             cancellationToken

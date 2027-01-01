@@ -36,7 +36,9 @@ public sealed class RequestEndpointDocumentTests : TestBase
                 var items = app.MapGroup("/items").AllowAnonymous();
                 items.MapGet<FindItem>("/{id}");
                 items.MapPost<CreateItem>("/body");
-                items.MapPost<CreateItem, ItemView>("/created", item => $"/items/{item.Id}");
+                items.MapPost<CreateItem>("/created").Created((ItemView item) => $"/items/{item.Id}");
+                items.MapPost<CreateItem>("/accepted").Accepted();
+                items.MapPost<CreateItem>("/queued").Accepted((ItemView item) => $"/items/{item.Id}");
                 items.MapDelete<DeleteItem>("/{id}");
                 items.MapPut<RenameItem>("/{id}/name");
                 items.MapPost<CloseItem>("/{id}/close");
@@ -53,6 +55,8 @@ public sealed class RequestEndpointDocumentTests : TestBase
     [InlineData("/items/{id}", "get", "200")]
     [InlineData("/items/body", "post", "200")]
     [InlineData("/items/created", "post", "201")]
+    [InlineData("/items/accepted", "post", "202")]
+    [InlineData("/items/queued", "post", "202")]
     public async Task should_document_the_success_status_with_the_value_schema(
         string path,
         string method,
@@ -90,6 +94,19 @@ public sealed class RequestEndpointDocumentTests : TestBase
         var document = await _GetDocumentAsync();
 
         ((string?)document.Operation(path, "post")["operationId"]).Should().Be(id);
+    }
+
+    [Theory]
+    [InlineData("/items/{id}", "get")]
+    [InlineData("/items/body", "post")]
+    [InlineData("/items/{id}/close", "post")]
+    public async Task should_never_tag_an_operation_with_the_name_of_a_framework_class(string path, string method)
+    {
+        var document = await _GetDocumentAsync();
+
+        var tags = document.Operation(path, method)["tags"]!.AsArray().Select(static tag => (string?)tag);
+
+        tags.Should().ContainSingle().Which.Should().NotContain("Extensions").And.NotContain("RequestEndpoint");
     }
 
     [Fact]

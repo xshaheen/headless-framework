@@ -273,6 +273,6 @@ One source generator cannot see what another one writes. When a generator writes
 ### Design and runtime behavior
 
 - `ISender` and the handlers are scoped. Resolve `ISender` from a scope, not from the root provider.
-- A request may implement `IRequest<TResponse>` for several response types, with a handler for each. Name the one you want: `sender.Send<Result<string>>(request)`. An endpoint method with one type argument, such as `MapGet<TRequest>`, refuses such a request.
+- A request may implement `IRequest<TResponse>` for several response types, with a handler for each. Name the one you want: `sender.Send<Result<string>>(request)`. An endpoint method, such as `MapGet<TRequest>`, refuses such a request.
 - Exceptions from validators, behaviors, and handlers reach the caller unchanged, a thrown `Error` included. Nothing turns one into a result, and nothing retries.
 - Nothing scans assemblies and nothing emits code at run time, so the package works with trimming and ahead-of-time compilation.

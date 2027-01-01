@@ -5,76 +5,54 @@ using Headless.Mediator;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
-using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 
 namespace Headless.Api;
 
-// ASP.NET Core names the default OpenAPI tag after the class that declares the delegate, so the delegates stay in the
-// class the application calls.
+// The delegates are lambdas because ASP.NET Core names the default OpenAPI tag after the class that declares a method, and
+// after the application for a lambda.
 public static partial class HeadlessRequestEndpointRouteBuilderExtensions
 {
-    internal static Delegate Created<TRequest, T>(bool readsBody, Func<T, string> location)
+    internal static Delegate Handle<TRequest, T>(bool readsBody, RequestAnswer.Value<T> answer)
         where TRequest : IBaseRequest
         where T : notnull
     {
         return readsBody
-            ? (
+            ? async Task<IResult> (
                 [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
                 HttpContext httpContext,
                 [FromServices] ISender sender,
                 CancellationToken cancellationToken
             ) =>
                 _IsMissingBody(request, httpContext)
-                    ? Task.FromResult<Results<Created<T>, ApiErrorHttpResult>>(Error.InvalidRequest().ToHttpResult())
-                    : sender.DispatchCreatedAsync(_As<TRequest, T>(request), location, cancellationToken)
-            : ([AsParameters] TRequest request, [FromServices] ISender sender, CancellationToken cancellationToken) =>
-                sender.DispatchCreatedAsync(_As<TRequest, T>(request), location, cancellationToken);
+                    ? Error.InvalidRequest().ToHttpResult()
+                    : answer.Of(await sender.Send(_As<TRequest, T>(request), cancellationToken).ConfigureAwait(false))
+            : async Task<IResult> (
+                [AsParameters] TRequest request,
+                [FromServices] ISender sender,
+                CancellationToken cancellationToken
+            ) => answer.Of(await sender.Send(_As<TRequest, T>(request), cancellationToken).ConfigureAwait(false));
     }
 
-    internal static Task<Results<Ok<T>, ApiErrorHttpResult>> FromParameters<TRequest, T>(
-        [AsParameters] TRequest request,
-        [FromServices] ISender sender,
-        CancellationToken cancellationToken
-    )
-        where TRequest : IBaseRequest
-        where T : notnull => sender.DispatchAsync(_As<TRequest, T>(request), cancellationToken);
-
-    internal static Task<Results<NoContent, ApiErrorHttpResult>> FromParameters<TRequest>(
-        [AsParameters] TRequest request,
-        [FromServices] ISender sender,
-        CancellationToken cancellationToken
-    )
-        where TRequest : IBaseRequest => sender.DispatchAsync((IRequest<Result>)request, cancellationToken);
-
-    // EmptyBodyBehavior.Allow binds an empty body as null for reference types and default(T) for value types
-    // without reading the stream; checking CanHaveBody ensures value-type requests also answer 400 ProblemDetails.
-    internal static Task<Results<Ok<T>, ApiErrorHttpResult>> FromBody<TRequest, T>(
-        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
-        HttpContext httpContext,
-        [FromServices] ISender sender,
-        CancellationToken cancellationToken
-    )
-        where TRequest : IBaseRequest
-        where T : notnull
-    {
-        return _IsMissingBody(request, httpContext)
-            ? Task.FromResult<Results<Ok<T>, ApiErrorHttpResult>>(Error.InvalidRequest().ToHttpResult())
-            : sender.DispatchAsync(_As<TRequest, T>(request), cancellationToken);
-    }
-
-    internal static Task<Results<NoContent, ApiErrorHttpResult>> FromBody<TRequest>(
-        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
-        HttpContext httpContext,
-        [FromServices] ISender sender,
-        CancellationToken cancellationToken
-    )
+    internal static Delegate Handle<TRequest>(bool readsBody, RequestAnswer.NoValue answer)
         where TRequest : IBaseRequest
     {
-        return _IsMissingBody(request, httpContext)
-            ? Task.FromResult<Results<NoContent, ApiErrorHttpResult>>(Error.InvalidRequest().ToHttpResult())
-            : sender.DispatchAsync((IRequest<Result>)request, cancellationToken);
+        return readsBody
+            ? async Task<IResult> (
+                [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
+                HttpContext httpContext,
+                [FromServices] ISender sender,
+                CancellationToken cancellationToken
+            ) =>
+                _IsMissingBody(request, httpContext)
+                    ? Error.InvalidRequest().ToHttpResult()
+                    : answer.Of(await sender.Send((IRequest<Result>)request, cancellationToken).ConfigureAwait(false))
+            : async Task<IResult> (
+                [AsParameters] TRequest request,
+                [FromServices] ISender sender,
+                CancellationToken cancellationToken
+            ) => answer.Of(await sender.Send((IRequest<Result>)request, cancellationToken).ConfigureAwait(false));
     }
 
     // The route that gave T was registered for IRequest<Result<T>>, so the cast cannot fail.
@@ -82,6 +60,8 @@ public static partial class HeadlessRequestEndpointRouteBuilderExtensions
         where TRequest : IBaseRequest
         where T : notnull => (IRequest<Result<T>>)request;
 
+    // EmptyBodyBehavior.Allow binds an empty body as null for reference types and default(T) for value types
+    // without reading the stream; checking CanHaveBody ensures value-type requests also answer 400 ProblemDetails.
     private static bool _IsMissingBody<TRequest>([NotNullWhen(false)] TRequest? request, HttpContext httpContext)
     {
         return request is null
