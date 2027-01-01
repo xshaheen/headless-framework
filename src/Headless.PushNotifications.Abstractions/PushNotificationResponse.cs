@@ -52,6 +52,13 @@ public sealed record PushNotificationResponse
     public string? FailureCode { get; private init; }
 
     /// <summary>
+    /// Gets how long to wait before the next attempt, or <see langword="null"/> when it is not known. Only a failed send
+    /// carries it. It is the wait the push service asked for, or the one its documentation recommends when the response
+    /// names none, as for an APNs server error.
+    /// </summary>
+    public TimeSpan? RetryAfter { get; private init; }
+
+    /// <summary>
     /// Returns <see langword="true"/> when the provider accepted the notification, in which case
     /// <see cref="MessageId"/> is non-null.
     /// </summary>
@@ -125,16 +132,24 @@ public sealed record PushNotificationResponse
     /// <param name="failureCode">
     /// The provider's machine-readable error code, read from a typed field and never parsed from text, when it has one.
     /// </param>
+    /// <param name="retryAfter">How long to wait before the next attempt, when it is known.</param>
     /// <returns>A failed response instance.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="clientIdentifier"/> or <paramref name="failureError"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="clientIdentifier"/> or <paramref name="failureError"/> is empty or white space.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="retryAfter"/> is negative.</exception>
     public static PushNotificationResponse Failed(
         string clientIdentifier,
         string failureError,
         PushFailureKind failureKind = PushFailureKind.Unknown,
-        string? failureCode = null
+        string? failureCode = null,
+        TimeSpan? retryAfter = null
     )
     {
+        if (retryAfter < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(retryAfter), retryAfter, "RetryAfter must not be negative.");
+        }
+
         return new PushNotificationResponse
         {
             Status = PushNotificationResponseStatus.Failure,
@@ -142,6 +157,7 @@ public sealed record PushNotificationResponse
             FailureError = Argument.IsNotNullOrWhiteSpace(failureError),
             FailureKind = failureKind,
             FailureCode = failureCode,
+            RetryAfter = retryAfter,
             MessageId = null,
         };
     }

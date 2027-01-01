@@ -13,7 +13,8 @@ namespace Headless.Primitives;
 /// <param name="innerException">The exception that caused this failure, if any.</param>
 /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
 public class UnavailableException(UnavailableError error, string? message = null, Exception? innerException = null)
-    : ErrorException(error, message, innerException)
+    : ErrorException(error, message, innerException),
+        IHasRetryAfter
 {
     /// <summary>
     /// How long to wait before a retry, from the thrown <see cref="UnavailableError"/>, or <see langword="null"/> when it is

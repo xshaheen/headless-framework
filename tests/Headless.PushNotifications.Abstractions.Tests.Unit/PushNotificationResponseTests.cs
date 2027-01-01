@@ -47,13 +47,26 @@ public sealed class PushNotificationResponseTests
             "client-id",
             "throttled",
             PushFailureKind.RateLimited,
-            "QUOTA_EXCEEDED"
+            "QUOTA_EXCEEDED",
+            TimeSpan.FromSeconds(90)
         );
 
         // then
         response.IsFailed().Should().BeTrue();
         response.FailureKind.Should().Be(PushFailureKind.RateLimited);
         response.FailureCode.Should().Be("QUOTA_EXCEEDED");
+        response.RetryAfter.Should().Be(TimeSpan.FromSeconds(90));
+    }
+
+    [Fact]
+    public void should_throw_when_retry_after_is_negative()
+    {
+        // when
+        var action = () =>
+            PushNotificationResponse.Failed("client-id", "throttled", retryAfter: TimeSpan.FromSeconds(-1));
+
+        // then
+        action.Should().Throw<ArgumentOutOfRangeException>();
     }
 
     [Fact]

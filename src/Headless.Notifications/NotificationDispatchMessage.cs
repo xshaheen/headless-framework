@@ -30,10 +30,19 @@ public sealed record NotificationDispatchMessage
 /// Internal signal thrown by <see cref="NotificationSendExecutor"/> only after the ledger row was safely released as
 /// <see cref="NotificationSendStatus.Retrying"/>, instructing the delivery's failure policy to retry.
 /// </summary>
-internal sealed class NotificationRetryableSendException(Guid sendId, string channel, string? failureKind)
+internal sealed class NotificationRetryableSendException(
+    Guid sendId,
+    string channel,
+    string? failureKind,
+    TimeSpan? retryAfter
+)
     : InvalidOperationException(
         $"Notification send '{sendId}' on channel '{channel}' failed with retryable kind '{failureKind ?? "Transient"}'."
-    );
+    ),
+        IHasRetryAfter
+{
+    public TimeSpan? RetryAfter { get; } = retryAfter;
+}
 
 /// <summary>
 /// Failure policy shared by the Messaging consumer and the job that deliver a send: retries only explicit pre-send

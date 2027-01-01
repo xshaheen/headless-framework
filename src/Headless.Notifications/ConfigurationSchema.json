@@ -12,7 +12,7 @@
             "AbandonmentTimeout": {
               "type": "string",
               "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-              "description": "Gets or sets how long an unclaimed NotificationSendStatus.Pending or NotificationSendStatus.Retrying row may remain idle before the sweep marks it NotificationSendStatus.Failed. Defaults to 1 hour.",
+              "description": "Gets or sets how long an unclaimed NotificationSendStatus.Pending or NotificationSendStatus.Retrying row may remain idle before the sweep marks it NotificationSendStatus.Failed. Defaults to 1 hour. It must exceed the longest delay before a retry that MaxAttempts allows, and a wait a provider asks for counts for at most half of it.",
               "default": "01:00:00"
             },
             "CallbackBaseUrl": {

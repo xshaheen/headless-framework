@@ -19,6 +19,12 @@ internal readonly record struct MessagingRetryDecision
     public TimeSpan Delay { get; init; }
 
     /// <summary>
+    /// Whether a consume retry runs back-to-back in the same dispatch. Only <see cref="ConsumeRetryBudget"/> sets it; a
+    /// publish retry reads its own policy instead.
+    /// </summary>
+    public bool IsImmediate { get; init; }
+
+    /// <summary>
     /// Whether the decision ends a delivery nobody can use anymore: a request whose caller already stopped waiting,
     /// or a message past its delivery deadline. Nobody can consume the result, and the expiry is no consumer failure,
     /// so it sends no fault reply and makes no breaker report; the terminal callback still fires, with
@@ -31,6 +37,10 @@ internal readonly record struct MessagingRetryDecision
     public static MessagingRetryDecision SilentExpiry { get; } = new() { Outcome = Kind.Stop, IsSilentExpiry = true };
 
     public static MessagingRetryDecision Exhausted { get; } = new() { Outcome = Kind.Exhausted };
+
+    /// <summary>A consume retry that runs at once in the same dispatch.</summary>
+    public static MessagingRetryDecision ContinueImmediately { get; } =
+        new() { Outcome = Kind.Continue, IsImmediate = true };
 
     public static MessagingRetryDecision Continue(TimeSpan delay)
     {

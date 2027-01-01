@@ -273,6 +273,26 @@ public sealed class SubscribeExecutorReplyTests : TestBase
     }
 
     [Fact]
+    public async Task should_reply_after_one_attempt_when_the_error_asks_for_a_wait_only_a_delayed_retry_can_take()
+    {
+        // given
+        await using var host = ResponderExecutorHost.Create(realInvoker: true);
+        var attempts = 0;
+        var descriptor = ResponderExecutorHost.ResponderDescriptor(
+            _Returning(Error.RateLimited(TimeSpan.FromSeconds(5)), () => attempts++),
+            new FailurePolicyBuilder().Immediate(2).Delayed(2, TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(1)).Build()
+        );
+
+        // when
+        await host.ExecuteAsync(host.Request(TimeSpan.FromSeconds(30)), AbortToken, descriptor);
+
+        // then
+        attempts.Should().Be(1);
+        var (_, reply) = host.Replies.Sent.Should().ContainSingle().Subject;
+        ReplyProtocol.ReadError(reply.Body).Should().BeOfType<RateLimitedError>();
+    }
+
+    [Fact]
     public async Task should_fault_when_the_returned_error_cannot_be_written()
     {
         // given — a parameter JSON cannot write

@@ -173,6 +173,29 @@ public sealed class FailurePolicyDefinition
         return TimeSpan.FromTicks(Math.Min((long)jitteredTicks, DelayedMaxDelay.Ticks));
     }
 
+    /// <summary>Lengthens a retry's <paramref name="delay"/> to the wait the failing dependency asked for.</summary>
+    /// <param name="delay">The delay already computed for the retry; zero for an immediate one.</param>
+    /// <param name="retryAfter">
+    /// The wait the dependency asked for, such as an HTTP <c>Retry-After</c>. <see langword="null"/>, zero, and a
+    /// negative value change nothing.
+    /// </param>
+    /// <returns>
+    /// The longer of the two, where <paramref name="retryAfter"/> counts for at most <see cref="DelayedMaxDelay"/>.
+    /// Never shorter than <paramref name="delay"/>. A policy without delayed retries returns <paramref name="delay"/>,
+    /// because it declares no wait it accepts.
+    /// </returns>
+    public TimeSpan ApplyRetryAfter(TimeSpan delay, TimeSpan? retryAfter)
+    {
+        if (DelayedRetries == 0 || retryAfter is not { } wait)
+        {
+            return delay;
+        }
+
+        var capped = wait < DelayedMaxDelay ? wait : DelayedMaxDelay;
+
+        return capped > delay ? capped : delay;
+    }
+
     /// <summary>Returns whether <paramref name="exception"/> ends the failure at once, skipping every remaining retry.</summary>
     /// <param name="exception">The exception the handler threw, already unwrapped from any framework wrapper.</param>
     /// <returns>

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using Headless.Primitives;
 
 namespace Headless.Cloudflare;
 
@@ -14,7 +15,7 @@ namespace Headless.Cloudflare;
 /// purges those again, which is harmless.
 /// </remarks>
 /// <param name="message">The message that describes the error.</param>
-public sealed class CloudflareApiException(string message) : Exception(message)
+public sealed class CloudflareApiException(string message) : Exception(message), IHasRetryAfter
 {
     /// <summary>Gets the HTTP status code Cloudflare returned.</summary>
     public HttpStatusCode StatusCode { get; init; }

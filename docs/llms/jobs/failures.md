@@ -99,6 +99,7 @@ Scheduling flattens the resolved policy into the row's durable `Retries` and `Re
 - Rows added through `ITimeJobManager`, `ICronJobManager`, or the dashboard keep the `Retries` and `RetryDelays` they carry. The policy is not applied.
 - A row with no stored delays waits the policy's delays: none for its immediate retries, then the policy's jittered delay, held at the cap once doubling reaches it. A retry past the immediate retries of a policy with no delayed retries waits 30 seconds.
 - When `RetryDelays` is shorter than `Retries`, the last delay repeats. Each delay is clamped between zero and 24 hours.
+- A failure that carries [a wait](../reliability.md#a-wait-the-dependency-asks-for) lengthens the next retry to it, an immediate retry included, up to the policy's `maxDelay`. The stored delays do not change. This holds for delays set by a scheduling call too, and a policy with no delayed retries ignores the wait.
 
 **Policy changes and stored rows.** Fail rules are looked up by function name when the run executes, so a changed fail rule applies to rows already stored. A changed count or delay applies only to rows scheduled afterwards.
 

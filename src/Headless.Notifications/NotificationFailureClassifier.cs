@@ -99,7 +99,8 @@ public static class NotificationFailureClassifier
             response.FailureCode,
             response.FailureError,
             summary: "Push notification failed.",
-            isUnregisteredToken: response.FailureKind == PushFailureKind.InvalidToken
+            isUnregisteredToken: response.FailureKind == PushFailureKind.InvalidToken,
+            retryAfter: response.RetryAfter
         );
     }
 
@@ -118,7 +119,8 @@ public static class NotificationFailureClassifier
             response.FailureKind.ToString(),
             response.FailureCode,
             response.FailureError,
-            summary: "Email notification failed."
+            summary: "Email notification failed.",
+            retryAfter: response.RetryAfter
         );
     }
 
@@ -147,7 +149,8 @@ public static class NotificationFailureClassifier
         string? code,
         string? providerErrorText,
         string summary,
-        bool isUnregisteredToken = false
+        bool isUnregisteredToken = false,
+        TimeSpan? retryAfter = null
     )
     {
         return outcome switch
@@ -157,7 +160,10 @@ public static class NotificationFailureClassifier
                 summary,
                 code,
                 providerErrorText
-            ),
+            ) with
+            {
+                RetryAfter = retryAfter,
+            },
             NotificationChannelSendOutcome.Failed => NotificationChannelSendResult.Fail(
                 kindTag,
                 summary,

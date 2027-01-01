@@ -51,7 +51,7 @@ builder.Services.AddHeadlessCloudflare(cf =>
 - Authenticate users of an app behind Cloudflare Access with `AddCloudflareAccess` on the `AuthenticationBuilder`, never by reading `Cf-Access-Authenticated-User-Email` or decoding `Cf-Access-Jwt-Assertion` without checking its signature. Any client that reaches the origin directly can send both headers.
 - Require `identity_type` = `user` in every policy meant for people when `AllowServiceTokens` is on. A service token authenticates with `identity_type` = `service_token` and passes a policy that only asks for an authenticated user.
 - Protect every browser-reachable state-changing endpoint behind Cloudflare Access with antiforgery tokens or a `Sec-Fetch-Site` check. Cloudflare's edge copies the browser's `CF_Authorization` cookie into `Cf-Access-Jwt-Assertion` on every request, a cross-site one included, so the scheme behaves like cookie authentication whatever `AllowCookieFallback` says.
-- Do not wrap a purge in your own retry for a 429 with a long `Retry-After`. The purger already retries transient failures whose `Retry-After` is at most 5 seconds; a longer wait surfaces as `CloudflareApiException.RetryAfter` so the caller can schedule the retry, for example as a job.
+- Do not wrap a purge in your own retry for a 429 with a long `Retry-After`. The purger already retries transient failures whose `Retry-After` is at most 5 seconds; a longer wait surfaces as `CloudflareApiException.RetryAfter` so the caller can schedule the retry. A job or a message consumer that lets the exception escape waits that long by itself, up to the `maxDelay` of its failure policy.
 
 ---
 

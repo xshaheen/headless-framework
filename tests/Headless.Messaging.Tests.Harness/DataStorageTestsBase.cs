@@ -2177,13 +2177,7 @@ public abstract partial class DataStorageTestsBase : TestBase
                 inlineRetries: policy.RetryStrategy.MaxRetryAttempts,
                 policy
             )
-            : RetryHelper.ResolveNextState(
-                MessagingRetryDecision.Continue(retryDelay),
-                retries: message.Retries,
-                inlineRetries: 0,
-                new ConsumeRetryBudget(new FailurePolicyBuilder().Delayed(1, retryDelay, retryDelay).Build()),
-                policy.InitialDispatchGrace
-            );
+            : RetryHelper.ResolveNextState(MessagingRetryDecision.Continue(retryDelay), policy.InitialDispatchGrace);
         state.IsInlineRetryInFlight.Should().BeFalse();
         var originalRetries = message.Retries;
         message.Retries++;
@@ -2226,7 +2220,6 @@ public abstract partial class DataStorageTestsBase : TestBase
         // given — a consumer that waits 1, 2, then (capped) 3 minutes. Each failed delayed attempt persists its delay
         // as a duration that the store adds to its own clock, so NextRetryAt - storage now is the policy delay.
         var policy = new FailurePolicyBuilder().Delayed(4, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(3)).Build();
-        var budget = new ConsumeRetryBudget(policy);
         var grace = new MessagingOptions().RetryPolicy.InitialDispatchGrace;
         var storage = GetStorage();
         var message = await storage.StoreReceivedMessageAsync(
@@ -2242,13 +2235,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         {
             (await storage.LeaseReceiveAsync(message, TimeSpan.FromMinutes(1), AbortToken)).Should().BeTrue();
             var expected = policy.GetDelayedRetryBaseDelay(n);
-            var state = RetryHelper.ResolveNextState(
-                MessagingRetryDecision.Continue(expected),
-                retries: message.Retries,
-                inlineRetries: 0,
-                budget,
-                grace
-            );
+            var state = RetryHelper.ResolveNextState(MessagingRetryDecision.Continue(expected), grace);
             state.IsInlineRetryInFlight.Should().BeFalse();
             var originalRetries = message.Retries;
             message.Retries++;

@@ -446,27 +446,13 @@ internal static class RetryHelper
 
     /// <summary>
     /// The consume-side counterpart of <see cref="ResolveNextState(MessagingRetryDecision, int, RetryPolicyOptions)"/>:
-    /// whether the decision keeps the retry inside this dispatch comes from the consumer's
-    /// <paramref name="budget"/>, the same one that made the decision, so the persisted state cannot contradict it.
+    /// whether the retry stays inside this dispatch is part of the decision, so the persisted state cannot contradict it.
     /// </summary>
     /// <param name="decision">The decision for the failed attempt.</param>
-    /// <param name="retries">The delayed retries the row has used, before this failure.</param>
-    /// <param name="inlineRetries">The back-to-back retries this dispatch has already run.</param>
-    /// <param name="budget">The consumer's budget.</param>
     /// <param name="initialDispatchGrace">The padding that keeps the retry processor off a row mid-burst.</param>
-    public static RetryNextState ResolveNextState(
-        MessagingRetryDecision decision,
-        int retries,
-        int inlineRetries,
-        ConsumeRetryBudget budget,
-        TimeSpan initialDispatchGrace
-    )
+    public static RetryNextState ResolveNextState(MessagingRetryDecision decision, TimeSpan initialDispatchGrace)
     {
-        var isInlineRetryInFlight =
-            decision.Outcome == MessagingRetryDecision.Kind.Continue
-            && budget.HasMoreInlineAttempts(retries, inlineRetries);
-
-        return _ResolveNextState(decision, isInlineRetryInFlight, initialDispatchGrace);
+        return _ResolveNextState(decision, decision.IsImmediate, initialDispatchGrace);
     }
 
     private static RetryNextState _ResolveNextState(

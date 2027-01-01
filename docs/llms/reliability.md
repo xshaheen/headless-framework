@@ -26,7 +26,7 @@ packages: Reliability.Abstractions
 
 ### Attempts
 
-A failing operation gets at most `TotalAttempts = 1 + ImmediateRetries + DelayedRetries` attempts: the first attempt, then the immediate retries back to back with no delay, then the delayed retries. Each tier accepts 0 to `FailurePolicyDefinition.MaxRetriesPerTier` (100) retries. A policy that sets nothing, or `FailurePolicyDefinition.None`, gets one attempt.
+A failing operation gets at most `TotalAttempts = 1 + ImmediateRetries + DelayedRetries` attempts: the first attempt, then the immediate retries back to back with no delay, then the delayed retries. Each tier accepts 0 to `FailurePolicyDefinition.MaxRetriesPerTier` (100) retries. A policy that sets nothing, or `FailurePolicyDefinition.None`, gets one attempt. A message consumer can use fewer, because [a requested wait](#a-wait-the-dependency-asks-for) skips its immediate retries.
 
 ### Delayed backoff
 
@@ -35,6 +35,19 @@ Delayed retry `n` (1-based) waits `min(initialDelay × 2^(n-1), maxDelay)` befor
 Jitter scales that delay by a uniform factor in `[0.8, 1.2)` (`FailurePolicyDefinition.JitterFraction` is 0.2), then caps the result at `maxDelay` again, so a jittered delay never exceeds the cap. Jitter spreads the retries of many failures that started together.
 
 Both delays are at most `FailurePolicyDefinition.MaxDelayLimit` (24 hours). When delayed retries are positive, the initial delay must be positive and the maximum delay at least the initial delay.
+
+### A wait the dependency asks for
+
+A rate-limited or overloaded dependency often says how long to wait. When the failure carries that wait, the next attempt starts no earlier, up to the policy's `maxDelay`. Return `Error.RateLimited(retryAfter)` or an `UnavailableError` with `RetryAfter`, or throw an exception that implements `IHasRetryAfter` ([thrown errors](extensions.md#thrown-errors)):
+
+```csharp
+return Error.RateLimited(TimeSpan.FromSeconds(90)); // the next attempt runs at least 90 seconds later
+```
+
+- The wait only lengthens a delay. A wait shorter than the policy's own delay changes nothing.
+- `maxDelay` caps the wait, so set it at least as long as the longest wait you want to honor.
+- A policy with no delayed retries ignores the wait and retries at once.
+- A job's immediate retry waits too, and still counts as that retry. A message consumer skips the immediate retries left and takes its next delayed retry, so it makes fewer than `TotalAttempts` attempts. With no delayed retry left, it runs the immediate retries that remain.
 
 ### Fail rules
 
@@ -99,6 +112,7 @@ For a job, a scheduling call's `WithRetries` and `WithRetryDelays` then override
 | Immediate retries | Back to back inside the first dispatch | Back to back inside the run |
 | Delayed retries | Persisted with `NextRetryAt` set from the database clock plus the jittered delay; the retry processor picks the row up | In process, under the job's lease, waiting the stored interval |
 | Exceptions that end a failure at once | Fail rules, plus a returned error other than an `UnavailableError` or a `RateLimitedError`, `ArgumentException` (and subtypes), `NotSupportedException`, `SubscriberNotFoundException`, and a `UnitOfWorkRollbackOnlyException` unless its error is an `UnavailableError` or a `RateLimitedError` | Fail rules, plus a stored argument that cannot be deserialized and a returned error other than an `UnavailableError` or a `RateLimitedError`; `TerminateExecutionException` keeps its own meaning and never reaches the policy |
+| A wait the failure carries | Skips the immediate retries left and lengthens the delayed retry | Lengthens the next retry, immediate or delayed |
 | Cancellation | After the consume token is cancelled (host shutdown), any cancellation writes nothing, whatever token it carries. One raised while the consume token is live, by the handler or the transactional inbox's commit work, is classified and retried like any other failure | After the run's token is cancelled, any cancellation is the executor's, whatever token it carries: durable cancel writes `Cancelled`, and host shutdown and lease loss write nothing. One the handler raises while the token is live is classified and retried like any other failure |
 | Terminal state | `Failed`, with no `NextRetryAt` | `Failed` |
 | Terminal callback | `MessagingOptions.RetryPolicy.OnTerminal` | `JobsRetryOptions.OnExhausted` |
@@ -162,11 +176,11 @@ var wait = definition.GetDelayedRetryBaseDelay(delayedAttempt: 3); // 120 s, bef
 | `FailurePolicy` | Abstract base. Override `protected void Configure(FailurePolicyBuilder)`; call `Build()` to get the definition. |
 | `NoRetryFailurePolicy` | The named policy for "never retry": one attempt and no fail rules. |
 | `FailurePolicyBuilder` | `Immediate(retries)`, `Delayed(retries, initialDelay, maxDelay)`, `FailOn<TException>()`, `FailWhen(predicate)`, `Build()`. A second `Immediate` or `Delayed` call replaces the tier. |
-| `FailurePolicyDefinition` | Sealed and immutable. `ImmediateRetries`, `DelayedRetries`, `DelayedInitialDelay`, `DelayedMaxDelay`, `TotalAttempts`, `FailOnExceptionTypes`, `FailWhenRuleCount`, `GetDelayedRetryBaseDelay`, `GetDelayedRetryDelay`, `ShouldFail`, `With`, and `None`. `Create<TPolicy>()` builds a policy type's definition, and `Create(configure)` builds one described inline on a fresh builder. |
+| `FailurePolicyDefinition` | Sealed and immutable. `ImmediateRetries`, `DelayedRetries`, `DelayedInitialDelay`, `DelayedMaxDelay`, `TotalAttempts`, `FailOnExceptionTypes`, `FailWhenRuleCount`, `GetDelayedRetryBaseDelay`, `GetDelayedRetryDelay`, `ApplyRetryAfter`, `ShouldFail`, `With`, and `None`. `Create<TPolicy>()` builds a policy type's definition, and `Create(configure)` builds one described inline on a fresh builder. |
 | `FailurePolicyOverrides` | Nullable numeric values that `With` applies over a resolved definition. `TryParse(settings, errors, out overrides)` reads them from `(Key, Path, Value)` settings, adds one error per unknown key or unparseable value, and returns `null` overrides on any error. |
 | `FailurePolicyDefinitionExtensions` | `definition.WriteDescription(Utf8JsonWriter)` writes the policy as the JSON object that `describe` shows. |
 
-`ShouldFail(exception, out ruleException)` returns a non-null `ruleException` when a `FailWhen` predicate threw; the short `ShouldFail(exception)` overload hides it. Pass the handler's own exception, not a wrapper: `FailOn<T>()` matches by type, so a wrapper type hides the rule. `GetDelayedRetryBaseDelay(delayedAttempt)` is deterministic, so store it where a schedule is persisted. `GetDelayedRetryDelay(delayedAttempt)` adds jitter from `Random.Shared`, and `GetDelayedRetryDelay(delayedAttempt, random)` takes a source, where `NextDouble()` returning 0.5 yields the base delay.
+`ShouldFail(exception, out ruleException)` returns a non-null `ruleException` when a `FailWhen` predicate threw; the short `ShouldFail(exception)` overload hides it. Pass the handler's own exception, not a wrapper: `FailOn<T>()` matches by type, so a wrapper type hides the rule. `GetDelayedRetryBaseDelay(delayedAttempt)` is deterministic, so store it where a schedule is persisted. `GetDelayedRetryDelay(delayedAttempt)` adds jitter from `Random.Shared`, and `GetDelayedRetryDelay(delayedAttempt, random)` takes a source, where `NextDouble()` returning 0.5 yields the base delay. `ApplyRetryAfter(delay, retryAfter)` returns the longer of the two, with `retryAfter` capped at `DelayedMaxDelay`; it returns `delay` when `DelayedRetries` is 0.
 
 ### Design constraints
 

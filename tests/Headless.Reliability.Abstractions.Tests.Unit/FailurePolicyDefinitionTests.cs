@@ -50,6 +50,45 @@ public sealed class FailurePolicyDefinitionTests : TestBase
     }
 
     [Theory]
+    [InlineData(30, 90, 90)]
+    [InlineData(0, 90, 90)]
+    [InlineData(30, 5, 30)]
+    [InlineData(30, 7200, 900)]
+    [InlineData(1200, 7200, 1200)]
+    [InlineData(30, 0, 30)]
+    [InlineData(30, -10, 30)]
+    [InlineData(30, null, 30)]
+    public void should_wait_the_longer_of_the_delay_and_the_capped_retry_after(
+        int delaySeconds,
+        int? retryAfterSeconds,
+        int expectedSeconds
+    )
+    {
+        // given
+        var definition = new FailurePolicyBuilder().Delayed(5, _Initial, _Max).Build();
+        TimeSpan? retryAfter = retryAfterSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null;
+
+        // when
+        var delay = definition.ApplyRetryAfter(TimeSpan.FromSeconds(delaySeconds), retryAfter);
+
+        // then
+        delay.Should().Be(TimeSpan.FromSeconds(expectedSeconds));
+    }
+
+    [Fact]
+    public void should_ignore_retry_after_when_the_policy_has_no_delayed_retries()
+    {
+        // given: the builder accepts a maximum delay on a policy whose delayed tier is empty
+        var definition = new FailurePolicyBuilder().Immediate(2).Delayed(0, _Initial, _Max).Build();
+
+        // when
+        var delay = definition.ApplyRetryAfter(TimeSpan.Zero, TimeSpan.FromSeconds(90));
+
+        // then
+        delay.Should().Be(TimeSpan.Zero);
+    }
+
+    [Theory]
     [InlineData(1, 30)]
     [InlineData(2, 60)]
     [InlineData(3, 120)]

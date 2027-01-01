@@ -159,6 +159,7 @@ public sealed class ApnsFailureClassificationTests : TestBase
 
         // then
         result.RetryAfter.Should().Be(TimeSpan.FromMinutes(15));
+        result.Response.RetryAfter.Should().Be(TimeSpan.FromMinutes(15));
     }
 
     [Fact]
@@ -179,6 +180,7 @@ public sealed class ApnsFailureClassificationTests : TestBase
         // then
         result.FailureKind.Should().Be(ApnsFailureKind.Throttled);
         result.RetryAfter.Should().Be(TimeSpan.FromSeconds(30));
+        result.Response.RetryAfter.Should().Be(TimeSpan.FromSeconds(30));
     }
 
     [Fact]
@@ -200,6 +202,7 @@ public sealed class ApnsFailureClassificationTests : TestBase
         result.FailureKind.Should().Be(ApnsFailureKind.Throttled);
         result.IsRetryable.Should().BeTrue();
         result.RetryAfter.Should().BeNull();
+        result.Response.RetryAfter.Should().BeNull();
     }
 
     [Theory]
@@ -411,6 +414,7 @@ public sealed class ApnsFailureClassificationTests : TestBase
         result.StatusCode.Should().BeNull();
         result.Reason.Should().BeNull();
         result.RetryAfter.Should().BeNull();
+        result.Response.RetryAfter.Should().BeNull();
         // FailureError keeps its documented "<ExceptionType>: <message>" shape; the duplicate risk is documented on
         // ApnsFailureKind.Transport rather than appended to the message.
         result.Response.FailureError.Should().StartWith(nameof(HttpRequestException) + ":");
@@ -434,6 +438,7 @@ public sealed class ApnsFailureClassificationTests : TestBase
         result.FailureKind.Should().BeNull();
         result.IsRetryable.Should().BeFalse();
         result.RetryAfter.Should().BeNull();
+        result.Response.RetryAfter.Should().BeNull();
     }
 
     [Fact]

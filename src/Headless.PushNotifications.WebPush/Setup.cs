@@ -313,6 +313,17 @@ public static class SetupWebPushNotifications
         return null;
     }
 
+    /// <summary>
+    /// The wait a rejected response asks for, for a caller that retries later, or <see langword="null"/> when the header
+    /// is missing, already past, or a date nothing in the response can measure.
+    /// </summary>
+    internal static TimeSpan? GetRetryAfter(HttpResponseMessage response)
+    {
+        return _TryGetRetryAfterDelay(response, out var delay) && delay > TimeSpan.Zero && delay < TimeSpan.MaxValue
+            ? delay
+            : null;
+    }
+
     private static bool _TryGetRetryAfterDelay(HttpResponseMessage response, out TimeSpan delay)
     {
         var header = response.Headers.RetryAfter;

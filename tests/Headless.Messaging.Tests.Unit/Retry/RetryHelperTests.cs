@@ -4,6 +4,7 @@ using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Retry;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -156,18 +157,18 @@ public sealed class RetryHelperTests : TestBase
         var budget = new ConsumeRetryBudget(policy);
 
         budget
-            .Decide(retries: 0, inlineRetriesCompleted: 0)
+            .Decide(retries: 0, inlineRetriesCompleted: 0, exception: null)
             .Should()
-            .Be(MessagingRetryDecision.Continue(TimeSpan.Zero));
+            .Be(MessagingRetryDecision.ContinueImmediately);
         budget
-            .Decide(retries: 0, inlineRetriesCompleted: 1)
+            .Decide(retries: 0, inlineRetriesCompleted: 1, exception: null)
             .Should()
-            .Be(MessagingRetryDecision.Continue(TimeSpan.Zero));
+            .Be(MessagingRetryDecision.ContinueImmediately);
 
         // Immediate retries spent: delayed retry n waits within the jitter band of initial × 2^(n-1).
         for (var retries = 0; retries < 3; retries++)
         {
-            var decision = budget.Decide(retries, inlineRetriesCompleted: retries == 0 ? 2 : 0);
+            var decision = budget.Decide(retries, inlineRetriesCompleted: retries == 0 ? 2 : 0, exception: null);
             decision.Outcome.Should().Be(MessagingRetryDecision.Kind.Continue);
             var baseDelay = TimeSpan.FromSeconds(10 * Math.Pow(2, retries));
             decision
@@ -178,7 +179,40 @@ public sealed class RetryHelperTests : TestBase
                 );
         }
 
-        budget.Decide(retries: 3, inlineRetriesCompleted: 0).Should().Be(MessagingRetryDecision.Exhausted);
+        budget
+            .Decide(retries: 3, inlineRetriesCompleted: 0, exception: null)
+            .Should()
+            .Be(MessagingRetryDecision.Exhausted);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_skip_the_immediate_retries_and_wait_when_the_failure_asks_for_a_wait(bool wrapped)
+    {
+        var budget = new ConsumeRetryBudget(_ConsumePolicy(immediate: 2, delayed: 3));
+        Exception exception = new RateLimitedException(Error.RateLimited(TimeSpan.FromSeconds(90)));
+        if (wrapped)
+        {
+            exception = new SubscriberExecutionFailedException("failed", exception);
+        }
+
+        var decision = budget.Decide(retries: 0, inlineRetriesCompleted: 0, exception);
+
+        decision.Should().Be(MessagingRetryDecision.Continue(TimeSpan.FromSeconds(90)));
+    }
+
+    [Fact]
+    public void should_run_an_immediate_retry_despite_a_wait_when_no_delayed_retry_is_left()
+    {
+        var budget = new ConsumeRetryBudget(_ConsumePolicy(immediate: 1, delayed: 0));
+        var exception = new RateLimitedException(Error.RateLimited(TimeSpan.FromSeconds(90)));
+
+        budget
+            .Decide(retries: 0, inlineRetriesCompleted: 0, exception)
+            .Should()
+            .Be(MessagingRetryDecision.ContinueImmediately);
+        budget.Decide(retries: 0, inlineRetriesCompleted: 1, exception).Should().Be(MessagingRetryDecision.Exhausted);
     }
 
     [Fact]
@@ -216,31 +250,24 @@ public sealed class RetryHelperTests : TestBase
     }
 
     [Fact]
-    public void should_resolve_consume_state_from_the_same_budget_that_decided()
+    public void should_resolve_consume_state_from_the_decision()
     {
-        var budget = new ConsumeRetryBudget(_ConsumePolicy(immediate: 1, delayed: 2));
         var grace = TimeSpan.FromSeconds(30);
         var delayed = MessagingRetryDecision.Continue(TimeSpan.FromSeconds(12));
 
-        // First dispatch, one immediate retry left: in flight, padded only by the grace.
-        var inFlight = RetryHelper.ResolveNextState(
-            MessagingRetryDecision.Continue(TimeSpan.Zero),
-            0,
-            0,
-            budget,
-            grace
-        );
+        // An immediate retry is in flight, padded only by the grace.
+        var inFlight = RetryHelper.ResolveNextState(MessagingRetryDecision.ContinueImmediately, grace);
         inFlight.IsInlineRetryInFlight.Should().BeTrue();
         inFlight.NextStatus.Should().Be(StatusName.Scheduled);
         inFlight.NextRetry.Should().Be(RetryDelay.AtLeast(grace));
 
-        // A delayed pickup never stays in flight, so its retry is persisted with the exact delay.
-        var persisted = RetryHelper.ResolveNextState(delayed, retries: 1, inlineRetries: 0, budget, grace);
+        // A delayed retry leaves the dispatch, so it is persisted with the exact delay.
+        var persisted = RetryHelper.ResolveNextState(delayed, grace);
         persisted.IsInlineRetryInFlight.Should().BeFalse();
         persisted.NextStatus.Should().Be(StatusName.Failed);
         persisted.NextRetry.Should().Be(RetryDelay.Exactly(TimeSpan.FromSeconds(12)));
 
-        var terminal = RetryHelper.ResolveNextState(MessagingRetryDecision.Exhausted, 2, 0, budget, grace);
+        var terminal = RetryHelper.ResolveNextState(MessagingRetryDecision.Exhausted, grace);
         terminal.NextRetry.Should().BeNull();
         terminal.NextStatus.Should().Be(StatusName.Failed);
     }

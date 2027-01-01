@@ -26,6 +26,7 @@ internal static class FcmFailureClassifier
     )
     {
         var (kind, errorCode, unregistered) = _Kind(failure, senderIdMismatchIsUnregistered);
+        var retryAfter = _RetryAfter(failure, kind, timeProvider);
 
         return new FcmSendResult
         {
@@ -35,11 +36,12 @@ internal static class FcmFailureClassifier
                     target,
                     Describe(failure),
                     _ToPushFailureKind(kind, failure),
-                    errorCode
+                    errorCode,
+                    retryAfter
                 ),
             ErrorCode = errorCode,
             FailureKind = kind,
-            RetryAfter = _RetryAfter(failure, kind, timeProvider),
+            RetryAfter = retryAfter,
         };
     }
 

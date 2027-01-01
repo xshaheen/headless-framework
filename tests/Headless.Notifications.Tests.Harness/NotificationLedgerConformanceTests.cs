@@ -637,6 +637,30 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>(TFixt
 
         claim.Status.Should().Be(NotificationClaimStatus.Claimed);
         claim.SinceDispatch.Should().BeCloseTo(TimeSpan.FromHours(3), TimeSpan.FromMinutes(5));
+        claim.ExpiresIn.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_report_how_long_a_claimed_send_has_left_before_it_expires()
+    {
+        await using var provider = await BuildServicesAsync();
+        var store = provider.GetRequiredService<INotificationLedgerStore>();
+        var inspector = provider.GetRequiredService<INotificationLedgerInspector>();
+        var key = _Key("t-left", $"evt-{Guid.NewGuid():N}", NotificationChannels.Email, "user", "u-left");
+        var expiresAt = new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var inserted = await store.TryInsertAsync(_PendingInsert(key) with { ExpiresAt = expiresAt }, null, AbortToken);
+
+        var claim = await store.ClaimForSendAsync(
+            inserted.SendId!.Value,
+            TimeSpan.FromMinutes(2),
+            "worker-a",
+            AbortToken
+        );
+
+        // The claim stamps the row with the same store clock, so no other clock enters the comparison.
+        var record = await inspector.GetByIdAsync(inserted.SendId.Value, AbortToken);
+        claim.ExpiresIn.Should().NotBeNull();
+        claim.ExpiresIn!.Value.Should().BeCloseTo(expiresAt - record!.UpdatedAt, TimeSpan.FromMinutes(5));
     }
 
     [Fact]

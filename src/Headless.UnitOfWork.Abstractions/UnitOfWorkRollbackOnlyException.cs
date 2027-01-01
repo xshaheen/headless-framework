@@ -25,10 +25,23 @@ namespace Headless.UnitOfWork;
 /// <exception cref="ArgumentNullException"><paramref name="error" /> is <see langword="null" />.</exception>
 public sealed class UnitOfWorkRollbackOnlyException(Error error)
     : InvalidOperationException(_Describe(Argument.IsNotNull(error))),
-        IHasError
+        IHasError,
+        IHasRetryAfter
 {
     /// <summary>The error of the first joined block that failed.</summary>
     public Error Error { get; } = error;
+
+    /// <summary>
+    /// How long to wait before a retry, when <see cref="Error" /> is a <see cref="RateLimitedError" /> or an
+    /// <see cref="UnavailableError" /> that says so; otherwise <see langword="null" />.
+    /// </summary>
+    public TimeSpan? RetryAfter =>
+        Error switch
+        {
+            RateLimitedError rateLimited => rateLimited.RetryAfter,
+            UnavailableError unavailable => unavailable.RetryAfter,
+            _ => null,
+        };
 
     private static string _Describe(Error error)
     {

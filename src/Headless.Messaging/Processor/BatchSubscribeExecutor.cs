@@ -291,7 +291,7 @@ internal sealed class BatchSubscribeExecutor(
 
             var decision = DeliverByEnvelope.IsExpired(row.Origin.Headers, timeProvider.GetUtcNow())
                 ? MessagingRetryDecision.SilentExpiry
-                : run.Budget.Decide(row.Retries, ConsumeOutcomes.InlineRetriesCompleted(row));
+                : run.Budget.Decide(row.Retries, ConsumeOutcomes.InlineRetriesCompleted(row), exception: null);
             (writes ??= []).Add(
                 _outcomes.PrepareFailure(row, reason, run.Budget, decision, budgetSpent: !decision.IsSilentExpiry)
             );
@@ -563,7 +563,7 @@ internal sealed class BatchSubscribeExecutor(
                     run.CancellationToken
                 );
                 var decision = retryable
-                    ? run.Budget.Decide(row.Retries, ConsumeOutcomes.InlineRetriesCompleted(row))
+                    ? run.Budget.Decide(row.Retries, ConsumeOutcomes.InlineRetriesCompleted(row), exception)
                     : MessagingRetryDecision.Exhausted;
                 (failed ??= []).Add(
                     _outcomes.PrepareFailure(row, exception, run.Budget, decision, budgetSpent: retryable)
@@ -1116,7 +1116,7 @@ internal sealed class BatchSubscribeExecutor(
                 RetryHelper.IsCancellation(exception, run.CancellationToken)
                 || _outcomes.IsRetryable(exception, run.Budget.Policy, row.StorageId, run.CancellationToken);
             var decision = retryable
-                ? run.Budget.Decide(row.Retries, ConsumeOutcomes.InlineRetriesCompleted(row))
+                ? run.Budget.Decide(row.Retries, ConsumeOutcomes.InlineRetriesCompleted(row), exception)
                 : MessagingRetryDecision.Exhausted;
             failed.Add(_outcomes.PrepareFailure(row, exception, run.Budget, decision, budgetSpent: retryable));
         }
@@ -1266,7 +1266,7 @@ internal sealed class BatchSubscribeExecutor(
         var writes = rows.ConvertAll(row =>
         {
             var decision = retryable
-                ? run.Budget.Decide(row.Retries, ConsumeOutcomes.InlineRetriesCompleted(row))
+                ? run.Budget.Decide(row.Retries, ConsumeOutcomes.InlineRetriesCompleted(row), exception)
                 : MessagingRetryDecision.Exhausted;
             return _outcomes.PrepareFailure(row, exception, run.Budget, decision, budgetSpent: retryable);
         });
