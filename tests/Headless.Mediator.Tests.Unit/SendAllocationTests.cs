@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.Metrics;
 using Headless.Hosting;
 using Headless.Mediator;
 using Headless.Primitives;
@@ -15,10 +16,11 @@ public sealed class SendAllocationTests : TestBase
     private const int _MaxWarmUpRounds = 5_000;
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(3)]
-    public async Task should_allocate_nothing_per_send(int behaviors)
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(3, false)]
+    [InlineData(1, true)]
+    public async Task should_allocate_nothing_per_send(int behaviors, bool measured)
     {
         // given
         var services = new ServiceCollection();
@@ -30,6 +32,7 @@ public sealed class SendAllocationTests : TestBase
         }
 
         await using var provider = services.BuildServiceProvider();
+        using var listener = measured ? _Listen(provider.GetRequiredService<IMeterFactory>()) : null;
         await using var scope = provider.CreateAsyncScope();
         var sender = scope.ServiceProvider.GetRequiredService<ISender>();
         var reference = new GetCached();
@@ -58,6 +61,25 @@ public sealed class SendAllocationTests : TestBase
         // then - one byte per send would make every round non-zero
         allocated.Should().Be(0);
         sum.Should().BePositive();
+    }
+
+    // The recorder of the test package copies every tag, so it would hide what the send itself allocates.
+    private static MeterListener _Listen(IMeterFactory factory)
+    {
+        var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, self) =>
+            {
+                if (ReferenceEquals(instrument.Meter.Scope, factory))
+                {
+                    self.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<double>(static (_, _, _, _) => { });
+        listener.Start();
+
+        return listener;
     }
 
     internal sealed record GetCached : IRequest<Result<string>>;
