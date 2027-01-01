@@ -16,6 +16,8 @@ internal static class PostgreSqlNotificationsSchemaContribution
     public const string StepVersion = "1";
     public const string SendContextStepVersion = "2";
     public const string RetentionIndexStepVersion = "3";
+    public const string FailureCodesAndReferenceStepVersion = "4";
+    public const string ListIndexesStepVersion = "5";
 
     public static SchemaContribution Create(
         RelationalNotificationsOptions options,
@@ -120,6 +122,26 @@ internal static class PostgreSqlNotificationsSchemaContribution
                 WHERE {t.SendStatus} IN ({sent}, {failed}, {unknown}, {denied}) AND {t.LeaseState} <> {active};
             """;
 
+        var failureCodesAndReferenceSql = $"""
+            ALTER TABLE {t.Table}
+                ADD COLUMN IF NOT EXISTS {t.FailureCode} varchar({NotificationFieldLimits.FailureCodeMaxLength}) NULL,
+                ADD COLUMN IF NOT EXISTS {t.DeliveryFailureCode} varchar({NotificationFieldLimits.FailureCodeMaxLength}) NULL,
+                ADD COLUMN IF NOT EXISTS {t.ReferenceKind} varchar({NotificationFieldLimits.ReferenceKindMaxLength}) COLLATE "C" NULL,
+                ADD COLUMN IF NOT EXISTS {t.ReferenceId} varchar({NotificationFieldLimits.ReferenceIdMaxLength}) COLLATE "C" NULL;
+            """;
+
+        // The reference leads, not the tenant, so a query across all tenants can seek too.
+        // A tenant's list is otherwise read in date order across every tenant, so a tenant with only old sends would
+        // pay for all the newer ones.
+        var listIndexesSql = $"""
+            CREATE INDEX IF NOT EXISTS {name("IX_NotificationSends_Reference")}
+                ON {t.Table} ({t.ReferenceKind}, {t.ReferenceId}, {t.TenantId}, {t.CreatedAt} DESC, {t.Id} DESC)
+                WHERE {t.ReferenceId} IS NOT NULL;
+
+            CREATE INDEX IF NOT EXISTS {name("IX_NotificationSends_TenantInspect")}
+                ON {t.Table} ({t.TenantId}, {t.CreatedAt} DESC, {t.Id} DESC);
+            """;
+
         return new SchemaContribution(
             feature: "Notifications",
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -141,6 +163,16 @@ internal static class PostgreSqlNotificationsSchemaContribution
                     RetentionIndexStepVersion,
                     "Create the filtered retention index on terminal notification sends.",
                     retentionIndexSql
+                ),
+                new SchemaStep(
+                    FailureCodesAndReferenceStepVersion,
+                    "Add the provider failure codes and the application record a send is about.",
+                    failureCodesAndReferenceSql
+                ),
+                new SchemaStep(
+                    ListIndexesStepVersion,
+                    "Create the indexes that list sends by reference and by tenant.",
+                    listIndexesSql
                 ),
             ],
             objects: [SchemaObject.Sequence(t.SequenceName), SchemaObject.Table(t.TableName)]

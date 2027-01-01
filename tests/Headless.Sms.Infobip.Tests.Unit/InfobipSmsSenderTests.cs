@@ -248,6 +248,7 @@ public sealed class InfobipSmsSenderTests : TestBase, IClassFixture<SmsWireMockF
 
         result.Success.Should().BeFalse();
         result.FailureKind.Should().Be(SmsFailureKind.Unknown);
+        result.FailureCode.Should().Be("401");
     }
 
     [Fact]
@@ -277,6 +278,7 @@ public sealed class InfobipSmsSenderTests : TestBase, IClassFixture<SmsWireMockF
 
         result.Success.Should().BeFalse();
         result.FailureError.Should().Be("Invalid destination");
+        result.FailureCode.Should().Be("REJECTED_DESTINATION");
         result.FailureKind.Should().Be(SmsFailureKind.InvalidRecipient);
     }
 

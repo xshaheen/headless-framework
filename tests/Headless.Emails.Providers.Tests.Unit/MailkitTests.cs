@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using Headless.Emails;
 using Headless.Emails.Mailkit;
 using Headless.Testing.Tests;
@@ -410,6 +411,7 @@ public sealed class MailkitEmailSenderTests : TestBase
 
         result.Success.Should().BeFalse();
         result.FailureKind.Should().Be(EmailFailureKind.MessageRejected);
+        result.FailureCode.Should().Be("550");
         client.SendCount.Should().Be(2);
     }
 
@@ -496,6 +498,13 @@ public sealed class MailkitEmailSenderTests : TestBase
 
             result.Success.Should().BeFalse();
             result.FailureKind.Should().Be(expected, $"for {exception.GetType().Name} ({exception.Message})");
+            result
+                .FailureCode.Should()
+                .Be(
+                    exception is SmtpCommandException command
+                        ? ((int)command.StatusCode).ToString(CultureInfo.InvariantCulture)
+                        : null
+                );
         }
     }
 

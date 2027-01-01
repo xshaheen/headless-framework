@@ -43,11 +43,17 @@ public sealed class PushNotificationResponseTests
     public void should_preserve_explicit_failure_kind_for_failed()
     {
         // when
-        var response = PushNotificationResponse.Failed("client-id", "throttled", PushFailureKind.RateLimited);
+        var response = PushNotificationResponse.Failed(
+            "client-id",
+            "throttled",
+            PushFailureKind.RateLimited,
+            "QUOTA_EXCEEDED"
+        );
 
         // then
         response.IsFailed().Should().BeTrue();
         response.FailureKind.Should().Be(PushFailureKind.RateLimited);
+        response.FailureCode.Should().Be("QUOTA_EXCEEDED");
     }
 
     [Fact]

@@ -161,6 +161,39 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
         planJson.Should().Contain("ix_notification_sends_retention");
     }
 
+    [Theory]
+    [InlineData(
+        "AND reference_kind = 'receipt' AND reference_id = '42' AND reference_id IS NOT NULL",
+        "ix_notification_sends_reference"
+    )]
+    [InlineData("", "ix_notification_sends_tenant_inspect")]
+    public async Task should_list_sends_from_an_index_without_sorting(string referenceFilter, string index)
+    {
+        await using var provider = await BuildServicesAsync();
+
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        // The table holds a few rows, which a sequential scan always reads faster.
+        await using var disableSeqScan = new NpgsqlCommand("SET enable_seqscan = off;", connection);
+        await disableSeqScan.ExecuteNonQueryAsync(AbortToken);
+
+        await using var explain = new NpgsqlCommand(
+            $"""
+            EXPLAIN (FORMAT JSON)
+            SELECT id
+            FROM "{HeadlessStorageDefaults.Schema}".notification_sends
+            WHERE tenant_id = 't-plan' {referenceFilter}
+            ORDER BY created_at DESC, id DESC
+            LIMIT 51;
+            """,
+            connection
+        );
+
+        var planJson = (string)(await explain.ExecuteScalarAsync(AbortToken))!;
+        planJson.Should().Contain(index).And.NotContain("\"Sort\"");
+    }
+
     private async Task<long> _CountOutboxMessagesAsync(string publishedTable, Guid sendId)
     {
         await using var connection = new NpgsqlConnection(Fixture.ConnectionString);

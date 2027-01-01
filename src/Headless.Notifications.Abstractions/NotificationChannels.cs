@@ -48,6 +48,12 @@ public static class NotificationFieldLimits
     /// <summary>Maximum length of a recipient identifier.</summary>
     public const int RecipientIdMaxLength = 256;
 
+    /// <summary>Maximum length of a <see cref="NotificationReference.Kind"/>.</summary>
+    public const int ReferenceKindMaxLength = 64;
+
+    /// <summary>Maximum length of a <see cref="NotificationReference.Id"/>.</summary>
+    public const int ReferenceIdMaxLength = 256;
+
     /// <summary>Maximum length of a provider-assigned message identifier.</summary>
     public const int ProviderMessageIdMaxLength = 256;
 
@@ -62,6 +68,12 @@ public static class NotificationFieldLimits
 
     /// <summary>Maximum length of a recorded failure kind tag.</summary>
     public const int FailureKindMaxLength = 64;
+
+    /// <summary>
+    /// Maximum length of a provider failure code. A code holds only ASCII letters, digits, and <c>_ . : -</c>; any other
+    /// value is stored as <see langword="null"/>.
+    /// </summary>
+    public const int FailureCodeMaxLength = 128;
 
     /// <summary>Maximum length of a recorded failure error summary.</summary>
     public const int FailureErrorMaxLength = 1024;

@@ -108,6 +108,9 @@ public sealed record NotificationChannelPolicyContext
     /// <summary>Gets a value indicating whether the notification is critical and skips recipient preferences.</summary>
     public required bool IsCritical { get; init; }
 
+    /// <summary>Gets the application record the send is about, when the request named one.</summary>
+    public NotificationReference? Reference { get; init; }
+
     /// <summary>Gets optional request metadata.</summary>
     public IReadOnlyDictionary<string, string>? Metadata { get; init; }
 }

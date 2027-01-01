@@ -192,7 +192,13 @@ internal sealed class NotificationCallbackProcessor(
                 };
             }
 
-            validatedEvents.Add(rawEvent);
+            // A code with the wrong shape is dropped and the status kept: losing a bounce is worse than losing its reason.
+            validatedEvents.Add(
+                rawEvent with
+                {
+                    FailureCode = NotificationRequestResolver.NormalizeFailureCode(rawEvent.FailureCode),
+                }
+            );
         }
 
         var itemResults = new List<NotificationCallbackItemResult>(validatedEvents.Count);

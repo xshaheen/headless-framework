@@ -93,6 +93,11 @@
               "description": "Gets or sets how long a worker holds an active send lease across a single provider call before the abandonment sweep marks the in-flight attempt NotificationSendStatus.Unknown. Defaults to 2 minutes.",
               "default": "00:02:00"
             },
+            "StoreProviderErrorText": {
+              "type": "boolean",
+              "description": "Gets or sets whether a failed send stores the provider's own error text, or a thrown exception's message, as its FailureError and passes it to INotificationSendObserver. That text can repeat the address or phone number the provider rejected. When false, the ledger keeps a fixed summary and the provider's code. Defaults to false.",
+              "default": false
+            },
             "SweepBatchSize": {
               "type": "integer",
               "description": "Gets or sets the maximum number of rows ended per phase of one abandonment sweep pass. Defaults to 100.",

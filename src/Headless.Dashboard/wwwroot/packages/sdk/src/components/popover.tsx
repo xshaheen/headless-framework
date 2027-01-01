@@ -28,7 +28,7 @@ export function Popover({ label, trigger, variant, icon, children }: PopoverProp
       <Button variant={variant} icon={icon}>
         {trigger}
       </Button>
-      <AriaPopover className={cn('z-(--z-popover) w-(--popover-width) rounded-lg', floatingSurface)}>
+      <AriaPopover className={cn('z-(--z-popover) w-(--popover-width) overflow-auto overscroll-contain rounded-lg', floatingSurface)}>
         <AriaDialog aria-label={label} className="flex flex-col gap-2.5 p-2.5 outline-none">
           {children}
         </AriaDialog>

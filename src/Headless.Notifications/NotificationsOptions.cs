@@ -45,6 +45,14 @@ public sealed class NotificationsOptions
     public bool RecheckPolicyBeforeSend { get; set; }
 
     /// <summary>
+    /// Gets or sets whether a failed send stores the provider's own error text, or a thrown exception's message, as its
+    /// <see cref="NotificationSendRecord.FailureError"/> and passes it to <see cref="INotificationSendObserver"/>. That
+    /// text can repeat the address or phone number the provider rejected. When <see langword="false"/>, the ledger keeps
+    /// a fixed summary and the provider's code. Defaults to <see langword="false"/>.
+    /// </summary>
+    public bool StoreProviderErrorText { get; set; }
+
+    /// <summary>
     /// Gets or sets the maximum number of rows ended per phase of one abandonment sweep pass. Defaults to 100.
     /// </summary>
     public int SweepBatchSize { get; set; } = 100;

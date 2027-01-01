@@ -206,6 +206,91 @@ describe('notifications view', () => {
     await findRow(/security\.login/)
   })
 
+  it('filters by reference from the More filters form and clears both halves with one chip', async () => {
+    const actor = user()
+    const mounted = open({ sends: allSends })
+
+    await screen.findByRole('grid')
+    await actor.click(screen.getByRole('button', { name: /More filters/ }))
+    await actor.type(screen.getByRole('textbox', { name: 'Reference id' }), '42')
+    await actor.click(screen.getByRole('button', { name: 'Apply filters' }))
+
+    expect(await screen.findByText('Enter the kind of the reference too.')).toBeTruthy()
+    expect(mounted.location().search).toBe('')
+
+    await actor.type(screen.getByRole('textbox', { name: 'Reference kind' }), 'receipt')
+    await actor.click(screen.getByRole('button', { name: 'Apply filters' }))
+    await actor.keyboard('{Escape}')
+
+    await findRow(/user:u-2/)
+    await waitFor(() => expect(queryRow(/security\.login/)).toBeNull())
+    expect(mounted.location().search).toBe('?referenceKind=receipt&referenceId=42')
+
+    await actor.click(screen.getByRole('button', { name: 'Clear Reference filter' }))
+
+    await findRow(/security\.login/)
+    expect(mounted.location().search).toBe('')
+  })
+
+  it('shows the provider code and the reference of a failed send', async () => {
+    const actor = user()
+    open({ sends: [{ ...acmeFailedSms, deliveryFailureCode: '30005' }] })
+
+    await actor.click(await findRow(/user:u-2/))
+
+    const panel = await screen.findByRole('region', { name: /Notification send orders\.shipped/ })
+    expect(within(panel).getByText('21211')).toBeTruthy()
+    expect(within(panel).getByText('30005')).toBeTruthy()
+    expect(within(panel).getByText('receipt:42')).toBeTruthy()
+  })
+
+  it('reads the creation days and the reference a link carries and keeps them in the status links', async () => {
+    const early = { ...acmeSentEmail, createdAt: '2026-11-25T23:59:59.000Z' }
+    const mounted = open(
+      { sends: [early, acmeFailedSms] },
+      { path: '?referenceKind=receipt&referenceId=42&from=2026-11-26&to=2026-11-27' },
+    )
+
+    await findRow(/user:u-2/)
+
+    for (const path of ['notifications/sends', 'notifications/counts']) {
+      const query = mounted.requests.find((request) => request.path === path)?.query
+      expect(query).toMatchObject({ referenceKind: 'receipt', referenceId: '42' })
+      expect(Date.parse(String(query?.createdBefore)) - Date.parse(String(query?.createdFrom))).toBe(2 * 86_400_000)
+    }
+
+    const stats = within(screen.getByRole('region', { name: 'Notifications at a glance' }))
+    const link = stats.getByRole('link', { name: /^Failed/ }).getAttribute('href') ?? ''
+    expect(link).toContain('referenceId=42')
+    expect(link).toContain('from=2026-11-26')
+    expect(link).toContain('to=2026-11-27')
+  })
+
+  it('moves a rolling creation window to now when the operator refreshes', async () => {
+    const actor = user()
+    const mounted = open({ sends: allSends }, { path: '?range=7d' })
+    const reads = (path: string) => mounted.requests.filter((request) => request.path === path)
+    const lastEnd = () => Date.parse(String(reads('notifications/sends').at(-1)?.query?.createdBefore))
+
+    await screen.findByRole('grid')
+    const firstEnd = lastEnd()
+    const before = { sends: reads('notifications/sends').length, counts: reads('notifications/counts').length }
+    vi.setSystemTime(new Date(now.getTime() + 7_200_000))
+    await actor.click(screen.getByRole('button', { name: 'Refresh' }))
+
+    await waitFor(() => expect(lastEnd() - firstEnd).toBeGreaterThanOrEqual(3_600_000))
+    await waitFor(() => expect(reads('notifications/counts')).toHaveLength(before.counts + 1))
+    expect(reads('notifications/sends')).toHaveLength(before.sends + 1)
+    expect(mounted.location().search).toBe('?range=7d')
+  })
+
+  it('reads no filter from half a reference in the URL', async () => {
+    const mounted = open({ sends: allSends }, { path: '?referenceId=42' })
+
+    await findRow(/security\.login/)
+    expect(mounted.requests.every((request) => request.query?.referenceId === undefined)).toBe(true)
+  })
+
   it('sends no requests when opened directly on tenant scope without a tenant id', async () => {
     const mounted = open({ sends: allSends }, { path: '?scope=tenant' })
 

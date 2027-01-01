@@ -85,6 +85,8 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     t.LeaseTakeoverCount,
                     t.SenderName,
                     t.IsCritical,
+                    t.ReferenceKind,
+                    t.ReferenceId,
                 ],
                 [
                     "@SendId",
@@ -104,6 +106,8 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     "0",
                     "@SenderName",
                     "@IsCritical",
+                    "@ReferenceKind",
+                    "@ReferenceId",
                 ],
                 [t.Id]
             )
@@ -134,13 +138,15 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                         t.CallbackToken,
                         t.SenderName,
                         t.IsCritical,
+                        t.ReferenceKind,
+                        t.ReferenceId,
                     ]
                 )
             ) + _dialect.Render(new SqlClockedStatement($"SELECT {now};"));
 
         _markExpiredBeforeSendSql = _dialect.Render(
             new SqlClockedStatement(
-                $"UPDATE {t.Table} SET {t.SendStatus} = {failed}, {t.FailureKind} = @FailureKind, {t.FailureError} = @FailureError, {t.UpdatedAt} = {now} WHERE {t.Id} = @SendId AND {t.SendStatus} IN ({pending}, {retrying}) AND {t.LeaseState} <> {active};"
+                $"UPDATE {t.Table} SET {t.SendStatus} = {failed}, {t.FailureKind} = @FailureKind, {t.FailureError} = @FailureError, {t.FailureCode} = NULL, {t.UpdatedAt} = {now} WHERE {t.Id} = @SendId AND {t.SendStatus} IN ({pending}, {retrying}) AND {t.LeaseState} <> {active};"
             )
         );
 
@@ -150,11 +156,26 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             )
         );
 
+        string[] callbackColumns =
+        [
+            t.Id,
+            t.DeliveryStatus,
+            t.ProviderMessageId,
+            t.TenantId,
+            t.EventId,
+            t.Channel,
+            t.RecipientKind,
+            t.RecipientId,
+            t.DeliveryFailureCode,
+            t.ReferenceKind,
+            t.ReferenceId,
+        ];
+
         _lockByCallbackTokenSql = _dialect.Render(
             new SqlLockedRead(
                 t.Table,
                 [new(t.Channel, "Channel"), new(t.CallbackToken, "CallbackToken")],
-                [t.Id, t.DeliveryStatus, t.ProviderMessageId, t.DeliveredAt, t.TenantId],
+                callbackColumns,
                 KeyPredicate: $"{t.CallbackToken} IS NOT NULL"
             )
         );
@@ -163,14 +184,14 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             new SqlLockedRead(
                 t.Table,
                 [new(t.TenantId, "TenantId"), new(t.Channel, "Channel"), new(t.ProviderMessageId, "ProviderMessageId")],
-                [t.Id, t.DeliveryStatus, t.ProviderMessageId, t.DeliveredAt, t.TenantId],
+                callbackColumns,
                 KeyPredicate: $"{t.ProviderMessageId} IS NOT NULL"
             )
         );
 
         _applyCallbackSql = _dialect.Render(
             new SqlClockedStatement(
-                $"UPDATE {t.Table} SET {t.DeliveryStatus} = CASE WHEN @NextDeliveryStatus > {t.DeliveryStatus} THEN @NextDeliveryStatus ELSE {t.DeliveryStatus} END, {t.ProviderMessageId} = COALESCE({t.ProviderMessageId}, @ProviderMessageId), {t.DeliveredAt} = CASE WHEN @IsDelivered = 1 AND {t.DeliveredAt} IS NULL THEN COALESCE(@OccurredAt, {now}) ELSE {t.DeliveredAt} END, {t.LastCallbackAt} = {now}, {t.UpdatedAt} = {now} WHERE {t.Id} = @SendId;"
+                $"UPDATE {t.Table} SET {t.DeliveryStatus} = CASE WHEN @NextDeliveryStatus > {t.DeliveryStatus} THEN @NextDeliveryStatus ELSE {t.DeliveryStatus} END, {t.DeliveryFailureCode} = CASE WHEN @NextDeliveryStatus > {t.DeliveryStatus} THEN @DeliveryFailureCode ELSE {t.DeliveryFailureCode} END, {t.ProviderMessageId} = COALESCE({t.ProviderMessageId}, @ProviderMessageId), {t.DeliveredAt} = CASE WHEN @IsDelivered = 1 AND {t.DeliveredAt} IS NULL THEN COALESCE(@OccurredAt, {now}) ELSE {t.DeliveredAt} END, {t.LastCallbackAt} = {now}, {t.UpdatedAt} = {now} WHERE {t.Id} = @SendId;"
             )
         );
 
@@ -182,7 +203,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                 [t.Id],
                 $"({t.SendStatus} IN ({pending}, {retrying}) AND {t.LeaseState} <> {active} AND ({t.UpdatedAt} <= {_dialect.ShiftByDuration(now, "AbandonmentTimeout", subtract: true)} OR ({t.ExpiresAt} IS NOT NULL AND {t.ExpiresAt} <= {now})))",
                 [t.UpdatedAt, t.Id],
-                $"{t.SendStatus} = {failed}, {t.LeaseState} = CASE WHEN {t.LeaseGeneration} > 0 THEN {settled} ELSE {t.LeaseState} END, {t.FailureKind} = @AbandonedKind, {t.FailureError} = @AbandonedError, {t.UpdatedAt} = {now}",
+                $"{t.SendStatus} = {failed}, {t.LeaseState} = CASE WHEN {t.LeaseGeneration} > 0 THEN {settled} ELSE {t.LeaseState} END, {t.FailureKind} = @AbandonedKind, {t.FailureError} = @AbandonedError, {t.FailureCode} = NULL, {t.UpdatedAt} = {now}",
                 [t.Id],
                 "BatchSize"
             )
@@ -334,6 +355,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                             ? null
                             : reader.GetString(14),
                         IsCritical = reader.GetBoolean(15),
+                        Reference = _ReadReference(reader, 16),
                     };
 
                     await reader.NextResultAsync(ct).ConfigureAwait(false);
@@ -390,8 +412,10 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     {
                         Status = NotificationClaimStatus.ExpiredBeforeSend,
                         SendId = sendId,
+                        AttemptCount = attemptCount,
                         CurrentSendStatus = NotificationSendStatus.Failed,
                         Key = key,
+                        Send = send,
                     };
                 }
 
@@ -507,7 +531,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                 var write =
                     targetStatus == NotificationSendStatus.Sent
                         ? new FencedRowWrite(
-                            Set: $"{_t.SendStatus} = @OutcomeStatus, {_t.ProviderMessageId} = COALESCE({_t.ProviderMessageId}, @OutcomeProviderMessageId), {_t.SentAt} = {now}, {_t.UpdatedAt} = {now}, {_t.FailureKind} = NULL, {_t.FailureError} = NULL",
+                            Set: $"{_t.SendStatus} = @OutcomeStatus, {_t.ProviderMessageId} = COALESCE({_t.ProviderMessageId}, @OutcomeProviderMessageId), {_t.SentAt} = {now}, {_t.UpdatedAt} = {now}, {_t.FailureKind} = NULL, {_t.FailureError} = NULL, {_t.FailureCode} = NULL",
                             Bind: cmd =>
                             {
                                 _dialect.AddParameter(cmd, "OutcomeStatus", SqlColumnType.Int16, (short)targetStatus);
@@ -520,7 +544,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                             }
                         )
                         : new FencedRowWrite(
-                            Set: $"{_t.SendStatus} = @OutcomeStatus, {_t.FailureKind} = @OutcomeFailureKind, {_t.FailureError} = @OutcomeFailureError, {_t.DenialReason} = @OutcomeDenialReason, {_t.UpdatedAt} = {now}",
+                            Set: $"{_t.SendStatus} = @OutcomeStatus, {_t.FailureKind} = @OutcomeFailureKind, {_t.FailureError} = @OutcomeFailureError, {_t.FailureCode} = @OutcomeFailureCode, {_t.DenialReason} = @OutcomeDenialReason, {_t.UpdatedAt} = {now}",
                             Bind: cmd =>
                             {
                                 _dialect.AddParameter(cmd, "OutcomeStatus", SqlColumnType.Int16, (short)targetStatus);
@@ -535,6 +559,12 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                                     "OutcomeFailureError",
                                     SqlColumnType.Text(NotificationFieldLimits.FailureErrorMaxLength),
                                     failureError
+                                );
+                                _dialect.AddParameter(
+                                    cmd,
+                                    "OutcomeFailureCode",
+                                    SqlColumnType.Text(NotificationFieldLimits.FailureCodeMaxLength),
+                                    result.FailureCode
                                 );
                                 _dialect.AddParameter(
                                     cmd,
@@ -588,6 +618,9 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                 Guid sendId;
                 NotificationDeliveryStatus previousStatus;
                 string? existingProviderMessageId;
+                NotificationLedgerKey key;
+                string? previousFailureCode;
+                NotificationReference? reference;
 
                 await using (
                     var findCommand = _CreateCommand(
@@ -646,12 +679,23 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     existingProviderMessageId = await reader.IsDBNullAsync(2, ct).ConfigureAwait(false)
                         ? null
                         : reader.GetString(2);
-                    var rowTenantId = reader.GetString(4);
+                    key = new NotificationLedgerKey
+                    {
+                        TenantId = reader.GetString(3),
+                        EventId = reader.GetString(4),
+                        Channel = reader.GetString(5),
+                        RecipientKind = reader.GetString(6),
+                        RecipientId = reader.GetString(7),
+                    };
+                    previousFailureCode = await reader.IsDBNullAsync(8, ct).ConfigureAwait(false)
+                        ? null
+                        : reader.GetString(8);
+                    reference = _ReadReference(reader, 9);
 
                     if (
                         hasToken
                         && callbackEvent.TenantId is not null
-                        && !string.Equals(rowTenantId, tenantId, StringComparison.Ordinal)
+                        && !string.Equals(key.TenantId, tenantId, StringComparison.Ordinal)
                     )
                     {
                         return new NotificationCallbackItemResult { Outcome = NotificationCallbackOutcome.NotFound };
@@ -674,6 +718,12 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                         "NextDeliveryStatus",
                         SqlColumnType.Int16,
                         (short)callbackEvent.DeliveryStatus
+                    );
+                    _dialect.AddParameter(
+                        updateCommand,
+                        "DeliveryFailureCode",
+                        SqlColumnType.Text(NotificationFieldLimits.FailureCodeMaxLength),
+                        callbackEvent.FailureCode
                     );
                     _dialect.AddParameter(
                         updateCommand,
@@ -709,6 +759,9 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                         : NotificationCallbackOutcome.AlreadyAtOrBeyond,
                     PreviousStatus = previousStatus,
                     CurrentStatus = currentStatus,
+                    Key = key,
+                    DeliveryFailureCode = canAdvance ? callbackEvent.FailureCode : previousFailureCode,
+                    Reference = reference,
                 };
             },
             TimeProvider.System,
@@ -737,7 +790,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                         transaction,
                         batchSize,
                         new FencedRowWrite(
-                            Set: $"{_t.SendStatus} = @SweepUnknownStatus, {_t.FailureKind} = @SweepFailureKind, {_t.FailureError} = @SweepFailureError, {_t.UpdatedAt} = {now}",
+                            Set: $"{_t.SendStatus} = @SweepUnknownStatus, {_t.FailureKind} = @SweepFailureKind, {_t.FailureError} = @SweepFailureError, {_t.FailureCode} = NULL, {_t.UpdatedAt} = {now}",
                             Condition: $"{_t.SendStatus} IN (@SweepPendingStatus, @SweepRetryingStatus)",
                             Bind: cmd =>
                             {
@@ -1081,6 +1134,18 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             entry.SenderName
         );
         _dialect.AddParameter(command, "IsCritical", SqlColumnType.Boolean, entry.IsCritical);
+        _dialect.AddParameter(
+            command,
+            "ReferenceKind",
+            SqlColumnType.KeyText(NotificationFieldLimits.ReferenceKindMaxLength),
+            entry.Reference?.Kind
+        );
+        _dialect.AddParameter(
+            command,
+            "ReferenceId",
+            SqlColumnType.KeyText(NotificationFieldLimits.ReferenceIdMaxLength),
+            entry.Reference?.Id
+        );
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
@@ -1183,6 +1248,25 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             conditions.Add($"{_t.RecipientId} = @QueryRecipientId");
         }
 
+        if (query.Reference is not null)
+        {
+            // IS NOT NULL repeats the filter of the reference index: SQL Server uses a filtered index only when the
+            // query's own predicate implies it, which a parameter cannot prove.
+            conditions.Add(
+                $"{_t.ReferenceKind} = @QueryReferenceKind AND {_t.ReferenceId} = @QueryReferenceId AND {_t.ReferenceId} IS NOT NULL"
+            );
+        }
+
+        if (query.CreatedFrom is not null)
+        {
+            conditions.Add($"{_t.CreatedAt} >= @QueryCreatedFrom");
+        }
+
+        if (query.CreatedBefore is not null)
+        {
+            conditions.Add($"{_t.CreatedAt} < @QueryCreatedBefore");
+        }
+
         if (query.Locale is not null)
         {
             conditions.Add($"{_t.Locale} = @QueryLocale");
@@ -1261,6 +1345,32 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             );
         }
 
+        if (query.Reference is { } reference)
+        {
+            _dialect.AddParameter(
+                command,
+                "QueryReferenceKind",
+                SqlColumnType.KeyText(NotificationFieldLimits.ReferenceKindMaxLength),
+                reference.Kind
+            );
+            _dialect.AddParameter(
+                command,
+                "QueryReferenceId",
+                SqlColumnType.KeyText(NotificationFieldLimits.ReferenceIdMaxLength),
+                reference.Id
+            );
+        }
+
+        if (query.CreatedFrom is { } createdFrom)
+        {
+            _dialect.AddParameter(command, "QueryCreatedFrom", SqlColumnType.Timestamp, createdFrom);
+        }
+
+        if (query.CreatedBefore is { } createdBefore)
+        {
+            _dialect.AddParameter(command, "QueryCreatedBefore", SqlColumnType.Timestamp, createdBefore);
+        }
+
         if (query.Locale is not null)
         {
             _dialect.AddParameter(
@@ -1316,6 +1426,17 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             LeaseTakeoverCount = reader.GetInt32(27),
             SenderName = reader.IsDBNull(28) ? null : reader.GetString(28),
             IsCritical = reader.GetBoolean(29),
+            FailureCode = reader.IsDBNull(30) ? null : reader.GetString(30),
+            DeliveryFailureCode = reader.IsDBNull(31) ? null : reader.GetString(31),
+            Reference = _ReadReference(reader, 32),
         };
+    }
+
+    /// <summary>Reads the reference whose kind is at <paramref name="ordinal"/> and identifier in the next column.</summary>
+    private static NotificationReference? _ReadReference(DbDataReader reader, int ordinal)
+    {
+        return reader.IsDBNull(ordinal + 1)
+            ? null
+            : new NotificationReference(reader.GetString(ordinal), reader.GetString(ordinal + 1));
     }
 }

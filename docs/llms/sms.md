@@ -97,10 +97,11 @@ For several recipients, `SendBulkSmsRequest` has `Destinations` (a list), `Text`
 - `FailureError`: non-null when `Success` is `false`. The compiler knows this after `if (!response.Success)`.
 - `ProviderMessageId`: the backend's id on success when it returns one (the Twilio SID, the SNS message id, or the Infobip bulk id), otherwise `null`.
 - `FailureKind`: an `SmsFailureKind` value. `None` on success. On failure, one of `Unknown`, `Transient`, `RateLimited`, `InvalidRecipient`, `AuthFailure`, `OutOfCredit`, or `Configuration`.
+- `FailureCode`: the provider's own error code, or `null` when it gave none. Twilio sets its error number (`21211`, the same value its status callback reports), AWS SNS its error code, Infobip the HTTP error code or the message status name, and VictoryLink its documented response code. Cequens, Connekio, Vodafone, and Dev never set it. Store or report this value instead of `FailureError`, which can repeat the number the provider rejected.
 
 `FailureKind` is `Transient` only for a failure before the request left the process: a connection, name-resolution, or TLS error, a refused or unreachable socket, an open circuit, or a rate-limiter rejection. Any other transport fault is `Unknown`. A provider sets a finer kind only from its own documented signals ([Choosing a Provider](#choosing-a-provider) lists them) and never guesses from a generic HTTP status.
 
-Build responses in a test double with `SendSingleSmsResponse.Succeeded(providerMessageId)`, `Failed(reason, kind)` (a blank reason throws), or `FromException(exception, kind)`.
+Build responses in a test double with `SendSingleSmsResponse.Succeeded(providerMessageId)`, `Failed(reason, kind, failureCode)` (a blank reason throws), or `FromException(exception, kind, failureCode)`.
 
 `IBulkSmsSender.SendBulkAsync` returns a `SendBulkSmsResponse`: one `SmsRecipientResult` (`Destination` and a `SendSingleSmsResponse`) per recipient in `Results`, plus `AllSucceeded`, `AnySucceeded`, and an optional `ProviderBatchId`. Infobip reports each recipient separately. Cequens, Connekio, VictoryLink, and Vodafone report one batch status, applied to every recipient. In a test double, build one with `SendBulkSmsResponse.FromResults(...)` or `FromAggregate(destinations, response)`.
 

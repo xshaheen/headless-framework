@@ -245,9 +245,12 @@ internal sealed class WebPushNotificationService(
             return PushNotificationResponse.Succeeded(clientIdentifier, Guid.CreateVersion7().ToString("D"));
         }
 
+        // RFC 8030 push services report the outcome by HTTP status alone, so the status is the provider's code.
+        var failureCode = code.ToString(CultureInfo.InvariantCulture);
+
         if (status is HttpStatusCode.NotFound or HttpStatusCode.Gone)
         {
-            return PushNotificationResponse.Unregistered(clientIdentifier);
+            return PushNotificationResponse.Unregistered(clientIdentifier, failureCode);
         }
 
         var failureKind = status switch
@@ -263,7 +266,8 @@ internal sealed class WebPushNotificationService(
         return PushNotificationResponse.Failed(
             clientIdentifier,
             string.Create(CultureInfo.InvariantCulture, $"Web Push service rejected the request (HTTP {code})"),
-            failureKind
+            failureKind,
+            failureCode
         );
     }
 

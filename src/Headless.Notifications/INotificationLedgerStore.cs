@@ -52,6 +52,7 @@ internal interface INotificationLedgerStore
     /// <summary>
     /// Correlates a verified callback event by callback token or <c>(tenant, channel, provider_message_id)</c>,
     /// binds <c>provider_message_id</c> idempotently when absent, and moves <c>delivery_status</c> strictly forward.
+    /// <c>delivery_failure_code</c> describes that status, so it changes only with it.
     /// </summary>
     ValueTask<NotificationCallbackItemResult> ApplyCallbackEventAsync(
         string channel,
@@ -113,6 +114,8 @@ internal sealed record NotificationLedgerInsertRequest
     public string? CallbackToken { get; init; }
 
     public DateTimeOffset? ExpiresAt { get; init; }
+
+    public NotificationReference? Reference { get; init; }
 }
 
 /// <summary>Outcome of attempting to insert a new send-ledger row.</summary>
@@ -144,7 +147,10 @@ internal sealed record NotificationClaimResult
 
     public NotificationLedgerKey? Key { get; init; }
 
-    /// <summary>The claimed row, set only when <see cref="Status"/> is <see cref="NotificationClaimStatus.Claimed"/>.</summary>
+    /// <summary>
+    /// The row, set when <see cref="Status"/> is <see cref="NotificationClaimStatus.Claimed"/> or
+    /// <see cref="NotificationClaimStatus.ExpiredBeforeSend"/>, the two that end in an observed attempt.
+    /// </summary>
     public NotificationClaimedSend? Send { get; init; }
 }
 
@@ -164,6 +170,8 @@ internal sealed record NotificationClaimedSend
     public string? SenderName { get; init; }
 
     public required bool IsCritical { get; init; }
+
+    public NotificationReference? Reference { get; init; }
 }
 
 /// <summary>Outcome of writing a fenced send completion back to the ledger.</summary>

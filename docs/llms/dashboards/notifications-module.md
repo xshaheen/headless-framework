@@ -50,7 +50,7 @@ The screen shows every tenant's sends, because the inspector reads across tenant
 
 The module offers no command and maps no route that dispatches, retries, or modifies a send. Notifications enforce at-most-once dispatch semantics, and sends in `Unknown` state may already have reached the provider.
 
-`NotificationSendRecord.CallbackToken` is never included in any response. Each send view reports only `hasCallbackToken` (`true` or `false`), and send-time rendered bodies or recipient destinations (email addresses, phone numbers, push tokens) are not stored on the ledger.
+`NotificationSendRecord.CallbackToken` is never included in any response. Each send view reports only `hasCallbackToken` (`true` or `false`), and send-time rendered bodies or recipient destinations (email addresses, phone numbers, push tokens) are not stored on the ledger. With `NotificationsOptions.StoreProviderErrorText` on, `failureError` holds the provider's own text, which can repeat such an address, and every viewer of the module sees it.
 
 ## Send ids
 
@@ -83,6 +83,8 @@ Query parameters:
 | `channel` | `counts`, `sends` | Exact channel identifier (`email`, `sms`, `push`, or a custom channel). |
 | `recipientKind` | `counts`, `sends` | Exact recipient kind (`user`, `device`, etc.). |
 | `recipientId` | `counts`, `sends` | Exact recipient identifier. |
+| `referenceKind`, `referenceId` | `counts`, `sends` | The application record the sends are about, matched exactly. Pass both or neither; one alone answers `400` naming the missing one. |
+| `createdFrom`, `createdBefore` | `counts`, `sends` | ISO 8601 times such as `2026-11-27T10:00:00Z`. `createdFrom` is included, `createdBefore` is not, and `createdBefore` must be later. A time without an offset is UTC. |
 | `locale` | `counts`, `sends` | Exact persisted BCP-47 locale tag (`en-US`, `ar-EG`). |
 | `sendStatus` | `sends` | `Pending`, `Sent`, `Retrying`, `Failed`, `Unknown`, or `Denied`, in any case. Numbers are refused. |
 | `deliveryStatus` | `counts`, `sends` | `None`, `Queued`, `Sent`, `Delivered`, `Opened`, `Clicked`, `Failed`, `Bounced`, or `Complained`, in any case. Numbers are refused. |
@@ -94,6 +96,6 @@ Query parameters:
 
 ## The screen
 
-Notifications displays six stat cards (`Sends`, `Sent`, `Pending`, `Retrying`, `Failed`, `Unknown`), status filter chips for all six `NotificationSendStatus` values, exact-match filters for scope/tenant, event id, delivery status, notification type, channel, recipient kind, recipient id, and locale, and a keyset-paginated send table. Opening a row (or deep-linking with `?open=<id>`) opens the send's detail panel with its outcome, failure summary, routing metadata, timestamps, and fenced lease state.
+Notifications displays six stat cards (`Sends`, `Sent`, `Pending`, `Retrying`, `Failed`, `Unknown`), status filter chips for all six `NotificationSendStatus` values, exact-match filters for scope/tenant, event id, delivery status, notification type, channel, recipient kind, recipient id, reference, and locale, a creation-time range, and a keyset-paginated send table. Opening a row (or deep-linking with `?open=<id>`) opens the send's detail panel with its outcome, failure summary, the provider's failure code and delivery failure code, its reference and routing metadata, timestamps, and fenced lease state.
 
 Because `INotificationLedgerInspector` serves no live stream, the screen refreshes on **Refresh** and when the browser window regains focus, and shows when it last read.

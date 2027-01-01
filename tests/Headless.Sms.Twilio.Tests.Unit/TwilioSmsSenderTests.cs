@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using Headless.Hosting;
@@ -243,6 +244,7 @@ public sealed class TwilioSmsSenderTests : TestBase
         response.Success.Should().BeFalse();
         response.FailureKind.Should().Be(expectedKind);
         response.FailureError.Should().Be(expectedError);
+        response.FailureCode.Should().Be(code == 0 ? null : code.ToString(CultureInfo.InvariantCulture));
         logger.Rendered.Should().Contain(expectedError);
         logger.Rendered.Should().NotContain(_LocalNumber).And.NotContain(_Text);
     }
@@ -272,6 +274,7 @@ public sealed class TwilioSmsSenderTests : TestBase
         response.Success.Should().BeFalse();
         response.FailureKind.Should().Be(expectedKind);
         response.FailureError.Should().Be(expectedError);
+        response.FailureCode.Should().Be(errorCode.ToString(CultureInfo.InvariantCulture));
     }
 
     [Theory]
@@ -313,6 +316,7 @@ public sealed class TwilioSmsSenderTests : TestBase
         response.Success.Should().BeFalse();
         response.FailureKind.Should().Be(SmsFailureKind.Transient);
         response.FailureError.Should().Be("twilio:http-502");
+        response.FailureCode.Should().BeNull();
         loggerProvider.Rendered.Should().Contain("twilio:http-502");
         loggerProvider.Rendered.Should().NotContain(_LocalNumber).And.NotContain(_Text);
     }

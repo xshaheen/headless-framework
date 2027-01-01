@@ -49,6 +49,13 @@ public sealed record NotificationRequest
     /// </summary>
     public string? TenantId { get; init; }
 
+    /// <summary>
+    /// Gets the application record this notification is about, such as an order or a receipt. It is stored on every send
+    /// and is a <see cref="NotificationLedgerQuery"/> filter, so all sends for one record, resends included, can be
+    /// listed together.
+    /// </summary>
+    public NotificationReference? Reference { get; init; }
+
     /// <summary>Gets an optional correlation identifier propagated onto the enqueued deliveries.</summary>
     public string? CorrelationId { get; init; }
 

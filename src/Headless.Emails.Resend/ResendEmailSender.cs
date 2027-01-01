@@ -440,7 +440,7 @@ internal sealed class ResendEmailSender(
                 $"Resend API request failed with HTTP {(int)statusCode} ({statusCode})."
             );
 
-        return SendSingleEmailResponse.Failed(message, failureKind, retryAfter);
+        return SendSingleEmailResponse.Failed(message, failureKind, retryAfter, error?.Name);
     }
 
     private static TimeSpan? _ExtractRetryAfter(

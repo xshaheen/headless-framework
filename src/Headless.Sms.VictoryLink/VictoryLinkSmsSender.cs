@@ -132,6 +132,10 @@ internal sealed class VictoryLinkSmsSender(
         // request parameters) never reaches log sinks.
         logger.LogFailedToSendSms(destinations.Count, VictoryLinkResponseCodes.GetLogDescription(code));
 
-        return SendSingleSmsResponse.Failed(responseMessage, VictoryLinkResponseCodes.GetFailureKind(code));
+        return SendSingleSmsResponse.Failed(
+            responseMessage,
+            VictoryLinkResponseCodes.GetFailureKind(code),
+            VictoryLinkResponseCodes.GetFailureCode(code)
+        );
     }
 }

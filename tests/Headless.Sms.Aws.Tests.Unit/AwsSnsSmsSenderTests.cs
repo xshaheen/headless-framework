@@ -91,6 +91,7 @@ public sealed class AwsSnsSmsSenderTests : TestBase
         result.Success.Should().BeFalse();
         result.FailureError.Should().Be(exception.Message);
         result.FailureKind.Should().Be(expected);
+        result.FailureCode.Should().Be(exception.ErrorCode);
     }
 
     [Fact]

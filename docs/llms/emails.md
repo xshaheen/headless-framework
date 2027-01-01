@@ -96,11 +96,12 @@ Resolve `IBatchEmailSender` directly (or `[FromKeyedServices("name")] IBatchEmai
 | `IdempotencyKey` | Ignored | Ignored | Ignored | Native (`Idempotency-Key`) | Captured + `X-Headless-Idempotency-Key` | Ignored |
 | `IBatchEmailSender` | Not implemented | Not implemented | Pooled single-connection batch | Native (`POST /emails/batch`, no attachments) | Implemented | Implemented |
 
-`SendSingleEmailResponse` has `Success`, `ProviderMessageId`, `FailureError`, `FailureKind`, and `RetryAfter`:
+`SendSingleEmailResponse` has `Success`, `ProviderMessageId`, `FailureError`, `FailureKind`, `FailureCode`, and `RetryAfter`:
 
 - On success, `ProviderMessageId` holds the backend's id when it returns one: the SES message id, the ACS operation id, the Resend email id, or the SMTP server's final response (otherwise `null`), `FailureKind` is `EmailFailureKind.None`, and `RetryAfter` is `null`.
 - On failure, `FailureError` is non-null (the compiler knows this after `if (!response.Success)`, so you need no null check), `FailureKind` classifies the cause (`Unknown`, `Transient`, `RateLimited`, `InvalidRecipient`, `AuthFailure`, `QuotaExceeded`, `MessageRejected`), and `RetryAfter` (`TimeSpan?`) holds the provider-advised retry delay when returned (for example HTTP `Retry-After` or Resend `ratelimit-reset` on `429` / `503`).
-- Build responses in a test double with `SendSingleEmailResponse.Succeeded(providerMessageId)`, `Failed(reason, failureKind = Unknown, retryAfter = null)` (a blank reason throws `ArgumentException`, a negative delay throws `ArgumentOutOfRangeException`), or `FromException(exception, failureKind = Unknown, retryAfter = null)`. Use `EmailFailureKinds.FromException(exception)` in custom providers to classify pre-send transport faults consistently.
+- `FailureCode` is the provider's own error code, or `null` when it gave none: the SES error code (`MessageRejected`), the ACS error code, the SMTP status number (`550`), or the Resend error name (`validation_error`). Store or report this value instead of `FailureError`, which can repeat the address the provider rejected.
+- Build responses in a test double with `SendSingleEmailResponse.Succeeded(providerMessageId)`, `Failed(reason, failureKind = Unknown, retryAfter = null, failureCode = null)` (a blank reason throws `ArgumentException`, a negative delay throws `ArgumentOutOfRangeException`), or `FromException(exception, failureKind = Unknown, retryAfter = null, failureCode = null)`. Use `EmailFailureKinds.FromException(exception)` in custom providers to classify pre-send transport faults consistently.
 
 ### Default and named senders
 

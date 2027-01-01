@@ -49,6 +49,7 @@ internal sealed class NotificationRequestResolver(
             nameof(request.NotificationType)
         );
         ValidateKey(request.TemplateCode, NotificationFieldLimits.TemplateCodeMaxLength, nameof(request.TemplateCode));
+        ValidateOptionalReference(request.Reference, nameof(request.Reference));
         Argument.IsNotNullOrEmpty(request.Recipients, paramName: nameof(request.Recipients));
 
         if (request.Locale is not null)
@@ -92,6 +93,39 @@ internal sealed class NotificationRequestResolver(
         }
 
         ValidateKey(value, maxLength, paramName);
+    }
+
+    public static void ValidateOptionalReference(NotificationReference? reference, string paramName)
+    {
+        if (reference is null)
+        {
+            return;
+        }
+
+        ValidateKey(reference.Kind, NotificationFieldLimits.ReferenceKindMaxLength, paramName);
+        ValidateKey(reference.Id, NotificationFieldLimits.ReferenceIdMaxLength, paramName);
+    }
+
+    /// <summary>
+    /// Returns <paramref name="code"/> when it has the shape of an error code, else <see langword="null"/>. A wrong
+    /// shape is dropped and not refused, because the failure or bounce it came with still has to be recorded.
+    /// </summary>
+    public static string? NormalizeFailureCode(string? code)
+    {
+        if (string.IsNullOrEmpty(code) || code.Length > NotificationFieldLimits.FailureCodeMaxLength)
+        {
+            return null;
+        }
+
+        foreach (var c in code)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('_' or '.' or ':' or '-'))
+            {
+                return null;
+            }
+        }
+
+        return code;
     }
 
     public static string? Truncate(string? value, int maxLength)
@@ -286,6 +320,16 @@ internal sealed class NotificationRequestResolver(
         ValidateOptionalKey(query.RecipientKind, NotificationFieldLimits.RecipientKindMaxLength, nameof(query));
         ValidateOptionalKey(query.RecipientId, NotificationFieldLimits.RecipientIdMaxLength, nameof(query));
         ValidateOptionalKey(query.Locale, NotificationFieldLimits.LocaleMaxLength, nameof(query));
+        ValidateOptionalReference(query.Reference, nameof(query));
+
+        if (query.CreatedFrom is { } createdFrom && query.CreatedBefore is { } createdBefore)
+        {
+            Argument.IsTrue(
+                createdFrom < createdBefore,
+                "CreatedFrom must be earlier than CreatedBefore.",
+                nameof(query)
+            );
+        }
 
         if (query.SendStatus is { } sendStatus && !Enum.IsDefined(sendStatus))
         {

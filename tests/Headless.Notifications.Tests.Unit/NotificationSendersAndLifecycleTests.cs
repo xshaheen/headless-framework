@@ -491,12 +491,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
 
         var throwingObserver = Substitute.For<INotificationSendObserver>();
         throwingObserver
-            .OnAttemptCompletedAsync(
-                Arg.Any<Guid>(),
-                Arg.Any<NotificationLedgerKey>(),
-                Arg.Any<NotificationChannelSendResult>(),
-                Arg.Any<CancellationToken>()
-            )
+            .OnAttemptCompletedAsync(Arg.Any<NotificationAttemptContext>(), Arg.Any<CancellationToken>())
             .Returns<ValueTask>(_ => throw new InvalidOperationException("observer boom"));
 
         var services2 = new ServiceCollection();
@@ -762,12 +757,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
             )
             .Returns<ValueTask>(_ => throw new TaskCanceledException("observer http timeout"));
         cancellingObserver
-            .OnAttemptCompletedAsync(
-                Arg.Any<Guid>(),
-                Arg.Any<NotificationLedgerKey>(),
-                Arg.Any<NotificationChannelSendResult>(),
-                Arg.Any<CancellationToken>()
-            )
+            .OnAttemptCompletedAsync(Arg.Any<NotificationAttemptContext>(), Arg.Any<CancellationToken>())
             .Returns<ValueTask>(_ => throw new TaskCanceledException("observer http timeout"));
         cancellingObserver
             .OnDeliveryStatusUpdatedAsync(Arg.Any<NotificationCallbackItemResult>(), Arg.Any<CancellationToken>())
@@ -789,12 +779,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
                 return ValueTask.CompletedTask;
             });
         recordingObserver
-            .OnAttemptCompletedAsync(
-                Arg.Any<Guid>(),
-                Arg.Any<NotificationLedgerKey>(),
-                Arg.Any<NotificationChannelSendResult>(),
-                Arg.Any<CancellationToken>()
-            )
+            .OnAttemptCompletedAsync(Arg.Any<NotificationAttemptContext>(), Arg.Any<CancellationToken>())
             .Returns(_ =>
             {
                 secondObserverCalls.Add("attempt");
@@ -929,15 +914,10 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         var observer = Substitute.For<INotificationSendObserver>();
         NotificationChannelSendResult? observedResult = null;
         observer
-            .OnAttemptCompletedAsync(
-                Arg.Any<Guid>(),
-                Arg.Any<NotificationLedgerKey>(),
-                Arg.Any<NotificationChannelSendResult>(),
-                Arg.Any<CancellationToken>()
-            )
+            .OnAttemptCompletedAsync(Arg.Any<NotificationAttemptContext>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
-                observedResult = call.Arg<NotificationChannelSendResult>();
+                observedResult = call.Arg<NotificationAttemptContext>().Result;
                 return ValueTask.CompletedTask;
             });
 

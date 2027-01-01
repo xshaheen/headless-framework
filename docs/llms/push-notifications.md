@@ -121,7 +121,7 @@ A data-only request maps as follows:
 
 ### Response Status Model
 
-Every send returns a `PushNotificationResponse` (`ClientIdentifier`, `Status`, `MessageId`, `FailureError`, `FailureKind`) in one of three states:
+Every send returns a `PushNotificationResponse` (`ClientIdentifier`, `Status`, `MessageId`, `FailureError`, `FailureKind`, `FailureCode`) in one of three states:
 
 | `Status` | `IsSucceeded()` | `IsFailed()` | `IsUnregistered()` | `FailureKind` | Meaning |
 | --- | --- | --- | --- | --- | --- |
@@ -130,6 +130,8 @@ Every send returns a `PushNotificationResponse` (`ClientIdentifier`, `Status`, `
 | `Unregistered` | `false` | `false` | `true` | `InvalidToken` | The token is no longer valid. Delete it. |
 
 `PushFailureKind` classifies failures across Firebase, APNs, Web Push, and Dev so callers and dispatch layers (such as `Headless.Notifications`) can distinguish safe retries (`Transient`, `RateLimited`) from permanent rejections (`InvalidToken`, `AuthFailure`, `Configuration`, `InvalidPayload`) and ambiguous outcomes (`Unknown`). Use `PushFailureKinds.FromException(exception)` in `Headless.PushNotifications` to classify pre-send transport and resilience exceptions consistently in custom providers.
+
+`FailureCode` is the provider's own error code on a failed or unregistered send, or `null` when the provider reported none: the FCM wire code (`QUOTA_EXCEEDED`), the APNs reason (`BadDeviceToken`), or the HTTP status of the Web Push service (`403`). Dev never sets it. Store or report this value instead of `FailureError`.
 
 Firebase reports `Unregistered` for an FCM `Unregistered` error. APNs reports it for HTTP 410, and for `BadDeviceToken` when you opt in. `if (!response.IsSucceeded())` treats an unregistered token as a failure. In a `BatchPushNotificationResponse`, `FailureCount` counts every response that did not succeed, unregistered tokens included.
 

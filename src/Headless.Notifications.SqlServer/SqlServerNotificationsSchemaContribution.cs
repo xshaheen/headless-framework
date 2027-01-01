@@ -16,6 +16,8 @@ internal static class SqlServerNotificationsSchemaContribution
     public const string StepVersion = "1";
     public const string SendContextStepVersion = "2";
     public const string RetentionIndexStepVersion = "3";
+    public const string FailureCodesAndReferenceStepVersion = "4";
+    public const string ListIndexesStepVersion = "5";
 
     private const string _KeyCollation = "Latin1_General_100_BIN2";
 
@@ -49,6 +51,8 @@ internal static class SqlServerNotificationsSchemaContribution
         var ixPendingAbandoned = $"IX_{t.TableName}_PendingAbandoned";
         var ixInspect = $"IX_{t.TableName}_Inspect";
         var ixRetention = $"IX_{t.TableName}_Retention";
+        var ixReference = $"IX_{t.TableName}_Reference";
+        var ixTenantInspect = $"IX_{t.TableName}_TenantInspect";
 
         var sql = $"""
             IF OBJECT_ID(N'{sequenceName}', N'SO') IS NULL
@@ -147,6 +151,34 @@ internal static class SqlServerNotificationsSchemaContribution
                     WHERE {t.SendStatus} IN ({sent}, {failed}, {unknown}, {denied}) AND {t.LeaseState} <> {active};
             """;
 
+        var failureCodesAndReferenceSql = $"""
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("FailureCode")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.FailureCode} nvarchar({NotificationFieldLimits.FailureCodeMaxLength}) NULL;
+
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("DeliveryFailureCode")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.DeliveryFailureCode} nvarchar({NotificationFieldLimits.FailureCodeMaxLength}) NULL;
+
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("ReferenceKind")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.ReferenceKind} nvarchar({NotificationFieldLimits.ReferenceKindMaxLength}) COLLATE {collation} NULL;
+
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("ReferenceId")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.ReferenceId} nvarchar({NotificationFieldLimits.ReferenceIdMaxLength}) COLLATE {collation} NULL;
+            """;
+
+        // The reference leads, not the tenant, so a query across all tenants can seek too.
+        // A tenant's list is otherwise read in date order across every tenant, so a tenant with only old sends would
+        // pay for all the newer ones.
+        var listIndexesSql = $"""
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{ixReference}')
+                CREATE NONCLUSTERED INDEX {dialect.Quote(ixReference)}
+                    ON {t.Table} ({t.ReferenceKind}, {t.ReferenceId}, {t.TenantId}, {t.CreatedAt} DESC, {t.Id} DESC)
+                    WHERE {t.ReferenceId} IS NOT NULL;
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tableName}') AND name = N'{ixTenantInspect}')
+                CREATE NONCLUSTERED INDEX {dialect.Quote(ixTenantInspect)}
+                    ON {t.Table} ({t.TenantId}, {t.CreatedAt} DESC, {t.Id} DESC);
+            """;
+
         return new SchemaContribution(
             feature: "Notifications",
             dialect: SqlServerSchemaDialect.Instance,
@@ -168,6 +200,16 @@ internal static class SqlServerNotificationsSchemaContribution
                     RetentionIndexStepVersion,
                     "Create the filtered retention index on terminal notification sends.",
                     retentionIndexSql
+                ),
+                new SchemaStep(
+                    FailureCodesAndReferenceStepVersion,
+                    "Add the provider failure codes and the application record a send is about.",
+                    failureCodesAndReferenceSql
+                ),
+                new SchemaStep(
+                    ListIndexesStepVersion,
+                    "Create the indexes that list sends by reference and by tenant.",
+                    listIndexesSql
                 ),
             ],
             objects: [SchemaObject.Sequence(t.SequenceName), SchemaObject.Table(t.TableName)]

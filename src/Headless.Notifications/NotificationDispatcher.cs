@@ -122,6 +122,7 @@ internal sealed class NotificationDispatchCore(
                 Recipient = recipient,
                 CandidateChannels = candidateChannels,
                 IsCritical = request.IsCritical,
+                Reference = request.Reference,
                 Metadata = request.Metadata,
             };
 
@@ -179,6 +180,7 @@ internal sealed class NotificationDispatchCore(
                     DenialReason = denialReason,
                     CallbackToken = callbackToken,
                     ExpiresAt = request.ExpiresAt,
+                    Reference = request.Reference,
                 };
 
                 // Mark observed units non-retryable only once validation passed and a ledger write is about to run,

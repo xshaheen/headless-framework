@@ -67,6 +67,7 @@ public sealed class FcmFailureClassificationTests : TestBase
                     }
                 );
             result.ErrorCode.Should().Be(code);
+            result.Response.FailureCode.Should().Be(code);
             result.FailureKind.Should().Be(kind);
             result.IsRetryable.Should().BeFalse();
             result.RetryAfter.Should().BeNull();

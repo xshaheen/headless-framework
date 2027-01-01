@@ -164,6 +164,34 @@ public sealed class NotificationsEndpointsTests : TestBase
     }
 
     [Fact]
+    public async Task should_filter_sends_and_counts_by_reference_and_creation_time()
+    {
+        // given
+        var receipt = new NotificationReference("receipt", "42");
+        var start = NotificationsHost.Now.AddMinutes(-10);
+        await using var host = await NotificationsHost.StartAsync(AbortToken);
+        host.FakeInspector!.Records.AddRange([
+            NotificationsHost.Record(_Id1, reference: receipt, createdAt: start.AddSeconds(-1)),
+            NotificationsHost.Record(_Id2, reference: receipt, createdAt: start),
+            NotificationsHost.Record(_Id3, reference: receipt, createdAt: start.AddMinutes(5)),
+            NotificationsHost.Record(_Id4, reference: receipt with { Kind = "invoice" }, createdAt: start),
+        ]);
+        var query =
+            $"?referenceKind=receipt&referenceId=42&createdFrom={start:yyyy-MM-ddTHH:mm:ss.fffZ}&createdBefore={start.AddMinutes(5):yyyy-MM-ddTHH:mm:ssZ}";
+
+        // when
+        var (status, body) = await host.GetAsync($"/sends{query}", AbortToken);
+        var (countsStatus, countsBody) = await host.GetAsync($"/counts{query}", AbortToken);
+
+        // then
+        status.Should().Be(HttpStatusCode.OK);
+        body.GetProperty("items").GetArrayLength().Should().Be(1);
+        body.GetProperty("items")[0].GetProperty("id").GetString().Should().Be(_Id2.ToString("D"));
+        countsStatus.Should().Be(HttpStatusCode.OK);
+        countsBody.GetProperty("total").GetProperty("count").GetInt32().Should().Be(1);
+    }
+
+    [Fact]
     public async Task should_return_single_send_detail_without_exposing_callback_token()
     {
         // given
@@ -175,6 +203,9 @@ public sealed class NotificationsEndpointsTests : TestBase
                 callbackToken: secretToken,
                 failureKind: "Timeout",
                 failureError: "Provider timed out",
+                failureCode: "504",
+                deliveryFailureCode: "General",
+                reference: new NotificationReference("receipt", "42"),
                 sendStatus: NotificationSendStatus.Unknown,
                 leaseState: RowLeaseState.Abandoned
             )
@@ -192,6 +223,10 @@ public sealed class NotificationsEndpointsTests : TestBase
         body.GetProperty("leaseState").GetString().Should().Be("Abandoned");
         body.GetProperty("senderName").GetString().Should().Be("transactional");
         body.GetProperty("isCritical").GetBoolean().Should().BeTrue();
+        body.GetProperty("failureCode").GetString().Should().Be("504");
+        body.GetProperty("deliveryFailureCode").GetString().Should().Be("General");
+        body.GetProperty("referenceKind").GetString().Should().Be("receipt");
+        body.GetProperty("referenceId").GetString().Should().Be("42");
     }
 
     [Fact]
@@ -222,6 +257,13 @@ public sealed class NotificationsEndpointsTests : TestBase
     [InlineData("/sends?channel=%20email", "channel")]
     [InlineData("/sends?channel=email%00", "channel")]
     [InlineData("/sends?locale=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "locale")]
+    [InlineData("/sends?referenceKind=receipt", "referenceId")]
+    [InlineData("/sends?referenceId=42", "referenceKind")]
+    [InlineData("/sends?referenceKind=receipt&referenceId=%2042", "referenceId")]
+    [InlineData("/sends?createdFrom=yesterday", "createdFrom")]
+    [InlineData("/sends?createdBefore=2026-11-27", "createdBefore")]
+    [InlineData("/sends?createdFrom=2026-11-27T10:00:00Z&createdBefore=2026-11-27T10:00:00Z", "createdBefore")]
+    [InlineData("/counts?referenceKind=receipt", "referenceId")]
     [InlineData("/sends/not-a-guid", "id")]
     [InlineData("/sends/00000000-0000-0000-0000-000000000000", "id")]
     [InlineData("/counts?scope=invalid", "scope")]
