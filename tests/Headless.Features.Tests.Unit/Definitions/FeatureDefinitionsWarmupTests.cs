@@ -71,7 +71,7 @@ public sealed class FeatureDefinitionsWarmupTests : TestBase
         warm.IsCompleted.Should().BeFalse();
 
         load.SetResult([]);
-        await warm.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        await warm.Bounded();
         await _store.Received(1).GetFeaturesAsync(Arg.Any<CancellationToken>());
 
         await host.StopAsync(AbortToken);
@@ -87,7 +87,7 @@ public sealed class FeatureDefinitionsWarmupTests : TestBase
         await host.StartAsync(AbortToken);
 
         // then
-        await host.Services.WaitForWarmupAsync(AbortToken).WaitAsync(TimeSpan.FromSeconds(1), AbortToken);
+        await host.Services.WaitForWarmupAsync(AbortToken).Bounded();
         await host.StopAsync(AbortToken);
         await _store.DidNotReceive().GetFeaturesAsync(Arg.Any<CancellationToken>());
     }
