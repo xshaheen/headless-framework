@@ -16,10 +16,29 @@ internal static class TabularEncodingGuard
     // OLE2 Compound Document magic (legacy .xls)
     private static ReadOnlySpan<byte> Ole2Magic => [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
-    public static async ValueTask<PreparedCsvInput> PrepareAsync(
+    public static ValueTask<PreparedCsvInput> PrepareAsync(
         Stream source,
         TabularReadOptions options,
         long maxBytes,
+        CancellationToken cancellationToken
+    ) => _PrepareAsync(source, options, maxBytes, leaveEncoded: false, cancellationToken);
+
+    /// <summary>
+    /// Runs the same checks on the head of <paramref name="source" /> but returns the bytes after the byte order mark
+    /// unchecked, for a caller that decodes them with <see cref="PreparedCsvInput.Encoding" /> itself.
+    /// </summary>
+    public static ValueTask<PreparedCsvInput> PrepareEncodedAsync(
+        Stream source,
+        TabularReadOptions options,
+        long maxBytes,
+        CancellationToken cancellationToken
+    ) => _PrepareAsync(source, options, maxBytes, leaveEncoded: true, cancellationToken);
+
+    private static async ValueTask<PreparedCsvInput> _PrepareAsync(
+        Stream source,
+        TabularReadOptions options,
+        long maxBytes,
+        bool leaveEncoded,
         CancellationToken cancellationToken
     )
     {
@@ -60,6 +79,13 @@ internal static class TabularEncodingGuard
 
             try
             {
+                if (leaveEncoded)
+                {
+                    var encoded = replay;
+                    replay = null; // Ownership transferred to the returned input.
+                    return new PreparedCsvInput(encoded, textReader: null, encoding, bomLength > 0);
+                }
+
                 if (isUtf8FastPath)
                 {
                     var validating = new StrictUtf8ReadStream(replay);
