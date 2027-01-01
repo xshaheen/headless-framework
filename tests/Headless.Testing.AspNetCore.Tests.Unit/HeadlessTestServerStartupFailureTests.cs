@@ -118,6 +118,7 @@ public sealed class HeadlessTestServerStartupFailureTests : TestBase
         private readonly Marker _marker = new();
         private readonly List<IDisposable> _subscriptions = [];
         private int _disposedHosts;
+        private bool _disposed;
 
         public int DisposedHosts => Volatile.Read(ref _disposedHosts);
 
@@ -126,10 +127,7 @@ public sealed class HeadlessTestServerStartupFailureTests : TestBase
             services.AddSingleton(_marker);
             services.AddHostedService<FailingStartService>();
 
-            lock (_subscriptions)
-            {
-                _subscriptions.Add(DiagnosticListener.AllListeners.Subscribe(this));
-            }
+            _Keep(DiagnosticListener.AllListeners.Subscribe(this));
         }
 
         public void OnNext(DiagnosticListener value)
@@ -139,10 +137,7 @@ public sealed class HeadlessTestServerStartupFailureTests : TestBase
                 return;
             }
 
-            lock (_subscriptions)
-            {
-                _subscriptions.Add(value.Subscribe(this));
-            }
+            _Keep(value.Subscribe(this));
         }
 
         public void OnNext(KeyValuePair<string, object?> value)
@@ -176,15 +171,36 @@ public sealed class HeadlessTestServerStartupFailureTests : TestBase
 
         public void Dispose()
         {
+            IDisposable[] subscriptions;
+
             lock (_subscriptions)
             {
-                foreach (var subscription in _subscriptions)
-                {
-                    subscription.Dispose();
-                }
-
+                _disposed = true;
+                subscriptions = [.. _subscriptions];
                 _subscriptions.Clear();
             }
+
+            foreach (var subscription in subscriptions)
+            {
+                subscription.Dispose();
+            }
+        }
+
+        // .NET holds one process-wide lock while it announces a listener to OnNext, and takes the same lock to subscribe
+        // or unsubscribe. So never call it while holding this lock: a host built by a parallel test would deadlock.
+        private void _Keep(IDisposable subscription)
+        {
+            lock (_subscriptions)
+            {
+                if (!_disposed)
+                {
+                    _subscriptions.Add(subscription);
+
+                    return;
+                }
+            }
+
+            subscription.Dispose();
         }
 
         private sealed class Marker;
