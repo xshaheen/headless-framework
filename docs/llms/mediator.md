@@ -26,6 +26,7 @@ This domain has one package and no provider choice.
 - Do not install `Mediator`, `Mediator.SourceGenerator`, or `MediatR` beside this package. Their `IRequest` and `IRequestHandler` are other types, and the generated module does not register their handlers.
 - Never register a handler by hand in a project that declares a module. Write the class, and keep the one `services.AddModule<...>()` call.
 - Inject `ISender`, not a handler. A handler resolved directly skips validation and every behavior.
+- Do not declare a request that only one job or one consumer sends, unless it needs a validator or a behavior. Put the work in that class. See [Send outside HTTP](#send-outside-http).
 - Return `OrderErrors.NotFound()` from a handler for a failure you expect. Code that a handler calls may still throw an `Error`. The mediator does not catch it, and an endpoint answers both the same way.
 - For a request with no value, declare `IRequest` and `IRequestHandler<TRequest>`, and return `Result.Success`. Do not invent an empty response type.
 - Check the result of every `Send`. A failed validation is a returned failure, not an exception. A job returns it ([Return an error](jobs/failures.md#return-an-error)), and so does a consumer ([Classification](messaging/retries.md#classification)).
@@ -245,6 +246,13 @@ using (currentTenant.Change(tenantId))
     var result = await sender.Send(new CancelOrder(Guid.Empty), cancellationToken);
 }
 ```
+
+Send a request from a job or a consumer when other code sends it too, such as an endpoint, or when the work needs its validator or a behavior. Otherwise write the work in the job or the consumer itself, and declare no request and no handler. Each attempt runs in its own scope, so the class injects the same services as a handler, and it returns the same `Result`.
+
+Before you move the work of an existing request into its job or consumer, check what the send did for it:
+
+- **Validators and behaviors** run only on a send. Check the values of a message or of job arguments in the class itself, and move a concern that every run needs to [jobs middleware](jobs/declaring.md#middleware) or [messaging middleware](messaging/middleware.md).
+- **The identity stays.** Keep the identity in `[Job]`, `[BusConsumer]`, or `[QueueConsumer]` as it is, because stored runs, schedules, and inbox rows use it. The class name is free to change.
 
 ### Register handlers without a module
 
