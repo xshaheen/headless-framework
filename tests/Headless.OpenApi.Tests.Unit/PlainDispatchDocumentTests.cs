@@ -63,6 +63,28 @@ public sealed class PlainDispatchDocumentTests : TestBase
         document.ShouldBeValidOpenApi(path);
     }
 
+    [Theory]
+    [InlineData("/plain/{id}", "get", "FindPlainItem")]
+    [InlineData("/plain/{id}", "delete", "DeletePlainItem")]
+    [InlineData("/plain/{id}/name", "put", "RenamePlainItem")]
+    [InlineData("/plain/{id}/close", "post", "ClosePlainItem")]
+    public async Task should_name_the_operation_after_the_request_it_sends(string path, string method, string id)
+    {
+        var document = await _GetDocumentAsync();
+
+        ((string?)document.Operation(path, method)["operationId"]).Should().Be(id);
+    }
+
+    [Theory]
+    [InlineData("/plain/items", "PostPlainItems")]
+    [InlineData("/plain/created", "PostPlainCreated")]
+    public async Task should_name_operations_that_send_the_same_request_after_their_paths(string path, string id)
+    {
+        var document = await _GetDocumentAsync();
+
+        ((string?)document.Operation(path, "post")["operationId"]).Should().Be(id);
+    }
+
     [Fact]
     public async Task should_document_a_unit_request_as_204_without_a_body()
     {

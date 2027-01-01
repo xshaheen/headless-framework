@@ -234,6 +234,56 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         thrown.Which.Message.Should().Contain("GET /orders/first").And.Contain("GET /orders/second");
     }
 
+    [Fact]
+    public async Task should_name_handlers_that_share_a_name_after_their_paths()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                app.MapGet("/orders/{id}", FirstHandlers.GetById);
+                app.MapGet("/customers/{id}", SecondHandlers.GetById);
+                app.MapPost("/orders/{id}/cancel", FirstHandlers.CancelOrder);
+            },
+            "v1",
+            AbortToken
+        );
+
+        ((string?)document.Operation("/orders/{id}", "get")["operationId"]).Should().Be("GetOrdersById");
+        ((string?)document.Operation("/customers/{id}", "get")["operationId"]).Should().Be("GetCustomersById");
+        ((string?)document.Operation("/orders/{id}/cancel", "post")["operationId"]).Should().Be("CancelOrder");
+    }
+
+    [Fact]
+    public async Task should_name_a_handler_after_its_path_when_an_explicit_id_has_its_name()
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder => builder.Services.AddHeadlessOpenApi(),
+            app =>
+            {
+                app.MapPost("/orders/{id}/cancel", FirstHandlers.CancelOrder);
+                app.MapPost("/legacy/cancel", () => TypedResults.Ok("legacy")).WithOperationId("CancelOrder");
+            },
+            "v1",
+            AbortToken
+        );
+
+        ((string?)document.Operation("/legacy/cancel", "post")["operationId"]).Should().Be("CancelOrder");
+        ((string?)document.Operation("/orders/{id}/cancel", "post")["operationId"]).Should().Be("PostOrdersByIdCancel");
+    }
+
+    private static class FirstHandlers
+    {
+        public static Ok<string> GetById(string id) => TypedResults.Ok(id);
+
+        public static Ok<string> CancelOrder(string id) => TypedResults.Ok(id);
+    }
+
+    private static class SecondHandlers
+    {
+        public static Ok<string> GetById(string id) => TypedResults.Ok(id);
+    }
+
     [OperationId("Orders_Attributed")]
     private static Ok<string> _GetAttributedOrder() => TypedResults.Ok("attributed");
 
