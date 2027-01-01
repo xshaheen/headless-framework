@@ -21,7 +21,8 @@ public sealed class TabularLimitsOptions
     /// Optional maximum number of characters in the value of one CSV field, without its enclosing quotes. A longer
     /// field fails with <c>g:tabular_field_length_exceeded</c> and its row number.
     /// <see cref="TabularQuoteMode.Tolerant" /> checks it while the field is read, so a quote that never closes stops
-    /// early. The other modes check it once the record is split. Ignored for <c>.xlsx</c>. Default:
+    /// early, and counts surrounding whitespace that <see cref="TabularReadOptions.TrimWhitespace" /> removes. The other
+    /// modes check the returned value once the record is split. Ignored for <c>.xlsx</c>. Default:
     /// <see langword="null" />, no limit beyond <see cref="MaxRecordLength" />.
     /// </summary>
     public int? MaxFieldLength { get; set; }

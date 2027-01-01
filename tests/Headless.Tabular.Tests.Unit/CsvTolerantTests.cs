@@ -458,6 +458,77 @@ public sealed class CsvTolerantTests : TestBase
         }
     }
 
+    [Theory]
+    [InlineData(932, new byte[] { 0x81, 0x20 })]
+    [InlineData(54936, new byte[] { 0xFF })]
+    // Switches to the two-byte character set, then names a character the set does not hold.
+    [InlineData(50220, new byte[] { 0x1B, 0x24, 0x42, 0x7E, 0x7E })]
+    public async Task should_decode_legacy_code_pages_split_between_reads_and_report_an_invalid_byte(
+        int codePage,
+        byte[] invalid
+    )
+    {
+        var encoding = CodePagesEncodingProvider.Instance.GetEncoding(codePage)!;
+        var options = new TabularReadOptions
+        {
+            QuoteMode = TabularQuoteMode.Tolerant,
+            HasHeaderRow = false,
+            Encoding = encoding,
+        };
+
+        foreach (var bytesPerRead in new[] { 1, 3, int.MaxValue })
+        {
+            byte[] input = [.. encoding.GetBytes("日本,語\n\"本日\",x\n1,"), .. invalid, .. "\n5,6\n"u8];
+
+            var (rows, exception, _) = await _ReadUntilFailureAsync(input, options, bytesPerRead);
+
+            rows.Should().HaveCount(2);
+            rows[0].Values.Should().Equal("日本", "語");
+            rows[1].Values.Should().Equal("本日", "x");
+            exception.Code.Should().Be(TabularErrors.Codes.TabularInvalidEncoding);
+            exception.RowNumber.Should().Be(3);
+        }
+    }
+
+    [Fact]
+    public async Task should_fail_the_same_way_when_read_again_after_a_failure()
+    {
+        byte[][] inputs =
+        [
+            [.. "a,b\n1,2,3,4\n5,6\n"u8],
+            [.. "a,b\n1,"u8, 0xFF, .. "\n5,6\n"u8],
+        ];
+
+        foreach (var input in inputs)
+        {
+            await using var reader = await _CreateReader()
+                .OpenAsync(new MemoryStream(input), TabularFormat.Csv, _Bounded(), AbortToken);
+            var act = async () => await _ReadAllAsync(reader);
+
+            var first = (await act.Should().ThrowAsync<TabularException>()).Which;
+            var second = (await act.Should().ThrowAsync<TabularException>()).Which;
+
+            first.RowNumber.Should().Be(2);
+            second.Should().BeSameAs(first);
+        }
+    }
+
+    [Fact]
+    public async Task should_count_trimmed_whitespace_against_the_field_limit()
+    {
+        var options = new TabularReadOptions
+        {
+            QuoteMode = TabularQuoteMode.Tolerant,
+            TrimWhitespace = true,
+            Limits = new TabularLimitsOptions { MaxFieldLength = 4 },
+        };
+
+        var (_, exception, _) = await _ReadUntilFailureAsync("a\n   b   \n"u8.ToArray(), options);
+
+        exception.Code.Should().Be(TabularErrors.Codes.TabularFieldLengthExceeded);
+        exception.RowNumber.Should().Be(2);
+    }
+
     private static TabularReadOptions _Bounded(int? maxFieldLength = null) =>
         new()
         {
@@ -475,10 +546,11 @@ public sealed class CsvTolerantTests : TestBase
 
     private async Task<(List<TabularRow> Rows, TabularException Exception, long BytesRead)> _ReadUntilFailureAsync(
         byte[] input,
-        TabularReadOptions options
+        TabularReadOptions options,
+        int bytesPerRead = int.MaxValue
     )
     {
-        await using var stream = new CountingStream(input);
+        await using var stream = new CountingStream(input, bytesPerRead);
         var rows = new List<TabularRow>();
 
         var act = async () =>

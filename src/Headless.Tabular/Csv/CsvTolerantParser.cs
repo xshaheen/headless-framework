@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Buffers;
+using System.Runtime.ExceptionServices;
 using System.Text;
 
 namespace Headless.Tabular.Csv;
@@ -29,6 +30,7 @@ internal sealed class CsvTolerantParser(
     private bool _prefixCopied;
     private int _fieldStart;
     private bool _isSkipped;
+    private TabularException? _failure;
 
     private enum State
     {
@@ -69,6 +71,12 @@ internal sealed class CsvTolerantParser(
     /// <exception cref="TabularException">The record exceeds a limit or holds a byte that is not valid text.</exception>
     public async ValueTask<bool> ReadAsync(int firstRecordNumber, CancellationToken cancellationToken)
     {
+        if (_failure is not null)
+        {
+            // The failed record was read only in part, so what follows is not the start of a record.
+            ExceptionDispatchInfo.Throw(_failure);
+        }
+
         var recordNumber = RecordNumber + 1;
         _isSkipped = recordNumber < firstRecordNumber;
 
@@ -78,7 +86,13 @@ internal sealed class CsvTolerantParser(
         }
         catch (DecoderFallbackException ex)
         {
-            throw new TabularException(TabularErrors.TabularInvalidEncoding(), ex, rowNumber: recordNumber);
+            _failure = new TabularException(TabularErrors.TabularInvalidEncoding(), ex, rowNumber: recordNumber);
+            throw _failure;
+        }
+        catch (TabularException ex)
+        {
+            _failure = ex;
+            throw;
         }
     }
 
