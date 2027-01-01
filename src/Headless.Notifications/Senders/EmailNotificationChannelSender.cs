@@ -54,8 +54,32 @@ internal sealed class EmailNotificationChannelSender(
             return NotificationChannelSendResult.Fail("InvalidPayload", ex.Message);
         }
 
-        var response = await sender.SendAsync(rendered.Email, cancellationToken).ConfigureAwait(false);
+        var response = await sender
+            .SendAsync(_AddCallbackToken(rendered.Email, context.CallbackToken), cancellationToken)
+            .ConfigureAwait(false);
 
         return NotificationFailureClassifier.ClassifyEmail(response);
+    }
+
+    private static SendSingleEmailRequest _AddCallbackToken(SendSingleEmailRequest email, string? callbackToken)
+    {
+        if (string.IsNullOrWhiteSpace(callbackToken))
+        {
+            return email;
+        }
+
+        // The name is reserved: a tag the renderer copied from another send would move this send's status to that one.
+        var tags = new Dictionary<string, string>(
+            email.Tags ?? FrozenDictionary<string, string>.Empty,
+            StringComparer.Ordinal
+        )
+        {
+            [NotificationEmailTags.CallbackToken] = callbackToken,
+        };
+
+        return email with
+        {
+            Tags = tags,
+        };
     }
 }

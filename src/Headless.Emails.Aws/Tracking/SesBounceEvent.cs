@@ -111,6 +111,12 @@ public static class BounceSubTypes
     /// <summary>SES suppressed sending because the address is on the tenant-level suppression list.</summary>
     public const string OnTenantSuppressionList = "OnTenantSuppressionList";
 
+    /// <summary>
+    /// An automatic response, such as an out-of-office message. The email reached the recipient's mail server, and SES
+    /// does not count it in the account's bounce rate.
+    /// </summary>
+    public const string AutoReply = "AutoReply";
+
     /// <summary>The recipient's mailbox is full.</summary>
     public const string MailboxFull = "MailboxFull";
 

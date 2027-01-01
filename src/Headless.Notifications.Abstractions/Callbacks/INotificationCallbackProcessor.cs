@@ -127,7 +127,7 @@ public sealed record NotificationCallbackEvent
 }
 
 /// <summary>Verification status returned by an <see cref="INotificationWebhookVerifier"/>.</summary>
-#pragma warning disable CA1008 // Every verification produces one of the three statuses; zero is intentionally invalid so default(T) cannot pass as Verified.
+#pragma warning disable CA1008 // Every verification produces one of these statuses; zero is intentionally invalid so default(T) cannot pass as Verified.
 public enum NotificationWebhookVerificationStatus
 #pragma warning restore CA1008
 {
@@ -139,6 +139,12 @@ public enum NotificationWebhookVerificationStatus
 
     /// <summary>The signature passed (or was checked), but the payload was malformed or lacked correlation keys.</summary>
     MalformedPayload = 3,
+
+    /// <summary>
+    /// The request could not be checked or completed right now, for example because a signing certificate was
+    /// unreachable. The HTTP endpoints answer 503, so the provider sends the callback again.
+    /// </summary>
+    Unavailable = 4,
 }
 
 /// <summary>Outcome of verifying and parsing one incoming provider webhook request.</summary>
@@ -201,6 +207,19 @@ public sealed record NotificationWebhookVerificationResult
             FailureReason = reason,
         };
     }
+
+    /// <summary>Creates a result that asks the provider to send the same callback again later.</summary>
+    /// <param name="reason">Why the request could not be checked or completed now.</param>
+    public static NotificationWebhookVerificationResult Unavailable(string reason)
+    {
+        Argument.IsNotNullOrWhiteSpace(reason);
+
+        return new NotificationWebhookVerificationResult
+        {
+            Status = NotificationWebhookVerificationStatus.Unavailable,
+            FailureReason = reason,
+        };
+    }
 }
 
 /// <summary>The outcome of processing a delivery-status callback or one event within it.</summary>
@@ -225,6 +244,9 @@ public enum NotificationCallbackOutcome
 
     /// <summary>No <see cref="INotificationWebhookVerifier"/> is registered for the requested provider and channel.</summary>
     UnknownProvider = 6,
+
+    /// <summary>The verifier could not check or complete the request now; the provider should send it again.</summary>
+    Unavailable = 7,
 }
 
 /// <summary>Result of applying one verified callback event to the send ledger.</summary>

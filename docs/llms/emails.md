@@ -307,7 +307,7 @@ Correlate an event with a send through `notification.Mail.MessageId`, which equa
 
 ### Receive SES events over an SNS HTTPS subscription
 
-An SNS endpoint is public, and any AWS account can have SNS sign a message for its own topic. `SesWebhookVerifier` accepts a message only when its signed topic is one you configured and its signature is valid. Never deserialize the posted body into `EmailTrackingNotification` directly: the body is an SNS envelope, so `EventType` is null, and nothing has checked who sent it.
+An SNS endpoint is public, and any AWS account can have SNS sign a message for its own topic. `SesWebhookVerifier` accepts a message only when its signed topic is one you configured and its signature is valid. For emails sent through Headless notifications, install [Headless.Notifications.Ses](notifications.md#headlessnotificationsses) instead of writing this endpoint. Never deserialize the posted body into `EmailTrackingNotification` directly: the body is an SNS envelope, so `EventType` is null, and nothing has checked who sent it.
 
 1. In AWS, create a **standard** SNS topic and set its `SignatureVersion` attribute to `2`. New topics use version 1 (SHA-1), which the verifier refuses. Set `AllowSignatureVersion1` only while you cannot change the topic.
 2. Add the topic as an event destination of the configuration set your sender names.
@@ -773,7 +773,7 @@ builder.Services.AddHeadlessEmails(setup =>
 
 ### Webhook event tracking and verification
 
-Resend publishes email lifecycle webhooks (`email.sent`, `email.delivered`, `email.delivery_delayed`, `email.bounced`, `email.complained`, `email.opened`, `email.clicked`, `email.failed`, `email.scheduled`, `email.suppressed`, `email.received`) signed with Standard Webhooks / Svix v1 HMAC-SHA256 (`svix-id`, `svix-timestamp`, `svix-signature`). The `Headless.Emails.Resend.Tracking` namespace provides typed event records and a zero-dependency signature verifier (`ResendWebhookVerifier`).
+Resend publishes email lifecycle webhooks (`email.sent`, `email.delivered`, `email.delivery_delayed`, `email.bounced`, `email.complained`, `email.opened`, `email.clicked`, `email.failed`, `email.scheduled`, `email.suppressed`, `email.received`) signed with Standard Webhooks / Svix v1 HMAC-SHA256 (`svix-id`, `svix-timestamp`, `svix-signature`). The `Headless.Emails.Resend.Tracking` namespace provides typed event records and a zero-dependency signature verifier (`ResendWebhookVerifier`). For emails sent through Headless notifications, install [Headless.Notifications.Resend](notifications.md#headlessnotificationsresend) instead of writing an endpoint.
 
 Pass the exact raw UTF-8 request body string (before re-serialization) to `ResendWebhookVerifier.TryVerifyAndDeserialize`, which verifies the timestamp replay window (default 5 minutes) and constant-time HMAC-SHA256 signature before parsing JSON:
 

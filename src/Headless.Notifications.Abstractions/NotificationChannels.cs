@@ -19,6 +19,16 @@ public static class NotificationChannels
     public const string Push = "push";
 }
 
+/// <summary>Names of the tags that the built-in email channel sender adds to an outgoing email.</summary>
+public static class NotificationEmailTags
+{
+    /// <summary>
+    /// The tag that holds <see cref="NotificationRenderContext.CallbackToken"/>. Amazon SES and Resend return it in
+    /// their delivery events, so a webhook verifier can copy it to <see cref="NotificationCallbackEvent.CallbackToken"/>.
+    /// </summary>
+    public const string CallbackToken = "headless_notification_token";
+}
+
 /// <summary>Maximum lengths of persisted send-ledger text columns across all storage providers.</summary>
 /// <remarks>
 /// The natural-key columns (<c>TenantId</c>, <c>EventId</c>, <c>Channel</c>, <c>RecipientKind</c>,

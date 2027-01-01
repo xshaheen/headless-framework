@@ -1,0 +1,16 @@
+<Project Sdk="Headless.NET.Sdk.Test">
+  <PropertyGroup>
+    <RootNamespace>Tests</RootNamespace>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3.mtp-v2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.Jobs\Headless.Jobs.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Notifications.InMemory\Headless.Notifications.InMemory.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Notifications.Twilio\Headless.Notifications.Twilio.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sms\Headless.Sms.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
+  </ItemGroup>
+</Project>

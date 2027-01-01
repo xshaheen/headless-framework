@@ -14,7 +14,7 @@
 
 [اللغة: العربية](README.ar.md)
 
-264 packages &bull; One setup grammar &bull; Swap any provider in one line
+267 packages &bull; One setup grammar &bull; Swap any provider in one line
 
 [Why Headless](#why-headless) &bull; [60-second start](#60-second-start) &bull; [One grammar, every domain](#one-grammar-every-domain) &bull; [What is in the box](#what-is-in-the-box) &bull; [Package catalog](#package-catalog)
 
@@ -44,7 +44,7 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 Every service, repository, and handler that injects `ICache` is untouched by that edit. The same holds for `IBlobStorage` across S3, Azure, Cloudflare R2, the file system, Redis, and SFTP; for `IEmailSender` across SES, Azure Communication Services, and SMTP; and for messaging across seven transports.
 
-**You install three packages, not 264.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
+**You install three packages, not 267.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
 
 **Tests do not need Docker to be fast.** Caching, distributed locks, and messaging ship in-memory providers; email, SMS, and push notifications ship dev providers that send nothing; blob storage runs against the local file system. Unit tests exercise the real contract with no containers. When you want the real backend, `Headless.Testing.Testcontainers` supplies the fixtures. The repository itself runs 123 unit-test projects and 63 integration-test projects on that split.
 
@@ -161,7 +161,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Email | `AddHeadlessEmails` | `UseAwsSes`, `UseAzure`, `UseMailkit`, `UseResend`, `UseDevelopment`, `UseNoop` |
 | SMS | `AddHeadlessSms` | `UseTwilio`, `UseAwsSns`, `UseInfobip`, `UseCequens`, `UseConnekio`, `UseVictoryLink`, `UseVodafone`, `UseDevelopment` |
 | Push notifications | `AddHeadlessPushNotifications` | `UseFirebase`, `UseApns`, `UseWebPush`, `UseDevelopment`, `UseNoop` |
-| Notifications | `AddHeadlessNotifications` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory`, plus `UseMessagingDelivery` or `UseJobsDelivery` |
+| Notifications | `AddHeadlessNotifications` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory`, plus `UseMessagingDelivery` or `UseJobsDelivery`, and optionally `UseSesCallbacks`, `UseResendCallbacks`, `UseTwilioCallbacks` |
 | Distributed locks | `AddHeadlessDistributedLocks` | `UseInMemory`, `UseRedis`, `UsePostgreSql`, `UseSqlServer` (standalone `unit.TransactionLocks`: `AddHeadlessPostgreSqlTransactionLocks`, `AddHeadlessSqlServerTransactionLocks`) |
 | Node membership | `AddHeadlessCoordination` | `UseRedis`, `UsePostgreSql`, `UseSqlServer` |
 | Sequences | `AddHeadlessSequences` | `UsePostgreSql`, `UseSqlServer` |
@@ -258,7 +258,7 @@ Provider packages are ordinary NuGet packages. To add a custom backend, implemen
 ## Package catalog
 
 <details>
-<summary><strong>All 264 packages, grouped by domain</strong> — expand to browse</summary>
+<summary><strong>All 267 packages, grouped by domain</strong> — expand to browse</summary>
 
 ### API & Web
 
@@ -604,6 +604,9 @@ At-most-once notification dispatch layer over Email, SMS, and Push with a fenced
 | [Headless.Notifications.PostgreSql](src/Headless.Notifications.PostgreSql/README.md) | PostgreSQL send-ledger provider |
 | [Headless.Notifications.SqlServer](src/Headless.Notifications.SqlServer/README.md) | SQL Server send-ledger provider |
 | [Headless.Notifications.AspNetCore](src/Headless.Notifications.AspNetCore/README.md) | Minimal API and MVC delivery-status webhook helpers |
+| [Headless.Notifications.Ses](src/Headless.Notifications.Ses/README.md) | Amazon SES delivery callbacks that update a notification's delivery status |
+| [Headless.Notifications.Resend](src/Headless.Notifications.Resend/README.md) | Resend delivery callbacks that update a notification's delivery status |
+| [Headless.Notifications.Twilio](src/Headless.Notifications.Twilio/README.md) | Twilio SMS delivery callbacks that update a notification's delivery status |
 | [Headless.Notifications.Dashboard](src/Headless.Notifications.Dashboard/README.md) | Notifications module of the Headless dashboard: a read-only view of the notification send ledger and per-status counts |
 | [Headless.Notifications.Testing](src/Headless.Notifications.Testing/README.md) | Notification dispatch test harness and ledger assertions |
 

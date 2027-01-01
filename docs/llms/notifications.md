@@ -1,6 +1,6 @@
 ---
 domain: Notifications
-packages: Notifications.Abstractions, Notifications, Notifications.InMemory, Notifications.PostgreSql, Notifications.SqlServer, Notifications.AspNetCore, Notifications.Dashboard, Notifications.Testing
+packages: Notifications.Abstractions, Notifications, Notifications.InMemory, Notifications.PostgreSql, Notifications.SqlServer, Notifications.AspNetCore, Notifications.Ses, Notifications.Resend, Notifications.Twilio, Notifications.Dashboard, Notifications.Testing
 ---
 
 # Notifications
@@ -19,6 +19,9 @@ Install `Headless.Notifications.Abstractions` in domain and application librarie
 | SQL Server send ledger | `Headless.Notifications.SqlServer` | `setup.UseSqlServer(...)` |
 | In-memory send ledger (dev/tests only) | `Headless.Notifications.InMemory` | `setup.UseInMemory()` |
 | ASP.NET Core Minimal API and MVC webhook helpers | `Headless.Notifications.AspNetCore` | `app.MapNotificationCallback(...)` / `this.ProcessNotificationCallbackAsync(...)` |
+| Ready-made Amazon SES delivery callbacks | `Headless.Notifications.Ses` | `setup.UseSesCallbacks()` |
+| Ready-made Resend delivery callbacks | `Headless.Notifications.Resend` | `setup.UseResendCallbacks()` |
+| Ready-made Twilio SMS delivery callbacks | `Headless.Notifications.Twilio` | `setup.UseTwilioCallbacks()` |
 | Unified dashboard module (read-only ledger inspection UI and API) | `Headless.Notifications.Dashboard` | `dashboard.AddNotifications(...)` |
 | Test harness and assertions | `Headless.Notifications.Testing` | `services.AddNotificationTestHarness()` |
 
@@ -32,7 +35,7 @@ builder.Services.AddHeadlessNotifications(setup =>
     setup.UseRenderer<AppNotificationRenderer>();
     setup.UsePreferenceProvider<AppNotificationPreferenceProvider>();
     setup.UseRecipientLocaleResolver<AppRecipientLocaleResolver>();
-    setup.AddWebhookVerifier<TwilioSmsWebhookVerifier>();
+    setup.UseTwilioCallbacks(); // Headless.Notifications.Twilio
 });
 ```
 
@@ -120,7 +123,8 @@ public sealed class AppNotificationRenderer(AppDbContext db) : INotificationRend
 - **Keep addresses out of what your own `INotificationChannelSender` returns.** The ledger stores the `FailureError` that your sender passes to `Fail`, `Retry`, or `Unknown`. Pass the provider's message as `providerErrorText` instead.
 - **Register one storage provider per host.** Call `AddHeadlessNotifications` once with exactly one of `UseInMemory`, `UsePostgreSql`, or `UseSqlServer`. Calling it twice or with zero or several providers throws `InvalidOperationException`.
 - **Keep channel policy, consent rules, and templates in your application.** Implement `INotificationPreferenceProvider` (for the built-in three-state merge + `IsCritical` bypass) or replace `INotificationChannelPolicy` for custom consent/matrix rules, and implement `INotificationRenderer` for send-time rendering.
-- **Verify every webhook signature.** Register an `INotificationWebhookVerifier` per `(provider, channel)` that validates the cryptographic signature over `NotificationCallbackRequest.RawBody`, `Headers`, and `RawQueryString` before returning events. Callbacks without a registered verifier return `UnknownProvider` (HTTP 404).
+- **Use the ready-made callbacks for SES, Resend, and Twilio.** Install the provider's `Headless.Notifications.*` package instead of writing a verifier. Both register the same `(provider, channel)` pair, and the last one registered wins.
+- **Verify every webhook signature.** For any other provider, register an `INotificationWebhookVerifier` per `(provider, channel)` that validates the cryptographic signature over `NotificationCallbackRequest.RawBody`, `Headers`, and `RawQueryString` before returning events. Callbacks without a registered verifier return `UnknownProvider` (HTTP 404).
 - **Provision schema and seed jobs before serving traffic.** Run `resources provision` to create the ledger table and indexes, and `seed` (or `deploy`) to register the `headless.notifications.sweep` recurring job.
 
 ## Core Concepts
@@ -230,6 +234,12 @@ A failed sweep does not retry (`NoRetryFailurePolicy`): the next minute's occurr
 ### Delivery-status callbacks
 
 `INotificationCallbackProcessor.ProcessAsync` looks up the `INotificationWebhookVerifier` for `(provider, channel)`, verifies the signature, correlates each event by `CallbackToken` (preferred, globally unique) or `(tenant_id, channel, provider_message_id)`, binds `provider_message_id` idempotently when absent (never failing on repeated binds), and advances `NotificationDeliveryStatus` strictly forward (`None < Queued < Sent < Delivered < Opened < Clicked < Failed < Bounced < Complained`). Repeated or out-of-order callbacks return `AlreadyAtOrBeyond` (HTTP 200).
+
+The built-in email sender adds the callback token to each email as the tag `headless_notification_token` (`NotificationEmailTags.CallbackToken`), and overwrites a tag of that name that the renderer set. Amazon SES and Resend return the tag in their events. Azure Communication Services and SMTP have no tags, so they drop it. The ledger row exists before the provider call, so an event that arrives before the send finishes still finds its row. With `GenerateCallbackTokens = false`, and for emails sent before this tag existed, there is no tag.
+
+An email can have several recipients, but a send has one status. The status moves only forward, so a bounce or complaint of any recipient, `cc` and `bcc` included, stays even when the others got the email.
+
+Return `NotificationWebhookVerificationResult.Unavailable(reason)` when your verifier cannot check a request now, such as when it cannot read a signing key. The outcome is `Unavailable` and the HTTP endpoints answer `503`, so the provider sends the callback again. Return `Verified()` without events to accept a callback that changes nothing.
 
 Set `NotificationCallbackEvent.FailureCode` in your verifier to the provider's code for a failed delivery. For a send the processor found, `NotificationCallbackItemResult` has the send's `Key`, `Reference`, and stored `DeliveryFailureCode`, so an observer can react to a bounce without reading the ledger.
 
@@ -429,9 +439,137 @@ public sealed class TwilioWebhookController : ControllerBase
 
 Apply `[NotificationCallbackRawBody]` on MVC webhook actions so MVC's form value providers do not consume `Request.Body` ahead of `MaxBodyBytes` enforcement and raw-byte signature verification. The endpoint has no option for the token's query parameter: set `NotificationsOptions.CallbackTokenQueryParameter`, which applies to every callback endpoint of the host. Verifiers must explicitly set `CallbackToken` (and any authenticated `TenantId`) on each returned `NotificationCallbackEvent`; unsigned query tokens or headers are never copied automatically onto body-signed events.
 
-Status mapping: `Applied` / `AlreadyAtOrBeyond` -> `200`, `InvalidSignature` -> `401`, `MalformedPayload` -> `400`, `UnknownProvider` -> `404`, `NotFound` -> `NotFoundStatusCode` (default `404`), oversized body -> `413`.
+Status mapping: `Applied` / `AlreadyAtOrBeyond` -> `200`, `InvalidSignature` -> `401`, `MalformedPayload` -> `400`, `UnknownProvider` -> `404`, `Unavailable` -> `503`, `NotFound` -> `NotFoundStatusCode` (default `404`), oversized body -> `413`.
 
 **Verify:** POST a signed webhook to the mapped route and assert HTTP `200` and the updated `DeliveryStatus` in `INotificationLedgerInspector`; POST with an invalid signature and assert HTTP `401`.
+
+---
+
+## Headless.Notifications.Ses
+
+Delivery callbacks from Amazon SES, posted by an Amazon SNS topic. It verifies the SNS signature, confirms the topic's subscription, and updates the send.
+
+### Setup
+
+```bash
+dotnet add package Headless.Notifications.Ses
+```
+
+```csharp
+builder.Services.AddHeadlessNotifications(setup =>
+{
+    // storage, delivery, and renderer as usual
+    setup.UseSesCallbacks(); // binds Headless:Emails:AwsSesWebhook, where TopicArns is required
+});
+
+app.MapNotificationCallback("/webhooks/ses", NotificationChannels.Email, SetupNotificationsSes.ProviderName);
+```
+
+`UseSesCallbacks` also has `IConfiguration`, `Action<SesWebhookOptions>`, and `Action<SesWebhookOptions, IServiceProvider>` overloads. It registers `SesWebhookVerifier`, so do not call `AddHeadlessSesWebhooks` too. Set up the topic, the configuration set, and the subscription as [Receive SES events over an SNS HTTPS subscription](emails.md#receive-ses-events-over-an-sns-https-subscription) says, but map this endpoint instead of writing one. SES publishes events only for emails sent with a configuration set.
+
+| SES event | `NotificationDeliveryStatus` | `DeliveryFailureCode` |
+| --- | --- | --- |
+| `Send` | `Sent` | |
+| `Delivery` | `Delivered` | |
+| `Open`, `Click` | `Opened`, `Clicked` | |
+| `Bounce` | `Bounced` | `{bounceType}.{bounceSubType}`, such as `Permanent.General` |
+| `Complaint` | `Complained` | The complaint subtype, or else the feedback type, such as `abuse` |
+| `Reject`, `Rendering Failure` | `Failed` | `Reject`, `RenderingFailure` |
+
+- **Accepted without a change (`200`):** `DeliveryDelay`, a bounce with subtype `AutoReply` (an out-of-office reply means the email arrived), a complaint with feedback type `not-spam`, and every event without the callback tag, which belongs to an email sent outside notifications.
+- **`503`:** the signing certificate is unavailable or SNS did not confirm the subscription. SNS sends the message again.
+- **`404`:** the tag names no send, for example because retention deleted the row. SNS does not retry it.
+- **`401` and `400`:** a message of another topic or with a wrong signature, and a body that is not an SNS message.
+
+**Verify:** post a body signed by `SesWebhookTestSigner` and assert `200` and the send's `DeliveryStatus` in `INotificationLedgerInspector`. In AWS, the subscription shows **Confirmed** after you add the endpoint. A missing or malformed `TopicArns` fails the start with `OptionsValidationException`; the ARN of another topic starts, and then every message gets `401`.
+
+---
+
+## Headless.Notifications.Resend
+
+Delivery callbacks from Resend. It verifies the webhook signature and its age, and updates the send.
+
+### Setup
+
+```bash
+dotnet add package Headless.Notifications.Resend
+```
+
+```csharp
+builder.Services.AddHeadlessNotifications(setup =>
+{
+    // storage, delivery, and renderer as usual
+    setup.UseResendCallbacks(); // binds Headless:Emails:ResendWebhook
+});
+
+app.MapNotificationCallback("/webhooks/resend", NotificationChannels.Email, SetupNotificationsResend.ProviderName);
+```
+
+Add the endpoint on the Webhooks page of the Resend dashboard, and store its signing secret in `Headless:Emails:ResendWebhook:SigningSecret`. The secret starts with `whsec_` and is not the API key. `UseResendCallbacks` also has `IConfiguration`, `Action<ResendCallbackOptions>`, and `Action<ResendCallbackOptions, IServiceProvider>` overloads. The package ships a generated `ConfigurationSchema.json`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
+
+| Resend event | `NotificationDeliveryStatus` | `DeliveryFailureCode` |
+| --- | --- | --- |
+| `email.scheduled` | `Queued` | |
+| `email.sent` | `Sent` | |
+| `email.delivered` | `Delivered` | |
+| `email.opened`, `email.clicked` | `Opened`, `Clicked` | |
+| `email.bounced` | `Bounced` | `{type}.{subType}`, such as `Permanent.General` |
+| `email.complained` | `Complained` | |
+| `email.failed` | `Failed` | The reason when it is a code, such as `reached_daily_quota` |
+| `email.suppressed` | `Failed` | The suppression type |
+
+- **Accepted without a change (`200`):** `email.delivery_delayed`, a bounce with subtype `AutoReply`, any other event type, and every event without the callback tag. Resend disables an endpoint that keeps failing, so emails sent outside notifications must not answer an error.
+- **`404`:** the tag names no send. Resend retries it for about a day.
+- **`401`:** the signature is missing or wrong, or its timestamp is more than 5 minutes from the host's clock.
+
+**Verify:** sign a body with `ResendWebhookVerifier.ComputeSignature(...)`, post it, and assert `200` and the send's `DeliveryStatus`. A missing secret, or one that is not base64 after `whsec_`, fails the start with `OptionsValidationException`.
+
+---
+
+## Headless.Notifications.Twilio
+
+Delivery callbacks for SMS sent through `UseTwilio`. It verifies `X-Twilio-Signature` with the sender's own options, so it has no options of its own.
+
+### Setup
+
+```bash
+dotnet add package Headless.Notifications.Twilio
+```
+
+```csharp
+builder.Services.AddHeadlessSms(setup =>
+    setup.UseTwilio(options =>
+    {
+        // Sid, AuthToken, and From as usual
+        options.StatusCallbackUrl = "https://api.example.com/webhooks/twilio";
+        options.StatusCallbackMessageIdQueryParameter = "token"; // NotificationsOptions.CallbackTokenQueryParameter
+    })
+);
+builder.Services.AddHeadlessNotifications(setup =>
+{
+    // storage, delivery, and renderer as usual
+    setup.UseTwilioCallbacks();
+});
+
+app.MapNotificationCallback("/webhooks/twilio", NotificationChannels.Sms, SetupNotificationsTwilio.ProviderName);
+```
+
+- **Set `StatusCallbackMessageIdQueryParameter` to the value of `CallbackTokenQueryParameter`** (default `token`). Otherwise the callback has no token, and the send is found only by its message SID. That fails for a send of a tenant, and for a callback that arrives before the SID is stored.
+- **Name each sender.** `UseTwilioCallbacks()` accepts callbacks of the default sender, and `UseTwilioCallbacks("otp")` those of the sender named `otp`. Call it once per sender; they can share one endpoint.
+- **Every sender needs `AuthToken` and `StatusCallbackUrl`.** The host does not start without them, because each callback would get `401`. `StatusCallbackUrl` must be the public URL of the endpoint, since Twilio signs it.
+- **Keep the token in the query.** Twilio signs the configured URL and the query, so the package ignores a token from a route value.
+
+| Twilio `MessageStatus` | `NotificationDeliveryStatus` |
+| --- | --- |
+| `accepted`, `scheduled`, `queued`, `sending` | `Queued` |
+| `sent` | `Sent` |
+| `delivered` | `Delivered` |
+| `read`, or `EventType` `READ` (WhatsApp, RCS) | `Opened` |
+| `undelivered`, `failed`, `canceled` | `Failed`, with Twilio's `ErrorCode` as `DeliveryFailureCode` |
+
+Any other status answers `200` without a change. A callback that matches no send answers `404`, also for an SMS sent outside notifications with the same `StatusCallbackUrl`. Set `NotificationCallbackEndpointOptions.NotFoundStatusCode` to `200` to accept those.
+
+**Verify:** send an SMS and assert that the send's `DeliveryStatus` reaches `Delivered`. If every callback gets `401`, compare `StatusCallbackUrl` with the URL in the Twilio request log.
 
 ---
 
