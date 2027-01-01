@@ -29,7 +29,7 @@ internal static class OpenApiTestHost
         where TRequest : IRequest<TResponse>
         where TResponse : IResultFactory<TResponse>
     {
-        public ValueTask<TResponse> Handle(TRequest request, CancellationToken cancellationToken) =>
+        public ValueTask<TResponse> HandleAsync(TRequest request, CancellationToken cancellationToken) =>
             throw new NotSupportedException("Reading a document sends no request.");
     }
 

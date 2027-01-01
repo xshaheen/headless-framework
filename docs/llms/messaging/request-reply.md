@@ -55,7 +55,7 @@ public interface IPriceBook
 [QueueConsumer("pricing.get-quote")]
 public sealed class GetQuoteResponder(IPriceBook prices, TimeProvider clock) : IRespond<GetQuote, Quote>
 {
-    public async ValueTask<Result<Quote>> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken)
+    public async ValueTask<Result<Quote>> HandleAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken)
     {
         var unitPrice = await prices.GetUnitPriceAsync(context.Message.Sku, cancellationToken);
 
@@ -132,7 +132,7 @@ public static class PricingTopics
 ## Responders
 
 - **Declaration.** A responder is a `[QueueConsumer]` class that implements `IRespond<TRequest, TResponse>`. It is the request's one Queue consumer: a second Queue consumer or responder for the same request fails the build ([HM004](../diagnostics.md#hm004)) or startup. `[BusConsumer]` on a responder is HM011. `IConsume<T>` (or `IConsumeBatch<T>`) and `IRespond<T, TResponse>` on one class for the same `T` is HM012, and mixing `IRespond<TRequest, TResponse>` with `IConsumeBatch<T>` is HM015. Two response types for one request is HM013. A `RequestAsync` or `GetReplyAsync` call whose `TResponse` differs from what a visible responder answers is HM014, a warning. A caller that sees no responder, the usual case for another service, is not checked. See [Consumer build rules](../messaging.md#consumer-build-rules).
-- **Cancellation.** The `RespondAsync` token is canceled when the host stops. It is not tied to the request deadline or the caller's cancellation, because accepted work continues after the caller stops waiting.
+- **Cancellation.** The `HandleAsync` token is canceled when the host stops. It is not tied to the request deadline or the caller's cancellation, because accepted work continues after the caller stops waiting.
 - **Never return null.** A result cannot hold `null`: converting one throws `ArgumentNullException`, so the caller gets a `handler_failed` fault. Return a `NotFoundError` when there is nothing to answer.
 - **No callbacks.** In a responder, `SetResponse`, `SetResponseCallbackName`, and `SetResponseDestination` throw `InvalidOperationException`. The return value is the only answer. A `CallbackName` the request carries is ignored.
 - **A plain enqueue still runs it.** `IQueue.EnqueueAsync` of the request type reaches the responder like any Queue consumer. It runs and its result is discarded.
@@ -166,7 +166,7 @@ public interface ICustomerDirectory
 [QueueConsumer("customers.find-customer")]
 public sealed class FindCustomerResponder(ICustomerDirectory directory) : IRespond<FindCustomer, CustomerSummary>
 {
-    public async ValueTask<Result<CustomerSummary>> RespondAsync(
+    public async ValueTask<Result<CustomerSummary>> HandleAsync(
         ConsumeContext<FindCustomer> context,
         CancellationToken cancellationToken
     )
@@ -235,7 +235,7 @@ public interface IStockLedger
 [QueueConsumer("inventory.reserve-stock")]
 public sealed class ReserveStockResponder(IStockLedger ledger) : IRespond<ReserveStock, StockReservation>
 {
-    public async ValueTask<Result<StockReservation>> RespondAsync(
+    public async ValueTask<Result<StockReservation>> HandleAsync(
         ConsumeContext<ReserveStock> context,
         CancellationToken cancellationToken
     )
@@ -297,7 +297,7 @@ public interface IPriceBook
 [QueueConsumer("pricing.get-price")]
 public sealed class GetPriceResponder(IPriceBook prices) : IRespond<GetPrice, Price>
 {
-    public async ValueTask<Result<Price>> RespondAsync(ConsumeContext<GetPrice> context, CancellationToken cancellationToken)
+    public async ValueTask<Result<Price>> HandleAsync(ConsumeContext<GetPrice> context, CancellationToken cancellationToken)
     {
         var (price, fromCache) = await prices.FindAsync(context.Message.Sku, cancellationToken);
 

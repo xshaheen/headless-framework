@@ -273,10 +273,14 @@ internal sealed class MessagingHostManifestSection(ConsumerRegistry registry, IS
             writer.WriteString("contractVersion", message.MessageContractVersion);
             // One identity can bind each message to its own class, so the handler is named per message.
             writer.WriteString("consumerType", message.ConsumerType.FullName ?? message.ConsumerType.Name);
-            writer.WriteString(
-                "handlerMethod",
-                message.IsResponder ? nameof(IRespond<,>.RespondAsync) : nameof(IConsume<>.ConsumeAsync)
-            );
+            writer.WriteString("handlerMethod", nameof(IConsume<>.HandleAsync));
+
+            // Every handler method has one name, so the response type is what tells a responder from a consumer.
+            if (message.ResponseType is { } responseType)
+            {
+                writer.WriteString("responseType", responseType.FullName ?? responseType.Name);
+            }
+
             writer.WriteEndObject();
         }
 

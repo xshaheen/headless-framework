@@ -871,7 +871,7 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
                 static (services, context, cancellationToken) =>
                     ActivatorUtilities
                         .CreateInstance<RawInboxBatchConsumer>(services)
-                        .ConsumeAsync((ConsumeBatchContext<RawInboxMessage>)context, cancellationToken)
+                        .HandleAsync((ConsumeBatchContext<RawInboxMessage>)context, cancellationToken)
             );
         }
     }
@@ -882,7 +882,7 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
     /// </summary>
     public sealed class RawInboxBatchConsumer(ExecutionState state) : IConsumeBatch<RawInboxMessage>
     {
-        public async ValueTask<Result> ConsumeAsync(
+        public async ValueTask<Result> HandleAsync(
             ConsumeBatchContext<RawInboxMessage> context,
             CancellationToken cancellationToken
         )
@@ -939,7 +939,7 @@ public abstract class RawTransactionalInboxConformanceTests : TestBase
 
     public sealed class RawInboxConsumer(ExecutionState state) : IConsume<RawInboxMessage>
     {
-        public async ValueTask<Result> ConsumeAsync(
+        public async ValueTask<Result> HandleAsync(
             ConsumeContext<RawInboxMessage> context,
             CancellationToken cancellationToken
         )

@@ -39,7 +39,7 @@ public sealed class RegisteredClassModuleTests : TestBase
 
         public sealed class PlaceHandler(Repository repository) : IRequestHandler<PlaceCall>
         {
-            public ValueTask<Result> Handle(PlaceCall request, CancellationToken cancellationToken)
+            public ValueTask<Result> HandleAsync(PlaceCall request, CancellationToken cancellationToken)
             {
                 repository.Log.Entries.Add("handler");
                 return new(Result.Success);
@@ -114,7 +114,7 @@ public sealed class RegisteredClassModuleTests : TestBase
         [Job("closing.day")]
         internal sealed class CloseDayJob(CloseLog log) : IJob<CloseDay>
         {
-            public ValueTask<Result> ExecuteAsync(JobContext<CloseDay> context, CancellationToken cancellationToken)
+            public ValueTask<Result> HandleAsync(JobContext<CloseDay> context, CancellationToken cancellationToken)
             {
                 log.Write(context.Request.Day);
                 return ValueTask.FromResult(Result.Success);

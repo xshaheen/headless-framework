@@ -613,7 +613,7 @@ public sealed class ConsumerGroupStartupTests : TestBase
     {
         public const string Identity = "tests.named.alpha-consumer";
 
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<AlphaMessage> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -624,7 +624,7 @@ public sealed class ConsumerGroupStartupTests : TestBase
     {
         public const string Identity = "tests.named.beta-consumer";
 
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<BetaMessage> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

@@ -146,7 +146,7 @@ internal sealed class UnacknowledgedDeliveryLog
 
 internal sealed class UnacknowledgedDeliveryConsumer(UnacknowledgedDeliveryLog log) : IConsume<UnacknowledgedDelivery>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<UnacknowledgedDelivery> context,
         CancellationToken cancellationToken
     )
@@ -169,7 +169,7 @@ internal sealed class UnacknowledgedDeliveryModule : IMessagingModule
             static (services, context, cancellationToken) =>
                 ActivatorUtilities
                     .CreateInstance<UnacknowledgedDeliveryConsumer>(services)
-                    .ConsumeAsync((ConsumeContext<UnacknowledgedDelivery>)context, cancellationToken)
+                    .HandleAsync((ConsumeContext<UnacknowledgedDelivery>)context, cancellationToken)
         );
     }
 }

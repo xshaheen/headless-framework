@@ -26,7 +26,7 @@ namespace Headless.Messaging;
 ///     ILogger&lt;OrderPlacedHandler&gt; logger
 /// ) : IConsume&lt;OrderPlaced&gt;
 /// {
-///     public async ValueTask&lt;Result&gt; ConsumeAsync(
+///     public async ValueTask&lt;Result&gt; HandleAsync(
 ///         ConsumeContext&lt;OrderPlaced&gt; context,
 ///         CancellationToken cancellationToken
 ///     )
@@ -51,5 +51,5 @@ public interface IConsume<TMessage>
     /// <see cref="UnavailableError"/> and <see cref="RateLimitedError"/> retry by the consumer's failure policy, and any
     /// other error ends the message as failed without a retry.
     /// </returns>
-    ValueTask<Result> ConsumeAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken);
+    ValueTask<Result> HandleAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken);
 }

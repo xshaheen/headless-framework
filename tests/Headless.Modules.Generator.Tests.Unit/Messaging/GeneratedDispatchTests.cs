@@ -38,13 +38,13 @@ public sealed class GeneratedDispatchTests : TestBase
         public sealed class InvoiceProjection(Tests.Messaging.DispatchProbe probe)
             : IConsume<InvoiceIssued>, IConsume<InvoicePaid>, IConsumerLifecycle, IDisposable
         {
-            ValueTask<Result> IConsume<InvoiceIssued>.ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken)
+            ValueTask<Result> IConsume<InvoiceIssued>.HandleAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken)
             {
                 probe.Calls.Add("issued:" + context.Message.Number);
                 return ValueTask.FromResult(Result.Success);
             }
 
-            public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoicePaid> context, CancellationToken cancellationToken)
+            public ValueTask<Result> HandleAsync(ConsumeContext<InvoicePaid> context, CancellationToken cancellationToken)
             {
                 probe.Calls.Add("paid:" + context.Message.Number);
                 return ValueTask.FromResult(Result.Success);
@@ -70,7 +70,7 @@ public sealed class GeneratedDispatchTests : TestBase
         [BusConsumer("billing.price-cache", EveryInstance = true)]
         public sealed class PriceCache(Tests.Messaging.DispatchProbe probe) : IConsume<PriceChanged>, IOnSubscriptionEstablished, IDisposable
         {
-            public ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
+            public ValueTask<Result> HandleAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
             {
                 probe.Calls.Add("price:" + context.Message.Number);
                 return ValueTask.FromResult(Result.Success);
@@ -91,7 +91,7 @@ public sealed class GeneratedDispatchTests : TestBase
         [QueueConsumer("pricing.get-quote")]
         public sealed class GetQuoteResponder(Tests.Messaging.DispatchProbe probe) : IRespond<GetQuote, Quote>
         {
-            async ValueTask<Result<Quote>> IRespond<GetQuote, Quote>.RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken)
+            async ValueTask<Result<Quote>> IRespond<GetQuote, Quote>.HandleAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken)
             {
                 await Task.Yield();
                 probe.Calls.Add("quote:" + context.Message.Number);
@@ -131,7 +131,7 @@ public sealed class GeneratedDispatchTests : TestBase
                 _constructor = "long";
             }
 
-            public ValueTask<Result> ConsumeAsync(ConsumeContext<LedgerPosted> context, CancellationToken cancellationToken)
+            public ValueTask<Result> HandleAsync(ConsumeContext<LedgerPosted> context, CancellationToken cancellationToken)
             {
                 _probe.Calls.Add(_constructor + ":" + context.Message.Number);
                 return ValueTask.FromResult(Result.Success);
@@ -172,7 +172,7 @@ public sealed class GeneratedDispatchTests : TestBase
                 _constructor = "long";
             }
 
-            public ValueTask<Result> ConsumeAsync(ConsumeContext<LedgerPosted> context, CancellationToken cancellationToken)
+            public ValueTask<Result> HandleAsync(ConsumeContext<LedgerPosted> context, CancellationToken cancellationToken)
             {
                 _probe.Calls.Add(_constructor + ":" + context.Message.Number);
                 return ValueTask.FromResult(Result.Success);
@@ -197,7 +197,7 @@ public sealed class GeneratedDispatchTests : TestBase
         public sealed class OrderProjection(Tests.Messaging.DispatchProbe probe)
             : IConsumeBatch<OrderPlaced>, IConsumeBatch<OrderCancelled>, IConsumerLifecycle, IDisposable
         {
-            ValueTask<Result> IConsumeBatch<OrderPlaced>.ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
+            ValueTask<Result> IConsumeBatch<OrderPlaced>.HandleAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
             {
                 foreach (var member in context.Messages)
                 {
@@ -207,7 +207,7 @@ public sealed class GeneratedDispatchTests : TestBase
                 return ValueTask.FromResult(Result.Success);
             }
 
-            public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<OrderCancelled> context, CancellationToken cancellationToken)
+            public ValueTask<Result> HandleAsync(ConsumeBatchContext<OrderCancelled> context, CancellationToken cancellationToken)
             {
                 probe.Calls.Add("cancelled:" + context.Messages.Count);
                 return ValueTask.FromResult(Result.Success);

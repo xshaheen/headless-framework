@@ -915,19 +915,19 @@ public sealed class InMemorySeedReconcileTests : TestBase
 
     public sealed class ReportJob : IJob<ReportArgs>
     {
-        public ValueTask<Result> ExecuteAsync(JobContext<ReportArgs> context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext<ReportArgs> context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 
     public sealed class NightlyJob : IJob
     {
-        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 
     public sealed class UnregisteredJob : IJob
     {
-        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 

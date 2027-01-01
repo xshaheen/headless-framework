@@ -247,7 +247,7 @@ public sealed class JobWorkflowTests
 
     private sealed class CleanupJob : Headless.Jobs.IJob
     {
-        public ValueTask<Result> ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 }

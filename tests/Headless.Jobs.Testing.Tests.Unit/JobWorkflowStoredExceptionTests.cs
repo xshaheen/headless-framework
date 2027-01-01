@@ -47,7 +47,7 @@ public sealed class JobWorkflowStoredExceptionTests : TestBase
 
         frames.Should().HaveCount(2);
         frames[0].Should().StartWith($"at {typeof(GeneratedFixture.DiscoveryProbe).FullName}.RecordExecution");
-        frames[1].Should().StartWith($"at {typeof(GeneratedFixture.DiscoveryJobs).FullName}.ExecuteAsync");
+        frames[1].Should().StartWith($"at {typeof(GeneratedFixture.DiscoveryJobs).FullName}.HandleAsync");
         job.FailureFingerprint.Should().Be(FailureFingerprint.Compute(failure));
     }
 }

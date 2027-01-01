@@ -166,7 +166,7 @@ public sealed partial class OutboxBridgeIntegrationTests
     internal sealed class InboxJobsConsumer(DeadlineEvidence evidence, InboxJobsState state, IUnitOfWorkFactory factory)
         : IConsume<InboxJobsMessage>
     {
-        public async ValueTask<Result> ConsumeAsync(
+        public async ValueTask<Result> HandleAsync(
             ConsumeContext<InboxJobsMessage> context,
             CancellationToken cancellationToken
         )

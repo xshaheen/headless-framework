@@ -219,7 +219,7 @@ internal static class JobsSourceEmitter
 
     /// <summary>
     /// Emits the typed invoker for one job: it builds the job from the run's scope, so constructor dependencies
-    /// resolve like any scoped service, calls <c>ExecuteAsync</c> through the job interface so an explicit
+    /// resolve like any scoped service, calls <c>HandleAsync</c> through the job interface so an explicit
     /// implementation works too, and releases the instance it created.
     /// </summary>
     private static void _WriteInvoker(SourceCodeBuilder writer, JobModel job)
@@ -258,7 +258,7 @@ internal static class JobsSourceEmitter
 
     private static void _WriteExecute(SourceCodeBuilder writer, string jobInterface, string contextExpression) =>
         writer.AppendLine(
-            $"return await (({jobInterface})job).ExecuteAsync({contextExpression}, cancellationToken).ConfigureAwait(false);"
+            $"return await (({jobInterface})job).HandleAsync({contextExpression}, cancellationToken).ConfigureAwait(false);"
         );
 
     private static void _WriteDescriptorRegistration(SourceCodeBuilder writer, List<JobModel> jobs)

@@ -125,7 +125,7 @@ public sealed class HostProbe
 
 public sealed class RateCache(HostProbe probe) : IConsume<RateChanged>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<RateChanged> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<RateChanged> context, CancellationToken cancellationToken)
     {
         probe.RecordEveryInstance(context.Message.Currency);
         return ValueTask.FromResult(Result.Success);
@@ -134,7 +134,7 @@ public sealed class RateCache(HostProbe probe) : IConsume<RateChanged>
 
 public sealed class RateProjection(HostProbe probe) : IConsume<RateChanged>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<RateChanged> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<RateChanged> context, CancellationToken cancellationToken)
     {
         probe.RecordCompeting(context.Message.Currency);
         return ValueTask.FromResult(Result.Success);
@@ -160,5 +160,5 @@ public sealed class RatesModule : IMessagingModule
         static (services, context, cancellationToken) =>
             ActivatorUtilities
                 .CreateInstance<TConsumer>(services)
-                .ConsumeAsync((ConsumeContext<RateChanged>)context, cancellationToken);
+                .HandleAsync((ConsumeContext<RateChanged>)context, cancellationToken);
 }

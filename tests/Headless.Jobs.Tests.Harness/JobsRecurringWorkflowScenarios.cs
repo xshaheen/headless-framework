@@ -796,7 +796,7 @@ public sealed class RecurringWorkflowTestModule : IJobsModule
 
     public sealed class FirstJob : IJob<RecurringFirstArgs>
     {
-        public ValueTask<Result> ExecuteAsync(
+        public ValueTask<Result> HandleAsync(
             JobContext<RecurringFirstArgs> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -804,7 +804,7 @@ public sealed class RecurringWorkflowTestModule : IJobsModule
 
     public sealed class SecondJob : IJob<RecurringSecondArgs>
     {
-        public ValueTask<Result> ExecuteAsync(
+        public ValueTask<Result> HandleAsync(
             JobContext<RecurringSecondArgs> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -812,7 +812,7 @@ public sealed class RecurringWorkflowTestModule : IJobsModule
 
     public sealed class UndoJob : IJob<RecurringUndoArgs>
     {
-        public ValueTask<Result> ExecuteAsync(
+        public ValueTask<Result> HandleAsync(
             JobContext<RecurringUndoArgs> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

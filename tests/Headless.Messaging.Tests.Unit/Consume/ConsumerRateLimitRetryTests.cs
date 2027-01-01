@@ -24,7 +24,7 @@ public sealed class ThrottledPipelineOrderConsumer(PipelineProbe probe, TimeProv
 {
     public const string Identity = "tests.pipeline.throttled-orders";
 
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<ThrottledPipelineOrder> context,
         CancellationToken cancellationToken
     )

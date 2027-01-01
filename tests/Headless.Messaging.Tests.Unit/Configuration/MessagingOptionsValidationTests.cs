@@ -765,7 +765,7 @@ public sealed class MessagingOptionsValidationTests : TestBase
 
     private sealed class TestConsumer : IConsume<TestMessage>
     {
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
         {
             return ValueTask.FromResult(Result.Success);
         }

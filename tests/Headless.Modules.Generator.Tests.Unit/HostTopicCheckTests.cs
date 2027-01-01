@@ -25,7 +25,7 @@ public sealed class HostTopicCheckTests : TestBase
         [Job("clean")]
         public sealed class Clean : IJob
         {
-            public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+            public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 
@@ -52,7 +52,7 @@ public sealed class HostTopicCheckTests : TestBase
         [BusConsumer("orders.{{name}}")]
         public sealed class {{name}} : IConsume<{{message}}>
         {
-            public ValueTask<Result> ConsumeAsync(ConsumeContext<{{message}}> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+            public ValueTask<Result> HandleAsync(ConsumeContext<{{message}}> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 
@@ -60,7 +60,7 @@ public sealed class HostTopicCheckTests : TestBase
         [QueueConsumer("orders.desk")]
         public sealed class Desk : IRespond<Placed, Quote>
         {
-            public ValueTask<Result<Quote>> RespondAsync(ConsumeContext<Placed> context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result<Quote>> HandleAsync(ConsumeContext<Placed> context, CancellationToken cancellationToken) => default;
         }
         """;
 
@@ -68,7 +68,7 @@ public sealed class HostTopicCheckTests : TestBase
         [BusConsumer("orders.batch")]
         public sealed class Batch : IConsumeBatch<Placed>
         {
-            public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<Placed> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+            public ValueTask<Result> HandleAsync(ConsumeBatchContext<Placed> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 

@@ -13,31 +13,31 @@ public sealed record InvoiceArgs(string InvoiceId);
 
 public sealed class BillingCloseDay : IJob
 {
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
 public sealed class BillingSendInvoice : IJob<InvoiceArgs>
 {
-    public ValueTask<Result> ExecuteAsync(JobContext<InvoiceArgs> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(JobContext<InvoiceArgs> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
 public sealed class OrdersShip : IJob
 {
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
 public sealed class RivalCloseDay : IJob
 {
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
 public sealed class RivalSendInvoice : IJob<InvoiceArgs>
 {
-    public ValueTask<Result> ExecuteAsync(JobContext<InvoiceArgs> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(JobContext<InvoiceArgs> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
@@ -140,6 +140,6 @@ public sealed class BillingNightlyJobsModule : IJobsModule
 
 public sealed class BillingNightly : IJob
 {
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }

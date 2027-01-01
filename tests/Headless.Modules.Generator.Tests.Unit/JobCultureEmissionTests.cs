@@ -20,7 +20,7 @@ public sealed class JobCultureEmissionTests
     private const string _JobClass = """
         public sealed class CloseDay : IJob
         {
-            public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+            public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 

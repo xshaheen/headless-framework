@@ -293,7 +293,7 @@ public abstract class RetriedPublishConformanceTests : TestBase
 
     public sealed class RetriedPublishConsumer(ConsumeState state) : IConsume<RetriedPublishMessage>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<RetriedPublishMessage> context,
             CancellationToken cancellationToken
         )

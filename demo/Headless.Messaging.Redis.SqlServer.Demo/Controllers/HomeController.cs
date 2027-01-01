@@ -36,7 +36,7 @@ public class Person
 [QueueConsumer("redis-sqlserver.person")]
 public sealed class PersonConsumer(ILogger<PersonConsumer> logger) : IConsume<Person>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<Person> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<Person> context, CancellationToken cancellationToken)
     {
         if (logger.IsEnabled(LogLevel.Information))
         {

@@ -178,7 +178,7 @@ public sealed partial class ValidatorSectionTests : TestBase
     /// <summary>What one mistake breaks may be more than one registration, and the message about it still comes once.</summary>
     [Theory]
     [InlineData(
-        "public static class Feature { private sealed record Cancel : IRequest; internal sealed class V : AbstractValidator<Cancel>; internal sealed class H : IRequestHandler<Cancel> { public ValueTask<Result> Handle(Cancel r, CancellationToken t) => default; } }",
+        "public static class Feature { private sealed record Cancel : IRequest; internal sealed class V : AbstractValidator<Cancel>; internal sealed class H : IRequestHandler<Cancel> { public ValueTask<Result> HandleAsync(Cancel r, CancellationToken t) => default; } }",
         "HA005 H:"
     )]
     [InlineData(

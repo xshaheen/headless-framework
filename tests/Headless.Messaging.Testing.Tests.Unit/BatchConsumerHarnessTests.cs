@@ -38,7 +38,7 @@ public sealed class BatchOrderProjection(BatchOrderLog log) : IConsumeBatch<Batc
 {
     public const string Identity = "tests.messaging-testing.batch-orders";
 
-    public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<BatchOrder> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeBatchContext<BatchOrder> context, CancellationToken cancellationToken)
     {
         log.Add([.. context.Messages.Select(static message => message.Message.Id)]);
         foreach (
@@ -72,7 +72,7 @@ public sealed class BatchOrderModule : IMessagingModule
             static (services, context, cancellationToken) =>
                 ActivatorUtilities
                     .CreateInstance<BatchOrderProjection>(services)
-                    .ConsumeAsync((ConsumeBatchContext<BatchOrder>)context, cancellationToken)
+                    .HandleAsync((ConsumeBatchContext<BatchOrder>)context, cancellationToken)
         );
     }
 }

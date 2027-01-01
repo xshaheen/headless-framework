@@ -35,7 +35,7 @@ public sealed record ReportRequest(string Region);
 [Job("reports.regional", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class RegionalReportJob : IJob<ReportRequest>
 {
-    public ValueTask<Result> ExecuteAsync(JobContext<ReportRequest> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(JobContext<ReportRequest> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
@@ -182,7 +182,7 @@ public static class BillingTopics
 [Job("billing.invoice-run", Cron = "0 0 2 * * *", TimeZone = "Europe/Berlin")]
 public sealed class InvoiceRunJob(IBus bus) : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         var message = new InvoiceRunDue(context.ScheduledFor);
 
@@ -247,7 +247,7 @@ Configure it on the job, or set scheduler-wide defaults for definitions that dec
 [Job("reports.nightly", Cron = "0 0 2 * * *", OnMissedRun = MissedRunPolicy.Skip, MissedRunGraceSeconds = 300)]
 public sealed class NightlyReportJob : IJob
 {
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -264,7 +264,7 @@ options.ConfigureScheduler(scheduler =>
 ### What a recovery run sees
 
 ```csharp
-public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
 {
     if (context.IsRecoveryRun)
     {
@@ -314,7 +314,7 @@ Example, an hourly definition with `Skip`: the 02:00 occurrence is still `InProg
 [Job("reports.nightly", Cron = "0 0 2 * * *", OnOverlap = CronOverlapPolicy.Skip)]
 public sealed class NightlyReportJob : IJob
 {
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 

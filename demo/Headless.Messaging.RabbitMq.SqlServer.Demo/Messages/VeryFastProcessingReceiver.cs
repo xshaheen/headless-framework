@@ -6,10 +6,7 @@ namespace Demo.Messages;
 [BusConsumer("rabbitmq-sqlserver.fast-processing")]
 public class VeryFastProcessingReceiver(ILogger<VeryFastProcessingReceiver> logger) : IConsume<TestMessage>
 {
-    public async ValueTask<Result> ConsumeAsync(
-        ConsumeContext<TestMessage> context,
-        CancellationToken cancellationToken
-    )
+    public async ValueTask<Result> HandleAsync(ConsumeContext<TestMessage> context, CancellationToken cancellationToken)
     {
         if (logger.IsEnabled(LogLevel.Information))
         {

@@ -204,7 +204,7 @@ public sealed class HeaderIsolationConsumer(HeaderIsolationProbe probe) : IConsu
 {
     public const string Identity = "tests.headers.single";
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<HeaderIsolationOrder> context,
         CancellationToken cancellationToken
     )
@@ -218,7 +218,7 @@ public sealed class HeaderIsolationBatchConsumer(HeaderIsolationProbe probe) : I
 {
     public const string Identity = "tests.headers.batch";
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeBatchContext<HeaderIsolationOrder> context,
         CancellationToken cancellationToken
     )
@@ -239,7 +239,7 @@ public sealed class HeaderIsolationBatchModule : IMessagingModule
             static (services, context, cancellationToken) =>
                 ActivatorUtilities
                     .CreateInstance<HeaderIsolationBatchConsumer>(services)
-                    .ConsumeAsync((ConsumeBatchContext<HeaderIsolationOrder>)context, cancellationToken)
+                    .HandleAsync((ConsumeBatchContext<HeaderIsolationOrder>)context, cancellationToken)
         );
     }
 }

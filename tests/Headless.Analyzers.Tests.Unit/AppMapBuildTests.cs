@@ -325,7 +325,7 @@ public sealed class AppMapBuildTests(AnalyzerDeliveryTests.PackageFeed feed) : T
         [Headless.Jobs.Job("{{identity}}")]
         public sealed class {{name}} : Headless.Jobs.IJob
         {
-            public System.Threading.Tasks.ValueTask<Headless.Primitives.Result> ExecuteAsync(
+            public System.Threading.Tasks.ValueTask<Headless.Primitives.Result> HandleAsync(
                 Headless.Jobs.JobContext context,
                 System.Threading.CancellationToken cancellationToken
             ) => new(Headless.Primitives.Result.Success);

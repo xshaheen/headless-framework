@@ -384,13 +384,13 @@ internal static class ShipmentTopics
 
 public sealed class ShipmentProjection : IConsume<ShipmentSent>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<ShipmentSent> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(ConsumeContext<ShipmentSent> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
 public sealed class ReturnProjection : IConsume<ReturnAsked>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<ReturnAsked> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(ConsumeContext<ReturnAsked> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 

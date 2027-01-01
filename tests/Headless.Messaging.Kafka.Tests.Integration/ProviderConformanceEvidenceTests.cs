@@ -147,7 +147,7 @@ public sealed class ProviderConformanceEvidenceTests(KafkaFixture fixture) : Tes
     // A Bus consumer is what puts a message on the Bus lane, which Kafka does not have.
     private sealed class KafkaBusConsumer : IConsume<KafkaBusContract>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<KafkaBusContract> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

@@ -161,7 +161,7 @@ public sealed class HostStepTests : TestBase
             public sealed record Ping : IRequest;
             public sealed class PingHandler : IRequestHandler<Ping>
             {
-                public ValueTask<Result> Handle(Ping request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> HandleAsync(Ping request, CancellationToken cancellationToken) => default;
             }
             """;
 
@@ -363,7 +363,7 @@ public sealed class HostStepTests : TestBase
             [Job("sample.clean")]
             internal sealed class CleanJob : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             public static class SetupSample
             {
@@ -444,7 +444,7 @@ public sealed class HostStepTests : TestBase
             }
             public sealed class SecondHandler : IRequestHandler<Shop.Orders.PlaceOrder>
             {
-                public ValueTask<Result> Handle(Shop.Orders.PlaceOrder request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> HandleAsync(Shop.Orders.PlaceOrder request, CancellationToken cancellationToken) => default;
             }
             """,
             [_Orders],

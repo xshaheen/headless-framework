@@ -312,7 +312,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             [Job("consumer.sweep", Cron = "0 */5 * * * *")]
             public sealed class Sweep : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             public static class Host
@@ -365,7 +365,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             [Headless.Jobs.Job("PROJECT.sweep")]
             public sealed class Sweep : Headless.Jobs.IJob
             {
-                public System.Threading.Tasks.ValueTask<Headless.Primitives.Result> ExecuteAsync(
+                public System.Threading.Tasks.ValueTask<Headless.Primitives.Result> HandleAsync(
                     Headless.Jobs.JobContext context,
                     System.Threading.CancellationToken cancellationToken
                 ) => new(Headless.Primitives.Result.Success);

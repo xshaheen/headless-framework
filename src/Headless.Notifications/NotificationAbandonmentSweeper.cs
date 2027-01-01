@@ -66,7 +66,7 @@ internal sealed class NotificationAbandonmentSweepJob(INotificationAbandonmentSw
     /// <summary>The durable Jobs identity that <c>Tune</c> and configuration refer to.</summary>
     public const string Identity = "headless.notifications.sweep";
 
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
     {
         await sweeper.SweepAsync(cancellationToken).ConfigureAwait(false);
 

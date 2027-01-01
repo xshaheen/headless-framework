@@ -41,7 +41,7 @@ public sealed class JobInvokerTests : TestBase
 
                 public CloseLedger(List<string> calls, LedgerClock clock) => (_calls, _constructor) = (calls, "long");
 
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
                 {
                     _calls.Add(_constructor);
                     return ValueTask.FromResult(Result.Success);
@@ -64,7 +64,7 @@ public sealed class JobInvokerTests : TestBase
 
                 public CloseLedger(List<string> calls, LedgerClock clock) => (_calls, _constructor) = (calls, "long");
 
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
                 {
                     _calls.Add(_constructor);
                     return ValueTask.FromResult(Result.Success);
@@ -78,7 +78,7 @@ public sealed class JobInvokerTests : TestBase
             [Job("ledger.close")]
             public sealed class CloseLedger(List<string> calls, Guid scopeId, int copies = 2) : IJob, IDisposable
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
                 {
                     calls.Add(scopeId + ":" + copies);
                     return ValueTask.FromResult(Result.Success);
@@ -195,7 +195,7 @@ public sealed class JobInvokerTests : TestBase
             [Job("ledger.close")]
             public sealed class CloseLedger : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """;
 

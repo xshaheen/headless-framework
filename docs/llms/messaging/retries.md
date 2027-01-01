@@ -30,7 +30,7 @@ public sealed class PaymentDeclinedException(string message) : Exception(message
 [QueueConsumer("payments.charge-order", FailurePolicy = typeof(PaymentsFailurePolicy))]
 public sealed class ChargeOrder : IConsume<PlaceOrder>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<PlaceOrder> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(ConsumeContext<PlaceOrder> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 ```
@@ -97,7 +97,7 @@ The policy counts attempts of a stored row, so it does not apply before admissio
 
   public sealed class PlaceOrderConsumer(IOrderStore orders) : IConsume<PlaceOrder>
   {
-      public async ValueTask<Result> ConsumeAsync(ConsumeContext<PlaceOrder> context, CancellationToken cancellationToken)
+      public async ValueTask<Result> HandleAsync(ConsumeContext<PlaceOrder> context, CancellationToken cancellationToken)
       {
           if (!await orders.TryPlaceAsync(context.Message.OrderId, cancellationToken))
           {

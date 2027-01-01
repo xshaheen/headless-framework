@@ -35,7 +35,7 @@ public sealed class ConformanceReceiveConsumer : IConsume<ConformanceReceiveMess
     public static Task<bool> WaitForConsumeAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
         _consumedTcs.Task.WaitAsync(timeout, cancellationToken);
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<ConformanceReceiveMessage> context,
         CancellationToken cancellationToken
     )

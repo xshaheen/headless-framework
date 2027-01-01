@@ -72,7 +72,7 @@ internal sealed class GetOrderHandler : IRequestHandler<GetOrder, Result<OrderVi
 {
     private static readonly OrderView _View = new(1);
 
-    public ValueTask<Result<OrderView>> Handle(GetOrder request, CancellationToken cancellationToken)
+    public ValueTask<Result<OrderView>> HandleAsync(GetOrder request, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult<Result<OrderView>>(_View);
     }
@@ -80,7 +80,7 @@ internal sealed class GetOrderHandler : IRequestHandler<GetOrder, Result<OrderVi
 
 internal sealed class CountOrdersHandler : IRequestHandler<CountOrders, Result<int>>
 {
-    public ValueTask<Result<int>> Handle(CountOrders request, CancellationToken cancellationToken)
+    public ValueTask<Result<int>> HandleAsync(CountOrders request, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult<Result<int>>(42);
     }
@@ -88,7 +88,7 @@ internal sealed class CountOrdersHandler : IRequestHandler<CountOrders, Result<i
 
 internal sealed class ArchiveOrderHandler : IRequestHandler<ArchiveOrder>
 {
-    public ValueTask<Result> Handle(ArchiveOrder request, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ArchiveOrder request, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult(Result.Success);
     }

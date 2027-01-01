@@ -627,7 +627,7 @@ public void should_map_only_valid_endpoints()
 `RequireErrorCodes(assemblies)` compares the codes each endpoint declares, with `.ProducesErrorCodes(...)`, `.ProducesErrorCode(...)`, or `[ProducesErrorCode]`, with the codes its code can create. Pass every assembly of the application that maps endpoints, handles requests, or creates errors. It reads their compiled code and runs no endpoint, so the test needs no request per error. It does create the services it meets, once, in a scope of their own.
 
 ```text
-POST /orders: order:closed through PlaceOrderHandler.Handle → Order.Place → OrderErrors.Closed. Add .ProducesErrorCodes(OrderErrors.Codes.Closed).
+POST /orders: order:closed through PlaceOrderHandler.HandleAsync → Order.Place → OrderErrors.Closed. Add .ProducesErrorCodes(OrderErrors.Codes.Closed).
 ```
 
 From an endpoint or an MVC action it follows calls, lambdas, async methods, and iterators. It also follows an interface to the type the host registers, a sent request to its handler and to the application's `IRequestBehavior` types, and a created domain event to its handlers.

@@ -34,14 +34,14 @@ public sealed class JobSourceCompilationTests
             [Job("producer.run")]
             public sealed class RunJob(IClock clock) : IJob<Payload>
             {
-                public ValueTask<Result> ExecuteAsync(JobContext<Payload> context, CancellationToken cancellationToken) =>
+                public ValueTask<Result> HandleAsync(JobContext<Payload> context, CancellationToken cancellationToken) =>
                     ValueTask.FromResult(Result.Success);
             }
 
             [Job("producer.plain")]
             public sealed class PlainJob : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """
         );
@@ -70,7 +70,7 @@ public sealed class JobSourceCompilationTests
             [Job("billing.plain")]
             public sealed class PlainJob : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """;
 
@@ -100,7 +100,7 @@ public sealed class JobSourceCompilationTests
                 [Job("billing.run")]
                 public sealed class BillingJob : IJob<Payload>
                 {
-                    public ValueTask<Result> ExecuteAsync(JobContext<Payload> context, CancellationToken cancellationToken) =>
+                    public ValueTask<Result> HandleAsync(JobContext<Payload> context, CancellationToken cancellationToken) =>
                         ValueTask.FromResult(Result.Success);
                 }
             }
@@ -112,7 +112,7 @@ public sealed class JobSourceCompilationTests
                 [Job("shipping.run")]
                 public sealed class ShippingJob : IJob<Payload>
                 {
-                    public ValueTask<Result> ExecuteAsync(JobContext<Payload> context, CancellationToken cancellationToken) =>
+                    public ValueTask<Result> HandleAsync(JobContext<Payload> context, CancellationToken cancellationToken) =>
                         ValueTask.FromResult(Result.Success);
                 }
             }
@@ -142,7 +142,7 @@ public sealed class JobSourceCompilationTests
                     [Job("nested.namespace")]
                     public sealed class NestedNamespaceJob : IJob
                     {
-                        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+                        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
                             ValueTask.FromResult(Result.Success);
                     }
                 }
@@ -188,7 +188,7 @@ public sealed class JobSourceCompilationTests
                     {
                         public PartialJob(IClock clock) { }
 
-                        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+                        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
                             ValueTask.FromResult(Result.Success);
                     }
                     """
@@ -218,7 +218,7 @@ public sealed class JobSourceCompilationTests
             [Job("quote.\"and\\slash", Cron = "%Jobs:\"Quoted\"%", TimeZone = "Zone\"Quoted")]
             public sealed class EscapedJob : IJob<Payload>
             {
-                public ValueTask<Result> ExecuteAsync(JobContext<Payload> context, CancellationToken cancellationToken) =>
+                public ValueTask<Result> HandleAsync(JobContext<Payload> context, CancellationToken cancellationToken) =>
                     ValueTask.FromResult(Result.Success);
             }
             """
@@ -243,13 +243,13 @@ public sealed class JobSourceCompilationTests
             [Job("implicit.internal")]
             sealed class ImplicitlyInternal : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             [Job("file.local")]
             file sealed class FileLocal : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """
         );
@@ -282,7 +282,7 @@ public sealed class JobSourceCompilationTests
             [Headless.Jobs.Job("record.run")]
             public sealed record RecordJob : Headless.Jobs.IJob
             {
-                public ValueTask<Result> ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+                public ValueTask<Result> HandleAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
                     ValueTask.FromResult(Result.Success);
             }
             """
@@ -308,7 +308,7 @@ public sealed class JobSourceCompilationTests
             [Job("tuple.run")]
             public sealed class TupleJob : IJob<List<(int Id, string Name)>>
             {
-                public ValueTask<Result> ExecuteAsync(
+                public ValueTask<Result> HandleAsync(
                     JobContext<List<(int Id, string Name)>> context,
                     CancellationToken cancellationToken
                 ) => ValueTask.FromResult(Result.Success);
@@ -331,7 +331,7 @@ public sealed class JobSourceCompilationTests
             [Job("tuple.first")]
             public sealed class FirstTupleJob : IJob<(int Id, string Name)>
             {
-                public ValueTask<Result> ExecuteAsync(
+                public ValueTask<Result> HandleAsync(
                     JobContext<(int Id, string Name)> context,
                     CancellationToken cancellationToken
                 ) => ValueTask.FromResult(Result.Success);
@@ -340,7 +340,7 @@ public sealed class JobSourceCompilationTests
             [Job("tuple.second")]
             public sealed class SecondTupleJob : IJob<(int UserId, string FullName)>
             {
-                public ValueTask<Result> ExecuteAsync(
+                public ValueTask<Result> HandleAsync(
                     JobContext<(int UserId, string FullName)> context,
                     CancellationToken cancellationToken
                 ) => ValueTask.FromResult(Result.Success);

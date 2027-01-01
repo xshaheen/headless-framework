@@ -211,7 +211,7 @@ public sealed class QueueTenantPropagationIntegrationTests : TestBase
     private sealed class TenantProbeConsumer(TenantProbeRecorder recorder, ICurrentTenant currentTenant)
         : IConsume<TenantProbeMessage>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<TenantProbeMessage> context,
             CancellationToken cancellationToken
         )

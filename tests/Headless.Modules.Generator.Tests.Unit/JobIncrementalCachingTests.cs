@@ -61,13 +61,13 @@ public sealed class JobIncrementalCachingTests : TestBase
         [JobExecuteMiddleware<AuditMiddleware>]
         public sealed class SendInvoice : IJob<Invoice>
         {
-            public ValueTask<Result> ExecuteAsync(JobContext<Invoice> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+            public ValueTask<Result> HandleAsync(JobContext<Invoice> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
 
         [Job("invoice.cleanup")]
         public sealed class Cleanup : IJob
         {
-            public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+            public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 
@@ -82,7 +82,7 @@ public sealed class JobIncrementalCachingTests : TestBase
         [Job("producer.run")]
         public sealed class ProducerJob : IJob
         {
-            public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+            public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 

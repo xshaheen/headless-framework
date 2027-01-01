@@ -228,25 +228,25 @@ public sealed class MediatorSetupTests : TestBase
 #pragma warning disable HA005 // These classes are for the tests of hand registration only.
     private sealed class RenameHandler : IRequestHandler<Rename>
     {
-        public ValueTask<Result> Handle(Rename request, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(Rename request, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 
     private sealed class OtherRenameHandler : IRequestHandler<Rename>
     {
-        public ValueTask<Result> Handle(Rename request, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(Rename request, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 
     private sealed class FindHandler : IRequestHandler<Find, Result<string>>
     {
-        public ValueTask<Result<string>> Handle(Find request, CancellationToken cancellationToken) =>
+        public ValueTask<Result<string>> HandleAsync(Find request, CancellationToken cancellationToken) =>
             ValueTask.FromResult<Result<string>>("real");
     }
 
     private sealed class OtherFindHandler : IRequestHandler<Find, Result<string>>
     {
-        public ValueTask<Result<string>> Handle(Find request, CancellationToken cancellationToken) =>
+        public ValueTask<Result<string>> HandleAsync(Find request, CancellationToken cancellationToken) =>
             ValueTask.FromResult<Result<string>>("other");
     }
 #pragma warning restore HA005

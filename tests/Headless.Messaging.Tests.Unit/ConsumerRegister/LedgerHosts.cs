@@ -27,7 +27,7 @@ public sealed class LedgerConsumer(PipelineProbe probe, TimeProvider clock)
 {
     public const string Identity = "tests.restart.ledger";
 
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<PipelineOrder> context,
         CancellationToken cancellationToken
     )
@@ -37,7 +37,7 @@ public sealed class LedgerConsumer(PipelineProbe probe, TimeProvider clock)
         return Result.Success;
     }
 
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<PipelineRefund> context,
         CancellationToken cancellationToken
     )

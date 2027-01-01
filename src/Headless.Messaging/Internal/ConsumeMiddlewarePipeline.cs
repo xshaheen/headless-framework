@@ -211,7 +211,7 @@ internal sealed class ConsumeMiddlewarePipeline(
     )
     {
         // An attribute-declared consumer runs its generated dispatch, which builds the class and calls the typed
-        // ConsumeAsync.
+        // HandleAsync.
         if (descriptor.Dispatch is { } dispatch)
         {
             return await dispatch(provider, consumeContext, consumeContext.CancellationToken).ConfigureAwait(false);

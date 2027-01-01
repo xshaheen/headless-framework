@@ -61,14 +61,14 @@ public sealed class IncrementalCachingTests : TestBase
         [QueueConsumer("billing.issue-invoice")]
         public sealed class IssueInvoice : IConsume<IssueInvoiceCommand>
         {
-            public ValueTask<Result> ConsumeAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+            public ValueTask<Result> HandleAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
 
         [BusConsumer("billing.invoice-projection")]
         public sealed class InvoiceProjection : IConsume<InvoiceIssued>, IConsume<InvoicePaid>
         {
-            public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
-            public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoicePaid> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+            public ValueTask<Result> HandleAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+            public ValueTask<Result> HandleAsync(ConsumeContext<InvoicePaid> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
 
         // Exercises the request-call steps, so they are tracked and must be reused too.

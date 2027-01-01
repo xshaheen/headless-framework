@@ -238,7 +238,7 @@ public sealed class AmazonSqsRawPayloadTests(LocalStackTestFixture fixture) : Te
             reached.Should().BeTrue("the handler should have run {0} time(s)", count);
         }
 
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<RawProbe> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<RawProbe> context, CancellationToken cancellationToken)
         {
             _deliveries.Enqueue(new ProbeDelivery(context.Message.Value, context.MessageId));
             _changed.Notify();

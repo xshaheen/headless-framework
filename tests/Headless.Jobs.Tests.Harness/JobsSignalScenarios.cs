@@ -1738,9 +1738,7 @@ public sealed class SignalTestModule : IJobsModule
 
     public sealed class SignalStepJob : IJob<SignalStepArgs>
     {
-        public ValueTask<Result> ExecuteAsync(
-            JobContext<SignalStepArgs> context,
-            CancellationToken cancellationToken
-        ) => ValueTask.FromResult(Result.Success);
+        public ValueTask<Result> HandleAsync(JobContext<SignalStepArgs> context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

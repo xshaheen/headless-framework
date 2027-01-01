@@ -20,7 +20,7 @@ internal sealed class NoOpBenchmarkConsumer : IConsume<BenchmarkPayload>
 {
     public const string Identity = "benchmarks.no-op";
 
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<BenchmarkPayload> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<BenchmarkPayload> context, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult(Result.Success);
     }

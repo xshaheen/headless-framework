@@ -21,7 +21,7 @@ public interface IJob
     /// answer that another attempt would repeat, so the run ends <see cref="JobStatus.Failed"/> without a retry. An
     /// exception follows the failure policy.
     /// </returns>
-    ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken);
+    ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -42,5 +42,5 @@ public interface IJob<TArgs>
     /// answer that another attempt would repeat, so the run ends <see cref="JobStatus.Failed"/> without a retry. An
     /// exception follows the failure policy.
     /// </returns>
-    ValueTask<Result> ExecuteAsync(JobContext<TArgs> context, CancellationToken cancellationToken);
+    ValueTask<Result> HandleAsync(JobContext<TArgs> context, CancellationToken cancellationToken);
 }

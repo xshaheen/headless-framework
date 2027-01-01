@@ -131,7 +131,7 @@ public sealed class RawJsonTestConsumer : IConsume<RawJson>
 {
     public static string? LastJson { get; private set; }
 
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<RawJson> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<RawJson> context, CancellationToken cancellationToken)
     {
         LastJson = context.Message.ToString();
         return ValueTask.FromResult(Result.Success);

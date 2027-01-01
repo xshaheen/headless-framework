@@ -365,7 +365,7 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
         /// <summary>Gets or sets whether the first delivery fails the way a timed-out dependency does.</summary>
         public bool FailFirstDelivery { get; set; }
 
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<CancelledRun> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<CancelledRun> context, CancellationToken cancellationToken)
         {
             if (FailFirstDelivery && Interlocked.Increment(ref _deliveries) == 1)
             {
@@ -384,7 +384,7 @@ public sealed class RabbitMqConsumerCancelRecoveryTests(RabbitMqFixture fixture)
     {
         public RunLedger Ledger { get; } = new();
 
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<SurvivorRun> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<SurvivorRun> context, CancellationToken cancellationToken)
         {
             Ledger.Add(context.Message.Id);
             return ValueTask.FromResult(Result.Success);

@@ -18,7 +18,7 @@ public sealed record AlphaEvent(string Id)
 
 public sealed class AlphaConsumer : IConsume<AlphaEvent>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<AlphaEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<AlphaEvent> context, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult(Result.Success);
     }
@@ -31,7 +31,7 @@ public sealed record BetaEvent(string Id)
 
 public sealed class BetaConsumer : IConsume<BetaEvent>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<BetaEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<BetaEvent> context, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult(Result.Success);
     }
@@ -55,7 +55,7 @@ public sealed class GatedConsumer : IConsume<GammaEvent>
         _gate.TrySetResult();
     }
 
-    public async ValueTask<Result> ConsumeAsync(ConsumeContext<GammaEvent> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(ConsumeContext<GammaEvent> context, CancellationToken cancellationToken)
     {
         _started.TrySetResult();
         await _gate.Task.WaitAsync(cancellationToken);
@@ -85,7 +85,7 @@ public sealed class DeltaGatedConsumer : IConsume<DeltaEvent>
         _gate.TrySetResult();
     }
 
-    public async ValueTask<Result> ConsumeAsync(ConsumeContext<DeltaEvent> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(ConsumeContext<DeltaEvent> context, CancellationToken cancellationToken)
     {
         _started.TrySetResult();
         await _gate.Task.WaitAsync(cancellationToken);

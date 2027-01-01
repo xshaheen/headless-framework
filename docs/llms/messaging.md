@@ -56,7 +56,7 @@ public sealed class OrderProjection(IOrderReadModel readModel) : IConsume<OrderP
 {
     public const string Identity = "orders.projection";
 
-    public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         await readModel.ApplyAsync(context.Message, cancellationToken);
 
@@ -204,7 +204,7 @@ dotnet add package Headless.Messaging.Abstractions
 [BusConsumer("orders.projection")]
 public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult(Result.Success);
     }
@@ -217,7 +217,7 @@ A consumer that publishes a follow-up message publishes it through the attempt's
 [QueueConsumer("orders.fulfillment")]
 public sealed class OrderFulfillmentConsumer : IConsume<OrderPlaced>
 {
-    public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         var unit = context.GetRequiredUnitOfWork();
 
@@ -355,14 +355,14 @@ using Headless.Hosting;
 [BusConsumer("orders.projection")]
 public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
 [QueueConsumer("orders.fulfil-order")]
 public sealed class FulfilOrder : IConsume<FulfilOrderCommand>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<FulfilOrderCommand> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(ConsumeContext<FulfilOrderCommand> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 

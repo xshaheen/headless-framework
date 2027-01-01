@@ -156,7 +156,7 @@ public sealed class RedisRawPayloadTests(RedisMessagingFixture fixture) : TestBa
 
         public void Dispose() => _arrived.Dispose();
 
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<RawProbe> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<RawProbe> context, CancellationToken cancellationToken)
         {
             _deliveries.Enqueue(new RawDelivery(context.Message.Value, context.MessageId));
             _arrived.Release();

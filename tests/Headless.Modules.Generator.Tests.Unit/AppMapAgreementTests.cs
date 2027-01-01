@@ -48,13 +48,13 @@ public sealed class AppMapAgreementTests : TestBase
 
             public sealed class FindHandler : IRequestHandler<Find, Result<Page<(int, string[])>>>
             {
-                public ValueTask<Result<Page<(int, string[])>>> Handle(Find request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result<Page<(int, string[])>>> HandleAsync(Find request, CancellationToken cancellationToken) => default;
             }
 
             [Job("orders.sweep")]
             public sealed class Sweep : IJob
             {
-                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             public static class Calls
@@ -134,7 +134,7 @@ public sealed class AppMapAgreementTests : TestBase
                 [BusConsumer("shop.on-placed")]
                 internal sealed class OnPlaced : IConsume<Placed>
                 {
-                    public ValueTask<Result> ConsumeAsync(ConsumeContext<Placed> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                    public ValueTask<Result> HandleAsync(ConsumeContext<Placed> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
                 }
                 """,
                 [MetadataReference.CreateFromFile(typeof(Headless.Reliability.FailurePolicy).Assembly.Location)],

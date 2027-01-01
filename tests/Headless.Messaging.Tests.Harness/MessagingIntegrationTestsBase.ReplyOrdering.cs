@@ -153,7 +153,7 @@ public sealed class ReplyOrderingGate
 
 public sealed class ReplyOrderingResponder(ReplyOrderingGate gate) : IRespond<ReplyOrderingRequest, ReplyOrderingAnswer>
 {
-    public async ValueTask<Result<ReplyOrderingAnswer>> RespondAsync(
+    public async ValueTask<Result<ReplyOrderingAnswer>> HandleAsync(
         ConsumeContext<ReplyOrderingRequest> context,
         CancellationToken cancellationToken
     )
@@ -178,7 +178,7 @@ internal sealed class ReplyOrderingModule : IMessagingModule
                 var typed = (ConsumeContext<ReplyOrderingRequest>)context;
                 var answer = await ActivatorUtilities
                     .CreateInstance<ReplyOrderingResponder>(services)
-                    .RespondAsync(typed, cancellationToken)
+                    .HandleAsync(typed, cancellationToken)
                     .ConfigureAwait(false);
                 return typed.RecordReply(answer);
             }

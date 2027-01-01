@@ -608,7 +608,7 @@ public sealed class RequestBindingTests : TestBase
 
     private sealed class CloseItemHandler : IRequestHandler<CloseItem>
     {
-        public ValueTask<Result> Handle(CloseItem request, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(CloseItem request, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 

@@ -850,7 +850,7 @@ public sealed class StorageSettlementTests : TestBase
 
         public void Release() => _gate.TrySetResult();
 
-        public async ValueTask<Result> ConsumeAsync(
+        public async ValueTask<Result> HandleAsync(
             ConsumeContext<OrderCreatedEvent> context,
             CancellationToken cancellationToken
         )
@@ -880,7 +880,7 @@ public sealed class StorageSettlementTests : TestBase
 
     private sealed class AuditOrderConsumer : IConsume<OrderCreatedEvent>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<OrderCreatedEvent> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -904,7 +904,7 @@ public sealed class StorageSettlementTests : TestBase
 
     private sealed class BillingOrderConsumer : IConsume<OrderCreatedEvent>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<OrderCreatedEvent> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

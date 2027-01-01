@@ -305,7 +305,7 @@ public sealed class ReleasableJobsModule : IJobsModule
 
     public sealed class ReleasableJob : IJob
     {
-        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 }

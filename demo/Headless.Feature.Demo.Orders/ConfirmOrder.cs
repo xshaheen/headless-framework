@@ -17,7 +17,7 @@ public sealed class OrderJobFailurePolicy : FailurePolicy
 public sealed class ConfirmOrder(ShopDbContext db, ICache cache) : IJob<ConfirmOrderArgs>
 {
     // A job can run more than once, so a second run must leave the same result as the first.
-    public async ValueTask<Result> ExecuteAsync(
+    public async ValueTask<Result> HandleAsync(
         JobContext<ConfirmOrderArgs> context,
         CancellationToken cancellationToken
     )

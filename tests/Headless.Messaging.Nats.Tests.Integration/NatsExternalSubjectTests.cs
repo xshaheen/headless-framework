@@ -674,7 +674,7 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
 
         private readonly ChangeSignal _arrived = new();
 
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<ExternalRun> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<ExternalRun> context, CancellationToken cancellationToken)
         {
             Received.Enqueue(
                 new ExternalRunReceipt(
@@ -710,10 +710,7 @@ public sealed class NatsExternalSubjectTests(NatsFixture fixture) : TestBase
         public Channel<(string? TenantId, string Body)> Received { get; } =
             Channel.CreateUnbounded<(string? TenantId, string Body)>();
 
-        public async ValueTask<Result> ConsumeAsync(
-            ConsumeContext<RawJson> context,
-            CancellationToken cancellationToken
-        )
+        public async ValueTask<Result> HandleAsync(ConsumeContext<RawJson> context, CancellationToken cancellationToken)
         {
             await Received.Writer.WriteAsync((context.TenantId, context.Message.ToString()), cancellationToken);
 

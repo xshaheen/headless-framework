@@ -183,7 +183,7 @@ public sealed class ConsumerDeclarationTests : TestBase
     [BusConsumer("billing.price-cache", EveryInstance = true)]
     public sealed class PriceCacheConsumer : IConsume<PriceChanged>, IOnSubscriptionEstablished
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<PriceChanged> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -197,7 +197,7 @@ public sealed class ConsumerDeclarationTests : TestBase
     [QueueConsumer("billing.issue-invoice")]
     public sealed class IssueInvoiceConsumer : IConsume<IssueInvoice>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<IssueInvoice> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -209,7 +209,7 @@ public sealed class ConsumerDeclarationTests : TestBase
 
     public sealed class GetQuoteResponder : IRespond<GetQuote, Quote>
     {
-        public ValueTask<Result<Quote>> RespondAsync(
+        public ValueTask<Result<Quote>> HandleAsync(
             ConsumeContext<GetQuote> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult<Result<Quote>>(new Quote(1m));

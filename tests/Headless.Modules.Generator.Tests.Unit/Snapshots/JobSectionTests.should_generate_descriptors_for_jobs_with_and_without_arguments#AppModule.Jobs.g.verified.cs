@@ -47,14 +47,14 @@ namespace Jobs.SourceGenerator.Tests
         private static async global::System.Threading.Tasks.Task<global::Headless.Primitives.Result> InvokeJob_Demo_CleanupJob(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var job = global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<global::Demo.CleanupJob>(serviceProvider);
-            return await ((global::Headless.Jobs.IJob)job).ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
+            return await ((global::Headless.Jobs.IJob)job).HandleAsync(context, cancellationToken).ConfigureAwait(false);
         }
 
         private static async global::System.Threading.Tasks.Task<global::Headless.Primitives.Result> InvokeJob_Demo_CreateInvoiceJob(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var request = await global::Headless.Jobs.JobsRequestProvider.GetRequestAsync<global::Demo.CreateInvoice>(context, cancellationToken).ConfigureAwait(false);
             var job = global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<global::Demo.CreateInvoiceJob>(serviceProvider);
-            return await ((global::Headless.Jobs.IJob<global::Demo.CreateInvoice>)job).ExecuteAsync(new global::Headless.Jobs.JobContext<global::Demo.CreateInvoice>(context, request), cancellationToken).ConfigureAwait(false);
+            return await ((global::Headless.Jobs.IJob<global::Demo.CreateInvoice>)job).HandleAsync(new global::Headless.Jobs.JobContext<global::Demo.CreateInvoice>(context, request), cancellationToken).ConfigureAwait(false);
         }
     }
 }

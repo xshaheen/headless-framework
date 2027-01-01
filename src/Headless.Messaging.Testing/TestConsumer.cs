@@ -30,7 +30,7 @@ public sealed class TestConsumer<TMessage> : IConsume<TMessage>
     public bool IsEmpty => _receivedContexts.IsEmpty;
 
     /// <summary>
-    /// Best-effort drain of captured state. Concurrent <see cref="ConsumeAsync"/> calls
+    /// Best-effort drain of captured state. Concurrent <see cref="HandleAsync"/> calls
     /// may still enqueue while draining; callers should ensure no publishers are active.
     /// </summary>
     public void Clear()
@@ -39,7 +39,7 @@ public sealed class TestConsumer<TMessage> : IConsume<TMessage>
     }
 
     /// <inheritdoc />
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<TMessage> context, CancellationToken cancellationToken)
     {
         _receivedContexts.Enqueue(context);
         return ValueTask.FromResult(Result.Success);

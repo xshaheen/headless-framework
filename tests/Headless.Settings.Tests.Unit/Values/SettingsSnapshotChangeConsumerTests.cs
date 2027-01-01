@@ -25,7 +25,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
 
         // when
         (
-            await sut.ConsumeAsync(_Context(SettingValueProviderNames.Global, _Theme, "Other.Setting"), AbortToken)
+            await sut.HandleAsync(_Context(SettingValueProviderNames.Global, _Theme, "Other.Setting"), AbortToken)
         ).ThrowIfFailed();
 
         // then
@@ -44,7 +44,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
 
         // when
         (
-            await sut.ConsumeAsync(
+            await sut.HandleAsync(
                 _Context(SettingValueProviderNames.Global, _Theme, originHostName: Environment.MachineName),
                 AbortToken
             )
@@ -65,7 +65,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
         var sut = new SettingsSnapshotChangeConsumer([theme]);
 
         // when
-        (await sut.ConsumeAsync(_Context(providerName, _Theme), AbortToken)).ThrowIfFailed();
+        (await sut.HandleAsync(_Context(providerName, _Theme), AbortToken)).ThrowIfFailed();
 
         // then
         theme.Reloads.Should().BeEmpty();
@@ -80,7 +80,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
 
         // when
         (
-            await sut.ConsumeAsync(_Context(SettingValueProviderNames.Global, "Other.Setting"), AbortToken)
+            await sut.HandleAsync(_Context(SettingValueProviderNames.Global, "Other.Setting"), AbortToken)
         ).ThrowIfFailed();
 
         // then

@@ -2910,7 +2910,7 @@ public sealed class ConsumerRegisterTests : TestBase
     {
         public const string Identity = "tests.consumer-register.ready";
 
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<BootstrapReadyMessage> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -2926,7 +2926,7 @@ public sealed class ConsumerRegisterTests : TestBase
     {
         public const string Identity = "tests.consumer-register.queue";
 
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<BootstrapReadyMessage> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -2938,7 +2938,7 @@ public sealed class ConsumerRegisterTests : TestBase
     {
         public const string Identity = "tests.consumer-register.queue-responder";
 
-        public ValueTask<Result<BootstrapReadyReply>> RespondAsync(
+        public ValueTask<Result<BootstrapReadyReply>> HandleAsync(
             ConsumeContext<BootstrapReadyMessage> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult<Result<BootstrapReadyReply>>(new BootstrapReadyReply());

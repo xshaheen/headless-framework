@@ -201,7 +201,7 @@ public sealed class UnitScopeTests : TestBase
             """
             public sealed class Consumer(IBus bus) : IConsume<OrderPlaced>
             {
-                public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+                public async ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
                 {
                     var unit = context.UnitOfWork;
                     if (unit is not null)
@@ -952,8 +952,8 @@ public sealed class UnitScopeTests : TestBase
     /// <summary>The two kinds of consumer that can have a unit, as the class header and the method that receives it.</summary>
     private static readonly string[] _Consumers =
     [
-        "Consumer(IBus bus) : IConsume<OrderPlaced> { public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken ct)",
-        "Consumer(IBus bus) { public async ValueTask<Result> ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken ct)",
+        "Consumer(IBus bus) : IConsume<OrderPlaced> { public async ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> context, CancellationToken ct)",
+        "Consumer(IBus bus) { public async ValueTask<Result> HandleAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken ct)",
     ];
 
     private static Task<ImmutableArray<Diagnostic>> _AnalyzeConsumerAsync(

@@ -94,16 +94,16 @@ public sealed class RequireErrorCodesTests : TestBase
     [InlineData("GET /template-method", "ShopEndpoints.Map → Report.Run → WeekendReport.Title → ShopErrors.Closed")]
     [InlineData("GET /static-abstract", "ShopEndpoints.Map → Rules.Create → Parcel.Create → ShopErrors.Closed")]
     [InlineData("GET /callback", "ShopEndpoints.Map → ClosedComparer.Compare → ShopErrors.Closed")]
-    [InlineData("POST /request", "CloseShopHandler.Handle → ShopService.Close → ShopErrors.Closed")]
+    [InlineData("POST /request", "CloseShopHandler.HandleAsync → ShopService.Close → ShopErrors.Closed")]
     [InlineData(
         "POST /sent-request",
-        "ShopEndpoints.Map → CloseShopHandler.Handle → ShopService.Close → ShopErrors.Closed"
+        "ShopEndpoints.Map → CloseShopHandler.HandleAsync → ShopService.Close → ShopErrors.Closed"
     )]
-    [InlineData("POST /dispatched-request", "ShopEndpoints.Map → OpenShopHandler.Handle → ShopErrors.Closed")]
-    [InlineData("POST /helper-request", "ShopEndpoints.Map → OpenShopHandler.Handle → ShopErrors.Closed")]
+    [InlineData("POST /dispatched-request", "ShopEndpoints.Map → OpenShopHandler.HandleAsync → ShopErrors.Closed")]
+    [InlineData("POST /helper-request", "ShopEndpoints.Map → OpenShopHandler.HandleAsync → ShopErrors.Closed")]
     [InlineData(
         "POST /second-request",
-        "RestartShopHandler.Handle → CloseShopHandler.Handle → ShopService.Close → ShopErrors.Closed"
+        "RestartShopHandler.HandleAsync → CloseShopHandler.HandleAsync → ShopService.Close → ShopErrors.Closed"
     )]
     [InlineData("POST /behavior", "AuditBehavior.InvokeAsync → ShopErrors.Closed")]
     [InlineData("POST /event", "ShopEndpoints.Map → Order.Place → OrderPlacedHandler.HandleAsync → ShopErrors.Closed")]
@@ -123,7 +123,7 @@ public sealed class RequireErrorCodesTests : TestBase
 
     [Theory]
     [InlineData("GET /get-services", "ShopEndpoints.Map → ClosedCheck.Run → ShopErrors.Closed")]
-    [InlineData("POST /request", "CloseShopHandler.Handle → ShopService.Close → ShopErrors.Closed")]
+    [InlineData("POST /request", "CloseShopHandler.HandleAsync → ShopService.Close → ShopErrors.Closed")]
     public async Task should_follow_a_class_that_a_generated_module_registers(string endpoint, string path)
     {
         // given - the calls that a module writes for a class that has a role and for a class that a handler takes

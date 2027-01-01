@@ -14,7 +14,7 @@ public sealed record OrderView(Guid Id, string Reference, string ProductId, int 
 public sealed class GetOrderHandler(ShopDbContext db, ICache cache, ICurrentTenant tenant)
     : IRequestHandler<GetOrder, Result<OrderView>>
 {
-    public async ValueTask<Result<OrderView>> Handle(GetOrder request, CancellationToken cancellationToken)
+    public async ValueTask<Result<OrderView>> HandleAsync(GetOrder request, CancellationToken cancellationToken)
     {
         var cached = await cache.GetOrAddAsync(
             OrderCache.View,

@@ -53,7 +53,7 @@ public sealed class PlaceOrderWorker : IConsume<PlaceOrder>
 {
     public const string Identity = "orders.place-order";
 
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<PlaceOrder> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(ConsumeContext<PlaceOrder> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 ```

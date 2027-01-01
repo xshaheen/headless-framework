@@ -28,7 +28,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
             [QueueConsumer("billing.issue-invoice", EveryInstance = true)]
             public sealed class IssueInvoice : IConsume<IssueInvoiceCommand>
             {
-                public ValueTask<Result> ConsumeAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """;
 
@@ -63,7 +63,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
             [QueueConsumer("tests.payload")]
             public sealed class PayloadConsumer : IConsume<Payload>
             {
-                public ValueTask<Result> ConsumeAsync(ConsumeContext<Payload> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(ConsumeContext<Payload> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """;
 
@@ -92,7 +92,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
             [QueueConsumer("orders.payload")]
             public sealed class PayloadConsumer : IConsume<Payload>
             {
-                public ValueTask<Result> ConsumeAsync(ConsumeContext<Payload> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(ConsumeContext<Payload> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """;
 
@@ -127,13 +127,13 @@ public sealed class GeneratedSourceCompilationTests : TestBase
             [QueueConsumer("billing.charge", FailurePolicy = typeof(PaymentsPolicy))]
             public sealed class Charge : IConsume<ChargeCard>
             {
-                public ValueTask<Result> ConsumeAsync(ConsumeContext<ChargeCard> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(ConsumeContext<ChargeCard> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             [BusConsumer("billing.ledger", FailurePolicy = typeof(PaymentsPolicy))]
             public sealed class Ledger : IConsume<CardCharged>
             {
-                public ValueTask<Result> ConsumeAsync(ConsumeContext<CardCharged> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(ConsumeContext<CardCharged> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """;
 
@@ -164,7 +164,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
             [BusConsumer("demo.payload")]
             public sealed class PayloadConsumer : IConsume<Payload>
             {
-                public ValueTask<Result> ConsumeAsync(ConsumeContext<Payload> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(ConsumeContext<Payload> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             public static class Module
@@ -222,7 +222,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
             [BusConsumer("billing.cache", EveryInstance = true)]
             public sealed class CacheEviction : IConsume<InvoiceIssued>, IOnSubscriptionEstablished
             {
-                public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 
                 public ValueTask OnSubscriptionEstablishedAsync(SubscriptionEstablishedContext context, CancellationToken cancellationToken) => default;
             }
@@ -230,9 +230,9 @@ public sealed class GeneratedSourceCompilationTests : TestBase
             [BusConsumer("billing.ledger", FailurePolicy = typeof(BillingPolicy))]
             public sealed class Ledger : IConsume<InvoiceIssued>, IConsume<InvoicePaid>, IConsumerLifecycle, IAsyncDisposable
             {
-                public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 
-                public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoicePaid> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(ConsumeContext<InvoicePaid> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 
                 public ValueTask OnStartingAsync(CancellationToken cancellationToken) => default;
 
@@ -244,7 +244,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
             [QueueConsumer("billing.issue-invoice")]
             public sealed class IssueInvoice(TimeProvider clock) : IConsume<IssueInvoiceCommand>, IDisposable
             {
-                public ValueTask<Result> ConsumeAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(ConsumeContext<IssueInvoiceCommand> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 
                 public void Dispose() => _ = clock;
             }
@@ -252,13 +252,13 @@ public sealed class GeneratedSourceCompilationTests : TestBase
             [QueueConsumer("billing.total")]
             public sealed class TotalResponder : IRespond<GetTotal, Total>
             {
-                public ValueTask<Result<Total>> RespondAsync(ConsumeContext<GetTotal> context, CancellationToken cancellationToken) => new(new Total(1m));
+                public ValueTask<Result<Total>> HandleAsync(ConsumeContext<GetTotal> context, CancellationToken cancellationToken) => new(new Total(1m));
             }
 
             [QueueConsumer("billing.lines")]
             public sealed class Lines : IConsumeBatch<LineAdded>
             {
-                public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<LineAdded> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
+                public ValueTask<Result> HandleAsync(ConsumeBatchContext<LineAdded> context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             public static class Host

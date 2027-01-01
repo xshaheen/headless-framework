@@ -37,7 +37,7 @@ Publish through the attempt's unit, so the outgoing row commits with the inbox r
 [QueueConsumer("orders.fulfillment")]
 public sealed class OrderFulfillmentConsumer : IConsume<OrderPlaced>
 {
-    public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         var unit = context.GetRequiredUnitOfWork();
 
@@ -121,7 +121,7 @@ public interface IReserveStock
 [QueueConsumer("stock.reservation")]
 public sealed class StockReservationConsumer(StockDb db, IReserveStock reserveStock) : IConsume<StockRequested>
 {
-    public async ValueTask<Result> ConsumeAsync(ConsumeContext<StockRequested> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(ConsumeContext<StockRequested> context, CancellationToken cancellationToken)
     {
         var (itemId, quantity) = context.Message;
 
@@ -180,7 +180,7 @@ using Headless.UnitOfWork;
 [BusConsumer("orders.projection")]
 public sealed class OrderProjectionConsumer : IConsume<OrderPlaced>
 {
-    public async ValueTask<Result> ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         var unitOfWork = context.GetRequiredUnitOfWork();
         var transaction = UnitOfWorkTransactions.RequireTransaction<DbTransaction>(unitOfWork, "order projection");

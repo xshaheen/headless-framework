@@ -1190,7 +1190,7 @@ public sealed class PriceCache(EveryInstanceProbe probe) : IConsume<PriceChanged
     public const string FailingSku = "sku-fails";
     public const string RefusedSku = "sku-refused";
 
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
     {
         probe.Consume(context.Message.Sku);
 
@@ -1215,7 +1215,7 @@ public sealed class PriceCache(EveryInstanceProbe probe) : IConsume<PriceChanged
 [BusConsumer("tests.stock")]
 public sealed class StockProjection : IConsume<StockChanged>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<StockChanged> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(ConsumeContext<StockChanged> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
@@ -1267,7 +1267,7 @@ public sealed class StalledPriceCache(EveryInstanceProbe probe) : IConsume<Price
 {
     public const string Identity = "tests.stalled-price-cache";
 
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 
     // Ignores its token on purpose: the bound has to hold for a hook that never cooperates.
@@ -1303,7 +1303,7 @@ public sealed class AttachingPriceCache(IRuntimeSubscriber subscriber, EveryInst
 {
     public const string Identity = "tests.attaching-price-cache";
 
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 
     public async ValueTask OnSubscriptionEstablishedAsync(

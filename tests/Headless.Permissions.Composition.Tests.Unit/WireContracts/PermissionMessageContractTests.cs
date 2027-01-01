@@ -445,7 +445,7 @@ public sealed class PermissionMessageContractTests : TestBase
 [BusConsumer("tests.permissions.grant-changed-watcher", EveryInstance = true)]
 public sealed class AppPermissionGrantChangedConsumer : IConsume<PermissionGrantChangedMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<PermissionGrantChangedMessage> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);
@@ -455,7 +455,7 @@ public sealed class AppPermissionGrantChangedConsumer : IConsume<PermissionGrant
 [BusConsumer("tests.permissions.definitions-changed-watcher", EveryInstance = true)]
 public sealed class AppPermissionDefinitionsChangedConsumer : IConsume<DynamicPermissionDefinitionsChanged>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<DynamicPermissionDefinitionsChanged> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);

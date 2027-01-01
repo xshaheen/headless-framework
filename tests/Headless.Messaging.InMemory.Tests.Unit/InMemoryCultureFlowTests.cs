@@ -373,7 +373,7 @@ public sealed class CultureFlowProbe
 public sealed class LocalizedBusConsumer(CultureFlowProbe probe, ICurrentLocale currentLocale)
     : IConsume<LocalizedEvent>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<LocalizedEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<LocalizedEvent> context, CancellationToken cancellationToken)
     {
         probe.RecordBus(
             new CultureSnapshot(
@@ -392,7 +392,7 @@ public sealed class LocalizedBusConsumer(CultureFlowProbe probe, ICurrentLocale 
 
 public sealed class LocalizedEveryInstanceConsumer(CultureFlowProbe probe) : IConsume<LocalizedEvent>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<LocalizedEvent> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<LocalizedEvent> context, CancellationToken cancellationToken)
     {
         probe.RecordEveryInstance(
             new CultureSnapshot(
@@ -411,7 +411,7 @@ public sealed class LocalizedEveryInstanceConsumer(CultureFlowProbe probe) : ICo
 
 public sealed class LocalizedQueueConsumer(CultureFlowProbe probe) : IConsume<LocalizedCommand>
 {
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<LocalizedCommand> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<LocalizedCommand> context, CancellationToken cancellationToken)
     {
         probe.RecordQueue(
             new CultureSnapshot(
@@ -430,7 +430,7 @@ public sealed class LocalizedQueueConsumer(CultureFlowProbe probe) : IConsume<Lo
 
 public sealed class EchoCultureResponder : IRespond<EchoCultureRequest, CultureReply>
 {
-    public ValueTask<Result<CultureReply>> RespondAsync(
+    public ValueTask<Result<CultureReply>> HandleAsync(
         ConsumeContext<EchoCultureRequest> context,
         CancellationToken cancellationToken
     )
@@ -448,7 +448,7 @@ public sealed class EchoCultureResponder : IRespond<EchoCultureRequest, CultureR
 
 public sealed class FlakyCallbackConsumer(CultureFlowProbe probe) : IConsume<FlakyCallbackTrigger>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<FlakyCallbackTrigger> context,
         CancellationToken cancellationToken
     )
@@ -477,7 +477,7 @@ public sealed class FlakyCallbackConsumer(CultureFlowProbe probe) : IConsume<Fla
 
 public sealed class FlakyCallbackReplyConsumer(CultureFlowProbe probe) : IConsume<FlakyCallbackReply>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<FlakyCallbackReply> context,
         CancellationToken cancellationToken
     )
@@ -499,7 +499,7 @@ public sealed class FlakyCallbackReplyConsumer(CultureFlowProbe probe) : IConsum
 
 public sealed class BatchCultureConsumer(CultureFlowProbe probe) : IConsumeBatch<BatchCultureItem>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeBatchContext<BatchCultureItem> context,
         CancellationToken cancellationToken
     )
@@ -545,7 +545,7 @@ public sealed class CultureFlowModule : IMessagingModule
             {
                 var reply = await ActivatorUtilities
                     .CreateInstance<EchoCultureResponder>(services)
-                    .RespondAsync((ConsumeContext<EchoCultureRequest>)context, cancellationToken)
+                    .HandleAsync((ConsumeContext<EchoCultureRequest>)context, cancellationToken)
                     .ConfigureAwait(false);
                 return context.RecordReply(reply);
             }
@@ -566,7 +566,7 @@ public sealed class CultureFlowModule : IMessagingModule
             static (services, context, cancellationToken) =>
                 ActivatorUtilities
                     .CreateInstance<BatchCultureConsumer>(services)
-                    .ConsumeAsync((ConsumeBatchContext<BatchCultureItem>)context, cancellationToken)
+                    .HandleAsync((ConsumeBatchContext<BatchCultureItem>)context, cancellationToken)
         );
     }
 
@@ -576,5 +576,5 @@ public sealed class CultureFlowModule : IMessagingModule
         static (services, context, cancellationToken) =>
             ActivatorUtilities
                 .CreateInstance<TConsumer>(services)
-                .ConsumeAsync((ConsumeContext<TMessage>)context, cancellationToken);
+                .HandleAsync((ConsumeContext<TMessage>)context, cancellationToken);
 }

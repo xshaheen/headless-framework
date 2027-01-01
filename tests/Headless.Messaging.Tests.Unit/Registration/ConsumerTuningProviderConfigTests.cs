@@ -78,7 +78,7 @@ public sealed class ConsumerTuningProviderConfigTests : TestBase
     {
         public const string Identity = "tests.provider-config.tuned";
 
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<TunedMessage> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

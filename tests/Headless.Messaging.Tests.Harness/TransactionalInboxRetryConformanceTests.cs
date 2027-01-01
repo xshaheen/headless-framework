@@ -1218,7 +1218,7 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
                 static (services, context, cancellationToken) =>
                     ActivatorUtilities
                         .CreateInstance<InboxRetryBatchConsumer>(services)
-                        .ConsumeAsync((ConsumeBatchContext<InboxRetryBatchMessage>)context, cancellationToken)
+                        .HandleAsync((ConsumeBatchContext<InboxRetryBatchMessage>)context, cancellationToken)
             );
         }
     }
@@ -1229,7 +1229,7 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
     public sealed class InboxRetryBatchConsumer(InboxRetryDbContext db, BatchFlushState state)
         : IConsumeBatch<InboxRetryBatchMessage>
     {
-        public async ValueTask<Result> ConsumeAsync(
+        public async ValueTask<Result> HandleAsync(
             ConsumeBatchContext<InboxRetryBatchMessage> context,
             CancellationToken cancellationToken
         )

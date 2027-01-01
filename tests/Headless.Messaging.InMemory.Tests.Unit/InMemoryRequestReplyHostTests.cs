@@ -201,13 +201,13 @@ public sealed class ResponderProbe
 
 public sealed class QuoteDesk(ResponderProbe probe) : IRespond<GetQuote, Quote>, IRespond<GetLegacyQuote, Quote>
 {
-    public ValueTask<Result<Quote>> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken)
+    public ValueTask<Result<Quote>> HandleAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken)
     {
         probe.Handled.Enqueue("quote:" + context.Message.Sku);
         return ValueTask.FromResult<Result<Quote>>(new Quote(context.Message.Sku, 42m));
     }
 
-    public ValueTask<Result<Quote>> RespondAsync(
+    public ValueTask<Result<Quote>> HandleAsync(
         ConsumeContext<GetLegacyQuote> context,
         CancellationToken cancellationToken
     )
@@ -235,6 +235,6 @@ public sealed class PricingModule : IMessagingModule
         {
             var responder = (IRespond<TRequest, Quote>)(object)ActivatorUtilities.CreateInstance<QuoteDesk>(services);
             var typed = (ConsumeContext<TRequest>)context;
-            return typed.RecordReply(await responder.RespondAsync(typed, cancellationToken).ConfigureAwait(false));
+            return typed.RecordReply(await responder.HandleAsync(typed, cancellationToken).ConfigureAwait(false));
         };
 }

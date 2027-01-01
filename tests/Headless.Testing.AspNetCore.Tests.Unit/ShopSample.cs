@@ -775,7 +775,7 @@ internal sealed record CloseShop : IRequest;
 
 internal sealed class CloseShopHandler(ShopService shop) : IRequestHandler<CloseShop>
 {
-    public ValueTask<Result> Handle(CloseShop request, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(CloseShop request, CancellationToken cancellationToken)
     {
         shop.Close();
 
@@ -787,7 +787,7 @@ internal sealed record OpenShop : IRequest;
 
 internal sealed class OpenShopHandler : IRequestHandler<OpenShop>
 {
-    public async ValueTask<Result> Handle(OpenShop request, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(OpenShop request, CancellationToken cancellationToken)
     {
         await Task.Yield();
 
@@ -799,7 +799,7 @@ internal sealed record RestartShop : IRequest;
 
 internal sealed class RestartShopHandler(ISender sender) : IRequestHandler<RestartShop>
 {
-    public async ValueTask<Result> Handle(RestartShop request, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(RestartShop request, CancellationToken cancellationToken)
     {
         var close = new CloseShop();
 
@@ -813,7 +813,7 @@ internal sealed record AuditedRequest : IRequest, IAudited;
 
 internal sealed class AuditedRequestHandler : IRequestHandler<AuditedRequest>
 {
-    public ValueTask<Result> Handle(AuditedRequest request, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(AuditedRequest request, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 
@@ -824,7 +824,7 @@ internal record PlainRequest : IRequest;
 
 internal sealed class PlainRequestHandler : IRequestHandler<PlainRequest>
 {
-    public ValueTask<Result> Handle(PlainRequest request, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(PlainRequest request, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 

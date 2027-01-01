@@ -57,7 +57,7 @@ internal sealed record ConsumerModel(
 {
     /// <summary>
     /// Whether the dispatch that Messaging shares between classes runs this one. It makes the class from its one
-    /// constructor and calls <c>ConsumeAsync</c>, and nothing else.
+    /// constructor and calls <c>HandleAsync</c>, and nothing else.
     /// </summary>
     public bool SharesDispatch =>
         MessageTypeNames.Count == 1

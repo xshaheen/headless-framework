@@ -100,7 +100,7 @@ public sealed class JobExceptionTextTests : TestBase
     {
         var trace = _Trace(
             "   at Headless.Jobs.JobContext.SetResult[T](JobStepKey`1 key, T value) in JobContext.cs:line 283",
-            "   at Shop.ShipOrder.ExecuteAsync(JobContext context, CancellationToken cancellationToken)",
+            "   at Shop.ShipOrder.HandleAsync(JobContext context, CancellationToken cancellationToken)",
             "   at Shop.ShopModule.InvokeJob_Shop_ShipOrder(IServiceProvider serviceProvider, JobContext context, CancellationToken cancellationToken)",
             "   at Headless.Jobs.JobsExecutionTaskHandler.<>c.<Run>g__terminal|47(CancellationToken innerToken)",
             "   at Shop.AuditMiddleware.InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken)",
@@ -120,7 +120,7 @@ public sealed class JobExceptionTextTests : TestBase
             .Be(
                 _Trace(
                     "   at Headless.Jobs.JobContext.SetResult[T](JobStepKey`1 key, T value) in JobContext.cs:line 283",
-                    "   at Shop.ShipOrder.ExecuteAsync(JobContext context, CancellationToken cancellationToken)",
+                    "   at Shop.ShipOrder.HandleAsync(JobContext context, CancellationToken cancellationToken)",
                     "   at Shop.AuditMiddleware.InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken)"
                 )
             );
@@ -131,7 +131,7 @@ public sealed class JobExceptionTextTests : TestBase
     {
         // The shape Native AOT writes: it names the state machine of an async method, not the method.
         var trace = _Trace(
-            "   at Shop.ShipOrder.<ExecuteAsync>d__0.MoveNext()",
+            "   at Shop.ShipOrder.<HandleAsync>d__0.MoveNext()",
             "--- End of stack trace from previous location ---",
             "   at Shop.ShopModule.<InvokeJob_Shop_ShipOrder>d__4.MoveNext()",
             "--- End of stack trace from previous location ---",
@@ -140,7 +140,7 @@ public sealed class JobExceptionTextTests : TestBase
 
         var stripped = JobExceptionText.StripDispatchFrames(trace);
 
-        stripped.Should().Be("   at Shop.ShipOrder.<ExecuteAsync>d__0.MoveNext()");
+        stripped.Should().Be("   at Shop.ShipOrder.<HandleAsync>d__0.MoveNext()");
     }
 
     [Fact]
@@ -148,13 +148,13 @@ public sealed class JobExceptionTextTests : TestBase
     {
         // Native AOT writes parameter types only.
         var trace = _Trace(
-            "   at Shop.ShipOrder.ExecuteAsync(JobContext`1, CancellationToken)",
+            "   at Shop.ShipOrder.HandleAsync(JobContext`1, CancellationToken)",
             "   at Shop.ShopModule.InvokeJob_Shop_ShipOrder(IServiceProvider, JobContext, CancellationToken)"
         );
 
         var stripped = JobExceptionText.StripDispatchFrames(trace);
 
-        stripped.Should().Be("   at Shop.ShipOrder.ExecuteAsync(JobContext`1, CancellationToken)");
+        stripped.Should().Be("   at Shop.ShipOrder.HandleAsync(JobContext`1, CancellationToken)");
     }
 
     [Fact]
@@ -165,7 +165,7 @@ public sealed class JobExceptionTextTests : TestBase
             "InvalidOperationException: first",
             "   at Shop.Stock.Reserve()",
             "--- End of stack trace from previous location ---",
-            "   at Shop.ShipOrder.ExecuteAsync()",
+            "   at Shop.ShipOrder.HandleAsync()",
             "--- End of stack trace from previous location ---",
             "   at Headless.Jobs.JobsExecutionTaskHandler.Run()",
             "TimeoutException: second",
@@ -185,7 +185,7 @@ public sealed class JobExceptionTextTests : TestBase
                     "InvalidOperationException: first",
                     "   at Shop.Stock.Reserve()",
                     "--- End of stack trace from previous location ---",
-                    "   at Shop.ShipOrder.ExecuteAsync()",
+                    "   at Shop.ShipOrder.HandleAsync()",
                     "TimeoutException: second",
                     "   at Shop.Payments.Charge()",
                     "###"
@@ -209,7 +209,7 @@ public sealed class JobExceptionTextTests : TestBase
     [Theory]
     [InlineData(null)]
     [InlineData("")]
-    [InlineData("   at Shop.ShipOrder.ExecuteAsync()\r\n   at Shop.Program.Main()")]
+    [InlineData("   at Shop.ShipOrder.HandleAsync()\r\n   at Shop.Program.Main()")]
     public void a_trace_without_dispatch_frames_is_returned_as_it_was(string? trace)
     {
         JobExceptionText.StripDispatchFrames(trace).Should().Be(trace);
@@ -221,12 +221,12 @@ public sealed class JobExceptionTextTests : TestBase
         // Dispatch frames longer than the whole budget sit above the frame that carries the id.
         var dispatch = Enumerable.Repeat("   at Headless.Jobs.JobsExecutionTaskHandler.Run()", 200);
         var exception = new TracedException(
-            _Trace(["   at Shop.ShipOrder.ExecuteAsync()", .. dispatch, "   at Shop.Charge_29001011234567()"])
+            _Trace(["   at Shop.ShipOrder.HandleAsync()", .. dispatch, "   at Shop.Charge_29001011234567()"])
         );
 
         var detail = _Read(ExceptionDetailClassForSerialization.Serialize(exception, new NationalIdMasker()));
 
-        detail.StackTrace.Should().Be(_Trace("   at Shop.ShipOrder.ExecuteAsync()", "   at Shop.Charge_***()"));
+        detail.StackTrace.Should().Be(_Trace("   at Shop.ShipOrder.HandleAsync()", "   at Shop.Charge_***()"));
     }
 
     private sealed class TracedException(string stackTrace) : Exception("boom")

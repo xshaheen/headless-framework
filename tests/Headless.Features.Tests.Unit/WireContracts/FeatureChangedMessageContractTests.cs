@@ -368,7 +368,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
 [BusConsumer("tests.features.changed-watcher", EveryInstance = true)]
 public sealed class AppFeatureChangedConsumer : IConsume<FeatureChangedMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<FeatureChangedMessage> context,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult(Result.Success);

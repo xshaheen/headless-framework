@@ -36,7 +36,7 @@ public sealed class ConsumerServiceSelectorTests
 
         var descriptor = candidates[0];
         descriptor.ConsumerType.Should().Be<SelectorTestConsumer>();
-        descriptor.MethodName.Should().Be(nameof(IConsume<>.ConsumeAsync));
+        descriptor.MethodName.Should().Be(nameof(IConsume<>.HandleAsync));
         descriptor.MessageName.Should().Be("test.messageName");
         // The binding is what a delivery runs through; a registered consumer without one could not be consumed.
         descriptor.MessageBinding.Should().BeSameAs(ConsumeMessageBinding.For<SelectorTestMessage>());
@@ -289,7 +289,7 @@ public sealed record AnotherSelectorTestMessage(string Id)
 [BusConsumer("tests.selector.primary")]
 public sealed class SelectorTestConsumer : IConsume<SelectorTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<SelectorTestMessage> context,
         CancellationToken cancellationToken
     )
@@ -301,7 +301,7 @@ public sealed class SelectorTestConsumer : IConsume<SelectorTestMessage>
 [BusConsumer("tests.selector.secondary")]
 public sealed class SecondSelectorConsumer : IConsume<SelectorTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<SelectorTestMessage> context,
         CancellationToken cancellationToken
     )
@@ -313,7 +313,7 @@ public sealed class SecondSelectorConsumer : IConsume<SelectorTestMessage>
 [BusConsumer("tests.selector.another")]
 public sealed class AnotherSelectorConsumer : IConsume<AnotherSelectorTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<AnotherSelectorTestMessage> context,
         CancellationToken cancellationToken
     )

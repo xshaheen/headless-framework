@@ -205,7 +205,7 @@ public sealed class MessagingHistoryApiTests : TestBase
             .Subject;
         var message = consumer.GetProperty("messages")[0];
         message.GetProperty("consumerType").GetString().Should().Be(typeof(OrderPlacedConsumer).FullName);
-        message.GetProperty("handlerMethod").GetString().Should().Be("ConsumeAsync");
+        message.GetProperty("handlerMethod").GetString().Should().Be("HandleAsync");
     }
 
     [Fact]
@@ -367,7 +367,7 @@ public sealed class MessagingHistoryApiTests : TestBase
 
     public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<OrderPlaced> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

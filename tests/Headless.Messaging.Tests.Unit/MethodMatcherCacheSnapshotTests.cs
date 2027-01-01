@@ -129,7 +129,7 @@ public sealed class MethodMatcherCacheSnapshotTests : TestBase
     [BusConsumer(_ConsumerIdentity)]
     private sealed class SnapshotConsumer : IConsume<SelectorTestMessage>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<SelectorTestMessage> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

@@ -166,7 +166,7 @@ Resolved values are cached in the registered `ICache`, or in the named cache `Fe
 [BusConsumer("app.reload-tenant-features", EveryInstance = true)]
 public sealed class ReloadTenantFeatures(TenantFeatureCache cache) : IConsume<FeatureChangedMessage>, IOnSubscriptionEstablished
 {
-    public async ValueTask<Result> ConsumeAsync(ConsumeContext<FeatureChangedMessage> context, CancellationToken ct)
+    public async ValueTask<Result> HandleAsync(ConsumeContext<FeatureChangedMessage> context, CancellationToken ct)
     {
         var message = context.Message;
 

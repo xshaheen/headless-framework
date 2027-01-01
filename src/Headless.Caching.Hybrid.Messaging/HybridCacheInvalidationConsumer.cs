@@ -25,7 +25,7 @@ public sealed class HybridCacheInvalidationConsumer(IEnumerable<IHybridCacheInva
     public const string Identity = "headless.caching.hybrid.invalidation";
 
     /// <inheritdoc />
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<CacheInvalidationMessage> context,
         CancellationToken cancellationToken
     )

@@ -211,7 +211,7 @@ public abstract class AzureServiceBusRawPayloadTestsBase : TestBase
 
         public TaskCompletionSource FirstCall { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ValueTask<Result> ConsumeAsync(ConsumeContext<RawRun> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(ConsumeContext<RawRun> context, CancellationToken cancellationToken)
         {
             Calls.Enqueue((context.MessageId, context.Message));
             FirstCall.TrySetResult();

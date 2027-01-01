@@ -18,7 +18,7 @@ public sealed class DocumentedRecoveryApiTests : TestBase
     private sealed class DocumentedJob : IJob
     {
         // The job-visible context example from "What an executing job sees".
-        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken)
         {
             if (context.IsRecoveryRun)
             {

@@ -43,7 +43,7 @@ public sealed class RequestCallCheckTests : TestBase
             [QueueConsumer("pricing.get-quote")]
             public sealed class GetQuoteResponder : IRespond<GetQuote, Quote>
             {
-                public ValueTask<Result<Quote>> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
+                public ValueTask<Result<Quote>> HandleAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
                     new(new Quote(1m));
             }
         }
@@ -180,7 +180,7 @@ public sealed class RequestCallCheckTests : TestBase
                         where TRequest : class
                         where TResponse : class
                     {
-                        public abstract ValueTask<Result<TResponse>> RespondAsync(ConsumeContext<TRequest> context, CancellationToken cancellationToken);
+                        public abstract ValueTask<Result<TResponse>> HandleAsync(ConsumeContext<TRequest> context, CancellationToken cancellationToken);
                     }
                 }
                 """;
@@ -190,7 +190,7 @@ public sealed class RequestCallCheckTests : TestBase
                 [QueueConsumer("pricing.get-quote")]
                 public sealed class GetQuoteResponder : Bases.Responder<GetQuote, Quote>
                 {
-                    public override ValueTask<Result<Quote>> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
+                    public override ValueTask<Result<Quote>> HandleAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
                         new(new Quote(1m));
                 }
             }

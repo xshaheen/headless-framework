@@ -93,13 +93,13 @@ public sealed class SendAllocationTests : TestBase
             IRequestHandler<GetNumber, Result<int>>,
             IRequestHandler<DoNothing>
     {
-        public ValueTask<Result<string>> Handle(GetCached request, CancellationToken cancellationToken) =>
+        public ValueTask<Result<string>> HandleAsync(GetCached request, CancellationToken cancellationToken) =>
             ValueTask.FromResult<Result<string>>("cached");
 
-        public ValueTask<Result<int>> Handle(GetNumber request, CancellationToken cancellationToken) =>
+        public ValueTask<Result<int>> HandleAsync(GetNumber request, CancellationToken cancellationToken) =>
             ValueTask.FromResult<Result<int>>(1);
 
-        public ValueTask<Result> Handle(DoNothing request, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(DoNothing request, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 

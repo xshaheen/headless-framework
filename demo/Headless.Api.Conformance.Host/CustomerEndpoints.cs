@@ -115,26 +115,26 @@ public sealed record DocumentView(Guid CustomerId, string Title, string? Note, s
 
 public sealed class ListCustomersHandler(CustomerStore store) : IRequestHandler<ListCustomers, Result<CustomerPage>>
 {
-    public ValueTask<Result<CustomerPage>> Handle(ListCustomers request, CancellationToken cancellationToken) =>
+    public ValueTask<Result<CustomerPage>> HandleAsync(ListCustomers request, CancellationToken cancellationToken) =>
         ValueTask.FromResult<Result<CustomerPage>>(store.List(request));
 }
 
 public sealed class GetCustomerHandler(CustomerStore store) : IRequestHandler<GetCustomer, Result<CustomerView>>
 {
-    public ValueTask<Result<CustomerView>> Handle(GetCustomer request, CancellationToken cancellationToken) =>
+    public ValueTask<Result<CustomerView>> HandleAsync(GetCustomer request, CancellationToken cancellationToken) =>
         ValueTask.FromResult<Result<CustomerView>>(store.Get(request.Id));
 }
 
 public sealed class CreateCustomerHandler(CustomerStore store) : IRequestHandler<CreateCustomer, Result<CustomerView>>
 {
-    public ValueTask<Result<CustomerView>> Handle(CreateCustomer request, CancellationToken cancellationToken) =>
+    public ValueTask<Result<CustomerView>> HandleAsync(CreateCustomer request, CancellationToken cancellationToken) =>
         ValueTask.FromResult<Result<CustomerView>>(store.Create(new CustomerDetails(request.Name, request.Tags)));
 }
 
 public sealed class UpdateCustomerHandler(CustomerStore store, IIfMatchContext ifMatch)
     : IRequestHandler<UpdateCustomer, Result<CustomerView>>
 {
-    public ValueTask<Result<CustomerView>> Handle(UpdateCustomer request, CancellationToken cancellationToken)
+    public ValueTask<Result<CustomerView>> HandleAsync(UpdateCustomer request, CancellationToken cancellationToken)
     {
         var customer = store.Update(request.Id, ifMatch.GetRequiredEntityTag(), current =>
             current with
@@ -150,7 +150,7 @@ public sealed class UpdateCustomerHandler(CustomerStore store, IIfMatchContext i
 
 public sealed class ArchiveCustomerHandler(CustomerStore store) : IRequestHandler<ArchiveCustomer>
 {
-    public ValueTask<Result> Handle(ArchiveCustomer request, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ArchiveCustomer request, CancellationToken cancellationToken)
     {
         store.Update(request.Id, expected: null, static current => current with { Status = CustomerStatus.Archived });
 
@@ -162,7 +162,7 @@ public sealed class ArchiveCustomerHandler(CustomerStore store) : IRequestHandle
 public sealed class PrepareCustomerExportHandler(CustomerStore store)
     : IRequestHandler<PrepareCustomerExport, Result<CustomerExport>>
 {
-    public ValueTask<Result<CustomerExport>> Handle(
+    public ValueTask<Result<CustomerExport>> HandleAsync(
         PrepareCustomerExport request,
         CancellationToken cancellationToken
     ) => ValueTask.FromResult<Result<CustomerExport>>(new CustomerExport(store.Get(request.Id).Id));

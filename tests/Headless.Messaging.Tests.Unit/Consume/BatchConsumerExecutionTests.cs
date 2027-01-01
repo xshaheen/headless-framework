@@ -606,7 +606,7 @@ public sealed class BatchExecutionConsumer(BatchExecutionProbe probe, IServicePr
 {
     public const string Identity = "tests.batch.execution";
 
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeBatchContext<BatchExecutionOrder> context,
         CancellationToken cancellationToken
     )
@@ -628,7 +628,7 @@ public sealed class BatchExecutionModule : IMessagingModule
             static (services, context, cancellationToken) =>
                 ActivatorUtilities
                     .CreateInstance<BatchExecutionConsumer>(services)
-                    .ConsumeAsync((ConsumeBatchContext<BatchExecutionOrder>)context, cancellationToken)
+                    .HandleAsync((ConsumeBatchContext<BatchExecutionOrder>)context, cancellationToken)
         );
     }
 }

@@ -10,7 +10,7 @@ namespace Demo;
 [BusConsumer("dashboard-jwt.orders")]
 public sealed class OrderCreatedConsumer(ILogger<OrderCreatedConsumer> logger) : IConsume<OrderCreated>
 {
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<OrderCreated> context,
         CancellationToken cancellationToken
     )
@@ -34,7 +34,7 @@ public sealed class OrderCreatedConsumer(ILogger<OrderCreatedConsumer> logger) :
 [BusConsumer("dashboard-jwt.notifications")]
 public sealed class OrderNotificationConsumer(ILogger<OrderNotificationConsumer> logger) : IConsume<OrderCreated>
 {
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<OrderCreated> context,
         CancellationToken cancellationToken
     )
@@ -69,7 +69,7 @@ public sealed class OrderNotificationConsumer(ILogger<OrderNotificationConsumer>
 [BusConsumer("dashboard-jwt.payments")]
 public sealed class PaymentProcessedConsumer(ILogger<PaymentProcessedConsumer> logger) : IConsume<PaymentProcessed>
 {
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<PaymentProcessed> context,
         CancellationToken cancellationToken
     )
@@ -115,7 +115,7 @@ public sealed class PaymentProcessedConsumer(ILogger<PaymentProcessedConsumer> l
 [BusConsumer("dashboard-jwt.users")]
 public sealed class UserRegisteredConsumer(ILogger<UserRegisteredConsumer> logger) : IConsume<UserRegistered>
 {
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<UserRegistered> context,
         CancellationToken cancellationToken
     )
@@ -139,7 +139,7 @@ public sealed class UserRegisteredConsumer(ILogger<UserRegisteredConsumer> logge
 [BusConsumer("dashboard-jwt.inventory")]
 public sealed class InventoryUpdatedConsumer(ILogger<InventoryUpdatedConsumer> logger) : IConsume<InventoryUpdated>
 {
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<InventoryUpdated> context,
         CancellationToken cancellationToken
     )

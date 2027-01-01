@@ -526,6 +526,7 @@ function ConsumerPanel({
                           {message.handlerMethod
                             ? `${message.consumerType}.${message.handlerMethod}`
                             : message.consumerType}
+                          {message.responseType ? `, answers ${message.responseType}` : null}
                         </Mono>
                       ) : (
                         'Not reported by this host'

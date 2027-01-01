@@ -81,7 +81,7 @@ public sealed record TenantReportRequest(string ReportKind);
 [Job("reports.tenant-report")]
 public sealed class GenerateTenantReportJob(IReportService reports) : IJob<TenantReportRequest>
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext<TenantReportRequest> context, CancellationToken ct)
+    public async ValueTask<Result> HandleAsync(JobContext<TenantReportRequest> context, CancellationToken ct)
     {
         await reports.BuildAsync(context.Request.ReportKind, ct);
 
@@ -95,7 +95,7 @@ public sealed class GenerateTenantReportJob(IReportService reports) : IJob<Tenan
 [Job("reports.nightly-fan-out", Cron = "0 0 2 * * *")]
 public sealed class NightlyReportFanOutJob(IJobScheduler scheduler, ITenantDirectory tenants) : IJob
 {
-    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken ct)
+    public async ValueTask<Result> HandleAsync(JobContext context, CancellationToken ct)
     {
         // ScheduledFor is the occurrence's own instant: every run of this occurrence sees the same value,
         // and the next night's occurrence sees a new one.

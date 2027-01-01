@@ -58,7 +58,7 @@ public sealed class InvoiceProjection(FixtureProbe probe)
 {
     public const string Identity = "fixture.invoice-projection";
 
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken)
     {
         probe.Record($"projected {context.Message.Number} on {context.Lane}");
         return ValueTask.FromResult(Result.Success);
@@ -77,7 +77,7 @@ public sealed class IssueInvoice(FixtureProbe probe) : IConsume<IssueInvoiceComm
 {
     public const string Identity = "fixture.issue-invoice";
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<IssueInvoiceCommand> context,
         CancellationToken cancellationToken
     )
@@ -105,16 +105,13 @@ public sealed class LedgerProjection(FixtureProbe probe) : IConsume<LedgerEntryP
 {
     public const string Identity = "fixture.ledger-projection";
 
-    public ValueTask<Result> ConsumeAsync(
-        ConsumeContext<LedgerEntryPosted> context,
-        CancellationToken cancellationToken
-    )
+    public ValueTask<Result> HandleAsync(ConsumeContext<LedgerEntryPosted> context, CancellationToken cancellationToken)
     {
         probe.Record($"posted {context.Message.Entry}");
         return ValueTask.FromResult(Result.Success);
     }
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<LedgerEntryReversed> context,
         CancellationToken cancellationToken
     )
@@ -130,7 +127,7 @@ public sealed class OrderProjection(FixtureProbe probe) : IConsumeBatch<OrderPla
 {
     public const string Identity = "fixture.order-projection";
 
-    public ValueTask<Result> ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
     {
         probe.Record($"projected batch {string.Join(',', context.Messages.Select(x => x.Message.OrderId))}");
         return ValueTask.FromResult(Result.Success);

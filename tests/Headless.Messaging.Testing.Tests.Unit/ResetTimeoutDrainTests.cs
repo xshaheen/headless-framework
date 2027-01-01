@@ -233,7 +233,7 @@ public sealed class FirstHeldConsumer : IConsume<HeldEvent>
         _gate.TrySetResult();
     }
 
-    public async ValueTask<Result> ConsumeAsync(ConsumeContext<HeldEvent> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> HandleAsync(ConsumeContext<HeldEvent> context, CancellationToken cancellationToken)
     {
         _ran.Enqueue(context.Message.Id);
 

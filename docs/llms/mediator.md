@@ -34,7 +34,7 @@ This domain has one package and no provider choice.
 - Do not register a validator by hand, and do not call `AddValidatorsFromAssembly`. The module registers every validator of its project. [Validators and definition providers](core.md#validators-and-definition-providers) covers a decorator, an open generic validator, and one that needs an argument.
 - Do not register anything that runs validators, and do not add `ValidateArguments()` or `Validate<T>()` to an endpoint for the sake of a request it sends: endpoint validation skips every mediator request.
 - Do not take a mediator request as an endpoint argument without sending it. Nothing validates it then.
-- Write a behavior for all requests and test the request inside it, such as `if (request is not IAudited)`. A narrower constraint on `Handle` does not compile (CS0425).
+- Write a behavior for all requests and test the request inside it, such as `if (request is not IAudited)`. A narrower constraint on `InvokeAsync` does not compile (CS0425).
 - Keep authentication and authorization out of behaviors. Use `app.UseAuthentication()`, `app.UseAuthorization()`, and `[Authorize]` or `RequireAuthorization()` on the endpoint. A behavior runs after model binding, so an abusive payload is already deserialized, and it runs on every internal `Send()`, so handler-to-handler calls fail with spurious 401 or 403 errors.
 - Keep tenancy enforcement out of behaviors. Use the `RequireTenant()` endpoint convention or `[RequireTenant]` from `Headless.Api`. On a worker, console, or consumer path, set the tenant explicitly with `using (currentTenant.Change(tenantId))` around `sender.Send()`.
 - Do not write an idempotency behavior. A behavior sees only the typed response, so it cannot replay the original status code, headers, or body, and it fires on internal `Send()` calls too. Use `Headless.Idempotency.ResponseReplay`: `services.AddHeadlessHttpIdempotency(configuration)` and `app.UseHeadlessHttpIdempotency()`. A handler that must fence its own writes reads `HttpContext.GetHttpIdempotencyContext()` and calls `unit.Idempotency.FenceAsync(context.Admission)` inside its own unit of work.
@@ -125,7 +125,7 @@ public sealed record CreateOrderResponse(Guid OrderId);
 
 public sealed class CreateOrderHandler : IRequestHandler<CreateOrder, Result<CreateOrderResponse>>
 {
-    public ValueTask<Result<CreateOrderResponse>> Handle(CreateOrder request, CancellationToken cancellationToken)
+    public ValueTask<Result<CreateOrderResponse>> HandleAsync(CreateOrder request, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult<Result<CreateOrderResponse>>(new CreateOrderResponse(Guid.NewGuid()));
     }
@@ -175,7 +175,7 @@ public sealed record CancelOrder(Guid OrderId) : IRequest;
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 {
-    public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(CancelOrder request, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }
 ```
@@ -224,8 +224,8 @@ public sealed class AuditBehavior(ILogger<AuditBehavior> logger) : IRequestBehav
 
 ### Test a handler, a behavior, or a caller
 
-- **A handler:** construct it and call `Handle`.
-- **A behavior:** call `Handle` with a `RequestNext` that you create from a delegate.
+- **A handler:** construct it and call `HandleAsync`.
+- **A behavior:** call `InvokeAsync` with a `RequestNext` that you create from a delegate.
 - **A caller:** register another handler after the module. The last registration of `IRequestHandler<CreateOrder, Result<CreateOrderResponse>>` wins, and validation and behaviors still run. Name both type arguments, also for a request without a value: the sender asks for `IRequestHandler<CancelOrder, Result>`. A handler registered as `IRequestHandler<CancelOrder>` makes the first send or mapped endpoint throw `InvalidOperationException`.
 
 ```csharp

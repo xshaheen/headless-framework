@@ -201,7 +201,7 @@ public sealed class MediatorRequestValidationTests : TestBase
 
     private sealed class RenameItemHandler : IRequestHandler<RenameItem, Result<string>>
     {
-        public ValueTask<Result<string>> Handle(RenameItem request, CancellationToken cancellationToken) =>
+        public ValueTask<Result<string>> HandleAsync(RenameItem request, CancellationToken cancellationToken) =>
             ValueTask.FromResult<Result<string>>(request.Name);
     }
 

@@ -416,7 +416,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
 
     private sealed class DeadlineJob : Headless.Jobs.IJob
     {
-        public ValueTask<Result> ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 }

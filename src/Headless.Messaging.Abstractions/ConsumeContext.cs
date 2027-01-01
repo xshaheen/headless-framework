@@ -355,7 +355,7 @@ public record ConsumeContext
         if (IsResponder)
         {
             throw new InvalidOperationException(
-                "A responder answers its caller by returning the response from RespondAsync; it cannot publish a "
+                "A responder answers its caller by returning the response from HandleAsync; it cannot publish a "
                     + "callback response."
             );
         }

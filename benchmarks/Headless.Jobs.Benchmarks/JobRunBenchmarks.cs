@@ -95,6 +95,6 @@ public sealed class NoOpBenchmarkJob(BenchmarkClock clock, BenchmarkLedger ledge
 
     public BenchmarkLedger Ledger { get; } = ledger;
 
-    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+    public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Result.Success);
 }

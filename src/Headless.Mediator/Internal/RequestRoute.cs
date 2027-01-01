@@ -139,7 +139,9 @@ internal sealed class ResponseRoute<TRequest, TResponse>(Type handlerType)
         CancellationToken cancellationToken
     )
     {
-        return services.GetRequiredService<IRequestHandler<TRequest, TResponse>>().Handle(request, cancellationToken);
+        return services
+            .GetRequiredService<IRequestHandler<TRequest, TResponse>>()
+            .HandleAsync(request, cancellationToken);
     }
 }
 

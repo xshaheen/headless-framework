@@ -230,5 +230,5 @@ internal static class TestDispatch
         static (services, context, cancellationToken) =>
             ActivatorUtilities
                 .GetServiceOrCreateInstance<TConsumer>(services)
-                .ConsumeAsync((ConsumeContext<TMessage>)context, cancellationToken);
+                .HandleAsync((ConsumeContext<TMessage>)context, cancellationToken);
 }

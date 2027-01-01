@@ -20,10 +20,7 @@ public sealed record OrderCreatedEvent(string OrderId, decimal Amount)
 
 public sealed class OrderCreatedConsumer : IConsume<OrderCreatedEvent>
 {
-    public ValueTask<Result> ConsumeAsync(
-        ConsumeContext<OrderCreatedEvent> context,
-        CancellationToken cancellationToken
-    )
+    public ValueTask<Result> HandleAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult(Result.Success);
     }
@@ -35,10 +32,7 @@ public sealed class FailingConsumer : IConsume<OrderCreatedEvent>
     // The classifier (RetryExceptionClassifier.IsPermanent) now unwraps SubscriberExecutionFailedException
     // and treats InvalidOperationException as permanent — using TimeoutException keeps the failure
     // retryable so the exhaustion budget governs the terminal transition (and OnTerminal fires).
-    public ValueTask<Result> ConsumeAsync(
-        ConsumeContext<OrderCreatedEvent> context,
-        CancellationToken cancellationToken
-    )
+    public ValueTask<Result> HandleAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken)
     {
         throw new TimeoutException("Test failure");
     }
@@ -46,10 +40,7 @@ public sealed class FailingConsumer : IConsume<OrderCreatedEvent>
 
 public sealed class RefusingConsumer : IConsume<OrderCreatedEvent>
 {
-    public ValueTask<Result> ConsumeAsync(
-        ConsumeContext<OrderCreatedEvent> context,
-        CancellationToken cancellationToken
-    )
+    public ValueTask<Result> HandleAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken)
     {
         return ValueTask.FromResult<Result>(Error.Conflict("order:closed", "The order is closed."));
     }
@@ -62,10 +53,7 @@ public interface INotificationService
 
 public sealed class NotifyingConsumer(INotificationService notifier) : IConsume<OrderCreatedEvent>
 {
-    public ValueTask<Result> ConsumeAsync(
-        ConsumeContext<OrderCreatedEvent> context,
-        CancellationToken cancellationToken
-    )
+    public ValueTask<Result> HandleAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken)
     {
         notifier.Notify(context.Message.OrderId);
         return ValueTask.FromResult(Result.Success);
@@ -86,10 +74,7 @@ public sealed class LaneRecorder
 
 public sealed class BusLaneConsumer(LaneRecorder recorder) : IConsume<OrderCreatedEvent>
 {
-    public ValueTask<Result> ConsumeAsync(
-        ConsumeContext<OrderCreatedEvent> context,
-        CancellationToken cancellationToken
-    )
+    public ValueTask<Result> HandleAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken)
     {
         recorder.Record(context.Lane);
         return ValueTask.FromResult(Result.Success);
@@ -98,10 +83,7 @@ public sealed class BusLaneConsumer(LaneRecorder recorder) : IConsume<OrderCreat
 
 public sealed class QueueLaneConsumer(LaneRecorder recorder) : IConsume<OrderCreatedEvent>
 {
-    public ValueTask<Result> ConsumeAsync(
-        ConsumeContext<OrderCreatedEvent> context,
-        CancellationToken cancellationToken
-    )
+    public ValueTask<Result> HandleAsync(ConsumeContext<OrderCreatedEvent> context, CancellationToken cancellationToken)
     {
         recorder.Record(context.Lane);
         return ValueTask.FromResult(Result.Success);
@@ -980,7 +962,7 @@ public sealed class EndToEndTests : TestBase
 
     internal sealed class InternalOrderConsumer : IConsume<InternalOrderEvent>
     {
-        public ValueTask<Result> ConsumeAsync(
+        public ValueTask<Result> HandleAsync(
             ConsumeContext<InternalOrderEvent> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);

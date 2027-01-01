@@ -66,7 +66,7 @@ public sealed class IngestRunResult : IConsume<RawJson>
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     };
 
-    public ValueTask<Result> ConsumeAsync(ConsumeContext<RawJson> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(ConsumeContext<RawJson> context, CancellationToken cancellationToken)
     {
         var result = JsonSerializer.Deserialize<RunResult>(context.Message.Utf8Json.Span, _WorkerJson);
         // ... ingest result

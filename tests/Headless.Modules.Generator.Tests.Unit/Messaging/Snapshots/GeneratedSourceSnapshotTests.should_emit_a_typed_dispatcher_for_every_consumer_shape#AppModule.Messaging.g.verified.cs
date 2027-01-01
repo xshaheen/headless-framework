@@ -44,9 +44,9 @@ namespace Messaging.SourceGenerator.Tests
             switch (context)
             {
                 case global::Headless.Messaging.ConsumeContext<global::Billing.Shapes.InvoiceIssued> typed:
-                    return await ((global::Headless.Messaging.IConsume<global::Billing.Shapes.InvoiceIssued>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
+                    return await ((global::Headless.Messaging.IConsume<global::Billing.Shapes.InvoiceIssued>)consumer).HandleAsync(typed, cancellationToken).ConfigureAwait(false);
                 case global::Headless.Messaging.ConsumeContext<global::Billing.Shapes.InvoicePaid> typed:
-                    return await ((global::Headless.Messaging.IConsume<global::Billing.Shapes.InvoicePaid>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
+                    return await ((global::Headless.Messaging.IConsume<global::Billing.Shapes.InvoicePaid>)consumer).HandleAsync(typed, cancellationToken).ConfigureAwait(false);
                 default:
                     throw new global::System.InvalidOperationException("Consumer Billing.Shapes.InvoiceProjection does not consume " + context.MessageType.FullName + ".");
             }
@@ -69,7 +69,7 @@ namespace Messaging.SourceGenerator.Tests
                 switch (context)
                 {
                     case global::Headless.Messaging.ConsumeContext<global::Billing.Shapes.PriceChanged> typed:
-                        return await ((global::Headless.Messaging.IConsume<global::Billing.Shapes.PriceChanged>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
+                        return await ((global::Headless.Messaging.IConsume<global::Billing.Shapes.PriceChanged>)consumer).HandleAsync(typed, cancellationToken).ConfigureAwait(false);
                     default:
                         throw new global::System.InvalidOperationException("Consumer Billing.Shapes.PriceCache does not consume " + context.MessageType.FullName + ".");
                 }
@@ -117,7 +117,7 @@ namespace Messaging.SourceGenerator.Tests
                 switch (context)
                 {
                     case global::Headless.Messaging.ConsumeContext<global::Billing.Shapes.CloseDay> typed:
-                        return await ((global::Headless.Messaging.IConsume<global::Billing.Shapes.CloseDay>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
+                        return await ((global::Headless.Messaging.IConsume<global::Billing.Shapes.CloseDay>)consumer).HandleAsync(typed, cancellationToken).ConfigureAwait(false);
                     default:
                         throw new global::System.InvalidOperationException("Consumer Billing.Shapes.CloseDayConsumer does not consume " + context.MessageType.FullName + ".");
                 }
@@ -152,7 +152,7 @@ namespace Messaging.SourceGenerator.Tests
                 switch (context)
                 {
                     case global::Headless.Messaging.ConsumeContext<global::Billing.Shapes.IssueInvoiceCommand> typed:
-                        return await ((global::Headless.Messaging.IConsume<global::Billing.Shapes.IssueInvoiceCommand>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
+                        return await ((global::Headless.Messaging.IConsume<global::Billing.Shapes.IssueInvoiceCommand>)consumer).HandleAsync(typed, cancellationToken).ConfigureAwait(false);
                     default:
                         throw new global::System.InvalidOperationException("Consumer Billing.Shapes.IssueInvoice does not consume " + context.MessageType.FullName + ".");
                 }
@@ -186,7 +186,7 @@ namespace Messaging.SourceGenerator.Tests
                     switch (context)
                     {
                         case global::Headless.Messaging.ConsumeContext<global::Billing.Shapes.Rebuild> typed:
-                            return await ((global::Headless.Messaging.IConsume<global::Billing.Shapes.Rebuild>)consumer).ConsumeAsync(typed, cancellationToken).ConfigureAwait(false);
+                            return await ((global::Headless.Messaging.IConsume<global::Billing.Shapes.Rebuild>)consumer).HandleAsync(typed, cancellationToken).ConfigureAwait(false);
                         default:
                             throw new global::System.InvalidOperationException("Consumer Billing.Shapes.RebuildConsumer does not consume " + context.MessageType.FullName + ".");
                     }

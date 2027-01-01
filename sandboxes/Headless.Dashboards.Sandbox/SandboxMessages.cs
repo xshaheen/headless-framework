@@ -25,7 +25,7 @@ public sealed record SandboxOrderPlaced(int OrderId, bool ShouldFail, string? Ca
 [BusConsumer(SandboxConsumerIds.Orders)]
 public sealed class SandboxOrderPlacedConsumer : IConsume<SandboxOrderPlaced>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<SandboxOrderPlaced> context,
         CancellationToken cancellationToken
     )
@@ -73,7 +73,7 @@ public sealed class SandboxShipmentRetryPolicy : FailurePolicy
 [QueueConsumer(SandboxConsumerIds.Shipments, FailurePolicy = typeof(SandboxShipmentRetryPolicy))]
 public sealed class SandboxShipmentRequestedConsumer : IConsume<SandboxShipmentRequested>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<SandboxShipmentRequested> context,
         CancellationToken cancellationToken
     )
@@ -109,7 +109,7 @@ public sealed record SandboxPaymentCaptured(int PaymentId, bool ShouldFail)
 [BusConsumer(SandboxConsumerIds.Payments)]
 public sealed class SandboxPaymentCapturedConsumer : IConsume<SandboxPaymentCaptured>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<SandboxPaymentCaptured> context,
         CancellationToken cancellationToken
     )
@@ -143,7 +143,7 @@ public sealed record SandboxStockCounted(int Sku, int CountSeconds)
 [QueueConsumer(SandboxConsumerIds.StockCounts)]
 public sealed class SandboxStockCountedConsumer : IConsume<SandboxStockCounted>
 {
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<SandboxStockCounted> context,
         CancellationToken cancellationToken
     )
@@ -170,7 +170,7 @@ public sealed record SandboxAccountChanged(int AccountId, int Change, bool Shoul
 [QueueConsumer(SandboxConsumerIds.Accounts)]
 public sealed class SandboxAccountChangedConsumer : IConsume<SandboxAccountChanged>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<SandboxAccountChanged> context,
         CancellationToken cancellationToken
     )
@@ -200,7 +200,7 @@ public sealed record SandboxQuoteRequested(int QuoteId)
 [QueueConsumer(SandboxConsumerIds.CarrierQuotes)]
 public sealed class SandboxQuoteRequestedConsumer : IConsume<SandboxQuoteRequested>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<SandboxQuoteRequested> context,
         CancellationToken cancellationToken
     )
@@ -237,7 +237,7 @@ public sealed class SandboxStockLevelRetryPolicy : FailurePolicy
 [QueueConsumer(SandboxConsumerIds.StockLevels, FailurePolicy = typeof(SandboxStockLevelRetryPolicy))]
 public sealed class SandboxStockLevelProjection : IConsumeBatch<SandboxStockMoved>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeBatchContext<SandboxStockMoved> context,
         CancellationToken cancellationToken
     )
@@ -288,7 +288,7 @@ public sealed record SandboxCheckoutCompleted(int OrderId)
 [BusConsumer(SandboxConsumerIds.Invoices)]
 public sealed class SandboxInvoiceConsumer : IConsume<SandboxCheckoutCompleted>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<SandboxCheckoutCompleted> context,
         CancellationToken cancellationToken
     )
@@ -304,7 +304,7 @@ public sealed class SandboxInvoiceConsumer : IConsume<SandboxCheckoutCompleted>
 [BusConsumer(SandboxConsumerIds.Fulfilment)]
 public sealed class SandboxFulfilmentConsumer(IJobScheduler jobs) : IConsume<SandboxCheckoutCompleted>
 {
-    public async ValueTask<Result> ConsumeAsync(
+    public async ValueTask<Result> HandleAsync(
         ConsumeContext<SandboxCheckoutCompleted> context,
         CancellationToken cancellationToken
     )
@@ -333,7 +333,7 @@ public sealed record SandboxDocumentAttached(int DocumentId, string Text)
 [BusConsumer(SandboxConsumerIds.Documents)]
 public sealed class SandboxDocumentAttachedConsumer : IConsume<SandboxDocumentAttached>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<SandboxDocumentAttached> context,
         CancellationToken cancellationToken
     )

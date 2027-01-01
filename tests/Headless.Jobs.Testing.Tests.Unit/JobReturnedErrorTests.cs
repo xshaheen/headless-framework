@@ -325,7 +325,7 @@ public sealed class JobReturnedErrorTests : TestBase
 
     private sealed class ScopedRefusalJob(ThrowingScope scope) : IJob<ReserveArgs>
     {
-        public ValueTask<Result> ExecuteAsync(JobContext<ReserveArgs> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(JobContext<ReserveArgs> context, CancellationToken cancellationToken)
         {
             _ = scope;
             return ValueTask.FromResult<Result>(Error.Conflict("orders:closed", "The order is closed."));

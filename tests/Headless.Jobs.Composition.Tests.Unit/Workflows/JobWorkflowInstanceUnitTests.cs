@@ -21,7 +21,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
 {
     private sealed class NoArgStepJob : IJob
     {
-        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 
@@ -732,7 +732,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
 
         private sealed class OrderJob : IJob<OrderStep>
         {
-            public ValueTask<Result> ExecuteAsync(JobContext<OrderStep> context, CancellationToken cancellationToken) =>
+            public ValueTask<Result> HandleAsync(JobContext<OrderStep> context, CancellationToken cancellationToken) =>
                 ValueTask.FromResult(Result.Success);
         }
     }

@@ -578,7 +578,7 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
 
     public sealed class TimeoutTestJob : IJob<TimeoutTestArgs>
     {
-        public ValueTask<Result> ExecuteAsync(
+        public ValueTask<Result> HandleAsync(
             JobContext<TimeoutTestArgs> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -586,7 +586,7 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
 
     public sealed class TimeoutFailFastJob : IJob<TimeoutFailFastArgs>
     {
-        public ValueTask<Result> ExecuteAsync(
+        public ValueTask<Result> HandleAsync(
             JobContext<TimeoutFailFastArgs> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -594,7 +594,7 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
 
     public sealed class TimeoutLongStepJob : IJob<TimeoutLongStepArgs>
     {
-        public ValueTask<Result> ExecuteAsync(
+        public ValueTask<Result> HandleAsync(
             JobContext<TimeoutLongStepArgs> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -602,7 +602,7 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
 
     public sealed class TimeoutClusteredJob : IJob<TimeoutClusteredArgs>
     {
-        public ValueTask<Result> ExecuteAsync(
+        public ValueTask<Result> HandleAsync(
             JobContext<TimeoutClusteredArgs> context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(Result.Success);
@@ -610,7 +610,7 @@ public sealed class ExecutionTimeoutTestModule : IJobsModule
 
     public sealed class NoTimeoutJob : IJob<NoTimeoutArgs>
     {
-        public ValueTask<Result> ExecuteAsync(JobContext<NoTimeoutArgs> context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext<NoTimeoutArgs> context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 }

@@ -561,7 +561,7 @@ public sealed class InvokerTestConsumer : IConsume<InvokerTestMessage>
 
     public static CausalContext? LastCausalScope { get; private set; }
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<InvokerTestMessage> context,
         CancellationToken cancellationToken
     )
@@ -575,7 +575,7 @@ public sealed class InvokerTestConsumer : IConsume<InvokerTestMessage>
 [BusConsumer("tests.subscribe-invoker.cancellable")]
 public sealed class CancellableConsumer : IConsume<InvokerTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<InvokerTestMessage> context,
         CancellationToken cancellationToken
     )
@@ -588,7 +588,7 @@ public sealed class CancellableConsumer : IConsume<InvokerTestMessage>
 [BusConsumer("tests.subscribe-invoker.response-header")]
 public sealed class ResponseHeaderConsumer : IConsume<InvokerTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<InvokerTestMessage> context,
         CancellationToken cancellationToken
     )
@@ -603,7 +603,7 @@ public sealed class FailFirstAttemptHeaderConsumer : IConsume<InvokerTestMessage
 {
     private static readonly ConcurrentDictionary<string, int> _Attempts = new(StringComparer.Ordinal);
 
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<InvokerTestMessage> context,
         CancellationToken cancellationToken
     )
@@ -620,7 +620,7 @@ public sealed class FailFirstAttemptHeaderConsumer : IConsume<InvokerTestMessage
 [BusConsumer("tests.subscribe-invoker.response-body")]
 public sealed class ResponseBodyConsumer : IConsume<InvokerTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<InvokerTestMessage> context,
         CancellationToken cancellationToken
     )
@@ -633,7 +633,7 @@ public sealed class ResponseBodyConsumer : IConsume<InvokerTestMessage>
 [BusConsumer("tests.subscribe-invoker.response-body-header")]
 public sealed class ResponseBodyAndHeaderConsumer : IConsume<InvokerTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<InvokerTestMessage> context,
         CancellationToken cancellationToken
     )
@@ -647,7 +647,7 @@ public sealed class ResponseBodyAndHeaderConsumer : IConsume<InvokerTestMessage>
 [BusConsumer("tests.subscribe-invoker.rewrite-callback")]
 public sealed class RewriteCallbackConsumer : IConsume<InvokerTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<InvokerTestMessage> context,
         CancellationToken cancellationToken
     )
@@ -661,7 +661,7 @@ public sealed class RewriteCallbackConsumer : IConsume<InvokerTestMessage>
 [BusConsumer("tests.subscribe-invoker.remove-callback")]
 public sealed class RemoveCallbackConsumer : IConsume<InvokerTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<InvokerTestMessage> context,
         CancellationToken cancellationToken
     )
@@ -675,7 +675,7 @@ public sealed class RemoveCallbackConsumer : IConsume<InvokerTestMessage>
 [BusConsumer("tests.subscribe-invoker.next-callback")]
 public sealed class NextCallbackConsumer : IConsume<InvokerTestMessage>
 {
-    public ValueTask<Result> ConsumeAsync(
+    public ValueTask<Result> HandleAsync(
         ConsumeContext<InvokerTestMessage> context,
         CancellationToken cancellationToken
     )

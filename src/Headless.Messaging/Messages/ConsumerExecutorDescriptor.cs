@@ -18,10 +18,10 @@ public sealed class ConsumerExecutorDescriptor
     public required Type ConsumerType { get; init; }
 
     /// <summary>
-    /// The method that handles the message, for diagnostics: <c>ConsumeAsync</c> for an attribute-declared consumer,
-    /// <c>RespondAsync</c> for a responder, the delegate's method for a runtime subscription.
+    /// The method that handles the message, for diagnostics: <c>HandleAsync</c> for an attribute-declared consumer or
+    /// responder, the delegate's method for a runtime subscription.
     /// </summary>
-    public string MethodName { get; init; } = nameof(IConsume<>.ConsumeAsync);
+    public string MethodName { get; init; } = nameof(IConsume<>.HandleAsync);
 
     /// <summary>
     /// The message payload type deliveries are deserialized into, or <see langword="null"/> for an untyped consumer,
@@ -103,14 +103,14 @@ public sealed class ConsumerExecutorDescriptor
 
     /// <summary>
     /// The generated dispatch of an attribute-declared consumer, which builds the consumer class and calls the typed
-    /// <see cref="IConsume{TMessage}.ConsumeAsync"/>; <see langword="null"/> for a runtime subscription and for a batch
+    /// <see cref="IConsume{TMessage}.HandleAsync"/>; <see langword="null"/> for a runtime subscription and for a batch
     /// consumer.
     /// </summary>
     internal MessageConsumerDispatch? Dispatch { get; init; }
 
     /// <summary>
     /// The generated batch dispatch of an attribute-declared <see cref="IConsumeBatch{TMessage}"/> consumer, which builds
-    /// the consumer class and calls the typed <see cref="IConsumeBatch{TMessage}.ConsumeAsync"/>; <see langword="null"/>
+    /// the consumer class and calls the typed <see cref="IConsumeBatch{TMessage}.HandleAsync"/>; <see langword="null"/>
     /// for a consumer that handles one message at a time.
     /// </summary>
     internal MessageConsumerBatchDispatch? BatchDispatch { get; init; }

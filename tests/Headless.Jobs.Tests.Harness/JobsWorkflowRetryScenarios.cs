@@ -1910,13 +1910,13 @@ public sealed class WorkflowRetryTestModule : IJobsModule
 
     public sealed class RetryStepJob : IJob<RetryStepArgs>
     {
-        public ValueTask<Result> ExecuteAsync(JobContext<RetryStepArgs> context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext<RetryStepArgs> context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 
     public sealed class RetryUndoJob : IJob<RetryUndoArgs>
     {
-        public ValueTask<Result> ExecuteAsync(JobContext<RetryUndoArgs> context, CancellationToken cancellationToken) =>
+        public ValueTask<Result> HandleAsync(JobContext<RetryUndoArgs> context, CancellationToken cancellationToken) =>
             ValueTask.FromResult(Result.Success);
     }
 }

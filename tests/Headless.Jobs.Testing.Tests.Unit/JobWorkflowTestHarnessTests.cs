@@ -577,7 +577,7 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
 
     private sealed class ScopeFaultJob(ThrowingDisposable disposable) : IJob<ReserveArgs>
     {
-        public ValueTask<Result> ExecuteAsync(JobContext<ReserveArgs> context, CancellationToken cancellationToken)
+        public ValueTask<Result> HandleAsync(JobContext<ReserveArgs> context, CancellationToken cancellationToken)
         {
             _ = disposable;
             context.SetResult(_ReserveKey, new ReservationResult("discard-on-dispose"));

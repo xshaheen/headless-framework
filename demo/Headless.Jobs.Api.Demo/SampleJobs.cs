@@ -8,7 +8,7 @@ public sealed record WebApiHelloRequest(string Message);
 [Job("webapi-demo.hello-world", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class HelloWorldJob : IJob<WebApiHelloRequest>
 {
-    public ValueTask<Result> ExecuteAsync(JobContext<WebApiHelloRequest> context, CancellationToken cancellationToken)
+    public ValueTask<Result> HandleAsync(JobContext<WebApiHelloRequest> context, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Console.WriteLine($"[WebApi] {context.Request.Message} Id={context.Id}, ScheduledFor={context.ScheduledFor:O}");
