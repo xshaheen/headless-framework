@@ -98,7 +98,7 @@ internal sealed class IfMatchTransformer : IOpenApiOperationTransformer
         return Task.CompletedTask;
     }
 
-    // The runtime filters resolve the requirement through the same rule, so the document shows what they enforce.
+    // The runtime check resolves the requirement through the same rule, so the document shows what they enforce.
     internal static RequireIfMatchAttribute? GetRequirement(ApiDescription description)
     {
         return IfMatchRequirement.Resolve(

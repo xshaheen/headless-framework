@@ -287,7 +287,6 @@ public sealed class RequestSizeLimitTests : TestBase
             options.OpenTelemetry.Enabled = false;
         });
         builder.Services.AddAuthentication();
-        builder.Services.ConfigureHeadlessMvc();
         builder.Services.AddControllers().AddApplicationPart(typeof(RequestSizeLimitKestrelController).Assembly);
 
         var app = builder.Build();

@@ -25,8 +25,8 @@ namespace Headless.Api;
 /// before any I/O, and clears that canceled read again so a later reader reads the form as usual.
 /// </para>
 /// <para>
-/// Like the MVC side, it acts only while <see cref="RouteHandlerOptions.ThrowOnBadRequest"/> is on, so an application
-/// that turns the option off keeps the 400 on both stacks.
+/// It acts only while <see cref="RouteHandlerOptions.ThrowOnBadRequest"/> is on, so an application that turns the option
+/// off keeps the 400.
 /// </para>
 /// </remarks>
 internal sealed class BufferedFormLimitMiddleware(

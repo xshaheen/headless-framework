@@ -11,8 +11,8 @@ namespace Headless.Api;
 /// <remarks>
 /// <para>
 /// <see cref="IProblemDetailsCreator.Normalize"/> calls this for every error in the response's
-/// <c>error</c> and <c>errors</c> extensions, so the factories on <see cref="IProblemDetailsCreator"/>,
-/// the Minimal API <c>ToHttpResult</c> bridge, and the MVC <c>ToActionResult</c> bridge all apply it.
+/// <c>error</c> and <c>errors</c> extensions, so the factories on <see cref="IProblemDetailsCreator"/>
+/// and the Minimal API <c>ToHttpResult</c> bridge both apply it.
 /// Framework error codes already resolve their messages from localized resources; implement this
 /// to localize your own application's codes.
 /// </para>

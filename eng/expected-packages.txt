@@ -4,7 +4,6 @@ Headless.Api.Abstractions
 Headless.Api.FluentValidation
 Headless.Api.Identity
 Headless.Api.MinimalApi
-Headless.Api.Mvc
 Headless.Api.ServiceDefaults
 Headless.Api.UserAgent
 Headless.AuditLog

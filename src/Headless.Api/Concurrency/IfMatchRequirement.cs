@@ -5,8 +5,8 @@ using Microsoft.AspNetCore.Http;
 namespace Headless.Api;
 
 /// <summary>
-/// Picks the <see cref="RequireIfMatchAttribute"/> that governs an endpoint, so the MVC filter, the Minimal API
-/// filter, and the OpenAPI document agree on it.
+/// Picks the <see cref="RequireIfMatchAttribute"/> that governs an endpoint, so the runtime check and the OpenAPI
+/// document agree on it.
 /// </summary>
 internal static class IfMatchRequirement
 {

@@ -9,9 +9,8 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Api;
 
 /// <summary>
-/// The validation step MVC and Minimal API argument validation share: decide which argument types have a registered
-/// validator, run every validator of an argument, and gather the failures into one list, so both stacks answer the same
-/// 422.
+/// The validation step the endpoint filters share: decide which argument types have a registered validator, run every
+/// validator of an argument, and gather the failures into one list, so every filter answers the same 422.
 /// </summary>
 internal static class ArgumentValidation
 {

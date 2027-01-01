@@ -17,7 +17,6 @@ public sealed class ProblemDetailsVaryTests : TestBase
 {
     [Theory]
     [InlineData("/minimal/unprocessable", HttpStatusCode.UnprocessableEntity)]
-    [InlineData("/mvc/unprocessable-entity", HttpStatusCode.UnprocessableEntity)]
     [InlineData("/12345678", HttpStatusCode.NotFound)]
     public async Task should_send_vary_accept_language_once_on_problem_responses(string path, HttpStatusCode status)
     {

@@ -17,7 +17,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/xshaheen/headless-framework?style=social)](https://github.com/xshaheen/headless-framework)
 [![English](https://img.shields.io/badge/lang-English-2563EB?style=flat-square)](README.md)
 
-265 package &bull; نفس الـ setup في كل حتة &bull; بدّل أي provider بسطر واحد
+264 package &bull; نفس الـ setup في كل حتة &bull; بدّل أي provider بسطر واحد
 
 [ليه Headless](#ليه-headless) &bull; [ابدأ في 60 ثانية](#ابدأ-في-60-ثانية) &bull; [Setup واحد لكل المجالات](#setup-واحد-لكل-المجالات) &bull; [إيه اللي في الصندوق](#إيه-اللي-في-الصندوق) &bull; [فهرس الحزم](#فهرس-الحزم)
 
@@ -53,7 +53,7 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 أي service أو repository أو handler بياخد `ICache` مش هيتأثر بالتعديل دا. ونفس الكلام على `IBlobStorage` بين S3 و Azure و Cloudflare R2 و FileSystem و Redis و SFTP، وعلى `IEmailSender` بين SES و Azure Communication Services و SMTP، وعلى الـ messaging بين 7 transports.
 
-**هتركّب 3 packages، مش 265.** الفهرس كبير عشان عدد الـ providers كبير. الخدمة اللي محتاجة caching بتركّب `Headless.Caching.Abstractions` و `Headless.Caching` وprovider واحد. والـ libraries بتاعة الـ domain والـ application بتعتمد على الـ Abstractions package لوحدها: `Headless.Caching.Abstractions` بتجرّ وراها package-ين بس، ومفيش فيهم أي dependency خارجية: `Headless.Checks` و `Headless.Primitives`.
+**هتركّب 3 packages، مش 264.** الفهرس كبير عشان عدد الـ providers كبير. الخدمة اللي محتاجة caching بتركّب `Headless.Caching.Abstractions` و `Headless.Caching` وprovider واحد. والـ libraries بتاعة الـ domain والـ application بتعتمد على الـ Abstractions package لوحدها: `Headless.Caching.Abstractions` بتجرّ وراها package-ين بس، ومفيش فيهم أي dependency خارجية: `Headless.Checks` و `Headless.Primitives`.
 
 **الـ tests مش محتاجة Docker عشان تبقى سريعة.** الـ caching والـ distributed locks والـ messaging فيهم in-memory providers؛ والـ emails والـ SMS والـ push notifications فيهم dev providers مش بتبعت حاجة؛ والـ blob storage بيشتغل على الـ file system المحلي. يعني الـ unit tests بتجرّب نفس الـ contract الحقيقي من غير containers. ولما تحتاج الـ backend الحقيقي، `Headless.Testing.Testcontainers` بتجهّزلك الـ fixtures. الـ repo نفسه ماشي على التقسيمة دي: 123 مشروع unit tests و 63 مشروع integration tests.
 
@@ -217,7 +217,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 
 | المجال | إيه اللي بتاخده |
 |-------|-----------------|
-| **API host** | Setup بسطر واحد عن طريق `AddHeadless()`: Problem Details، وOpenTelemetry، وOpenAPI، وhealth checks، وcompression، وforwarded headers، وHSTS، وvalidation وقت الـ startup. وتكامل مع Minimal API و MVC، وfilters للـ FluentValidation، وHTTP idempotency بأسلوب Stripe. |
+| **API host** | Setup بسطر واحد عن طريق `AddHeadless()`: Problem Details، وOpenTelemetry، وOpenAPI، وhealth checks، وcompression، وforwarded headers، وHSTS، وvalidation وقت الـ startup. وتكامل مع Minimal API، وfilters للـ FluentValidation، وHTTP idempotency بأسلوب Stripe. |
 | **Data** | Conventions للـ EF Core، وglobal filters، وsoft deletes، وbase types للـ DDD، وseed data. وconnection factories خام لـ PostgreSQL و SQL Server و SQLite. وCouchbase. ودعم geospatial عن طريق NetTopologySuite. |
 | **State & storage** | Caching (memory، وRedis، وhybrid L1/L2، وtagging، وحماية من الـ stampede). وblob storage على 6 backends. وdynamic settings وfeature flags وpermissions وaudit log، كل واحدة بـ 3 storage providers. |
 | **Distributed runtime** | Messaging بـ transactional outbox وretries وdelayed delivery فوق 7 transports. وbackground jobs بـ cron وretries وregistration بيتولّد وقت الـ compile. وdistributed locks، وfenced leases بترفض الـ write بتاع holder قديم، وidempotent admission دائم بيرجّع الـ result المتخزّن عند الـ retry. وattempt limiting لـ OTP وreset الـ password والـ PIN. وnode membership وliveness. وunit of work صريح بيعمل commit لرسايل الـ outbox والـ durable jobs مع الـ transaction ويبعتهم بعد الـ commit. |
@@ -297,7 +297,7 @@ packages الـ providers دي packages عادية على NuGet. عشان تضي
 </div>
 
 <details dir="rtl" align="right">
-<summary><strong>كل الـ 265 package، مرتّبة حسب الـ domain</strong> — اضغط للعرض</summary>
+<summary><strong>كل الـ 264 package، مرتّبة حسب الـ domain</strong> — اضغط للعرض</summary>
 
 ### API & Web
 
@@ -311,7 +311,6 @@ APIs جاهزة للـ production على ASP.NET Core: conventions للـ reques
 | [Headless.DataProtection.Blobs](src/Headless.DataProtection.Blobs/README.md) | تخزين مفاتيح الـ Data Protection على أي `IBlobStorage` |
 | [Headless.Api.FluentValidation](src/Headless.Api.FluentValidation/README.md) | ربط FluentValidation بطبقة الـ API |
 | [Headless.Api.MinimalApi](src/Headless.Api.MinimalApi/README.md) | أدوات للـ Minimal API |
-| [Headless.Api.Mvc](src/Headless.Api.Mvc/README.md) | أدوات للـ MVC |
 | [Headless.Api.Identity](src/Headless.Api.Identity/README.md) | ربط ASP.NET Core Identity: token providers، أخطاء identity مترجمة، و Basic و API-key schemes |
 | [Headless.Api.UserAgent](src/Headless.Api.UserAgent/README.md) | تحليل الـ User-Agent عن طريق DeviceDetector.NET |
 

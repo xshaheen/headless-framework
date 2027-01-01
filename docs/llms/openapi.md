@@ -326,12 +326,9 @@ For a document that feeds NSwag or `typescript-fetch`, set `ProblemResponseRange
 
 An entry the operation already has keeps its own description. A header the handler binds is reused and becomes required only when the metadata requires it. A declared response or response header is not replaced. `.RequireIdempotencyKey()` and `.WithIdempotency(...)` attach this metadata, so an idempotent endpoint documents its key header and rejections. See [Headless.Idempotency.ResponseReplay](idempotency.md#headlessidempotencyresponsereplay). A controller action renders the metadata a `MapControllers()` convention attaches (`MapControllers().WithMetadata(...)`, `.RequireIdempotencyKey()`) as well as its attributes.
 
-**A converted `Result<T>` or `Result` publishes only its success response.** The types with a `T` publish 200, 201, or 202 with `T`. The types without one publish 204, or 202 with no body:
+**A converted `Result<T>` or `Result` publishes only its success response.** The types with a `T` publish 200, 201, or 202 with `T`. The types without one publish 204, or 202 with no body. It applies to endpoints that return `ApiHttpResult<T>`, `ApiHttpResult`, `ApiCreatedHttpResult<T>`, `ApiAcceptedHttpResult<T>`, or `ApiAcceptedHttpResult`.
 
-- MVC actions declared as `ApiActionResult<T>` or `ApiActionResult` (what `ToActionResult(...)` returns in `Headless.Api.Mvc`), with `ApiCreatedActionResult<T>` for 201 and `ApiAcceptedActionResult<T>` or `ApiAcceptedActionResult` for 202.
-- Minimal API endpoints that return `ApiHttpResult<T>`, `ApiHttpResult`, `ApiCreatedHttpResult<T>`, `ApiAcceptedHttpResult<T>`, or `ApiAcceptedHttpResult`.
-
-Their error responses come from the transformers like any other operation's, so an anonymous action lists no 401 or 403.
+Their error responses come from the transformers like any other operation's, so an anonymous endpoint lists no 401 or 403.
 
 **Every non-nullable property is required.** The native generator requires only `required` members and constructor parameters. Headless treats a non-nullable property as always present, so a generated client gets a non-optional member for it, and a request body must send it. A nullable property of a component type (`Address? ShippingAddress`) stays out of `required` and is published as `oneOf: [null, $ref]`.
 

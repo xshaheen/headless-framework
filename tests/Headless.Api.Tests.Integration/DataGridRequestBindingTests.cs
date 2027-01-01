@@ -68,22 +68,6 @@ public sealed class DataGridRequestBindingTests : TestBase
     }
 
     [Fact]
-    public async Task should_return_unprocessable_entity_when_a_validated_mvc_query_omits_the_page_size()
-    {
-        // given
-        await using var app = await _CreateAppAsync();
-        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-
-        // when
-        using var response = await client.GetAsync("/grid-mvc/validated?page.index=1", AbortToken);
-
-        // then
-        response.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
-        var problem = await response.Content.ReadAsStringAsync(AbortToken);
-        problem.Should().Contain("g:greater_than");
-    }
-
-    [Fact]
     public async Task should_return_unprocessable_entity_when_a_validated_minimal_api_body_has_a_zero_page_size()
     {
         // given
@@ -113,7 +97,6 @@ public sealed class DataGridRequestBindingTests : TestBase
         });
         builder.Services.AddAuthentication();
         builder.Services.AddControllers().AddApplicationPart(typeof(DataGridRequestController).Assembly);
-        builder.Services.AddHeadlessMvcArgumentValidation();
         builder.Services.AddSingleton<IValidator<ValidatedDataGridRequest>, ValidatedDataGridRequestValidator>();
 
         var app = builder.Build();
@@ -159,12 +142,6 @@ public sealed class DataGridRequestController : ControllerBase
 {
     [HttpGet]
     public ActionResult<PageResponse?> Get([FromQuery] DataGridBindingRequest request)
-    {
-        return PageResponse.From(request);
-    }
-
-    [HttpGet("validated")]
-    public ActionResult<PageResponse?> GetValidated([FromQuery] ValidatedDataGridRequest request)
     {
         return PageResponse.From(request);
     }

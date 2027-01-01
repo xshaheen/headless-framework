@@ -48,18 +48,14 @@ public sealed class EntityTagConcurrencyTests : TestBase
         (await validResponse.Content.ReadAsStringAsync(AbortToken)).Should().Contain("version-42");
     }
 
-    // The same routes exist as Minimal API endpoints at the root and as MVC actions under /mvc, because the writer,
-    // the exception mapping, and the If-Match validator they reach are shared code each side must exercise.
-    [Theory]
-    [InlineData("")]
-    [InlineData(_MvcPrefix)]
-    public async Task should_send_the_entity_tag_of_the_value_an_envelope_wraps(string prefix)
+    [Fact]
+    public async Task should_send_the_entity_tag_of_the_value_an_envelope_wraps()
     {
         await using var app = await _CreateAppAsync();
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
 
-        using var taggedResponse = await client.GetAsync($"{prefix}/envelopes/tagged/42", AbortToken);
-        using var untaggedResponse = await client.GetAsync($"{prefix}/envelopes/untagged", AbortToken);
+        using var taggedResponse = await client.GetAsync("/envelopes/tagged/42", AbortToken);
+        using var untaggedResponse = await client.GetAsync("/envelopes/untagged", AbortToken);
 
         taggedResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         taggedResponse.Headers.ETag!.Tag.Should().Be("\"version-42\"");
@@ -67,6 +63,8 @@ public sealed class EntityTagConcurrencyTests : TestBase
         untaggedResponse.Headers.ETag.Should().BeNull();
     }
 
+    // The same writes exist as Minimal API endpoints at the root and as controller actions under the prefix, because a
+    // [RequireIfMatch] on either must be enforced.
     [Theory]
     [InlineData("")]
     [InlineData(_MvcPrefix)]
@@ -369,8 +367,8 @@ public sealed class EntityTagConcurrencyTests : TestBase
         response.StatusCode.Should().Be(expected);
     }
 
-    // The filters write their problems through IProblemDetailsCreator, so an app that registers only the entity-tag
-    // profiles must still answer a broken precondition with the body the full setup writes, never a 500 for the
+    // The checks write their problems through IProblemDetailsCreator, so an app that registers only the entity-tag
+    // profile must still answer a broken precondition with the body the full setup writes, never a 500 for the
     // missing service.
     [Theory]
     [InlineData("")]
@@ -521,7 +519,6 @@ public sealed class EntityTagConcurrencyTests : TestBase
         _ = configure is null
             ? builder.Services.AddHeadlessMinimalApiEntityTagConcurrency()
             : builder.Services.AddHeadlessMinimalApiEntityTagConcurrency(configure);
-        builder.Services.AddHeadlessMvcEntityTagConcurrency();
         builder.Services.AddControllers().AddApplicationPart(typeof(EntityTagConcurrencyController).Assembly);
 
         var app = builder.Build();
@@ -595,7 +592,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         return app;
     }
 
-    // Only the entity-tag profiles: no problem-details setup and no exception handler.
+    // Only the entity-tag profile: no problem-details setup and no exception handler.
     private async Task<WebApplication> _CreateEntityTagOnlyAppAsync()
     {
         var builder = WebApplication.CreateBuilder(
@@ -603,7 +600,6 @@ public sealed class EntityTagConcurrencyTests : TestBase
         );
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddHeadlessMinimalApiEntityTagConcurrency();
-        builder.Services.AddHeadlessMvcEntityTagConcurrency();
         builder.Services.AddControllers().AddApplicationPart(typeof(EntityTagConcurrencyController).Assembly);
 
         var app = builder.Build();
@@ -633,7 +629,6 @@ public sealed class EntityTagConcurrencyTests : TestBase
         });
         builder.Services.AddAuthentication();
         builder.Services.AddHeadlessMinimalApiEntityTagConcurrency();
-        builder.Services.AddHeadlessMvcEntityTagConcurrency();
         builder.Services.AddControllers().AddApplicationPart(typeof(EntityTagConcurrencyController).Assembly);
 
         var app = builder.Build();
@@ -691,7 +686,7 @@ public sealed record EntityTaggedOrder(string Id, EntityTag Tag) : IHasEntityTag
     public EntityTag GetEntityTag() => Tag;
 }
 
-/// <summary>The MVC counterparts of the Minimal API endpoints <see cref="EntityTagConcurrencyTests"/> maps.</summary>
+/// <summary>The controller counterparts of the Minimal API writes <see cref="EntityTagConcurrencyTests"/> maps.</summary>
 [ApiController]
 [Route(RoutePrefix)]
 public sealed class EntityTagConcurrencyController : ControllerBase
@@ -709,13 +704,6 @@ public sealed class EntityTagConcurrencyController : ControllerBase
     [RequireIfMatch]
     public string UpdateUInt32Version([FromServices] IIfMatchContext ifMatch) =>
         ifMatch.GetRequiredUInt32().ToString(CultureInfo.InvariantCulture);
-
-    [HttpGet("envelopes/tagged/{id}")]
-    public DataEnvelope<EntityTaggedOrder> GetTagged(string id) =>
-        new(new EntityTaggedOrder(id, EntityTag.CreateStrong($"version-{id}")));
-
-    [HttpGet("envelopes/untagged")]
-    public DataEnvelope<string> ReadUntagged() => new("untagged");
 
     [HttpPut("versioned/42")]
     public string UpdateVersioned([FromServices] IIfMatchContext ifMatch) => ifMatch.GetRequiredEntityTag().OpaqueValue;

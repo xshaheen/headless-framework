@@ -358,28 +358,6 @@ public sealed class ProductsController : ControllerBase
     public Ok<string> Search(string term) => TypedResults.Ok(term);
 }
 
-/// <summary>Returns <see cref="Result{T}"/> outcomes, so its whole response contract comes from the return types.</summary>
-[ApiController]
-[Route("api/invoices")]
-public sealed class InvoicesController(IProblemDetailsCreator problems) : ControllerBase
-{
-    [HttpGet("{id:int}")]
-    public Task<ApiActionResult<ProductView>> GetAsync(int id) =>
-        Task.FromResult(
-            ((Result<ProductView>)new ProductView { Name = id.ToString(CultureInfo.InvariantCulture) }).ToActionResult(
-                this,
-                problems
-            )
-        );
-
-    [HttpDelete("{id:int}")]
-    public ApiActionResult Delete(int id) =>
-        (id > 0 ? Result.Success : Error.NotFound("invoice:not_found", "The invoice does not exist.")).ToActionResult(
-            this,
-            problems
-        );
-}
-
 public sealed class RegisterRequest
 {
     public string UserName { get; init; } = "";

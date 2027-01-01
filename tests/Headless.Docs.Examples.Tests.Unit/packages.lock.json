@@ -678,13 +678,6 @@
           "Headless.MultiTenancy.Abstractions": "[1.0.0, )"
         }
       },
-      "headless.api.mvc": {
-        "type": "Project",
-        "dependencies": {
-          "Headless.Api": "[1.0.0, )",
-          "Headless.Mediator": "[1.0.0, )"
-        }
-      },
       "headless.api.servicedefaults": {
         "type": "Project",
         "dependencies": {

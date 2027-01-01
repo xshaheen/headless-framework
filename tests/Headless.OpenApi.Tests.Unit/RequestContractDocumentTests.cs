@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -442,16 +443,16 @@ public sealed class RequestContractDocumentTests : TestBase
             app =>
             {
                 app.MapGet("/diagnostics", () => TypedResults.Ok("dev"))
-                    .WithMetadata(new RequireEnvironmentAttribute("Development"))
+                    .WithMetadata(new EnvironmentRestriction(x => x.IsDevelopment()))
                     .AllowAnonymous();
                 app.MapGet("/status", () => TypedResults.Ok("prod"))
-                    .WithMetadata(new RequireEnvironmentAttribute("Production"))
+                    .WithMetadata(new EnvironmentRestriction(x => x.IsProduction()))
                     .AllowAnonymous();
                 app.MapGet("/seed", () => TypedResults.Ok("seed"))
-                    .WithMetadata(new BlockInEnvironmentAttribute("Production"))
+                    .WithMetadata(new EnvironmentRestriction(x => !x.IsProduction()))
                     .AllowAnonymous();
                 app.MapGet("/debug", () => TypedResults.Ok("debug"))
-                    .WithMetadata(new BlockInEnvironmentAttribute("Development"))
+                    .WithMetadata(new EnvironmentRestriction(x => !x.IsDevelopment()))
                     .AllowAnonymous();
             },
             "v1",
@@ -459,6 +460,12 @@ public sealed class RequestContractDocumentTests : TestBase
         );
 
         document["paths"]!.AsObject().Select(path => path.Key).Should().BeEquivalentTo(["/status", "/debug"]);
+    }
+
+    private sealed class EnvironmentRestriction(Func<IHostEnvironment, bool> isAvailable)
+        : IEnvironmentRestrictionMetadata
+    {
+        public bool IsAvailableIn(IHostEnvironment environment) => isAvailable(environment);
     }
 
     private static string? _ProblemSchemaRef(JsonNode response) =>

@@ -681,7 +681,7 @@ An `internal` module can be added by its own project only. Call `services.AddMod
 
 ## HA022
 
-**Warning.** A project of this host sends a request through `ISender`, a controller base method, or `MapPostRequest` and its siblings, and no project that the host references handles it. The send throws when it runs.
+**Warning.** A project of this host sends a request through `ISender`, or `MapPostRequest` and its siblings, and no project that the host references handles it. The send throws when it runs.
 
 **Wrong**
 
@@ -2821,7 +2821,7 @@ In a test, a lambda that is expected to throw drops its result too. Declare it w
 
 ## HF3003
 
-**Warning.** A unit-of-work block, which is any delegate that receives an `IUnitOfWork`, returns ASP.NET Core's `Results<...>` or an MVC action result (`IActionResult`, `ActionResult<T>`, `ApiActionResult`). The unit cannot see an error inside these types, so a block that answers with one commits.
+**Warning.** A unit-of-work block, which is any delegate that receives an `IUnitOfWork`, returns ASP.NET Core's `Results<...>` or an MVC action result (`IActionResult`, `ActionResult<T>`). The unit cannot see an error inside these types, so a block that answers with one commits.
 
 **Wrong**
 
@@ -2844,7 +2844,7 @@ public sealed class CancelOrder(IUnitOfWorkFactory factory, DbContext db)
 
 **Right**
 
-Return the `Result` from the block, and call `ToHttpResult()` or `ToActionResult()` on it after `RunAsync`. See [Return an error from a block](unit-of-work.md#return-an-error-from-a-block).
+Return the `Result` from the block, and call `ToHttpResult()` on it after `RunAsync`. See [Return an error from a block](unit-of-work.md#return-an-error-from-a-block).
 
 ```json
 // Orders.en.res.json
@@ -2914,7 +2914,7 @@ public static class SeedKeys
 
 ## HF3007
 
-**Warning.** One validation rule is returned as a `Result`, passed to `Result.Failure`, thrown, or converted with `ToHttpResult()` or `ToActionResult()`. A rule is a method that an error catalog files under `validation`, or `new ValidationError(code, message)`. It does not say which field broke it, so the 422 would list it under an empty field name. Each arm of a conditional, a `??`, or a switch expression counts on its own.
+**Warning.** One validation rule is returned as a `Result`, passed to `Result.Failure`, thrown, or converted with `ToHttpResult()`. A rule is a method that an error catalog files under `validation`, or `new ValidationError(code, message)`. It does not say which field broke it, so the 422 would list it under an empty field name. Each arm of a conditional, a `??`, or a switch expression counts on its own.
 
 **Wrong**
 

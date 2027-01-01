@@ -14,7 +14,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Api.FluentValidation\Headless.Api.FluentValidation.csproj" />
     <ProjectReference Include="..\..\src\Headless.Api.MinimalApi\Headless.Api.MinimalApi.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Api.Mvc\Headless.Api.Mvc.csproj" />
     <ProjectReference Include="..\..\src\Headless.Caching.InMemory\Headless.Caching.InMemory.csproj" />
     <ProjectReference Include="..\..\src\Headless.Idempotency.ResponseReplay\Headless.Idempotency.ResponseReplay.csproj" />
     <ProjectReference Include="..\..\src\Headless.OpenApi\Headless.OpenApi.csproj" />

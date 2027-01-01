@@ -20,11 +20,6 @@ public sealed class ProjectUseTests : TestBase
             public static void MapPutRequestFromParameters<TRequest>(this object routes, string pattern) { }
             public static Task DispatchAsync(this ISender sender, IRequest? request) => Task.CompletedTask;
         }
-        public abstract class Controller
-        {
-            protected Task<int> Ok(IRequest? request, CancellationToken token = default) => Task.FromResult(1);
-            protected Task<int> NoContent(IRequest? request) => Task.FromResult(1);
-        }
         """;
 
     private const string _Subscriber = """
@@ -72,21 +67,6 @@ public sealed class ProjectUseTests : TestBase
         _Facts($"public static class Sender {{ {method} }}", "request-sent")
             .Should()
             .Equal($"[assembly: global::Headless.Hosting.ModuleFact(\"request-sent\", typeof(global::{request}))]");
-    }
-
-    [Theory]
-    [InlineData("public Task<int> Go(Order order) => Ok(order);", 1)]
-    [InlineData("public Task<int> Go(Order order) => this.NoContent(order);", 1)]
-    [InlineData("public Task<int> Go(Order order) => base.Ok(order, default);", 1)]
-    [InlineData("public Task<int> Go(Order order) => Results.Ok(order);", 0)]
-    public void should_state_what_a_controller_sends_through_its_base(string method, int count)
-    {
-        _Facts(
-                $"public sealed class Orders : Controller {{ {method} }} public static class Results {{ public static Task<int> Ok(object value) => Task.FromResult(1); }}",
-                "request-sent"
-            )
-            .Should()
-            .HaveCount(count);
     }
 
     [Theory]

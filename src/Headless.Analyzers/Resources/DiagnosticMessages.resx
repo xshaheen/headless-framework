@@ -37,7 +37,7 @@
     <value>The block given to '{0}' returns '{1}', which hides a failure from the unit of work, so a block that answers with an error would commit what it wrote; return a Result from the block, and turn it into the response after the call</value>
   </data>
   <data name="HiddenBlockFailureDescription" xml:space="preserve">
-    <value>A unit of work rolls back when its block returns a failed Result, or a Headless Minimal API result converted from one. Results&lt;...&gt; and MVC action results carry the error where the unit cannot read it, so the unit commits. Return the Result from the block, and call ToHttpResult or ToActionResult on it after the call.</value>
+    <value>A unit of work rolls back when its block returns a failed Result, or a Headless Minimal API result converted from one. Results&lt;...&gt; and MVC action results carry the error where the unit cannot read it, so the unit commits. Return the Result from the block, and call ToHttpResult on it after the call.</value>
   </data>
   <data name="LoneValidationRuleTitle" xml:space="preserve">
     <value>Validation rule answered without its field</value>

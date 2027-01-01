@@ -75,7 +75,6 @@ internal static class AnalyzerHarness
             typeof(SqliteConnection).Assembly,
             typeof(DbConnection).Assembly,
             typeof(ApiErrorHttpResult).Assembly,
-            typeof(ApiActionResult).Assembly,
             typeof(IResult).Assembly,
             typeof(Ok).Assembly,
             typeof(IActionResult).Assembly,

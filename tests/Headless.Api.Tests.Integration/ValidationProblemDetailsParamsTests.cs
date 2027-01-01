@@ -20,10 +20,8 @@ public sealed class ValidationProblemDetailsParamsTests : TestBase
 {
     private const string _SubmittedNationalId = "submitted-9f3c-x";
 
-    [Theory]
-    [InlineData("/profile")]
-    [InlineData("/profile-mvc")]
-    public async Task should_return_the_nested_property_error_when_a_validator_refuses_a_nested_object(string path)
+    [Fact]
+    public async Task should_return_the_nested_property_error_when_a_validator_refuses_a_nested_object()
     {
         // given
         await using var app = await _CreateAppAsync();
@@ -35,7 +33,7 @@ public sealed class ValidationProblemDetailsParamsTests : TestBase
         );
 
         // when
-        using var response = await client.PostAsync(path, body, AbortToken);
+        using var response = await client.PostAsync("/profile", body, AbortToken);
 
         // then
         response.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
@@ -47,10 +45,8 @@ public sealed class ValidationProblemDetailsParamsTests : TestBase
         parameters.EnumerateObject().Should().OnlyContain(p => p.Value.ValueKind != JsonValueKind.Object);
     }
 
-    [Theory]
-    [InlineData("/profile")]
-    [InlineData("/profile-mvc")]
-    public async Task should_not_echo_the_submitted_value_when_a_validator_refuses_a_field(string path)
+    [Fact]
+    public async Task should_not_echo_the_submitted_value_when_a_validator_refuses_a_field()
     {
         // given
         await using var app = await _CreateAppAsync();
@@ -62,7 +58,7 @@ public sealed class ValidationProblemDetailsParamsTests : TestBase
         );
 
         // when
-        using var response = await client.PostAsync(path, body, AbortToken);
+        using var response = await client.PostAsync("/profile", body, AbortToken);
 
         // then
         response.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
@@ -86,14 +82,6 @@ public sealed class ValidationProblemDetailsParamsTests : TestBase
             options.OpenTelemetry.Enabled = false;
         });
         builder.Services.AddAuthentication();
-        // MVC treats a non-nullable property as required and answers 400 before any validator runs; turning that
-        // off lets the empty nested object reach the validator, as it does on the Minimal API endpoint.
-        builder
-            .Services.AddControllers(options =>
-                options.SuppressImplicitRequiredAttributeForNonNullableReferenceTypes = true
-            )
-            .AddApplicationPart(typeof(ProfileController).Assembly);
-        builder.Services.AddHeadlessMvcArgumentValidation();
         builder.Services.AddSingleton<IValidator<ProfileRequest>, ProfileRequestValidator>();
 
         var app = builder.Build();
@@ -104,7 +92,6 @@ public sealed class ValidationProblemDetailsParamsTests : TestBase
         });
         app.MapHeadlessEndpoints();
         app.MapPost("/profile", (ProfileRequest _) => Results.NoContent()).ValidateArguments();
-        app.MapControllers();
 
         await app.StartAsync(AbortToken);
         return app;
@@ -131,16 +118,5 @@ public sealed class ProfileRequestValidator : AbstractValidator<ProfileRequest>
     {
         RuleFor(x => x.Name).Must(name => name.First is not null);
         RuleFor(x => x.NationalId).Length(14);
-    }
-}
-
-[ApiController]
-[Route("profile-mvc")]
-public sealed class ProfileController : ControllerBase
-{
-    [HttpPost]
-    public IActionResult Post(ProfileRequest _)
-    {
-        return NoContent();
     }
 }

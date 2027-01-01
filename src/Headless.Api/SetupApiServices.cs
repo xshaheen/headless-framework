@@ -148,6 +148,10 @@ public static class SetupApiServices
                         )
                         {
                             context.ProblemDetails = creator.BadRequest();
+
+                            // The writer fills in the type before it calls this hook, so a problem that replaces the one
+                            // it prepared has to bring its own.
+                            context.ProblemDetails.Type ??= HeadlessProblemDetailsConstants.Types.BadRequest;
                         }
 
                         creator.Normalize(context.ProblemDetails);

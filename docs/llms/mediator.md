@@ -158,9 +158,9 @@ public sealed class Checkout(ISender sender)
 }
 ```
 
-An HTTP endpoint needs no such service: map the request to a route with [the Minimal API mapping](api/minimal-api.md) or send it from [an MVC action](api/mvc.md).
+An HTTP endpoint needs no such service: map the request to a route with [the Minimal API mapping](api/minimal-api.md).
 
-**Verify:** in a test, `sender.Send(new CreateOrder(""))` throws `ValidationFailedException`, and `sender.Send(new CreateOrder("sku-1"))` returns a response. A send that throws "No handler is registered for the request" means that the module of the handler's project is not added. So does an error that `ISender` is not registered, or a Minimal API endpoint that infers its `ISender` parameter as the body: a host that adds no handler has an `ISender` only after `ConfigureHeadlessMinimalApi`, `ConfigureHeadlessMvc`, or a logging behavior extension.
+**Verify:** in a test, `sender.Send(new CreateOrder(""))` throws `ValidationFailedException`, and `sender.Send(new CreateOrder("sku-1"))` returns a response. A send that throws "No handler is registered for the request" means that the module of the handler's project is not added. So does an error that `ISender` is not registered, or a Minimal API endpoint that infers its `ISender` parameter as the body: a host that adds no handler has an `ISender` only after `ConfigureHeadlessMinimalApi` or a logging behavior extension.
 
 ### Requests that return nothing
 

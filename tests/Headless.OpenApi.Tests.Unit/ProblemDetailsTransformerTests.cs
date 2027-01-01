@@ -428,14 +428,6 @@ public sealed class ProblemDetailsTransformerTests : TestBase
         builder.Services.ConfigureHttpJsonOptions(options =>
             JsonConstants.ConfigureWebJsonOptions(options.SerializerOptions)
         );
-        builder
-            .Services.AddControllers()
-            .AddJsonOptions(options => JsonConstants.ConfigureWebJsonOptions(options.JsonSerializerOptions))
-            .ConfigureApplicationPartManager(manager =>
-                manager.FeatureProviders.Add(
-                    new SingleControllerFeatureProvider(typeof(NullBuildInfoProblemController))
-                )
-            );
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton(buildInfo);
@@ -447,7 +439,6 @@ public sealed class ProblemDetailsTransformerTests : TestBase
         app.UseStatusCodePages();
         app.UseRouting();
 
-        app.MapControllers();
         app.MapGet("/conflict", () =>
                 ((Result)new ConflictError("order:closed", "The order is already closed.")).ToHttpResult()
             )
@@ -482,7 +473,6 @@ public sealed class ProblemDetailsTransformerTests : TestBase
             (string Path, HttpMethod Method, HttpStatusCode Status, string ExpectedSchema)[] cases =
             [
                 ("/conflict", HttpMethod.Get, HttpStatusCode.Conflict, "ConflictProblemDetails"),
-                ("/mvc/null-build-info/conflict", HttpMethod.Get, HttpStatusCode.Conflict, "ConflictProblemDetails"),
                 ("/not-found", HttpMethod.Get, HttpStatusCode.NotFound, "EntityNotFoundProblemDetails"),
                 ("/validated", HttpMethod.Post, HttpStatusCode.BadRequest, "BadRequestValidationProblemDetails"),
             ];
@@ -611,18 +601,4 @@ public sealed class SeatTakenProblem
     public required string Type { get; init; }
 
     public required string Seat { get; init; }
-}
-
-[NonController]
-[ApiController]
-[Route("mvc/null-build-info")]
-public sealed class NullBuildInfoProblemController(IProblemDetailsCreator problemDetailsCreator) : ControllerBase
-{
-    [HttpGet("conflict")]
-    [AllowAnonymous]
-    public ApiActionResult GetConflict() =>
-        ((Result)new ConflictError("order:closed", "The order is already closed.")).ToActionResult(
-            this,
-            problemDetailsCreator
-        );
 }

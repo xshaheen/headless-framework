@@ -17,7 +17,7 @@ namespace Tests.Binding;
 
 /// <summary>
 /// Pins that a Minimal API endpoint binds an enum outside the body by the names the JSON body accepts, and answers a
-/// value it cannot bind with 400 naming it, as an MVC action does under ConfigureHeadlessMvc().
+/// value it cannot bind with 400 naming it.
 /// </summary>
 public sealed class EnumNumberGuardTests : TestBase
 {

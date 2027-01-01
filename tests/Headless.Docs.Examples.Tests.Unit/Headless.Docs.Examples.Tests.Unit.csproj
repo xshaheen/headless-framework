@@ -16,7 +16,6 @@
   </ItemGroup>
   <ItemGroup Label="Packages the documented examples call">
     <ProjectReference Include="..\..\src\Headless.Api\Headless.Api.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Api.Mvc\Headless.Api.Mvc.csproj" />
     <ProjectReference Include="..\..\src\Headless.Api.ServiceDefaults\Headless.Api.ServiceDefaults.csproj" />
     <ProjectReference Include="..\..\src\Headless.Caching.Bcl\Headless.Caching.Bcl.csproj" />
     <ProjectReference Include="..\..\src\Headless.Caching.DistributedLocks\Headless.Caching.DistributedLocks.csproj" />
