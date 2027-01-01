@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Text.Json.Nodes;
+using FluentValidation;
 using Headless.Api;
 using Headless.Mediator;
 using Headless.OpenApi;
@@ -29,7 +30,10 @@ public sealed class RequestEndpointDocumentTests : TestBase
                 builder.Services.AddUnusedHandler<CreateItem, Result<ItemView>>();
                 builder.Services.AddUnusedHandler<DeleteItem, Result>();
                 builder.Services.AddUnusedHandler<RenameItem, Result<ItemView>>();
+                builder.Services.AddUnusedHandler<RenameMarkedItem, Result<ItemView>>();
                 builder.Services.AddUnusedHandler<CloseItem, Result>();
+                builder.Services.AddUnusedHandler<PlaceItem, Result>();
+                builder.Services.AddSingleton<IValidator<RenameItem>, RenameItemValidator>();
             },
             app =>
             {
@@ -41,7 +45,10 @@ public sealed class RequestEndpointDocumentTests : TestBase
                 items.MapPost<CreateItem>("/queued").Accepted((ItemView item) => $"/items/{item.Id}");
                 items.MapDelete<DeleteItem>("/{id}");
                 items.MapPut<RenameItem>("/{id}/name");
+                items.MapPut<RenameMarkedItem>("/{id}/marked");
                 items.MapPost<CloseItem>("/{id}/close");
+                items.MapPost<PlaceItem>("/placed");
+                items.MapPut<PlaceItem>("/placed/{shelf:int}");
                 items.MapPost("/import", ([FromForm] string name) => TypedResults.Ok(name)).WithName("ImportItem");
             },
             ["v1"],
@@ -121,11 +128,11 @@ public sealed class RequestEndpointDocumentTests : TestBase
     }
 
     [Fact]
-    public async Task should_document_the_route_value_and_the_body_member_of_a_write_bound_from_parameters()
+    public async Task should_document_the_route_value_and_the_marked_body_of_a_write_bound_member_by_member()
     {
         var document = await _GetDocumentAsync();
 
-        var operation = document.Operation("/items/{id}/name", "put");
+        var operation = document.Operation("/items/{id}/marked", "put");
 
         var parameter = operation["parameters"]!.AsArray().Should().ContainSingle().Which!;
         ((string?)parameter["name"]).Should().Be("id");
@@ -134,7 +141,62 @@ public sealed class RequestEndpointDocumentTests : TestBase
             .Should()
             .Be("#/components/schemas/ItemName");
         operation["responses"]!.ExactStatusCodes().Should().Contain(["200", "400"]);
+        document.ShouldBeValidOpenApi("/items/{id}/marked");
+    }
+
+    [Fact]
+    public async Task should_document_a_member_the_route_names_as_a_path_parameter_only()
+    {
+        var document = await _GetDocumentAsync();
+
+        var operation = document.Operation("/items/{id}/name", "put");
+        var parameter = operation["parameters"]!.AsArray().Should().ContainSingle().Which!;
+        var body = document["components"]!["schemas"]!["RenameItem"]!;
+
+        ((string?)parameter["name"]).Should().Be("id");
+        ((string?)parameter["in"]).Should().Be("path");
+        ((bool?)parameter["required"]).Should().BeTrue();
+        ((string?)parameter["description"]).Should().Be("The item to rename.");
+        ((string?)parameter["schema"]!["type"]).Should().Be("string");
+        ((int?)parameter["schema"]!["maxLength"]).Should().Be(8);
+        ((string?)operation["requestBody"]!["content"]!["application/json"]!["schema"]!["$ref"])
+            .Should()
+            .Be("#/components/schemas/RenameItem");
+        body["properties"]!.AsObject().Select(static x => x.Key).Should().Equal("name");
+        body["required"]!.AsArray().Select(static x => (string?)x).Should().Equal("name");
+        ((int?)body["properties"]!["name"]!["maxLength"]).Should().Be(40);
         document.ShouldBeValidOpenApi("/items/{id}/name");
+    }
+
+    [Theory]
+    [InlineData("/items/body", "post")]
+    [InlineData("/items/{id}/name", "put")]
+    public async Task should_require_the_json_body_because_the_endpoint_refuses_a_missing_or_null_one(
+        string path,
+        string method
+    )
+    {
+        var document = await _GetDocumentAsync();
+
+        var body = document.Operation(path, method)["requestBody"]!;
+
+        ((bool?)body["required"]).Should().BeTrue();
+        ((string?)body["content"]!["application/json"]!["schema"]!["$ref"]).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_keep_a_member_in_the_body_schema_while_one_endpoint_reads_it_there()
+    {
+        var document = await _GetDocumentAsync();
+
+        var parameter = document.Operation("/items/placed/{shelf}", "put")["parameters"]!.AsArray().Single()!;
+
+        ((string?)parameter["schema"]!["type"]).Should().Be("integer");
+        document["components"]!["schemas"]!["PlaceItem"]!["properties"]!
+            .AsObject()
+            .Select(static x => x.Key)
+            .Should()
+            .Equal("shelf", "name");
     }
 
     [Fact]
@@ -145,6 +207,8 @@ public sealed class RequestEndpointDocumentTests : TestBase
         var operation = document.Operation("/items/{id}/close", "post");
 
         operation["requestBody"].Should().BeNull();
+        ((string?)operation["parameters"]!.AsArray().Should().ContainSingle().Which!["name"]).Should().Be("id");
+        document["components"]!["schemas"]!.AsObject().Should().NotContainKey("CloseItem");
         operation["responses"]!.ExactStatusCodes().Should().Contain("204").And.NotContain("200");
     }
 
@@ -173,6 +237,22 @@ public sealed record DeleteItem(string Id) : IRequest;
 
 public sealed record ItemName(string Name);
 
-public sealed record RenameItem(string Id, ItemName Body) : IRequest<Result<ItemView>>;
+/// <summary>Renames an item.</summary>
+/// <param name="Id">The item to rename.</param>
+/// <param name="Name">The new name.</param>
+public sealed record RenameItem(string Id, string Name) : IRequest<Result<ItemView>>;
+
+public sealed record RenameMarkedItem(string Id, [FromBody] ItemName Body) : IRequest<Result<ItemView>>;
+
+public sealed record PlaceItem(int Shelf, string Name) : IRequest;
+
+public sealed class RenameItemValidator : AbstractValidator<RenameItem>
+{
+    public RenameItemValidator()
+    {
+        RuleFor(x => x.Id).MaximumLength(8);
+        RuleFor(x => x.Name).MaximumLength(40);
+    }
+}
 
 public sealed record CloseItem(string Id) : IRequest;

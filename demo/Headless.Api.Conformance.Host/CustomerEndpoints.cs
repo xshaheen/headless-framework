@@ -92,8 +92,8 @@ public sealed record GetCustomer(Guid Id) : IRequest<Result<CustomerView>>;
 
 public sealed record CreateCustomer(string Name, string[] Tags) : IRequest<Result<CustomerView>>;
 
-/// <summary>The id comes from the route, and <paramref name="Details"/> is the JSON body.</summary>
-public sealed record UpdateCustomer(Guid Id, CustomerDetails Details) : IRequest<Result<CustomerView>>;
+/// <summary>The id comes from the route, and the rest is the JSON body.</summary>
+public sealed record UpdateCustomer(Guid Id, string Name, string[] Tags) : IRequest<Result<CustomerView>>;
 
 public sealed record ArchiveCustomer(Guid Id) : IRequest;
 
@@ -138,8 +138,8 @@ public sealed class UpdateCustomerHandler(CustomerStore store, IIfMatchContext i
         var customer = store.Update(request.Id, ifMatch.GetRequiredEntityTag(), current =>
             current with
             {
-                Name = request.Details.Name,
-                Tags = request.Details.Tags,
+                Name = request.Name,
+                Tags = request.Tags,
             }
         );
 

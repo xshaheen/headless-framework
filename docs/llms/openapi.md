@@ -74,6 +74,8 @@ app.MapScalarOpenApi();
 | Schema | Numbers become plain `integer` or `number`. The Headless web JSON options read numbers from strings, so the native generator writes `["integer", "string"]` plus a digits pattern. The string alternative and its pattern are removed, except where `JsonNumberHandling.WriteAsString` applies (property, declaring type, or options), because those numbers are written as strings |
 | Schema | FluentValidation rules become constraints (see below) |
 | Schema | Every non-nullable property joins the object's `required` set |
+| Schema and operation | A member that a mapped request takes from the route (`RenameOrder(Guid Id, string Name)` on `PUT /orders/{id}`) becomes a path parameter with its comment and validation rules, and leaves the body schema. It stays in the schema while another endpoint reads the same request with that member in the body |
+| Operation | The JSON body of a mapped request (`MapPost<PlaceOrder>(...)`) is required and never nullable, because the endpoint answers a missing or `null` body with 400 |
 | Operation | A member typed by a generic type parameter, in every response and JSON body schema, follows the annotation of the type argument where the type is used: `DataEnvelope<User>` publishes `data` as non-nullable and required, `DataEnvelope<User?>` as nullable, each in its own component (see below) |
 | Operation | Operation ids: an explicit `[OperationId]` or `WithOperationId(...)` first, then one for each operation the native generator leaves unnamed |
 | Operation | `deprecated` from `[Obsolete]`. Parameter descriptions from model metadata |

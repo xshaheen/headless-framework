@@ -229,6 +229,9 @@ public static class SetupHeadlessOpenApi
         options.AddSchemaTransformer(new NumberSchemaTransformer());
         options.AddSchemaTransformer(fluentValidation);
         options.AddSchemaTransformer(new RequiredSchemaTransformer());
+        // After the rules and the required list, so a member it leaves out stays out.
+        var routeBoundMembers = new RouteBoundMembersTransformer();
+        options.AddSchemaTransformer(routeBoundMembers);
         var fileResponse = new FileResponseTransformer();
         options.AddSchemaTransformer(fileResponse);
 
@@ -239,6 +242,7 @@ public static class SetupHeadlessOpenApi
         options.AddOperationTransformer(new OperationIdTransformer());
         options.AddOperationTransformer(_XmlComments);
         options.AddOperationTransformer(fluentValidation);
+        options.AddOperationTransformer(routeBoundMembers);
         options.AddOperationTransformer(new ApiExtraInformationTransformer());
         options.AddOperationTransformer(new CamelCaseQueryParameterTransformer());
         options.AddOperationTransformer(new UnauthorizedResponseTransformer());
@@ -319,6 +323,9 @@ public static class SetupHeadlessOpenApi
         );
         services.TryAddEnumerable(
             ServiceDescriptor.Transient<IApiDescriptionProvider, BinderNameDescriptionProvider>()
+        );
+        services.TryAddEnumerable(
+            ServiceDescriptor.Transient<IApiDescriptionProvider, RouteBoundMembersDescriptionProvider>()
         );
     }
 }

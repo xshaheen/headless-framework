@@ -49,13 +49,16 @@ ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `Re
 - **Never return a raw `Result<T>` or `Result` from a handler.** ASP.NET Core cannot turn it into a response. Return `result.ToHttpResult()`, `ToCreatedHttpResult(...)`, or `ToAcceptedHttpResult()`. The build warns about a raw result in every project that reaches `Headless.Checks`, also through another package. [HE004](../diagnostics.md#he004) lists the handlers the rule cannot see and what each of those routes answers.
 - **No envelope-specific dispatch.** A handler that returns `Result<DataEnvelope<T>>`, `Result<CollectionEnvelope<T>>`, or `Result<MessageEnvelope>` gets that envelope as the 200 body and the OpenAPI schema.
 - **The endpoint methods take the `IRequest` of `Headless.Mediator` only.** A message type of another mediator library does not compile with them.
-- **The endpoint methods choose where a request binds from.** ASP.NET Core does the binding.
+- **The endpoint methods choose where a request binds from.** Write the request as one flat record.
   - GET and DELETE bind every member from the route and the query string, as `[AsParameters]` does.
-  - POST, PUT, and PATCH read the whole request as the JSON body, as for `CreateOrder(string Name)` on `POST /orders`.
-  - A write binds member by member instead when its pattern names a member, when a member has a binding attribute such as `[FromQuery]`, or when the request has no members. For `RenameOrder(Guid Id, RenameOrderBody Body)` on `PUT /orders/{id}`, `Id` comes from the route and `Body` is the JSON body. A missing, empty, or `null` body answers 400 unless the member is nullable. A request with no complex member reads no body, so it suits `POST /orders/{id}/archive`.
-- **A write that would lose a value fails when the app builds its endpoints.** `InvalidOperationException` names the member in both cases:
-  - The prefix of a route group names a member of a request that is read from the body. Move that parameter from the group into the pattern of the endpoint.
-  - A text or number member of a write bound member by member is neither in the route nor marked. Move it into the body member, or mark it `[FromQuery]`. Mark an array the same way, because on a write ASP.NET Core reads an unmarked array from the body. Two complex members fail too.
+  - POST, PUT, and PATCH bind the request from the JSON body, except that a member the route names comes from the route. `RenameOrder(Guid Id, string Name)` on `PUT /orders/{id}` takes `Id` from the route and reads `{ "name": "..." }`. A parameter in the prefix of a route group counts too.
+  - The route wins. An `id` the client also sends in the body is ignored, so a caller cannot change one order through the address of another.
+  - A route value is read as JSON reads the member's type. A value the member cannot hold answers 400, and an enum takes the names a JSON body takes. An optional route value (`{id?}`) that the URL leaves out binds a nullable member as `null`, never as the value the body sends.
+  - A request whose members are all in the route reads no body, so it suits `POST /orders/{id}/archive`. Any other write needs a JSON body: a missing, empty, or `null` one answers 400, and another content type answers 415.
+- **A binding attribute turns the flat rule off for the whole request.** With `[FromQuery]`, `[FromHeader]`, `[FromRoute]`, or `[FromBody]` on any member of a write, ASP.NET Core binds each member from its own source. Use it to keep the JSON of a request that holds its body in one member: in `RenameOrder(Guid Id, [FromBody] RenameOrderBody Body)`, `Body` is the whole JSON body. Without the attribute, the client has to send `{ "body": { ... } }`.
+- **A write that would lose a value fails when the app builds its endpoints.** `InvalidOperationException` names the member in each case:
+  - The JSON contract leaves out a member that the route names, because of `[JsonIgnore]`, or a custom `JsonConverter` reads the whole request.
+  - A text or number member of a write with a binding attribute is neither in the route nor marked. Move it into the `[FromBody]` member, or mark it `[FromQuery]`. Mark an array the same way, because on a write ASP.NET Core reads an unmarked array from the body. Two complex members fail too.
 - **`RunToCompletion()` stops at the handler.** Reading the request body still stops when the client disconnects, and the handler does not run then. A request timeout has no effect once the handler runs, so give a call that can hang its own timeout. Take the `CancellationToken` as a handler parameter: one held inside an `[AsParameters]` type throws `InvalidOperationException` when the app builds its endpoints. `MapControllers().RunToCompletion()` covers every MVC action. For one action, pass `CancellationToken.None` to the calls that must finish.
 - **`TreatBlankFormValuesAsMissing()` cannot tell a cleared field from an absent one.** Leave it off where a client clears a value by sending it empty. An item of a collection whose fields are all blank stays as it was sent, because ASP.NET Core reads a collection up to its first missing index, so a blank `Ids[0]` of a `List<int>` still answers 400. A blank constructor parameter of a form type answers 400 even when it is nullable or has a default, as long as another field of its object is sent, because ASP.NET Core requires every one of an object it creates: declare the optional fields of a positional record as properties (`record Profile(string Name) { public string? Nickname { get; init; } }`). An object whose fields are all blank is usually `null`. ASP.NET Core can still create one that holds a collection, directly or in a nested object, for example from a blank item (`Filter.Tags[0]=`) or for an `IFormFileCollection`, which it binds without any file. Such an object answers 400 when a member it requires is blank, and a nullable property marked `required` is one. So in an optional object that holds a collection, declare every other member as a nullable property and mark none of them as required. Without the convention, a form in which no field matches a form parameter passes `null` to the handler, even when the parameter is non-nullable. With it, that request answers 400. An endpoint that reads `HttpRequest.Form` or the body itself is left alone.
 - **A failed result's `Value` is `null`.** The problem body exists only once the result executes against a request. To assert a failure's body in a test, execute the result against an `HttpContext`.
@@ -92,7 +95,7 @@ orders.MapGet<GetOrder>("/{id:guid}").WithEntityTag();
 orders.MapPost<CreateOrder>("/").Created((OrderView order) => $"/orders/{order.Id}");
 orders.MapDelete<DeleteOrder>("/{id:guid}");
 
-// Id binds from the route and Body from the JSON body.
+// Id comes from the route and Name from the JSON body.
 orders.MapPut<RenameOrder>("/{id:guid}");
 
 // A write with only a route value reads no body, and finishes even when the client disconnects.
@@ -131,9 +134,7 @@ public sealed record CreateOrder(string Name) : IRequest<Result<OrderView>>;
 
 public sealed record DeleteOrder(Guid Id) : IRequest;
 
-public sealed record RenameOrderBody(string Name);
-
-public sealed record RenameOrder(Guid Id, RenameOrderBody Body) : IRequest;
+public sealed record RenameOrder(Guid Id, string Name) : IRequest;
 
 public sealed record ArchiveOrder(Guid Id) : IRequest;
 
@@ -242,7 +243,7 @@ builder.Services.AddHeadlessMinimalApiEntityTagConcurrency(options =>
 - Single-error results (`InvalidRequestError`, `NotFoundError`, `ConflictError`, `UnauthenticatedError`, `ForbiddenError`, `PreconditionFailedError`, `RateLimitedError`, `UnavailableError`, and your own types derived from them) write their localized message (after `IErrorDescriptionLocalizer`) as the problem `detail`. Returning an error and throwing it produce, for a client that accepts JSON, the same status, body, and `Retry-After` header ([the response of each error kind](errors-and-localization.md#map-your-own-exceptions-and-errors)). Both 503 forms carry `Cache-Control: no-store`. ASP.NET Core's exception middleware marks every other thrown error response `no-store` too; every other returned error gets the caching of any other response: the endpoint's own cache headers, or the no-cache header `UseHeadless()` adds when there are none.
 - A `ValidationError` answers with camelCase field paths, as a FluentValidation failure does: `Error.Validation((nameof(request.Name), "..."))` writes `errors.name`.
 - For a client whose `Accept` header allows no JSON, a returned error keeps its status. So does a thrown one, with your `ExceptionHandlerPath` page when you set one.
-- An empty body on a write that reads its whole request from the body, or a JSON `null`, answers a 400 problem before the mediator runs. A body that is not valid JSON gets ASP.NET Core's bare 400, which `UseStatusCodesRewriter()` turns into a problem.
+- An empty body on a write that reads one, or a JSON `null`, answers a 400 problem before the mediator runs. A body that is not valid JSON gets ASP.NET Core's bare 400, which `UseStatusCodesRewriter()` turns into a problem.
 - `ValidateArguments()` runs every validator of every validated argument in turn, each with its own validation context, and returns all failures as one 422. An optional argument the request omitted is skipped.
 - The entity-tag filters write an `ETag` for a successful `IHasEntityTag` result, or for a `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` whose value implements `IHasEntityTag`. They reject a missing or invalid `If-Match` before the handler runs, with the responses listed under [ETag concurrency](#etag-concurrency).
 - On an endpoint that carries `RequireIfMatchAttribute` only as metadata, the `If-Match` check runs after the authorization middleware and before the handler's arguments bind, so a request that also has a malformed body answers 428 rather than 400. `.RequireIfMatch()` checks after binding, as endpoint filters do.
@@ -294,7 +295,7 @@ A controller action moved to a Minimal API endpoint keeps its route but not all 
 | Operation id | `{Controller}_{Action}`, or the `[HttpGet(Name = ...)]` route name | The request or handler method name (`GetOrder`), or method plus path for a lambda (`GetOrdersById`), so every generated client method is renamed | `.WithOperationId("Orders_Get")` with the old id. Never `WithName`: see below |
 | Missing query value | `[FromQuery]` binds the default, a property initializer included | `[AsParameters]` answers 400 when a non-nullable member is missing, even one a property initializer sets | Make the member nullable (`int? Size`), or give a positional record's constructor parameter a default (`int Take = 20`). [`EndpointAssertions`](../testing.md#request-binding) names every default that is ignored |
 | Query collections | `List<T>` and `IReadOnlyCollection<T>` bind repeated values | `List<T>`, `IReadOnlyList<T>`, and `IReadOnlyCollection<T>` fail with `InvalidOperationException` when the app builds its endpoints, so the endpoint never serves. `IEnumerable<T>` starts but binds an empty sequence whatever the query holds | Declare an array (`string[] Tags`). A missing array binds empty, not 400. On POST, PUT, and PATCH mark it `[FromQuery]`, or it binds from the JSON body |
-| Route value and JSON body in one request | `[FromRoute]` and `[FromBody]` members | A handler takes them as separate parameters | `MapPut<RenameOrder>("/{id}")`, `MapPost`, or `MapPatch` for a request whose member the pattern names: that member comes from the route, and the member of a complex type is the body |
+| Route value and JSON body in one request | `[FromRoute]` and `[FromBody]` members | A handler takes them as separate parameters | `MapPut<RenameOrder>("/{id}")`, `MapPost`, or `MapPatch` with one flat request: a member the route names comes from the route, and the others from the JSON body. Keep `[FromBody]` on a member that is the whole body |
 | Blank form value | An empty text input binds `null` | An empty text input binds `""`, and an empty number or date answers 400 | `.TreatBlankFormValuesAsMissing()` on the endpoint or group |
 | Missing form value | `[FromForm]` binds the default, a property initializer included | Answers 400 for a missing `required` member and for every missing constructor parameter, even a nullable or defaulted one, once any field of that object is sent. Any other member binds `null` or zero, never its initializer | Declare an optional field as a nullable property without `required`, not as a positional record parameter, and apply its default where the value is read. Nested types, `required` members, lists of records, and `IFormFile` members all bind, so keep the form type's shape. Take the form type as a parameter of the handler: as a member of an `[AsParameters]` type it fails when the app builds its endpoints |
 | Form limits | `[RequestFormLimits(...)]` on the action. A form over them answers 400 | Per-endpoint limits come from endpoint metadata. A form over them answers a 413 `payload-too-large` problem, as [Map your own exceptions and errors](errors-and-localization.md#map-your-own-exceptions-and-errors) describes | `.WithFormOptions(...)` on the endpoint with the same limits |
@@ -312,8 +313,8 @@ A controller action moved to a Minimal API endpoint keeps its route but not all 
 ```csharp
 public sealed record ListOrders(int? Size, string[] Statuses, int Page = 1);
 
-// The id comes from the route and Body from the request.
-public sealed record RenameOrder(Guid Id, RenameOrderBody Body) : IRequest<Result<OrderView>>;
+// The id comes from the route and the rest from the JSON body.
+public sealed record RenameOrder(Guid Id, string Name) : IRequest<Result<OrderView>>;
 
 var orders = app.MapGroup("/orders").ValidateArguments();
 
