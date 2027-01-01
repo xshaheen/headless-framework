@@ -4,7 +4,9 @@ using System.Data.Common;
 using System.Net;
 using System.Net.Sockets;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 
 #pragma warning disable MA0015 // Specify the parameter name in ArgumentException
 namespace Tests.CircuitBreaker;
@@ -63,6 +65,22 @@ public sealed class CircuitBreakerDefaultsTests : TestBase
         CircuitBreakerDefaults.IsTransient(new TestDbException(providerTransient)).Should().Be(providerTransient);
     }
 
+    [Fact]
+    public void unavailable_exception_is_transient()
+    {
+        CircuitBreakerDefaults.IsTransient(new UnavailableException(Error.Unavailable())).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void rollback_only_exception_is_transient_only_when_the_joined_block_was_unavailable(bool unavailable)
+    {
+        Error error = unavailable ? Error.Unavailable() : Error.Conflict("order:closed", "The order is closed.");
+
+        CircuitBreakerDefaults.IsTransient(new UnitOfWorkRollbackOnlyException(error)).Should().Be(unavailable);
+    }
+
     private sealed class TestDbException(bool isTransient) : DbException("store unavailable")
     {
         public override bool IsTransient { get; } = isTransient;
@@ -116,6 +134,15 @@ public sealed class CircuitBreakerDefaultsTests : TestBase
         cts.Cancel();
 
         var ex = new TaskCanceledException("cancelled", null, cts.Token);
+
+        CircuitBreakerDefaults.IsTransient(ex).Should().BeFalse();
+    }
+
+    [Fact]
+    public void rate_limited_exception_is_not_transient()
+    {
+        // The dependency is up and answered, so pausing the consumer would add nothing to the wait it asked for.
+        var ex = new RateLimitedException(Error.RateLimited(TimeSpan.FromSeconds(5)));
 
         CircuitBreakerDefaults.IsTransient(ex).Should().BeFalse();
     }

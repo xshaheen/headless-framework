@@ -367,7 +367,7 @@ setup.Options.CircuitBreaker.IsTransientException = ex =>
     CircuitBreakerDefaults.IsTransient(ex) || ex is MyCustomTransientException;
 ```
 
-`CircuitBreakerDefaults.IsTransient` covers `TimeoutException`, `HttpRequestException` (5xx), `SocketException`, `BrokerConnectionException`, `TaskCanceledException` (timeout only), and a database fault that is transient: an unreachable, overloaded, or failing-over PostgreSQL, SQL Server, or SQLite database, including a dropped or refused SQL Server connection. A delivery whose inbox row cannot be written is reported too, so a lasting messaging-storage outage pauses the client.
+`CircuitBreakerDefaults.IsTransient` covers `TimeoutException`, `HttpRequestException` (5xx), `SocketException`, `BrokerConnectionException`, `TaskCanceledException` (timeout only), an `UnavailableError` that a consumer returns or throws, and a database fault that is transient: an unreachable, overloaded, or failing-over PostgreSQL, SQL Server, or SQLite database, including a dropped or refused SQL Server connection. A delivery whose inbox row cannot be written is reported too, so a lasting messaging-storage outage pauses the client. A `RateLimitedError` does not count, because the dependency is up and the retry already waits as long as it asked.
 
 ### Observe and control
 

@@ -235,6 +235,37 @@ public sealed class SubscribeExecutorCircuitBreakerTests : TestBase
             );
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_report_an_unavailable_error_as_one_the_circuit_counts(bool thrown)
+    {
+        // given
+        var error = Error.Unavailable();
+        var invoker = Substitute.For<ISubscribeInvoker>();
+        invoker
+            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
+            .Returns<Task<ConsumerExecutedResult>>(_ =>
+                thrown
+                    ? Task.FromException<ConsumerExecutedResult>(new UnavailableException(error))
+                    : Task.FromResult(new ConsumerExecutedResult(null, null, "msg-1", null, null) { Error = error })
+            );
+        var (executor, cbMock) = _CreateExecutor(invoker, _CreateStorage());
+
+        // when
+        await executor.ExecuteAsync(_CreateMediumMessage(), _EmptyScope, _CreateDescriptor(), AbortToken);
+
+        // then
+        await cbMock
+            .Received(1)
+            .ReportFailureAsync(
+                _CircuitKey,
+                0,
+                Arg.Is<Exception>(e => CircuitBreakerDefaults.IsTransient(e)),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
     [Fact]
     public async Task should_still_persist_db_state_when_circuit_breaker_is_wired()
     {
