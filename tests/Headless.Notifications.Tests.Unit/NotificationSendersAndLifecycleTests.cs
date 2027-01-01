@@ -746,7 +746,8 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
     private static ServiceProvider _BuildProvider(
         INotificationRenderer? renderer,
         INotificationChannelSender? customSender = null,
-        int maxAttempts = 5
+        int maxAttempts = 5,
+        TimeSpan? abandonmentTimeout = null
     )
     {
         var services = new ServiceCollection();
@@ -756,7 +757,11 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         {
             setup.UseInMemory();
             setup.UseMessagingDelivery();
-            setup.ConfigureOptions(o => o.MaxAttempts = maxAttempts);
+            setup.ConfigureOptions(o =>
+            {
+                o.MaxAttempts = maxAttempts;
+                o.AbandonmentTimeout = abandonmentTimeout ?? o.AbandonmentTimeout;
+            });
 
             if (renderer is not null)
             {
@@ -1080,12 +1085,84 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
                 new NotificationsOptions
                 {
                     SendLeaseDuration = TimeSpan.FromMinutes(2),
-                    AbandonmentTimeout = TimeSpan.FromMinutes(3),
+                    AbandonmentTimeout = TimeSpan.FromMinutes(5),
                     MaxAttempts = 5,
                 }
             )
             .IsValid.Should()
             .BeTrue();
+    }
+
+    // A provider's wait skips the immediate retry, so every attempt after the first can wait its full delay plus the 20% jitter.
+    [Theory]
+    [InlineData(2, 36)]
+    [InlineData(5, 288)]
+    public void should_reject_an_abandonment_timeout_no_longer_than_the_last_delay_the_attempts_allow(
+        int maxAttempts,
+        int seconds
+    )
+    {
+        var options = new NotificationsOptions
+        {
+            SendLeaseDuration = TimeSpan.FromSeconds(20),
+            AbandonmentTimeout = TimeSpan.FromSeconds(seconds),
+            MaxAttempts = maxAttempts,
+        };
+        var validator = new NotificationsOptionsValidator();
+
+        var error = validator
+            .Validate(options)
+            .Errors.Should()
+            .ContainSingle(static failure => failure.PropertyName == nameof(NotificationsOptions.AbandonmentTimeout))
+            .Subject;
+        error.ErrorMessage.Should().Contain(nameof(NotificationsOptions.AbandonmentTimeout));
+        error.ErrorMessage.Should().Contain(nameof(NotificationsOptions.MaxAttempts));
+
+        options.AbandonmentTimeout += TimeSpan.FromSeconds(1);
+        validator
+            .Validate(options)
+            .Errors.Should()
+            .NotContain(static failure => failure.PropertyName == nameof(NotificationsOptions.AbandonmentTimeout));
+    }
+
+    [Theory]
+    [InlineData(90, 90)]
+    [InlineData(900, 300)]
+    public async Task should_signal_the_wait_a_sender_reports_up_to_half_of_the_abandonment_timeout(
+        int reportedSeconds,
+        int signalledSeconds
+    )
+    {
+        var sender = Substitute.For<INotificationChannelSender>();
+        sender.Channel.Returns(NotificationChannels.Email);
+        sender
+            .SendAsync(
+                Arg.Any<NotificationRenderContext>(),
+                Arg.Any<RenderedNotification>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                ValueTask.FromResult(
+                    NotificationChannelSendResult.Retry("RateLimited", "slow down") with
+                    {
+                        RetryAfter = TimeSpan.FromSeconds(reportedSeconds),
+                    }
+                )
+            );
+        await using var provider = _BuildProvider(
+            new DelegateNotificationRenderer(
+                static (_, _) => ValueTask.FromResult(RenderedNotification.ForCustom("body"))
+            ),
+            sender,
+            abandonmentTimeout: TimeSpan.FromMinutes(10)
+        );
+        var (executor, _, message) = await _InsertAndCreateMessageAsync(provider);
+
+        var act = async () => await executor.ExecuteAsync(message, AbortToken);
+
+        (await act.Should().ThrowAsync<NotificationRetryableSendException>())
+            .Which.RetryAfter.Should()
+            .Be(TimeSpan.FromSeconds(signalledSeconds));
     }
 
     [Fact]

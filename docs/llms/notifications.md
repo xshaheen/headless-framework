@@ -178,6 +178,19 @@ When the database is down, writing the outcome can fail too. The worker tries th
 | `Unknown` | Ambiguous failure after the send started (timeout, mid-flight cancellation, unclassified transport error, or expired active lease swept) | Never |
 | `Denied` | The policy denied the channel at dispatch or before the send, or the recipient or address no longer exists (`DenialReason` recorded) | No |
 
+### A wait the provider asks for
+
+When an email or push provider says how long to wait, the next attempt starts no earlier, under both deliveries. The immediate retry does not run before the wait ends. Two limits apply: 15 minutes, the longest delay of the delivery's failure policy, and half of `AbandonmentTimeout`, so the sweep never fails a send that is still waiting. The SMS contract reports no wait, so an SMS retry uses the policy's own delays.
+
+Your own `INotificationChannelSender` reports a wait with `NotificationChannelSendResult.RetryAfter`:
+
+```csharp
+return NotificationChannelSendResult.Retry("RateLimited", "The gateway is busy.") with
+{
+    RetryAfter = TimeSpan.FromSeconds(90),
+};
+```
+
 ### Failure codes and provider text
 
 A failed send has two codes, because a provider can accept a message and lose it later:
@@ -311,7 +324,7 @@ Set `NotificationsOptions` with `setup.ConfigureOptions()` (binding `Headless:No
 | `NotificationsOptions` | Default | Range / Rules |
 | --- | --- | --- |
 | `SendLeaseDuration` | 2 minutes | `(0, 1 hour]` |
-| `AbandonmentTimeout` | 1 hour | `<= 30 days`; must exceed both `SendLeaseDuration` and the maximum delayed retry backoff for `MaxAttempts` (up to 15 minutes at `MaxAttempts >= 8`) |
+| `AbandonmentTimeout` | 1 hour | `<= 30 days`; must exceed both `SendLeaseDuration` and the longest retry delay that `MaxAttempts` allows: 36 seconds at 2 attempts, 4 minutes 48 seconds at 5, and 15 minutes at 7 or more, jitter included. A wait a provider asks for counts for at most half of it |
 | `MaxAttempts` | `5` | `1..20` |
 | `SweepBatchSize` | `100` | `1..1000` |
 | `GenerateCallbackTokens` | `true` | Generates 192-bit URL-safe random token per enqueued send |

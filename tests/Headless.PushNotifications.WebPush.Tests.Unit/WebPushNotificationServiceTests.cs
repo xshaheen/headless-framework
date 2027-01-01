@@ -235,6 +235,7 @@ public sealed class WebPushNotificationServiceTests : TestBase
         response.IsFailed().Should().BeTrue();
         response.FailureKind.Should().Be(expectedKind);
         response.FailureCode.Should().Be(((int)statusCode).ToString(CultureInfo.InvariantCulture));
+        response.RetryAfter.Should().Be(TimeSpan.FromSeconds(60));
         handler.Requests.Should().ContainSingle();
     }
 
@@ -272,6 +273,7 @@ public sealed class WebPushNotificationServiceTests : TestBase
 
         longDateResponse.IsFailed().Should().BeTrue();
         longDateResponse.FailureKind.Should().Be(PushFailureKind.RateLimited);
+        longDateResponse.RetryAfter.Should().Be(TimeSpan.FromSeconds(60));
         longDateHandler.Requests.Should().ContainSingle();
 
         // Retry-After date with no Date header (unknown wait)
@@ -301,6 +303,7 @@ public sealed class WebPushNotificationServiceTests : TestBase
 
         missingDateResponse.IsFailed().Should().BeTrue();
         missingDateResponse.FailureKind.Should().Be(PushFailureKind.Transient);
+        missingDateResponse.RetryAfter.Should().BeNull("nothing in the response can measure the date");
         missingDateHandler.Requests.Should().ContainSingle();
     }
 

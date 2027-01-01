@@ -134,6 +134,7 @@ public sealed class FcmFailureClassificationTests : TestBase
             result.FailureKind.Should().Be(kind);
             result.IsRetryable.Should().BeTrue();
             result.RetryAfter.Should().Be(TimeSpan.FromSeconds(expectedRetryAfterSeconds));
+            result.Response.RetryAfter.Should().Be(TimeSpan.FromSeconds(expectedRetryAfterSeconds));
         }
 
         _rig.Http.Requests.Should().HaveCount(2);

@@ -89,6 +89,13 @@ public sealed record NotificationChannelSendResult
     /// </summary>
     public string? ProviderErrorText { get; init; }
 
+    /// <summary>
+    /// Gets how long the provider asked to wait before the next attempt, or <see langword="null"/> when it did not say.
+    /// Read only on <see cref="NotificationChannelSendOutcome.Retrying"/>: the next attempt starts no earlier, up to the
+    /// longest delay of the delivery's failure policy and half of <c>NotificationsOptions.AbandonmentTimeout</c>.
+    /// </summary>
+    public TimeSpan? RetryAfter { get; init; }
+
     /// <summary>Gets why the send was stopped on <see cref="NotificationChannelSendOutcome.Denied"/>.</summary>
     public string? DenialReason { get; init; }
 

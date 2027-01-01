@@ -384,8 +384,22 @@ internal sealed class NotificationSendExecutor(
 
         if (canRetry && recorded)
         {
-            throw new NotificationRetryableSendException(sendId, send.Key.Channel, result.FailureKind);
+            throw new NotificationRetryableSendException(
+                sendId,
+                send.Key.Channel,
+                result.FailureKind,
+                _LimitRetryAfter(result.RetryAfter, resolver.CurrentOptions.AbandonmentTimeout)
+            );
         }
+    }
+
+    // The sweep fails a row that stays Retrying for the abandonment timeout, so a provider's wait takes at most half of
+    // it and leaves the other half for the queue to start the attempt.
+    private static TimeSpan? _LimitRetryAfter(TimeSpan? retryAfter, TimeSpan abandonmentTimeout)
+    {
+        var limit = abandonmentTimeout / 2;
+
+        return retryAfter > limit ? limit : retryAfter;
     }
 
     private static NotificationChannelSendResult _ThrownBySender(string failureKind, Exception exception)

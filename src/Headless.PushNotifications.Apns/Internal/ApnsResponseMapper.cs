@@ -62,24 +62,33 @@ internal static class ApnsResponseMapper
     )
     {
         var failureKind = status == HttpStatusCode.OK ? null : ApnsFailureClassifier.Classify(status, error.Reason);
+        TimeSpan? retryAfter = failureKind switch
+        {
+            ApnsFailureKind.ServerError => _ServerRetryAfter,
+            // A 429 waits only as long as APNs says: Apple's response-header table does not list Retry-After,
+            // so a missing header leaves the delay to the caller.
+            ApnsFailureKind.Throttled => error.RetryAfter,
+            _ => null,
+        };
 
         return new ApnsSendResult
         {
-            Response = Map(deviceToken, apnsId, status, error.Reason, treatBadDeviceTokenAsUnregistered, failureKind),
+            Response = Map(
+                deviceToken,
+                apnsId,
+                status,
+                error.Reason,
+                treatBadDeviceTokenAsUnregistered,
+                failureKind,
+                retryAfter
+            ),
             StatusCode = status,
             Reason = error.Reason,
             ApnsId = apnsId,
             UniqueId = string.IsNullOrWhiteSpace(uniqueId) ? null : uniqueId,
             InvalidSince = status == HttpStatusCode.Gone ? _FromUnixMilliseconds(error.Timestamp) : null,
             FailureKind = failureKind,
-            RetryAfter = failureKind switch
-            {
-                ApnsFailureKind.ServerError => _ServerRetryAfter,
-                // A 429 waits only as long as APNs says: Apple's response-header table does not list Retry-After,
-                // so a missing header leaves the delay to the caller.
-                ApnsFailureKind.Throttled when error.RetryAfter is { } retryAfter => retryAfter,
-                _ => null,
-            },
+            RetryAfter = retryAfter,
         };
     }
 
@@ -89,7 +98,8 @@ internal static class ApnsResponseMapper
         HttpStatusCode status,
         string? reason,
         bool treatBadDeviceTokenAsUnregistered,
-        ApnsFailureKind? apnsFailureKind = null
+        ApnsFailureKind? apnsFailureKind = null,
+        TimeSpan? retryAfter = null
     )
     {
         if (status == HttpStatusCode.OK)
@@ -123,7 +133,13 @@ internal static class ApnsResponseMapper
                 ? PushFailureKind.Unknown
                 : ToPushFailureKind(classified);
 
-        return PushNotificationResponse.Failed(deviceToken, DescribeRejection(status, reason), pushFailureKind, reason);
+        return PushNotificationResponse.Failed(
+            deviceToken,
+            DescribeRejection(status, reason),
+            pushFailureKind,
+            reason,
+            retryAfter
+        );
     }
 
     public static PushFailureKind ToPushFailureKind(ApnsFailureKind? kind)

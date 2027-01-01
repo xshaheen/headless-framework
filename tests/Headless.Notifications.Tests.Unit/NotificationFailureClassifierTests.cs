@@ -66,6 +66,27 @@ public sealed class NotificationFailureClassifierTests : TestBase
     }
 
     [Fact]
+    public void should_keep_the_wait_a_provider_asks_for_on_a_retryable_failure()
+    {
+        var wait = TimeSpan.FromSeconds(90);
+
+        NotificationFailureClassifier
+            .ClassifyEmail(SendSingleEmailResponse.Failed("busy", EmailFailureKind.RateLimited, wait))
+            .RetryAfter.Should()
+            .Be(wait);
+        NotificationFailureClassifier
+            .ClassifyPush(
+                PushNotificationResponse.Failed("client-1", "busy", PushFailureKind.RateLimited, retryAfter: wait)
+            )
+            .RetryAfter.Should()
+            .Be(wait);
+        NotificationFailureClassifier
+            .ClassifyPush(PushNotificationResponse.Failed("client-1", "busy", PushFailureKind.RateLimited))
+            .RetryAfter.Should()
+            .BeNull();
+    }
+
+    [Fact]
     public void should_classify_unregistered_push_response_as_permanent_failure()
     {
         var response = PushNotificationResponse.Unregistered("dead-token");

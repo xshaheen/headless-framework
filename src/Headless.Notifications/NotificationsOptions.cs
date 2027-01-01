@@ -27,7 +27,8 @@ public sealed class NotificationsOptions
     /// <summary>
     /// Gets or sets how long an unclaimed <see cref="NotificationSendStatus.Pending"/> or
     /// <see cref="NotificationSendStatus.Retrying"/> row may remain idle before the sweep marks it
-    /// <see cref="NotificationSendStatus.Failed"/>. Defaults to 1 hour.
+    /// <see cref="NotificationSendStatus.Failed"/>. Defaults to 1 hour. It must exceed the longest delay before a retry
+    /// that <see cref="MaxAttempts"/> allows, and a wait a provider asks for counts for at most half of it.
     /// </summary>
     public TimeSpan AbandonmentTimeout { get; set; } = TimeSpan.FromHours(1);
 
@@ -119,7 +120,7 @@ internal sealed class NotificationsOptionsValidator : AbstractValidator<Notifica
 
         RuleFor(x => x.AbandonmentTimeout)
             .Must(static (options, timeout) => timeout > _MaxDelayedRetryDelay(options.MaxAttempts))
-            .When(x => x.MaxAttempts is >= 3 and <= 20)
+            .When(x => x.MaxAttempts is >= 2 and <= 20)
             .WithMessage(static x =>
                 string.Create(
                     CultureInfo.InvariantCulture,
@@ -169,7 +170,8 @@ internal sealed class NotificationsOptionsValidator : AbstractValidator<Notifica
 
     private static TimeSpan _MaxDelayedRetryDelay(int maxAttempts)
     {
-        var delayedRetries = maxAttempts - 1 - _DispatchPolicy.ImmediateRetries;
+        // A provider's wait skips the immediate retry, so every attempt after the first can be a delayed one.
+        var delayedRetries = maxAttempts - 1;
         if (delayedRetries <= 0)
         {
             return TimeSpan.Zero;

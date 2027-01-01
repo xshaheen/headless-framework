@@ -142,7 +142,7 @@ internal sealed class WebPushNotificationService(
                 .ConfigureAwait(false);
 
             statusCode = (int)httpResponse.StatusCode;
-            response = _MapHttpResponse(clientIdentifier, httpResponse.StatusCode);
+            response = _MapHttpResponse(clientIdentifier, httpResponse);
 
             if (response.IsUnregistered() && logger.IsEnabled(LogLevel.Information))
             {
@@ -234,8 +234,9 @@ internal sealed class WebPushNotificationService(
         return message;
     }
 
-    private static PushNotificationResponse _MapHttpResponse(string clientIdentifier, HttpStatusCode status)
+    private static PushNotificationResponse _MapHttpResponse(string clientIdentifier, HttpResponseMessage httpResponse)
     {
+        var status = httpResponse.StatusCode;
         var code = (int)status;
 
         if (code is >= 200 and <= 299)
@@ -267,7 +268,10 @@ internal sealed class WebPushNotificationService(
             clientIdentifier,
             string.Create(CultureInfo.InvariantCulture, $"Web Push service rejected the request (HTTP {code})"),
             failureKind,
-            failureCode
+            failureCode,
+            failureKind is PushFailureKind.RateLimited or PushFailureKind.Transient
+                ? SetupWebPushNotifications.GetRetryAfter(httpResponse)
+                : null
         );
     }
 
