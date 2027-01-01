@@ -339,11 +339,12 @@ The runtime records under the `Headless.Notifications` meter (`NotificationsDiag
 
 - **To count finished sends, leave out `retrying`.** A send that is retried twice and then sent adds two `retrying` attempts and one `sent`. Add `sweep.ended` for the sends no attempt finished.
 - **A send denied at dispatch is not an attempt.** `denied` counts only a send that was stopped at send time. To count the denials at dispatch, query the ledger.
+- **A send that expires before its attempt counts as `failed` with the kind `Expired`,** although the ledger's `AttemptCount` stays the same.
 - **`send.delay` includes every retry and its back-off,** and only a `sent` attempt records it. The start is the ledger row's creation time, so a dispatch inside a long unit of work also counts the time until the commit.
 - **One send can add several `delivery.updates`,** one for each status it moves through. A repeated or late callback adds nothing.
 - **`failure_kind` is the ledger's `FailureKind`,** so you can look a spike up with `INotificationLedgerInspector`. Your own channel sender must take it from a small fixed set. A value that is not a name, such as an address or a phone number, is recorded as `other`.
 
-No measurement carries a tenant, a recipient, an event id, or a reference. For numbers per tenant, use `CountAsync` with a tenant filter.
+The runtime never tags a tenant, a recipient, an event id, or a reference. The channel is recorded as your policy names it, so take channel names from a small fixed set and never build one from an address or a customer. For numbers per tenant, use `CountAsync` with a tenant filter.
 
 **Verify:** run the host with `metrics.AddNotificationsInstrumentation()` and the console or OTLP exporter, dispatch one notification, and read one `headless.notifications.send.attempts` point of `1` with your channel. In a test, record the meter with `TelemetryRecorder.ForMeterFactory(meterFactory, NotificationsDiagnostics.MeterName)` from `Headless.Testing`.
 

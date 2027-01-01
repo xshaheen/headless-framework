@@ -336,6 +336,7 @@ public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotific
         insert.Parameters.Add(new SqlParameter("cap", SqlDbType.Int) { Value = NotificationLedgerCount.DefaultCap });
         await insert.ExecuteNonQueryAsync(AbortToken);
 
+        using var probe = new CommandProbe(static () => Task.CompletedTask);
         var counts = await provider
             .GetRequiredService<INotificationLedgerInspector>()
             .CountAsync(new NotificationLedgerQuery { Tenant = NotificationTenantFilter.Of("t-cap") }, AbortToken);
@@ -343,6 +344,11 @@ public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotific
         counts.Failed.Should().Be(new NotificationLedgerCount(NotificationLedgerCount.DefaultCap, Capped: false));
         counts.Sent.Should().Be(new NotificationLedgerCount(NotificationLedgerCount.DefaultCap, Capped: true));
         counts.Total.Capped.Should().BeTrue();
+        // The same numbers come from a query that reads every row and is cut afterwards, so check the limit it sent.
+        probe
+            .CommandText!.Split("@CountLimit")
+            .Should()
+            .HaveCount(Enum.GetValues<NotificationSendStatus>().Length + 1, "every status has its own row limit");
     }
 
     [Fact]

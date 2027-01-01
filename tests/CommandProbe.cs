@@ -24,6 +24,7 @@ internal sealed class CommandProbe
     private readonly IDisposable _listeners;
     private IDisposable? _sqlClient;
     private int _fired;
+    private string? _commandText;
 
     public CommandProbe(Func<Task> action)
     {
@@ -41,6 +42,9 @@ internal sealed class CommandProbe
 
     /// <summary>Whether the action ran, so a test can tell a passing store from a probe that saw nothing.</summary>
     public bool Fired => Volatile.Read(ref _fired) == 1;
+
+    /// <summary>The text of the command that ran the action, as the store sent it.</summary>
+    public string? CommandText => Volatile.Read(ref _commandText);
 
     public void OnNext(DiagnosticListener value)
     {
@@ -77,6 +81,7 @@ internal sealed class CommandProbe
             && Interlocked.Exchange(ref _fired, 1) == 0
         )
         {
+            Volatile.Write(ref _commandText, commandText);
 #pragma warning disable VSTHRD002, MA0045 // The drivers call back synchronously, and the point is to hold them until the action ends.
             Task.Run(_action).GetAwaiter().GetResult();
 #pragma warning restore VSTHRD002, MA0045

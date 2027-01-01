@@ -249,6 +249,7 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
         insert.Parameters.AddWithValue("cap", NotificationLedgerCount.DefaultCap);
         await insert.ExecuteNonQueryAsync(AbortToken);
 
+        using var probe = new CommandProbe(static () => Task.CompletedTask);
         var counts = await provider
             .GetRequiredService<INotificationLedgerInspector>()
             .CountAsync(new NotificationLedgerQuery { Tenant = NotificationTenantFilter.Of("t-cap") }, AbortToken);
@@ -256,6 +257,11 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
         counts.Failed.Should().Be(new NotificationLedgerCount(NotificationLedgerCount.DefaultCap, Capped: false));
         counts.Sent.Should().Be(new NotificationLedgerCount(NotificationLedgerCount.DefaultCap, Capped: true));
         counts.Total.Capped.Should().BeTrue();
+        // The same numbers come from a query that reads every row and is cut afterwards, so check the limit it sent.
+        probe
+            .CommandText!.Split("@CountLimit")
+            .Should()
+            .HaveCount(Enum.GetValues<NotificationSendStatus>().Length + 1, "every status has its own row limit");
     }
 
     private async Task<long> _CountOutboxMessagesAsync(string publishedTable, Guid sendId)

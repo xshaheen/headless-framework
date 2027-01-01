@@ -159,7 +159,8 @@ internal sealed class NotificationSendExecutor(
 
         if (prepared.Stopped is { } stopped)
         {
-            await _SettleAsync(message.SendId, claim, lease, send, stopped, cancellationToken).ConfigureAwait(false);
+            await _SettleAsync(message.SendId, claim, lease, send, stopped, sinceDispatch: null, cancellationToken)
+                .ConfigureAwait(false);
             return;
         }
 
@@ -193,15 +194,13 @@ internal sealed class NotificationSendExecutor(
         }
 
         // Taken before the ledger write, which can wait out a database outage long after the provider answered.
-        var sinceDispatch = claim.SinceDispatch + Stopwatch.GetElapsedTime(claimedAt);
+        TimeSpan? sinceDispatch =
+            sendResult.Outcome == NotificationChannelSendOutcome.Sent
+                ? claim.SinceDispatch + Stopwatch.GetElapsedTime(claimedAt)
+                : null;
 
-        var recorded = await _SettleAsync(message.SendId, claim, lease, send, sendResult, cancellationToken)
+        await _SettleAsync(message.SendId, claim, lease, send, sendResult, sinceDispatch, cancellationToken)
             .ConfigureAwait(false);
-
-        if (recorded && sendResult.Outcome == NotificationChannelSendOutcome.Sent)
-        {
-            metrics.Sent(send.Key.Channel, sinceDispatch);
-        }
     }
 
     /// <summary>
@@ -358,13 +357,13 @@ internal sealed class NotificationSendExecutor(
         };
     }
 
-    /// <returns>What <see cref="_FinishAsync"/> returns.</returns>
-    private async ValueTask<bool> _SettleAsync(
+    private async ValueTask _SettleAsync(
         Guid sendId,
         NotificationClaimResult claim,
         LeaseWindow lease,
         NotificationClaimedSend send,
         NotificationChannelSendResult result,
+        TimeSpan? sinceDispatch,
         CancellationToken cancellationToken
     )
     {
@@ -378,6 +377,7 @@ internal sealed class NotificationSendExecutor(
                 send,
                 _ToStorable(result, resolver.CurrentOptions.StoreProviderErrorText),
                 canRetry,
+                sinceDispatch,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -386,8 +386,6 @@ internal sealed class NotificationSendExecutor(
         {
             throw new NotificationRetryableSendException(sendId, send.Key.Channel, result.FailureKind);
         }
-
-        return recorded;
     }
 
     private static NotificationChannelSendResult _ThrownBySender(string failureKind, Exception exception)
@@ -424,6 +422,7 @@ internal sealed class NotificationSendExecutor(
     /// Writes the outcome, trying again while the lease lasts: an outage that also fails this write would otherwise
     /// leave the lease active, and the sweep would call a send that never happened Unknown.
     /// </summary>
+    /// <param name="sinceDispatch">How long the send took to reach the provider, for a sent outcome only.</param>
     /// <returns>
     /// <see langword="false"/> only when the ledger refused the first write. A refusal after a failed write may mean
     /// that write landed, so it counts as recorded: asking for a redelivery is safe, because the claim decides again.
@@ -435,6 +434,7 @@ internal sealed class NotificationSendExecutor(
         NotificationClaimedSend send,
         NotificationChannelSendResult result,
         bool canRetry,
+        TimeSpan? sinceDispatch,
         CancellationToken cancellationToken
     )
     {
@@ -481,6 +481,11 @@ internal sealed class NotificationSendExecutor(
                     Outcome = NotificationChannelSendOutcome.Failed,
                 }
                 : result;
+
+        if (sinceDispatch is { } delay)
+        {
+            metrics.Sent(send.Key.Channel, delay);
+        }
 
         await _NotifyAttemptCompletedAsync(sendId, send, claim.AttemptCount, effectiveResult, settlement.Token)
             .ConfigureAwait(false);
@@ -537,7 +542,16 @@ internal sealed class NotificationSendExecutor(
             "CancelledBeforeSend",
             "Send attempt was cancelled before calling the provider."
         );
-        await _FinishAsync(sendId, claim, lease, send, cancelledBeforeSend, canRetry: true, cancellationToken)
+        await _FinishAsync(
+                sendId,
+                claim,
+                lease,
+                send,
+                cancelledBeforeSend,
+                canRetry: true,
+                sinceDispatch: null,
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
