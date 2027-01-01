@@ -11,11 +11,12 @@ namespace Headless.OpenApi;
 /// </summary>
 /// <remarks>
 /// Two MVC overloads, or two endpoints sharing a name, produce the same id. A duplicate id makes generated clients
-/// collide or drop an operation, so the second and later uses of a derived id get the first free numeric suffix, in
-/// path order. An explicit id (<c>[OperationId]</c>, <c>WithOperationId(...)</c>) is a name the author pinned so a
-/// generated client keeps its method name: it is never renumbered, a derived id that collides with it is numbered
-/// instead, and two explicit ids that collide fail the document, because numbering either one would rename a client
-/// method whenever an endpoint is added in front of it.
+/// collide or drop an operation. Minimal API handlers that share a name, such as <c>GetById</c> in two groups, all take
+/// the id of their path instead, so each id says which one it is. The second and later uses of any other derived id get
+/// the first free numeric suffix, in path order. An explicit id (<c>[OperationId]</c>, <c>WithOperationId(...)</c>) is a
+/// name the author pinned so a generated client keeps its method name: it is never renumbered, a derived id that
+/// collides with it yields instead, and two explicit ids that collide fail the document, because numbering either one
+/// would rename a client method whenever an endpoint is added in front of it.
 /// </remarks>
 internal sealed class OperationIdDeduplicationTransformer : IOpenApiDocumentTransformer
 {
@@ -44,6 +45,8 @@ internal sealed class OperationIdDeduplicationTransformer : IOpenApiDocumentTran
             .ToList();
 
         _ThrowOnRepeatedExplicitIds(explicitIds, context.DocumentName);
+
+        _NameRepeatedHandlersAfterTheirPath(operations.ConvertAll(static entry => entry.Operation));
 
         var used = new HashSet<string>(
             operations.Select(entry => entry.Operation.OperationId!),
@@ -79,6 +82,20 @@ internal sealed class OperationIdDeduplicationTransformer : IOpenApiDocumentTran
         }
 
         return Task.CompletedTask;
+    }
+
+    private static void _NameRepeatedHandlersAfterTheirPath(List<OpenApiOperation> operations)
+    {
+        var repeated = operations
+            .GroupBy(operation => operation.OperationId!, StringComparer.Ordinal)
+            .Where(group => group.Skip(1).Any())
+            .SelectMany(group => group)
+            .ToList();
+
+        foreach (var operation in repeated)
+        {
+            operation.OperationId = OperationIdTransformer.GetRouteId(operation) ?? operation.OperationId;
+        }
     }
 
     private static void _ThrowOnRepeatedExplicitIds(

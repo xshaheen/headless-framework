@@ -120,6 +120,54 @@ public sealed class OperationIdTransformerTests : TestBase
         operation.OperationId.Should().Be(expectedId);
     }
 
+    [Theory]
+    [InlineData(nameof(OperationIdHandlers.AcceptInvitation), "AcceptInvitation")]
+    [InlineData(nameof(OperationIdHandlers.AcceptInvitationAsync), "AcceptInvitation")]
+    [InlineData(nameof(OperationIdHandlers._AcceptInvitation), "AcceptInvitation")]
+    public async Task should_name_an_endpoint_after_its_handler_method(string handlerName, string expectedId)
+    {
+        var operation = new OpenApiOperation();
+
+        await _TransformAsync(
+            operation,
+            TransformerContexts.Description("POST", "invitations/{id}/accept", _Handler(handlerName))
+        );
+
+        operation.OperationId.Should().Be(expectedId);
+    }
+
+    [Fact]
+    public async Task should_name_an_endpoint_after_its_path_when_its_handler_is_a_lambda()
+    {
+        var operation = new OpenApiOperation();
+        var lambda = () => "accepted";
+
+        await _TransformAsync(
+            operation,
+            TransformerContexts.Description("POST", "invitations/{id}/accept", lambda.Method)
+        );
+
+        operation.OperationId.Should().Be("PostInvitationsByIdAccept");
+    }
+
+    [Fact]
+    public async Task should_take_an_endpoint_name_over_the_handler_name()
+    {
+        var operation = new OpenApiOperation();
+
+        await _TransformAsync(
+            operation,
+            TransformerContexts.Description(
+                "POST",
+                "invitations/{id}/accept",
+                _Handler(nameof(OperationIdHandlers.AcceptInvitation)),
+                new RouteNameMetadata("JoinTeam")
+            )
+        );
+
+        operation.OperationId.Should().Be("JoinTeam");
+    }
+
     [Fact]
     public async Task should_replace_an_empty_operation_id_and_keep_a_set_one()
     {
@@ -132,6 +180,8 @@ public sealed class OperationIdTransformerTests : TestBase
         empty.OperationId.Should().Be("GetOrders");
         named.OperationId.Should().Be("Mine");
     }
+
+    private static MethodInfo _Handler(string name) => typeof(OperationIdHandlers).GetMethod(name)!;
 
     private static ApiDescription _ActionDescription(string methodName, string actionName, string? httpMethod)
     {
@@ -168,4 +218,14 @@ public sealed class OperationIdActions
 
     [HttpGet]
     public Task ListAsync() => Task.CompletedTask;
+}
+
+/// <summary>Minimal API handler methods read for their names.</summary>
+public static class OperationIdHandlers
+{
+    public static void AcceptInvitation() { }
+
+    public static Task AcceptInvitationAsync() => Task.CompletedTask;
+
+    public static void _AcceptInvitation() { }
 }

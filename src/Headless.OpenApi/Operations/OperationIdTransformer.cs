@@ -18,14 +18,17 @@ namespace Headless.OpenApi;
 /// unique across the app, while an explicit id may repeat across documents.
 /// The native generator sets an id only from a route or endpoint name. This fills the rest: an MVC action gets the
 /// name of its HTTP method attribute when one is set, else <c>{Controller}_{Action}</c> without an <c>Async</c>
-/// suffix; an unnamed Minimal API endpoint gets its HTTP method followed by its path segments. A literal segment
+/// suffix. A Minimal API endpoint gets the name of the request a <c>Map*Request</c> method sends, else the name of its
+/// handler method without an <c>Async</c> suffix, so the client calls the action what the server calls it. A lambda has
+/// no name, so its endpoint gets its HTTP method followed by its path segments. A literal segment
 /// contributes its words, and a segment that is only a parameter contributes <c>By</c> and the parameter name, without
 /// its constraint, default, optional, or catch-all markers: <c>GET /orders/{orderId:guid}/items/{itemId?}</c> becomes
 /// <c>GetOrdersByOrderIdItemsByItemId</c>. A parameter that shares a segment with literal text contributes nothing, so
 /// <c>GET /v{version}/things/{id}</c> becomes <c>GetVThingsById</c>: such a parameter is a prefix every operation of a
 /// group shares (an API version, a culture), and naming it would lengthen every id without telling two apart, while a
-/// whole-segment parameter is what separates <c>GetThingsById</c> from the <c>GetThings</c> list. Duplicates are
-/// numbered once the document is complete, as a last resort, but an explicit id is never renumbered (see
+/// whole-segment parameter is what separates <c>GetThingsById</c> from the <c>GetThings</c> list. Once the document is
+/// complete, handlers that share a name take their path's id, and ids that still repeat are numbered as a last resort,
+/// but an explicit id is never renumbered (see
 /// <see cref="OperationIdDeduplicationTransformer"/>).
 /// </remarks>
 internal sealed class OperationIdTransformer : IOpenApiOperationTransformer
@@ -34,12 +37,24 @@ internal sealed class OperationIdTransformer : IOpenApiOperationTransformer
     // Operation metadata is never serialized.
     private const string _ExplicitIdKey = "Headless:ExplicitOperationId";
 
+    // The id an operation named after its handler takes when another operation of the document has the same name.
+    private const string _RouteIdKey = "Headless:RouteOperationId";
+
     private static readonly char[] _WordSeparators = ['-', '_', '.', '~'];
 
     /// <summary>Whether <paramref name="operation"/> carries an id set by <see cref="OperationIdAttribute"/>.</summary>
     public static bool HasExplicitId(OpenApiOperation operation)
     {
         return operation.Metadata?.TryGetValue(_ExplicitIdKey, out var value) == true && value is true;
+    }
+
+    /// <summary>
+    /// The path-derived id of an <paramref name="operation"/> named after its handler, or <see langword="null"/> when its
+    /// name came from elsewhere.
+    /// </summary>
+    public static string? GetRouteId(OpenApiOperation operation)
+    {
+        return operation.Metadata?.TryGetValue(_RouteIdKey, out var value) == true ? value as string : null;
     }
 
     public Task TransformAsync(
@@ -67,13 +82,54 @@ internal sealed class OperationIdTransformer : IOpenApiOperationTransformer
             return Task.CompletedTask;
         }
 
-        operation.OperationId = description.ActionDescriptor is ControllerActionDescriptor action
-            ? _GetHttpAttributeName(action, description.HttpMethod)
-                ?? $"{action.ControllerName}_{_TrimAsyncSuffix(action.ActionName)}"
-            : description.GetEndpointMetadata().OfType<IRouteNameMetadata>().FirstOrDefault()?.RouteName
-                ?? _FromRoute(description.HttpMethod, description.RelativePath);
+        if (description.ActionDescriptor is ControllerActionDescriptor action)
+        {
+            operation.OperationId = _GetHttpAttributeName(action, description.HttpMethod)
+                ?? $"{action.ControllerName}_{_TrimAsyncSuffix(action.ActionName)}";
+
+            return Task.CompletedTask;
+        }
+
+        var metadata = description.GetEndpointMetadata();
+
+        if (metadata.OfType<IRouteNameMetadata>().FirstOrDefault()?.RouteName is { } routeName)
+        {
+            operation.OperationId = routeName;
+
+            return Task.CompletedTask;
+        }
+
+        var routeId = _FromRoute(description.HttpMethod, description.RelativePath);
+
+        if (_GetHandlerName(metadata) is { } handlerName)
+        {
+            operation.OperationId = handlerName;
+            operation.Metadata ??= new Dictionary<string, object>(StringComparer.Ordinal);
+            operation.Metadata[_RouteIdKey] = routeId;
+        }
+        else
+        {
+            operation.OperationId = routeId;
+        }
 
         return Task.CompletedTask;
+    }
+
+    private static string? _GetHandlerName(IReadOnlyList<object> metadata)
+    {
+        var name = metadata.OfType<RequestNameMetadata>().LastOrDefault()?.Name
+            ?? metadata.OfType<MethodInfo>().LastOrDefault()?.Name;
+
+        // The compiler names a lambda or a local function with characters no identifier has, and a generic request with
+        // a backtick.
+        if (name is null || !name.All(static character => char.IsAsciiLetterOrDigit(character) || character is '_'))
+        {
+            return null;
+        }
+
+        name = _TrimAsyncSuffix(name.TrimStart('_'));
+
+        return name.Length == 0 ? null : name;
     }
 
     private static string? _GetHttpAttributeName(ControllerActionDescriptor action, string? httpMethod)

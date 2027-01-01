@@ -392,7 +392,13 @@ Their error responses come from the transformers like any other operation's, so 
 
 #### Operation ids
 
-An explicit id wins: `WithOperationId("Orders_Get")` on a Minimal API endpoint, or `[OperationId("Orders_Get")]` on an MVC action or a Minimal API handler method. The innermost one wins, so an endpoint's own id beats its route group's. Next comes a route or endpoint name (`WithName`, `[HttpGet(Name = ...)]`). An unnamed MVC action becomes `{Controller}_{Action}` without an `Async` suffix. An unnamed Minimal API endpoint becomes its method plus its path segments:
+An explicit id wins: `WithOperationId("Orders_Get")` on a Minimal API endpoint, or `[OperationId("Orders_Get")]` on an MVC action or a Minimal API handler method. The innermost one wins, so an endpoint's own id beats its route group's. Next comes a route or endpoint name (`WithName`, `[HttpGet(Name = ...)]`). An unnamed MVC action becomes `{Controller}_{Action}` without an `Async` suffix. An unnamed Minimal API endpoint takes the name of its action:
+
+- A `Map*Request` endpoint takes the name of the request it sends: `MapPostRequest<CancelOrder>(...)` is `CancelOrder`.
+- An endpoint mapped to a handler method takes the method's name, without a leading `_` or an `Async` suffix: `MapPost("/{id}/cancel", CancelOrder)` is `CancelOrder`. Name the handler after the whole action, not `Cancel`, because the client sees the name without its class.
+- Handlers that share a name in one document all take their path's id instead, so `GetById` in two groups gives `GetOrdersById` and `GetCustomersById`. So does a handler whose name repeats an explicit id.
+
+A lambda, a local function, and a generic request have no usable name, so their endpoint becomes its method plus its path segments:
 
 - A literal segment adds its words.
 - A segment that is only a parameter adds `By` and the parameter name, with its constraint, default, optional, and catch-all markers dropped. The list and the item of one resource therefore get distinct ids whatever order they are mapped in: `GET /things` is `GetThings`, `GET /things/{id:guid}` is `GetThingsById`, `GET /orders/{orderId}/items/{itemId?}` is `GetOrdersByOrderIdItemsByItemId`, and `GET /files/{**path}` is `GetFilesByPath`.
@@ -401,7 +407,7 @@ An explicit id wins: `WithOperationId("Orders_Get")` on a Minimal API endpoint, 
 
 An explicit id must be unique within its document. Two operations with the same explicit id fail the document: generating it throws an `InvalidOperationException` that names the document, the id, and each operation, so the request for `/openapi/{documentName}.json` fails. `WithOperationId(...)` on a route group gives its id to every endpoint below it that sets none of its own, so a group with two such endpoints fails the same way. Set the id on each endpoint instead.
 
-Set an id with `WithOperationId(...)` when it must not depend on the path, such as when you move a controller to Minimal API and generated clients must keep their method names. Do not use `WithName` for that. `WithName` registers an endpoint name for link generation, and ASP.NET Core requires endpoint names to be unique across the app: a repeated name fails every request with `InvalidOperationException` (`Duplicate endpoint name ... Endpoint names must be globally unique`). An explicit id registers nothing, so endpoints in different documents, such as two API surfaces, may publish the same id.
+Set an id with `WithOperationId(...)` when it must not follow the handler or the path, such as when you move a controller to Minimal API and generated clients must keep their method names. Do not use `WithName` for that. `WithName` registers an endpoint name for link generation, and ASP.NET Core requires endpoint names to be unique across the app: a repeated name fails every request with `InvalidOperationException` (`Duplicate endpoint name ... Endpoint names must be globally unique`). An explicit id registers nothing, so endpoints in different documents, such as two API surfaces, may publish the same id.
 
 ```csharp
 // Minimal API: on the endpoint.

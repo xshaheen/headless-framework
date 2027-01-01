@@ -61,7 +61,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
         _EnsurePlainResponse<TResponse>();
 
-        return endpoints.MapGet(pattern, _RequestFromParameters<TRequest, TResponse>);
+        return endpoints.MapGet(pattern, _RequestFromParameters<TRequest, TResponse>).NamedAfter<TRequest>();
     }
 
     /// <summary>Maps a GET route that binds <typeparamref name="TRequest"/> from route and query values and returns 204 No Content.</summary>
@@ -79,7 +79,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
 
-        return endpoints.MapGet(pattern, _RequestFromParameters<TRequest>);
+        return endpoints.MapGet(pattern, _RequestFromParameters<TRequest>).NamedAfter<TRequest>();
     }
 
     /// <summary>Maps a DELETE route that binds <typeparamref name="TRequest"/> from route and query values and returns 200 OK.</summary>
@@ -100,7 +100,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
         _EnsurePlainResponse<TResponse>();
 
-        return endpoints.MapDelete(pattern, _RequestFromParameters<TRequest, TResponse>);
+        return endpoints.MapDelete(pattern, _RequestFromParameters<TRequest, TResponse>).NamedAfter<TRequest>();
     }
 
     /// <summary>Maps a DELETE route that binds <typeparamref name="TRequest"/> from route and query values and returns 204 No Content.</summary>
@@ -118,7 +118,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
 
-        return endpoints.MapDelete(pattern, _RequestFromParameters<TRequest>);
+        return endpoints.MapDelete(pattern, _RequestFromParameters<TRequest>).NamedAfter<TRequest>();
     }
 
     /// <summary>Maps a POST route that binds <typeparamref name="TRequest"/> from the JSON body and returns 200 OK.</summary>
@@ -140,7 +140,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         _EnsurePlainResponse<TResponse>();
 
         return HeadlessRequestEndpointRouteBuilderExtensions.RejectEmptyValueTypeBody<TRequest>(
-            endpoints.MapPost(pattern, _RequestFromBody<TRequest, TResponse>)
+            endpoints.MapPost(pattern, _RequestFromBody<TRequest, TResponse>).NamedAfter<TRequest>()
         );
     }
 
@@ -162,7 +162,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
         _EnsurePlainResponse<TResponse>();
 
-        return endpoints.MapPost(pattern, _RequestFromParameters<TRequest, TResponse>);
+        return endpoints.MapPost(pattern, _RequestFromParameters<TRequest, TResponse>).NamedAfter<TRequest>();
     }
 
     /// <summary>
@@ -190,25 +190,27 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         _EnsurePlainResponse<TResponse>();
 
         return HeadlessRequestEndpointRouteBuilderExtensions.RejectEmptyValueTypeBody<TRequest>(
-            endpoints.MapPost(
-                pattern,
-                async (
-                    [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
-                    HttpContext httpContext,
-                    [FromServices] ISender sender,
-                    CancellationToken cancellationToken
-                ) =>
-                {
-                    if (_IsMissingBody(request, httpContext))
+            endpoints
+                .MapPost(
+                    pattern,
+                    async (
+                        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
+                        HttpContext httpContext,
+                        [FromServices] ISender sender,
+                        CancellationToken cancellationToken
+                    ) =>
                     {
-                        return new ApiCreatedHttpResult<TResponse>(Error.InvalidRequest());
+                        if (_IsMissingBody(request, httpContext))
+                        {
+                            return new ApiCreatedHttpResult<TResponse>(Error.InvalidRequest());
+                        }
+
+                        var response = await sender.Send(request!, cancellationToken).ConfigureAwait(false);
+
+                        return new ApiCreatedHttpResult<TResponse>(response, location(response));
                     }
-
-                    var response = await sender.Send(request!, cancellationToken).ConfigureAwait(false);
-
-                    return new ApiCreatedHttpResult<TResponse>(response, location(response));
-                }
-            )
+                )
+                .NamedAfter<TRequest>()
         );
     }
 
@@ -236,19 +238,21 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(location);
         _EnsurePlainResponse<TResponse>();
 
-        return endpoints.MapPost(
-            pattern,
-            async (
-                [AsParameters] TRequest request,
-                [FromServices] ISender sender,
-                CancellationToken cancellationToken
-            ) =>
-            {
-                var response = await sender.Send(request, cancellationToken).ConfigureAwait(false);
+        return endpoints
+            .MapPost(
+                pattern,
+                async (
+                    [AsParameters] TRequest request,
+                    [FromServices] ISender sender,
+                    CancellationToken cancellationToken
+                ) =>
+                {
+                    var response = await sender.Send(request, cancellationToken).ConfigureAwait(false);
 
-                return new ApiCreatedHttpResult<TResponse>(response, location(response));
-            }
-        );
+                    return new ApiCreatedHttpResult<TResponse>(response, location(response));
+                }
+            )
+            .NamedAfter<TRequest>();
     }
 
     /// <summary>Maps a POST route that binds <typeparamref name="TRequest"/> from the JSON body and returns 204 No Content.</summary>
@@ -267,7 +271,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
 
         return HeadlessRequestEndpointRouteBuilderExtensions.RejectEmptyValueTypeBody<TRequest>(
-            endpoints.MapPost(pattern, _RequestFromBody<TRequest>)
+            endpoints.MapPost(pattern, _RequestFromBody<TRequest>).NamedAfter<TRequest>()
         );
     }
 
@@ -286,7 +290,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
 
-        return endpoints.MapPost(pattern, _RequestFromParameters<TRequest>);
+        return endpoints.MapPost(pattern, _RequestFromParameters<TRequest>).NamedAfter<TRequest>();
     }
 
     /// <summary>Maps a PUT route that binds <typeparamref name="TRequest"/> from the JSON body and returns 200 OK.</summary>
@@ -308,7 +312,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         _EnsurePlainResponse<TResponse>();
 
         return HeadlessRequestEndpointRouteBuilderExtensions.RejectEmptyValueTypeBody<TRequest>(
-            endpoints.MapPut(pattern, _RequestFromBody<TRequest, TResponse>)
+            endpoints.MapPut(pattern, _RequestFromBody<TRequest, TResponse>).NamedAfter<TRequest>()
         );
     }
 
@@ -330,7 +334,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
         _EnsurePlainResponse<TResponse>();
 
-        return endpoints.MapPut(pattern, _RequestFromParameters<TRequest, TResponse>);
+        return endpoints.MapPut(pattern, _RequestFromParameters<TRequest, TResponse>).NamedAfter<TRequest>();
     }
 
     /// <summary>Maps a PUT route that binds <typeparamref name="TRequest"/> from the JSON body and returns 204 No Content.</summary>
@@ -349,7 +353,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
 
         return HeadlessRequestEndpointRouteBuilderExtensions.RejectEmptyValueTypeBody<TRequest>(
-            endpoints.MapPut(pattern, _RequestFromBody<TRequest>)
+            endpoints.MapPut(pattern, _RequestFromBody<TRequest>).NamedAfter<TRequest>()
         );
     }
 
@@ -368,7 +372,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
 
-        return endpoints.MapPut(pattern, _RequestFromParameters<TRequest>);
+        return endpoints.MapPut(pattern, _RequestFromParameters<TRequest>).NamedAfter<TRequest>();
     }
 
     /// <summary>Maps a PATCH route that binds <typeparamref name="TRequest"/> from the JSON body and returns 200 OK.</summary>
@@ -390,7 +394,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         _EnsurePlainResponse<TResponse>();
 
         return HeadlessRequestEndpointRouteBuilderExtensions.RejectEmptyValueTypeBody<TRequest>(
-            endpoints.MapPatch(pattern, _RequestFromBody<TRequest, TResponse>)
+            endpoints.MapPatch(pattern, _RequestFromBody<TRequest, TResponse>).NamedAfter<TRequest>()
         );
     }
 
@@ -412,7 +416,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
         _EnsurePlainResponse<TResponse>();
 
-        return endpoints.MapPatch(pattern, _RequestFromParameters<TRequest, TResponse>);
+        return endpoints.MapPatch(pattern, _RequestFromParameters<TRequest, TResponse>).NamedAfter<TRequest>();
     }
 
     /// <summary>Maps a PATCH route that binds <typeparamref name="TRequest"/> from the JSON body and returns 204 No Content.</summary>
@@ -431,7 +435,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
 
         return HeadlessRequestEndpointRouteBuilderExtensions.RejectEmptyValueTypeBody<TRequest>(
-            endpoints.MapPatch(pattern, _RequestFromBody<TRequest>)
+            endpoints.MapPatch(pattern, _RequestFromBody<TRequest>).NamedAfter<TRequest>()
         );
     }
 
@@ -450,7 +454,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(endpoints);
         Argument.IsNotNull(pattern);
 
-        return endpoints.MapPatch(pattern, _RequestFromParameters<TRequest>);
+        return endpoints.MapPatch(pattern, _RequestFromParameters<TRequest>).NamedAfter<TRequest>();
     }
 
     // A message whose handler returns a result also meets IRequest<TResponse> when the caller names the result type
