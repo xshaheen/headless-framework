@@ -2,7 +2,7 @@
 
 namespace Headless.Tabular;
 
-#pragma warning disable CA1008 // Fix would make it worse: zero is deliberately omitted so uninitialized default values are never accepted as valid formats, outcomes, or confirm modes.
+// No enum here has a zero member, so an uninitialized value is never accepted as a valid one.
 
 /// <summary>Supported tabular file formats. Legacy binary <c>.xls</c> is deliberately rejected.</summary>
 public enum TabularFormat
@@ -118,4 +118,3 @@ public enum TabularConfirmMode
     /// <summary>Dispatch chunk execution through the Headless Messaging outbox queue (<c>tabular.import-confirm</c>).</summary>
     Outbox = 3,
 }
-#pragma warning restore CA1008

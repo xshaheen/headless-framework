@@ -3,7 +3,6 @@
 namespace Headless.Encryption;
 
 /// <summary>Why <see cref="IFieldEncryptor.DecryptAsync" /> refused a value.</summary>
-#pragma warning disable CA1008 // Every refusal has a cause, so a zero member would name none.
 public enum FieldDecryptionFailure
 {
     /// <summary>
@@ -20,4 +19,3 @@ public enum FieldDecryptionFailure
     /// <summary>The frame's algorithm is unknown to this release.</summary>
     UnsupportedAlgorithm = 3,
 }
-#pragma warning restore CA1008

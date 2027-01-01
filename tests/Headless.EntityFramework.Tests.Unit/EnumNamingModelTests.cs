@@ -342,13 +342,11 @@ public sealed class EnumNamingModelTests : TestBase
     }
 
     // No zero member and a database default, where EF Core compares the property with a value the enum does not declare.
-#pragma warning disable CA1008 // Deliberate: the case under test is an enum with no zero member, as many application enums start at 1.
     public enum WorkItemRank
     {
         LowRank = 1,
         TopRank = 2,
     }
-#pragma warning restore CA1008
 
     [Flags]
     public enum WorkItemAccess

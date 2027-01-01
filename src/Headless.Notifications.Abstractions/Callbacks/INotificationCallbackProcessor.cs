@@ -127,9 +127,8 @@ public sealed record NotificationCallbackEvent
 }
 
 /// <summary>Verification status returned by an <see cref="INotificationWebhookVerifier"/>.</summary>
-#pragma warning disable CA1008 // Every verification produces one of these statuses; zero is intentionally invalid so default(T) cannot pass as Verified.
+// Zero stays invalid, so default(T) cannot pass as Verified.
 public enum NotificationWebhookVerificationStatus
-#pragma warning restore CA1008
 {
     /// <summary>The provider signature was verified and the payload parsed cleanly.</summary>
     Verified = 1,
@@ -223,9 +222,8 @@ public sealed record NotificationWebhookVerificationResult
 }
 
 /// <summary>The outcome of processing a delivery-status callback or one event within it.</summary>
-#pragma warning disable CA1008 // Every processed callback yields one of these outcomes; zero is intentionally invalid so default(T) cannot pass as Applied.
+// Zero stays invalid, so default(T) cannot pass as Applied.
 public enum NotificationCallbackOutcome
-#pragma warning restore CA1008
 {
     /// <summary>At least one send row advanced its monotonic delivery status.</summary>
     Applied = 1,

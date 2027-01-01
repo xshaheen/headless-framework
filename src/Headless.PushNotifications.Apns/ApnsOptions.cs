@@ -215,7 +215,7 @@ public enum ApnsPushType
 /// <summary>
 /// Specifies the APNs delivery priority mapped to the <c>apns-priority</c> header.
 /// </summary>
-#pragma warning disable CA1008 // The values are the apns-priority header values, and APNs defines no zero priority.
+// The values are the apns-priority header values, and APNs defines no zero priority.
 public enum ApnsPriority
 {
     /// <summary>Prioritizes device battery power. Notifications can be delayed.</summary>
@@ -227,7 +227,6 @@ public enum ApnsPriority
     /// <summary>Delivers immediately.</summary>
     Immediate = 10,
 }
-#pragma warning restore CA1008
 
 /// <summary>
 /// Validates <see cref="ApnsOptions"/> instances.

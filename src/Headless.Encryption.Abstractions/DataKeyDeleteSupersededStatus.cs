@@ -3,7 +3,6 @@
 namespace Headless.Encryption;
 
 /// <summary>The outcome of <see cref="IDataKeyStore.DeleteSupersededVersionAsync" />.</summary>
-#pragma warning disable CA1008 // Every delete attempt has an outcome, so a zero member would name none.
 public enum DataKeyDeleteSupersededStatus
 {
     /// <summary>The version was deleted.</summary>
@@ -18,4 +17,3 @@ public enum DataKeyDeleteSupersededStatus
     /// </summary>
     TooEarly = 3,
 }
-#pragma warning restore CA1008

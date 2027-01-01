@@ -8,7 +8,7 @@ namespace Headless.Settings;
 /// host value and a tenant value, never a user value. On a value provider it is the level the provider's values belong
 /// to. The numbers are stored with each definition and compared, so they never change.
 /// </remarks>
-#pragma warning disable CA1008 // A zero member would let a value provider that forgot its level pass as one.
+// No zero member: a value provider that forgot its level would pass as one.
 public enum SettingScope
 {
     /// <summary>One value for the whole host: a default, a configuration value, or a global value.</summary>
@@ -20,4 +20,3 @@ public enum SettingScope
     /// <summary>A value for each user, below the tenant's.</summary>
     User = 3,
 }
-#pragma warning restore CA1008
