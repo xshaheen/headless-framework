@@ -12,7 +12,7 @@ namespace Headless.Api;
 /// </summary>
 /// <remarks>
 /// A <see langword="null"/> request, which is what a nullable body parameter binds from an empty body, answers
-/// 400 Bad Request without reaching the mediator, as the MVC controller helpers do. The problem body is built when
+/// 400 Bad Request without reaching the mediator. The problem body is built when
 /// the result executes, from the request's <see cref="IProblemDetailsCreator"/>.
 /// </remarks>
 public static class HeadlessSenderExtensions

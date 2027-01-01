@@ -98,16 +98,6 @@ public sealed class ProblemDetailsTests : TestBase
 
     [Theory]
     [InlineData(EnvironmentNames.Production)]
-    public async Task mvc_bad_request(string environment)
-    {
-        await using var factory = _CreateDefaultFactory(environment);
-        using var client = factory.CreateClient();
-        using var response = await client.GetAsync("/mvc/malformed-syntax", AbortToken);
-        await _VerifyMalformedSyntax(response);
-    }
-
-    [Theory]
-    [InlineData(EnvironmentNames.Production)]
     public async Task minimal_api_bad_request(string environment)
     {
         await using var factory = _CreateDefaultFactory(environment);
@@ -117,7 +107,6 @@ public sealed class ProblemDetailsTests : TestBase
     }
 
     [Theory]
-    [InlineData("/mvc/malformed-syntax")]
     [InlineData("/minimal/malformed-syntax")]
     public async Task should_apply_customize_problem_details_once_when_direct_problem_details(string path)
     {
@@ -220,17 +209,6 @@ public sealed class ProblemDetailsTests : TestBase
         await _VerifyEntityNotFound(response);
     }
 
-    [Theory]
-    [InlineData(EnvironmentNames.Production)]
-    public async Task mvc_entity_not_found(string environment)
-    {
-        await using var factory = _CreateDefaultFactory(environment);
-        using var client = factory.CreateClient();
-        using var stringContent = new StringContent(string.Empty);
-        using var response = await client.PostAsync("/mvc/entity-not-found", stringContent, AbortToken);
-        await _VerifyEntityNotFound(response);
-    }
-
     private static async Task _VerifyEntityNotFound(HttpResponseMessage response)
     {
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
@@ -281,17 +259,6 @@ public sealed class ProblemDetailsTests : TestBase
         using var client = factory.CreateClient();
         using var stringContent = new StringContent(string.Empty);
         using var response = await client.PostAsync("/minimal/conflict", stringContent, AbortToken);
-        await _VerifyConflict(response);
-    }
-
-    [Theory]
-    [InlineData(EnvironmentNames.Production)]
-    public async Task mvc_conflict(string environment)
-    {
-        await using var factory = _CreateDefaultFactory(environment);
-        using var client = factory.CreateClient();
-        using var stringContent = new StringContent(string.Empty);
-        using var response = await client.PostAsync("/mvc/conflict", stringContent, AbortToken);
         await _VerifyConflict(response);
     }
 
@@ -346,17 +313,6 @@ public sealed class ProblemDetailsTests : TestBase
         using var client = factory.CreateClient();
         using var stringContent = new StringContent(string.Empty);
         using var response = await client.PostAsync("/minimal/unprocessable", stringContent, AbortToken);
-        await _VerifyUnprocessable(response);
-    }
-
-    [Theory]
-    [InlineData(EnvironmentNames.Production)]
-    public async Task mvc_unprocessable(string environment)
-    {
-        await using var factory = _CreateDefaultFactory(environment);
-        using var client = factory.CreateClient();
-        using var stringContent = new StringContent(string.Empty);
-        using var response = await client.PostAsync("/mvc/unprocessable-entity", stringContent, AbortToken);
         await _VerifyUnprocessable(response);
     }
 
@@ -419,20 +375,6 @@ public sealed class ProblemDetailsTests : TestBase
         await _VerifyInternalServerError(response, environment);
     }
 
-    [Theory]
-    [InlineData(EnvironmentNames.Development)]
-    [InlineData(EnvironmentNames.Production)]
-    public async Task mvc_internal_error(string environment)
-    {
-        await using var factory = _CreateDefaultFactory(environment);
-        using var client = factory.CreateClient();
-        using var request = new HttpRequestMessage(HttpMethod.Post, "/mvc/internal-error");
-        request.Headers.Add("Accept", ContentTypes.Applications.Json);
-        request.Content = new StringContent(string.Empty);
-        using var response = await client.SendAsync(request, AbortToken);
-        await _VerifyInternalServerError(response, environment);
-    }
-
     private static async Task _VerifyInternalServerError(HttpResponseMessage response, string environment)
     {
         // Behavior is uniform across environments. Demo registers UseDeveloperExceptionPage in
@@ -458,18 +400,6 @@ public sealed class ProblemDetailsTests : TestBase
     #endregion
 
     #region Unauthorized
-
-    [Theory]
-    [InlineData(EnvironmentNames.Production)]
-    public async Task mvc_unauthorized_request(string environment)
-    {
-        await using var factory = _CreateDefaultFactory(environment);
-        using var client = factory.CreateClient();
-        using var request = new HttpRequestMessage(HttpMethod.Get, "/minimal/authorized");
-        request.Headers.Add("Accept", ContentTypes.Applications.Json);
-        using var response = await client.SendAsync(request, AbortToken);
-        await _ValidateUnauthorized(response);
-    }
 
     [Theory]
     [InlineData(EnvironmentNames.Production)]
@@ -506,19 +436,6 @@ public sealed class ProblemDetailsTests : TestBase
 
     [Theory]
     [InlineData(EnvironmentNames.Production)]
-    public async Task mvc_forbidden_request(string environment)
-    {
-        await using var factory = _CreateDefaultFactory(environment);
-        using var client = factory.CreateClient();
-        using var request = new HttpRequestMessage(HttpMethod.Get, "/mvc/policy-authorized");
-        request.Headers.Authorization = AuthenticationHeaderFactory.CreateBasic("test", "p@ssw0rd");
-        request.Headers.Add("Accept", ContentTypes.Applications.Json);
-        using var response = await client.SendAsync(request, AbortToken);
-        await _ValidateForbidden(response);
-    }
-
-    [Theory]
-    [InlineData(EnvironmentNames.Production)]
     public async Task minimal_forbidden_request(string environment)
     {
         await using var factory = _CreateDefaultFactory(environment);
@@ -552,21 +469,6 @@ public sealed class ProblemDetailsTests : TestBase
     #endregion
 
     #region Method Not Allowed
-
-    [Theory]
-    [InlineData(EnvironmentNames.Production)]
-    public async Task mvc_method_not_allowed_request(string environment)
-    {
-        await using var factory = _CreateDefaultFactory(environment);
-        using var client = factory.CreateClient();
-        using var response = await client.PostAsJsonAsync("/mvc/malformed-syntax", "{}", AbortToken);
-        response.StatusCode.Should().Be(HttpStatusCode.MethodNotAllowed);
-        (response.Content.Headers.ContentType?.MediaType).Should().Be("application/problem+json");
-        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
-        body.RootElement.GetProperty("status").GetInt32().Should().Be(405);
-        body.RootElement.GetProperty("title").GetString().Should().Be("Method Not Allowed");
-        body.RootElement.GetProperty("instance").GetString().Should().Be("/mvc/malformed-syntax");
-    }
 
     [Theory]
     [InlineData(EnvironmentNames.Production)]
@@ -652,7 +554,7 @@ public sealed class ProblemDetailsTests : TestBase
     #region Declared codes
 
     [Fact]
-    public async Task should_declare_every_error_code_the_mvc_and_minimal_endpoints_answer()
+    public async Task should_declare_every_error_code_the_endpoints_answer()
     {
         await using var factory = _CreateDefaultFactory(EnvironmentNames.Production);
 

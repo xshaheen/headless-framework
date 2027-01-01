@@ -7,7 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Api;
 
 /// <summary>
-/// What MVC and Minimal API binding share for an enum outside the body: a number never binds, because the JSON body
+/// What the enum binders share for an enum outside the body: a number never binds, because the JSON body
 /// refuses one and an enum's numbers are not a contract a client should depend on, and a refused value answers 400
 /// naming it.
 /// </summary>

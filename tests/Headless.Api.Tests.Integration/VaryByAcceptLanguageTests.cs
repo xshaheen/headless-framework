@@ -83,22 +83,6 @@ public sealed class VaryByAcceptLanguageTests : TestBase
     }
 
     [Fact]
-    public async Task should_keep_vary_origin_and_add_accept_language_once_when_mvc_action_opts_in()
-    {
-        // given
-        await using var app = await _CreateAppAsync(application => application.MapControllers());
-        using var client = _CreateClient(app);
-
-        // when
-        using var response = await client.GetAsync("/vary-mvc/localized", AbortToken);
-
-        // then
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        _Count(response, HeaderNames.Origin).Should().Be(1);
-        _Count(response, HeaderNames.AcceptLanguage).Should().Be(1);
-    }
-
-    [Fact]
     public async Task should_cache_one_response_per_language_when_response_caching_fronts_an_opted_in_endpoint()
     {
         // given
@@ -126,33 +110,6 @@ public sealed class VaryByAcceptLanguageTests : TestBase
         using var arabic = await _GetAsync(client, "/cached", "ar");
         using var english = await _GetAsync(client, "/cached", "en");
         using var arabicAgain = await _GetAsync(client, "/cached", "ar");
-
-        // then
-        (await english.Content.ReadAsStringAsync(AbortToken)).Should().Be("en");
-        (await arabicAgain.Content.ReadAsStringAsync(AbortToken)).Should().Be("ar");
-        // An Age header marks a cache hit, so the cache was in play and still kept the languages apart.
-        arabicAgain.Headers.Age.Should().NotBeNull();
-        _Count(english, HeaderNames.AcceptLanguage).Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_cache_one_response_per_language_when_response_caching_fronts_a_response_cache_action()
-    {
-        // given
-        await using var app = await _CreateAppAsync(
-            application =>
-            {
-                application.UseResponseCaching();
-                application.MapControllers();
-            },
-            services => services.AddResponseCaching()
-        );
-        using var client = _CreateClient(app);
-
-        // when
-        using var arabic = await _GetAsync(client, "/vary-mvc/cached", "ar");
-        using var english = await _GetAsync(client, "/vary-mvc/cached", "en");
-        using var arabicAgain = await _GetAsync(client, "/vary-mvc/cached", "ar");
 
         // then
         (await english.Content.ReadAsStringAsync(AbortToken)).Should().Be("en");
@@ -252,22 +209,6 @@ public sealed class VaryByAcceptLanguageTests : TestBase
 [Route("vary-mvc")]
 public sealed class VaryByAcceptLanguageController : ControllerBase
 {
-    [HttpGet("localized")]
-    [VaryByAcceptLanguage]
-    public IActionResult Localized()
-    {
-        Response.Headers.Vary = HeaderNames.Origin;
-        return Ok(new { Value = "test" });
-    }
-
-    [HttpGet("cached")]
-    [ResponseCache(Duration = 60)]
-    [VaryByAcceptLanguage]
-    public IActionResult Cached()
-    {
-        return Content(Request.Headers.AcceptLanguage.ToString());
-    }
-
     [HttpGet("plain")]
     public IActionResult Plain()
     {

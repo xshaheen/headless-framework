@@ -230,7 +230,7 @@ builder.AddHeadless(configureServices: options =>
 );
 ```
 
-HTTP requests and responses follow the naming only where Headless configures them: call `AddHeadless(...)`, `ConfigureHeadlessMinimalApi()`, or `ConfigureHeadlessMvc()`. On a host with plain `AddControllers()` or `MapGet(...)` alone, HTTP keeps ASP.NET Core's spelling without an error.
+HTTP requests and responses follow the naming only where Headless configures them: call `AddHeadless(...)` or `ConfigureHeadlessMinimalApi()`. On a host with plain `AddControllers()` or `MapGet(...)` alone, HTTP keeps ASP.NET Core's spelling without an error.
 
 The place of the call among the registrations does not matter. A second call with the same policy instance and storage choice does nothing, and a different one throws `InvalidOperationException`.
 
@@ -305,7 +305,7 @@ The framework uses one preset for HTTP and another for everything stored.
 
 | JSON | Options | Who sets them | Used by |
 | --- | --- | --- | --- |
-| HTTP requests and responses | `JsonConstants.ConfigureWebJsonOptions`, applied to MVC and minimal-API `JsonOptions` | `AddHeadless()`, `Headless.Api.Mvc`, and `Headless.Api.MinimalApi` | Controllers, minimal APIs, ProblemDetails |
+| HTTP requests and responses | `JsonConstants.ConfigureWebJsonOptions`, applied to MVC and minimal-API `JsonOptions` | `AddHeadless()` and `Headless.Api.MinimalApi` | Controllers, minimal APIs, ProblemDetails |
 | App types the framework stores | The registered `IJsonOptionsProvider` behind the shared `IJsonSerializer`. Default `DefaultJsonOptionsProvider`, which returns `DefaultStorageJsonOptions` | The host, by registering an `IJsonOptionsProvider` | Redis and hybrid cache values, blob metadata on Redis, FileSystem, and SSH.NET, and any `IJsonSerializer` the app injects |
 | Framework-owned records | Fixed per feature | Nobody: the format is a storage contract | `DefaultStorageJsonOptions`: Settings, Features, and Permissions definition `ExtraProperties`, typed setting and feature values (`GetAsync<T>`, `SetAsync<T>`), JSON blobs (`UploadContentAsync`, `GetBlobContentAsync<T>`), EF Core JSON columns, and the default `MessagingOptions.JsonSerializerOptions` for message payloads. `DefaultInternalJsonOptions`: audit-log `OldValues`, `NewValues`, and `ChangedFields` on every provider. Coordination node metadata uses `DefaultJsonOptionsProvider` |
 

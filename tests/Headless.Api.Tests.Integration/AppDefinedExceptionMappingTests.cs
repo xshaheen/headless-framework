@@ -134,7 +134,7 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
     )
     {
         // given
-        string[] routes = [$"unwrap/{kind}", $"minimal/{kind}", $"minimal/error/{kind}", $"mvc/{kind}"];
+        string[] routes = [$"unwrap/{kind}", $"minimal/{kind}", $"minimal/error/{kind}"];
         await using var app = await _CreateParityAppAsync();
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         JsonNode? expectedBody = null;
@@ -345,7 +345,7 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
 
     [Theory]
     [MemberData(nameof(Bodies))]
-    public async Task should_write_one_error_shape_for_every_kind_when_returned_from_mvc_and_minimal_api(
+    public async Task should_write_one_error_shape_for_every_kind_when_returned_from_minimal_api(
         string kind,
         string expectedBody
     )
@@ -355,25 +355,20 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         var expected = JsonNode.Parse(expectedBody);
 
-        foreach (var host in new[] { "minimal", "mvc" })
-        {
-            // when
-            using var response = await client.GetAsync($"/parity/{host}/{kind}", AbortToken);
+        // when
+        using var response = await client.GetAsync($"/parity/minimal/{kind}", AbortToken);
 
-            // then
-            var body = await _NormalizedJsonAsync(response);
-            body.AsObject().Remove("buildNumber").Should().BeTrue();
-            body.AsObject().Remove("commitNumber").Should().BeTrue();
-            ((int)response.StatusCode).Should().Be((int)expected!["status"]!, host);
-            JsonNode.DeepEquals(body, expected).Should().BeTrue($"{host}: {body} should equal {expected}");
-        }
+        // then
+        var body = await _NormalizedJsonAsync(response);
+        body.AsObject().Remove("buildNumber").Should().BeTrue();
+        body.AsObject().Remove("commitNumber").Should().BeTrue();
+        ((int)response.StatusCode).Should().Be((int)expected!["status"]!);
+        JsonNode.DeepEquals(body, expected).Should().BeTrue($"{body} should equal {expected}");
     }
 
     [Theory]
     [InlineData("minimal/success", HttpStatusCode.NoContent, null)]
-    [InlineData("mvc/success", HttpStatusCode.NoContent, null)]
     [InlineData("minimal/accepted/success", HttpStatusCode.Accepted, "/orders/7")]
-    [InlineData("mvc/accepted/success", HttpStatusCode.Accepted, "/orders/7")]
     public async Task should_answer_a_result_with_no_value_without_a_body(
         string route,
         HttpStatusCode expectedStatus,
@@ -420,23 +415,21 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
             problems.MapError<CardDeclinedError>(StatusCodes.Status402PaymentRequired);
             problems.MapError<CarrierFailedError>(StatusCodes.Status502BadGateway);
         });
-        builder.Services.AddControllers().AddApplicationPart(typeof(ResultParityController).Assembly);
 
         var app = builder.Build();
         app.UseExceptionHandler();
-        app.MapControllers();
-        app.MapGet("/parity/minimal/{kind}", (string kind) => ResultParityController.BuildResult(kind).ToHttpResult());
+        app.MapGet("/parity/minimal/{kind}", (string kind) => ParityResults.BuildResult(kind).ToHttpResult());
         app.MapGet("/parity/minimal/error/{kind}", (string kind) =>
-            ResultParityController.BuildResult(kind).TryGetError(out var error)
+            ParityResults.BuildResult(kind).TryGetError(out var error)
                 ? error.ToHttpResult()
                 : throw new InvalidOperationException($"{kind} has no error")
         );
         app.MapGet("/parity/minimal/accepted/{kind}", (string kind) =>
-            ResultParityController.BuildResult(kind).ToAcceptedHttpResult("/orders/7")
+            ParityResults.BuildResult(kind).ToAcceptedHttpResult("/orders/7")
         );
         app.MapGet("/parity/unwrap/{kind}", (string kind) =>
         {
-            ResultParityController.BuildResult(kind).ThrowIfFailed();
+            ParityResults.BuildResult(kind).ThrowIfFailed();
         });
 
         await app.StartAsync(AbortToken);
@@ -516,17 +509,8 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
     }
 }
 
-[ApiController]
-[Route("parity/mvc")]
-public sealed class ResultParityController(IProblemDetailsCreator creator) : ControllerBase
+internal static class ParityResults
 {
-    [HttpGet("{kind}")]
-    public ApiActionResult Get(string kind) => BuildResult(kind).ToActionResult(this, creator);
-
-    [HttpGet("accepted/{kind}")]
-    public ApiAcceptedActionResult GetAccepted(string kind) =>
-        BuildResult(kind).ToAcceptedActionResult(this, creator, "/orders/7");
-
     internal static Result BuildResult(string kind) =>
         kind switch
         {

@@ -9,7 +9,7 @@ namespace Headless.Api;
 
 /// <summary>
 /// The success response an endpoint that returns a <see cref="Result"/> or a <see cref="Result{T}"/> publishes, shared by the
-/// Minimal API and MVC result types.
+/// Minimal API result types.
 /// </summary>
 /// <remarks>
 /// Error responses are not published here: Headless.OpenApi documents the problem responses on every operation, so an

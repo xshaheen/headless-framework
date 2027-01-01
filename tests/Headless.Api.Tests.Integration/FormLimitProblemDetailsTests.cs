@@ -41,8 +41,6 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     public static TheoryData<string, string> OversizedForms =>
         new()
         {
-            { "/mvc/form-limits/fields", _TooManyFields },
-            { "/mvc/form-limits/file", _OversizedFile },
             { "/minimal/form-limits/fields", _TooManyFields },
             { "/minimal/form-limits/file", _OversizedFile },
             { "/middleware/form-limits", _TooManyFields },
@@ -53,8 +51,6 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     public static TheoryData<string, string> OversizedBufferedForms =>
         new()
         {
-            { "/mvc/form-limits/fields", _LongField },
-            { "/mvc/form-limits/file", _OversizedFile },
             { "/minimal/form-limits/fields", _LongField },
             { "/minimal/form-limits/file", _OversizedFile },
             { "/middleware/form-limits", _LongField },
@@ -78,7 +74,6 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Theory]
-    [InlineData("/mvc/form-limits/fields")]
     [InlineData("/minimal/form-limits/fields")]
     [InlineData("/middleware/form-limits")]
     public async Task should_answer_413_problem_details_when_a_form_exceeds_the_server_body_size_limit(string path)
@@ -96,7 +91,6 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Theory]
-    [InlineData("/mvc/form-limits/fields")]
     [InlineData("/minimal/form-limits/fields")]
     [InlineData("/middleware/form-limits")]
     public async Task should_answer_413_without_a_problem_body_when_the_client_takes_no_json(string path)
@@ -115,7 +109,6 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Theory]
-    [InlineData("/mvc/form-limits/fields")]
     [InlineData("/minimal/form-limits/fields")]
     public async Task should_keep_the_bad_request_problem_when_use_headless_runs_no_exception_handler(string path)
     {
@@ -133,7 +126,6 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Theory]
-    [InlineData("/mvc/form-limits/fields")]
     [InlineData("/minimal/form-limits/fields")]
     public async Task should_keep_the_plain_400_when_the_app_builds_its_own_pipeline_without_use_headless(string path)
     {
@@ -153,10 +145,8 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Theory]
-    [InlineData("/mvc/form-limits/fields", "application/json")]
     [InlineData("/minimal/form-limits/fields", "application/json")]
     [InlineData("/middleware/form-limits", "application/json")]
-    [InlineData("/mvc/form-limits/fields", "text/plain")]
     [InlineData("/minimal/form-limits/fields", "text/plain")]
     [InlineData("/middleware/form-limits", "text/plain")]
     public async Task should_log_a_form_over_its_limits_at_debug_and_never_as_an_error(string path, string accept)
@@ -178,7 +168,6 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Theory]
-    [InlineData("/mvc/form-limits/fields")]
     [InlineData("/minimal/form-limits/fields")]
     [InlineData("/middleware/form-limits")]
     public async Task should_render_the_app_error_page_for_a_browser_without_logging_an_error(string path)
@@ -246,8 +235,6 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Theory]
-    [InlineData("/mvc/form-limits/fields", _TooManyFields)]
-    [InlineData("/mvc/form-limits/file", _OversizedFile)]
     [InlineData("/minimal/form-limits/fields", _TooManyFields)]
     [InlineData("/minimal/form-limits/file", _OversizedFile)]
     public async Task should_answer_bad_request_on_both_stacks_when_the_app_turns_throw_on_bad_request_off(
@@ -269,7 +256,6 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Theory]
-    [InlineData("/mvc/form-limits/fields")]
     [InlineData("/minimal/form-limits/fields")]
     public async Task should_answer_400_when_the_form_is_malformed(string path)
     {
@@ -287,7 +273,6 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Theory]
-    [InlineData("/mvc/form-limits/fields")]
     [InlineData("/minimal/form-limits/fields")]
     [InlineData("/middleware/form-limits")]
     public async Task should_accept_a_form_within_its_limits(string path)
@@ -339,10 +324,8 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Theory]
-    [InlineData("/mvc/form-limits/fields", "application/json")]
     [InlineData("/minimal/form-limits/fields", "application/json")]
     [InlineData("/middleware/form-limits", "application/json")]
-    [InlineData("/mvc/form-limits/fields", "text/plain")]
     [InlineData("/minimal/form-limits/fields", "text/plain")]
     [InlineData("/middleware/form-limits", "text/plain")]
     public async Task should_log_a_buffered_form_over_its_buffer_limit_at_debug_and_never_as_an_error(
@@ -367,13 +350,12 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     }
 
     [Theory]
-    [InlineData("/mvc/form-limits/fields")]
     [InlineData("/minimal/form-limits/fields")]
     public async Task should_answer_bad_request_for_a_buffered_form_over_its_limit_when_the_app_turns_throw_on_bad_request_off(
         string path
     )
     {
-        // given - both stacks follow the switch, as for every other form limit
+        // given - a buffered form follows the switch, as for every other form limit
         await using var app = await _CreateAppAsync(
             throwOnBadRequest: false,
             bufferBodyLengthLimit: _BufferBodyLengthLimit
@@ -487,8 +469,6 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         });
         _Record(builder, logs);
         builder.Services.AddAuthentication();
-        builder.Services.ConfigureHeadlessMvc();
-        builder.Services.AddControllers().AddApplicationPart(typeof(FormLimitsController).Assembly);
         builder.Services.Configure<FormOptions>(options =>
         {
             if (bufferBodyLengthLimit is { } bufferLimit)
@@ -537,7 +517,6 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         );
 
         app.MapHeadlessEndpoints();
-        app.MapControllers();
 
         var minimal = app.MapGroup("/minimal/form-limits").DisableAntiforgery();
         minimal.MapPost("fields", ([FromForm] string? name, [FromForm] string? note) => Results.Ok());
@@ -572,12 +551,9 @@ public sealed class FormLimitProblemDetailsTests : TestBase
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.TryAddSingleton<IBuildInformationAccessor, BuildInformationAccessor>();
         builder.Services.AddHeadlessProblemDetails();
-        builder.Services.ConfigureHeadlessMvc();
-        builder.Services.AddControllers().AddApplicationPart(typeof(FormLimitsController).Assembly);
         builder.Services.Configure<FormOptions>(options => options.ValueCountLimit = _ValueCountLimit);
 
         var app = builder.Build();
-        app.MapControllers();
         app.MapGroup("/minimal/form-limits")
             .DisableAntiforgery()
             .MapPost("fields", ([FromForm] string? name, [FromForm] string? note) => Results.Ok());
@@ -603,28 +579,4 @@ public sealed class FormLimitProblemDetailsTests : TestBase
     {
         return new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
     }
-}
-
-[ApiController]
-[Route("mvc/form-limits")]
-public sealed class FormLimitsController : ControllerBase
-{
-    [HttpPost("fields")]
-    public IActionResult PostFields([FromForm] FormLimitsRequest request)
-    {
-        return Ok(request.Name);
-    }
-
-    [HttpPost("file")]
-    public IActionResult PostFile(IFormFile file)
-    {
-        return Ok(file.Length);
-    }
-}
-
-public sealed class FormLimitsRequest
-{
-    public string? Name { get; init; }
-
-    public string? Note { get; init; }
 }

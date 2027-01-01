@@ -202,7 +202,7 @@ public static class RouteBuilderExtensions
 
     /// <summary>
     /// Refuses an enum sent as a number in a route, query, header, or form value on every endpoint the builder
-    /// configures, answering 400 <c>g:invalid_parameter_value</c> naming it, as the JSON body and an MVC action refuse it.
+    /// configures, answering 400 <c>g:invalid_parameter_value</c> naming it, as the JSON body refuses it.
     /// </summary>
     /// <remarks>
     /// <para>

@@ -65,7 +65,6 @@ public sealed class CatalogErrorStatusTests : TestBase
     [InlineData("minimal", "upload", 400, "g:tabular_unsupported_format")]
     [InlineData("mvc", "upload", 400, "g:tabular_unsupported_format")]
     [InlineData("minimal", "payment", 409, "cash_in:outcome_unknown")]
-    [InlineData("mvc", "payment", 409, "cash_in:outcome_unknown")]
     public async Task should_answer_the_status_of_the_kind_when_a_module_carries_the_error(
         string stack,
         string carrier,
@@ -144,7 +143,7 @@ public sealed class CatalogErrorStatusTests : TestBase
 
 [ApiController]
 [Route("catalog-errors/mvc")]
-public sealed class CatalogErrorsController(IProblemDetailsCreator creator) : ControllerBase
+public sealed class CatalogErrorsController : ControllerBase
 {
     [HttpGet("users/{id}")]
     public async Task<string?> GetUserAsync(
@@ -158,9 +157,6 @@ public sealed class CatalogErrorsController(IProblemDetailsCreator creator) : Co
 
     [HttpGet("upload")]
     public string Upload() => throw RefuseUpload();
-
-    [HttpGet("payment")]
-    public ApiActionResult Payment() => StartPayment().ToActionResult(this, creator);
 
     internal static async Task<string?> FindUserAsync(
         IdentityDbContext<IdentityUser> db,

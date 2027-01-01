@@ -50,7 +50,7 @@ Document tables are read by `HeadlessWireContract` (`Headless.Api`) from zero-re
   - A handler that is not an `async` method and sets `CultureInfo.CurrentCulture` or `CurrentUICulture`, then returns `false`, passes that culture to the handlers after it. An `async` handler's change ends when it returns.
 - **A caller-supplied `detail` passes through unchanged.** `creator.Forbidden(detail: "...")` writes exactly that string under every culture, and `Normalize` never replaces a `Detail` that is already set. A decorator that rewrites `Detail` unconditionally overwrites the caller's text.
 - **Framework error messages are localized the same way.** `GeneralErrors`, `IdentityErrors`, `TenancyErrors`, and the other generated `*Errors` catalogs return the error in the current UI culture on each call. Call them where the failure happens, and never keep one in a `static` field: it holds the language of its first caller. A call without arguments allocates nothing, because the catalog already keeps one instance per culture.
-- **Localize your own codes through `IErrorDescriptionLocalizer`.** `Normalize`, which every factory and the `ToHttpResult` and `ToActionResult` bridges run, passes each `Error` in the `error` and `errors` extensions to the localizer. A returned string becomes the `message` the response carries: `code` and `params` are kept, and the caller's error is never changed. `null` keeps the original. The default `error` of a status goes through it only when the response has no `detail` of its own, so a text you pass as `detail` stays the same in both places. `AddHeadlessProblemDetails()` registers a no-op default with `TryAddSingleton`, so register yours before or after it. The localizer is a singleton called concurrently, so read the culture per call.
+- **Localize your own codes through `IErrorDescriptionLocalizer`.** `Normalize`, which every factory and the `ToHttpResult` bridge run, passes each `Error` in the `error` and `errors` extensions to the localizer. A returned string becomes the `message` the response carries: `code` and `params` are kept, and the caller's error is never changed. `null` keeps the original. The default `error` of a status goes through it only when the response has no `detail` of its own, so a text you pass as `detail` stays the same in both places. `AddHeadlessProblemDetails()` registers a no-op default with `TryAddSingleton`, so register yours before or after it. The localizer is a singleton called concurrently, so read the culture per call.
 
 ```csharp
 using Microsoft.Extensions.Localization;
@@ -78,27 +78,16 @@ Every problem response written through `AddHeadlessProblemDetails()` carries `Va
 Your own endpoints do not vary by language unless you mark them. Mark each endpoint whose success body is localized:
 
 ```csharp
-using Microsoft.AspNetCore.Mvc;
-
 // Minimal API: one endpoint, or every endpoint of a group.
 app.MapGet("/products/{id}", GetProduct).VaryByAcceptLanguage();
 app.MapGroup("/catalog").VaryByAcceptLanguage();
 
 // Every controller action at once.
 app.MapControllers().VaryByAcceptLanguage();
-
-// MVC: one action or one controller (Headless.Api.Mvc).
-public sealed class ProductsController(ProductCatalog products) : ControllerBase
-{
-    [HttpGet("{id}")]
-    [VaryByAcceptLanguage]
-    public IActionResult GetProduct(int id) => Ok(products.Find(id));
-}
 ```
 
 - The convention adds the name before the handler runs, so `UseResponseCaching()` stores one entry per language. It adds it again just before the response sends its headers, so a handler that assigns `Response.Headers.Vary = "Origin"` still sends `Origin, Accept-Language`. That repair reaches the wire only: a server-side cache already read the assigned value, so append to `Vary` in a handler instead of assigning it.
-- MVC's `[ResponseCache]` clears `Vary` on every action it marks, after the convention's first append, so under `UseResponseCaching()` the convention cannot key that action by language. Mark such an action `[VaryByAcceptLanguage]` instead.
-- The attribute adds the name when the action's result runs, after action filters, `[ResponseCache]` included, so the response cache stores one entry per language.
+- MVC's `[ResponseCache]` clears `Vary` on every action it marks, after the convention's first append, so under `UseResponseCaching()` the convention cannot key that action by language. Append `Accept-Language` to `Vary` in the action instead.
 - A name already listed is never added twice, whatever its casing and whether it sits in its own header line or a comma-joined one.
 - ASP.NET Core output caching ignores the response `Vary` header. To cache a localized endpoint with `CacheOutput(...)`, also call `SetVaryByHeader("Accept-Language")` on its policy.
 
@@ -119,7 +108,7 @@ An `Error` decides its response once, so a handler that returns `OrderErrors.Clo
 | `ForbiddenError` | `ForbiddenException` | 403 with `error`. Its message becomes `detail`. Only for a permission the caller lacks ([Records the caller may not see](#records-the-caller-may-not-see)) |
 | `NotFoundError` | `NotFoundException` | 404 `entity-not-found` with the error's own code and message, which becomes `detail`. Write both to say what is missing and never the key it was looked up by |
 | `ConflictError` | `ConflictException` | 409 with `error`. Its message becomes `detail`. A conflict holds one error, so report the first rule that refuses the request |
-| `PreconditionFailedError` | `PreconditionFailedException` | 412 `precondition-failed` with `error` (`g:precondition_failed` by default). Use it when a precondition the request sent evaluates to false, such as a create-only write whose resource already exists ([ETag concurrency](mvc.md#etag-concurrency)) |
+| `PreconditionFailedError` | `PreconditionFailedException` | 412 `precondition-failed` with `error` (`g:precondition_failed` by default). Use it when a precondition the request sent evaluates to false, such as a create-only write whose resource already exists ([ETag concurrency](minimal-api.md#etag-concurrency)) |
 | `ValidationError` | `ValidationFailedException` | 422 with `errors` under camelCase field paths. A single rule returned without `Error.Validation(field, rule)` answers under the empty field name, and the build reports it as [`HF3007`](../diagnostics.md#hf3007) |
 | `RateLimitedError` | `RateLimitedException` | 429 with a `Retry-After` header (whole seconds, rounded up, at least 1), `retryAfter`, and `error` (`g:rate_limited` by default), whose message becomes `detail` |
 | `UnavailableError` | `UnavailableException` | 503 with `Cache-Control: no-store`, `error` (`g:unavailable` by default), whose message becomes `detail`, and `Retry-After` with `retryAfter` only when the error sets `RetryAfter`. Use it when a dependency the request needs cannot answer. A thrown one logs event 5016 (Warning) with the exception, so keep its message safe to log |
@@ -178,9 +167,9 @@ The framework throws some of these itself, each under its own type to catch by n
 | Any other `InvalidDataException` ASP.NET Core's form or multipart reader throws, for a form it cannot parse (multipart without a boundary, a malformed section header), on a request whose content type is a form | 400 `bad-request`, logged like the rows above. Your own code's `InvalidDataException` is passed on, like any exception the table does not list, whatever its message. So is a `MultipartReader` error your code hits reading another service's response while serving a request that is not a form |
 | `OperationCanceledException`, or an inner one at any depth, when `HttpContext.RequestAborted` is the source | 499 with no body |
 
-A form over its `FormOptions` limits, `BufferBodyLengthLimit` included when `BufferBody` is `true`, or over Kestrel's `MaxRequestBodySize`, answers the same 413 `payload-too-large` problem on every path: an MVC action that binds it (`ConfigureHeadlessMvc()` reads the form ahead of MVC's own form value providers, which would file the error as a 400), a Minimal API endpoint that binds it (for a buffered form, whose read the endpoint answers with a bare 400 instead of throwing, `UseHeadless` turns that 400 into the 413), and middleware that reads it first with `ReadFormAsync`. A malformed form, such as multipart without a boundary, answers 400 `bad-request` on the same paths, middleware that reads it first included. An MVC action whose filters remove the form value provider factories, to stream a large upload, is not read early. Both stacks follow `RouteHandlerOptions.ThrowOnBadRequest` as `UseHeadless` sets it: when your app turns it back off, or `UseHeadless` runs no exception handler, a form over its limits answers 400 `bad-request` on both. Without `UseHeadless`, both answer ASP.NET Core's own 400.
+A form over its `FormOptions` limits, `BufferBodyLengthLimit` included when `BufferBody` is `true`, or over Kestrel's `MaxRequestBodySize`, answers the same 413 `payload-too-large` problem on both paths: a Minimal API endpoint that binds it (for a buffered form, whose read the endpoint answers with a bare 400 instead of throwing, `UseHeadless` turns that 400 into the 413), and middleware that reads it first with `ReadFormAsync`. A malformed form, such as multipart without a boundary, answers 400 `bad-request` on the same paths, middleware that reads it first included. The answer follows `RouteHandlerOptions.ThrowOnBadRequest` as `UseHeadless` sets it: when your app turns it back off, or `UseHeadless` runs no exception handler, a form over its limits answers 400 `bad-request`. Without `UseHeadless`, it answers ASP.NET Core's own 400. An MVC action that binds the form is not covered: MVC files the limit as a model-state error and answers 400.
 
-**Verify:** post a form with one field more than `FormOptions.ValueCountLimit` to an MVC action and to a Minimal API endpoint that bind it, and assert both answer 413 with `title` `payload-too-large`.
+**Verify:** post a form with one field more than `FormOptions.ValueCountLimit` to a Minimal API endpoint that binds it, and assert it answers 413 with `title` `payload-too-large`.
 
 Each row also matches a type derived from the exception it names. To give a business failure its own type that your code catches by name, derive it from the exception of its kind: `class OrderAlreadyShippedException(Guid id) : ConflictException(OrderErrors.AlreadyShipped(), $"Order {id} has shipped.")`. The client gets the error's response, and the message goes only to the log. Do not register an `IExceptionHandler` or a `MapException<TException>` mapping for it: the framework handler answers it first, and `MapException` throws for an exception that carries an `Error`.
 

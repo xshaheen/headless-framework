@@ -740,7 +740,6 @@
         "type": "Project",
         "dependencies": {
           "Headless.Api.MinimalApi": "[1.0.0, )",
-          "Headless.Api.Mvc": "[1.0.0, )",
           "Headless.Api.ServiceDefaults": "[1.0.0, )"
         }
       },
@@ -766,13 +765,6 @@
           "Headless.Api": "[1.0.0, )",
           "Headless.Mediator": "[1.0.0, )",
           "Headless.Permissions.Abstractions": "[1.0.0, )"
-        }
-      },
-      "headless.api.mvc": {
-        "type": "Project",
-        "dependencies": {
-          "Headless.Api": "[1.0.0, )",
-          "Headless.Mediator": "[1.0.0, )"
         }
       },
       "headless.api.servicedefaults": {

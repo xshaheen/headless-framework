@@ -103,10 +103,6 @@ internal static class ProjectUseScan
         SyntaxNames.MethodOf(call)?.Identifier.ValueText switch
         {
             "Send" or "DispatchAsync" or "DispatchCreatedAsync" or "DispatchAcceptedAsync" => true,
-            // The controller base sends the request it gets. The same names elsewhere build a response.
-            "Ok" or "NoContent" => call.Expression
-                is SimpleNameSyntax
-                    or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax or BaseExpressionSyntax },
             _ => false,
         };
 

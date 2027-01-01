@@ -5,7 +5,6 @@ using Headless.Api;
 using Headless.OpenApi;
 using Headless.Primitives;
 using Headless.Testing.Tests;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -23,17 +22,10 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
         OpenApiTestHost.GetDocumentsAsync(
             builder =>
             {
-                builder
-                    .Services.AddControllers()
-                    .ConfigureApplicationPartManager(manager =>
-                        manager.FeatureProviders.Add(new SingleControllerFeatureProvider(typeof(JobsController)))
-                    );
                 builder.Services.AddHeadlessOpenApi();
             },
             app =>
             {
-                app.MapControllers();
-
                 var jobs = app.MapGroup("/minimal/jobs").AllowAnonymous();
                 jobs.MapPost("/created", () => ((Result<JobView>)new JobView("j1")).ToCreatedHttpResult(j => j.Id));
                 jobs.MapPost("/valued", () => ((Result<JobView>)new JobView("j1")).ToAcceptedHttpResult());
@@ -72,9 +64,6 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
     [InlineData("/minimal/jobs/valued", "202")]
     [InlineData("/minimal/jobs/valued-location", "202")]
     [InlineData("/minimal/jobs/dispatched", "202")]
-    [InlineData("/mvc/jobs", "201")]
-    [InlineData("/mvc/jobs/start", "202")]
-    [InlineData("/mvc/jobs/start-tracked", "202")]
     public async Task should_document_the_valued_success_status_with_its_schema(string path, string status)
     {
         var document = await _GetDocumentAsync();
@@ -92,8 +81,6 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
     [Theory]
     [InlineData("/minimal/jobs/unit")]
     [InlineData("/minimal/jobs/dispatched-unit")]
-    [InlineData("/mvc/jobs/stop")]
-    [InlineData("/mvc/jobs/stop-tracked")]
     public async Task should_document_the_unit_accepted_status_without_a_body(string path)
     {
         var document = await _GetDocumentAsync();
@@ -108,7 +95,6 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
     [Theory]
     [InlineData("/minimal/jobs/finished")]
     [InlineData("/minimal/jobs/mapped")]
-    [InlineData("/mvc/jobs/finish")]
     public async Task should_document_a_result_without_a_value_as_a_bodyless_204(string path)
     {
         var document = await _GetDocumentAsync();
@@ -130,10 +116,7 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
             .Select(x => x.Key)
             .Should()
             .NotContain(key => key == "Result" || key.StartsWith("ResultOf", StringComparison.Ordinal))
-            .And.NotContain(key => key.StartsWith("ApiHttp", StringComparison.Ordinal))
-            .And.NotContain(key => key.StartsWith("ApiAction", StringComparison.Ordinal))
-            .And.NotContain(key => key.StartsWith("ApiCreated", StringComparison.Ordinal))
-            .And.NotContain(key => key.StartsWith("ApiAccepted", StringComparison.Ordinal));
+            .And.NotContain(key => key.StartsWith("ApiHttp", StringComparison.Ordinal));
     }
 
     private static string? _ProblemSchemaRef(JsonNode response) =>
@@ -145,33 +128,3 @@ public sealed record JobView(string Id);
 public sealed record StartJob(string Name) : Headless.Mediator.IRequest<Result<JobView>>;
 
 public sealed record StopJob(string Id) : Headless.Mediator.IRequest<Result>;
-
-[NonController]
-[ApiController]
-[AllowAnonymous]
-[Route("mvc/jobs")]
-public sealed class JobsController(IProblemDetailsCreator problems) : ControllerBase
-{
-    [HttpPost]
-    public ApiCreatedActionResult<JobView> Create() =>
-        ((Result<JobView>)new JobView("j1")).ToCreatedActionResult(this, problems, j => $"/mvc/jobs/{j.Id}");
-
-    [HttpPost("start")]
-    public ApiAcceptedActionResult<JobView> Start() =>
-        ((Result<JobView>)new JobView("j1")).ToAcceptedActionResult(this, problems);
-
-    [HttpPost("start-tracked")]
-    public Task<ApiAcceptedActionResult<JobView>> StartTrackedAsync() =>
-        Task.FromResult(
-            ((Result<JobView>)new JobView("j1")).ToAcceptedActionResult(this, problems, j => $"/mvc/jobs/{j.Id}")
-        );
-
-    [HttpPost("finish")]
-    public ApiActionResult Finish() => Result.Success.ToActionResult(this, problems);
-
-    [HttpPost("stop")]
-    public ApiAcceptedActionResult Stop() => Result.Success.ToAcceptedActionResult(this, problems);
-
-    [HttpPost("stop-tracked")]
-    public ApiAcceptedActionResult StopTracked() => Result.Success.ToAcceptedActionResult(this, problems, "/mvc/jobs");
-}

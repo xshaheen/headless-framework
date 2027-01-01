@@ -22,8 +22,7 @@ namespace Headless.Api;
 
 /// <summary>
 /// Maps framework-known exceptions to normalized ProblemDetails responses through ASP.NET Core's
-/// <see cref="IExceptionHandler"/> pipeline. Replaces the per-package <c>MvcApiExceptionFilter</c>
-/// and <c>MinimalApiExceptionFilter</c>.
+/// <see cref="IExceptionHandler"/> pipeline.
 /// </summary>
 /// <remarks>
 /// <para>

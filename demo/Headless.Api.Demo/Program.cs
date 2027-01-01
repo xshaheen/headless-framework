@@ -21,9 +21,7 @@ builder
     })
     .ConfigureHeadlessMinimalApi();
 builder.Services.AddHeadlessOpenApi();
-builder.Services.ConfigureHeadlessMvc();
 builder.Services.AddStatusCodesRewriterMiddleware();
-builder.Services.AddControllers();
 
 // Add Basic authentication
 builder
@@ -55,7 +53,6 @@ app.UseStatusCodesRewriter();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapOpenApi("/openapi/{documentName}.json").AllowAnonymous();
-app.MapControllers();
 app.MapProblemsEndpoints();
 
 await app.RunAsync();

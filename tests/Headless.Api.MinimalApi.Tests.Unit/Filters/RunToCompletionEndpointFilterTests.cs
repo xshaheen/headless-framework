@@ -65,7 +65,7 @@ public sealed class RunToCompletionEndpointFilterTests : TestBase
         endpoints
             .MapGroup("/orders")
             .RunToCompletion()
-            .MapPost("/", async (HttpContext context) =>
+            .MapPost("/", async context =>
             {
                 await client.CancelAsync();
                 requestCancelled = context.RequestAborted.IsCancellationRequested;

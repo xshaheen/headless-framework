@@ -12,7 +12,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Api.MinimalApi\Headless.Api.MinimalApi.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Api.Mvc\Headless.Api.Mvc.csproj" />
     <ProjectReference Include="..\..\src\Headless.Api\Headless.Api.csproj" />
     <ProjectReference Include="..\..\src\Headless.Authentication.AspNetCore\Headless.Authentication.AspNetCore.csproj" />
     <ProjectReference Include="..\..\src\Headless.Authentication.Identity\Headless.Authentication.Identity.csproj" />

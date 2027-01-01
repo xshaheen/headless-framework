@@ -80,8 +80,7 @@ public sealed class LoneValidationRuleAnalyzer : DiagnosticAnalyzer
                 break;
 
             case "Failure"
-            or "ToHttpResult"
-            or "ToActionResult":
+            or "ToHttpResult":
                 foreach (var argument in call.Arguments)
                 {
                     if (SymbolEqualityComparer.Default.Equals(argument.Parameter?.Type, error))

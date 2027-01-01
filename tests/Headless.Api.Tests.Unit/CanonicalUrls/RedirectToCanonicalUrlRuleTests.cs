@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Rewrite;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Options;
 
-namespace Tests.Middlewares;
+namespace Tests.CanonicalUrls;
 
 public sealed class RedirectToCanonicalUrlRuleTests : TestBase
 {

@@ -9,8 +9,8 @@ using Microsoft.AspNetCore.Routing.Matching;
 namespace Headless.Api;
 
 /// <summary>
-/// Checks <c>If-Match</c> on a Minimal API endpoint that carries <see cref="RequireIfMatchAttribute"/> only as
-/// metadata: from <c>WithMetadata(...)</c>, a route group, or the attribute on the handler method.
+/// Checks <c>If-Match</c> on an endpoint that carries <see cref="RequireIfMatchAttribute"/> only as metadata: from
+/// <c>WithMetadata(...)</c>, a route group, or the attribute on the handler method or the controller action.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -21,8 +21,7 @@ namespace Headless.Api;
 /// </para>
 /// <para>
 /// The check runs after the authorization middleware and before the handler's arguments bind. An endpoint configured
-/// with <c>RequireIfMatch(...)</c> already has its filter and is left alone, and so is an MVC action, which the MVC
-/// action filter checks.
+/// with <c>RequireIfMatch(...)</c> already has its filter and is left alone.
 /// </para>
 /// </remarks>
 internal sealed class IfMatchMatcherPolicy : MatcherPolicy, IEndpointSelectorPolicy
@@ -73,16 +72,19 @@ internal sealed class IfMatchMatcherPolicy : MatcherPolicy, IEndpointSelectorPol
 
         return endpoint is RouteEndpoint { RequestDelegate: not null }
             && metadata.GetMetadata<RequireIfMatchAttribute>() is not null
-            && metadata.GetMetadata<IfMatchEnforcedMetadata>() is null
-            && metadata.GetMetadata<ActionDescriptor>() is null;
+            && metadata.GetMetadata<IfMatchEnforcedMetadata>() is null;
     }
 
     private static Endpoint _Guard(Endpoint endpoint)
     {
         var route = (RouteEndpoint)endpoint;
         var next = route.RequestDelegate!;
-        // The last attribute wins, as it does for the RequireIfMatch(...) filter and the OpenAPI document.
-        var requirement = route.Metadata.GetMetadata<RequireIfMatchAttribute>()!;
+        // The rule the OpenAPI document follows: an action's own attribute beats a MapControllers() convention, which
+        // comes later in the endpoint's metadata.
+        var requirement = IfMatchRequirement.Resolve(
+            route.Metadata.GetMetadata<ActionDescriptor>()?.EndpointMetadata ?? [],
+            route.Metadata
+        )!;
 
         return new RouteEndpoint(
             context =>

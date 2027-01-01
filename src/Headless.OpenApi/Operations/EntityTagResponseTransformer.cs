@@ -13,9 +13,8 @@ namespace Headless.OpenApi;
 /// <see cref="ValueEnvelope{T}"/>, <see cref="OperationsDataEnvelope{T}"/>) whose <c>T</c> implements it.
 /// </summary>
 /// <remarks>
-/// The Headless entity-tag profiles (<c>AddHeadlessMvcEntityTagConcurrency()</c>, or
-/// <c>AddHeadlessMinimalApiEntityTagConcurrency()</c> with <c>.WithEntityTag()</c>) write the header for such a body on
-/// any 2xx response. The document cannot see whether the profile is on, so the body type alone decides; the header is
+/// The Headless entity-tag profile (<c>AddHeadlessMinimalApiEntityTagConcurrency()</c> with <c>.WithEntityTag()</c>)
+/// writes the header for such a body on any 2xx response. The document cannot see whether the profile is on, so the body type alone decides; the header is
 /// therefore not marked required.
 /// </remarks>
 internal sealed class EntityTagResponseTransformer : IOpenApiOperationTransformer

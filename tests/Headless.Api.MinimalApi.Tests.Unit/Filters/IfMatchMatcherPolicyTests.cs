@@ -14,8 +14,8 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests.Filters;
 
 /// <summary>
-/// Pins that a Minimal API endpoint carrying <see cref="RequireIfMatchAttribute"/> only as metadata gets the If-Match
-/// check, and that an endpoint already checked by <c>RequireIfMatch()</c> or the MVC filter is left alone.
+/// Pins that an endpoint or controller action carrying <see cref="RequireIfMatchAttribute"/> only as metadata gets the
+/// If-Match check, and that an endpoint already checked by <c>RequireIfMatch()</c> is left alone.
 /// </summary>
 public sealed class IfMatchMatcherPolicyTests : TestBase
 {
@@ -88,15 +88,47 @@ public sealed class IfMatchMatcherPolicyTests : TestBase
         candidates[0].Endpoint.Should().BeSameAs(endpoint);
     }
 
-    // The MVC action filter checks an action, so wrapping it too would run the check twice.
     [Fact]
-    public void should_leave_an_mvc_action_and_an_endpoint_without_the_requirement()
+    public void should_leave_an_endpoint_without_the_requirement()
     {
         var policy = new IfMatchMatcherPolicy();
-        var action = _RouteEndpoint(new RequireIfMatchAttribute(), new ActionDescriptor());
-        var unguarded = _RouteEndpoint();
 
-        policy.AppliesToEndpoints([action, unguarded]).Should().BeFalse();
+        policy.AppliesToEndpoints([_RouteEndpoint()]).Should().BeFalse();
+    }
+
+    // No filter checks an action, so the attribute would document a 428 the action never answers.
+    [Fact]
+    public async Task should_answer_428_when_a_controller_action_with_the_requirement_receives_no_if_match()
+    {
+        await using var services = _CreateServices();
+        var action = _RouteEndpoint(new RequireIfMatchAttribute(), new ActionDescriptor());
+        var context = MinimalApiTestHost.CreateHttpContext(services);
+
+        var guarded = await _MatchAsync(context, action);
+        await guarded.RequestDelegate!(context);
+
+        context.Response.StatusCode.Should().Be(StatusCodes.Status428PreconditionRequired);
+    }
+
+    // A MapControllers() convention comes last in the endpoint's metadata, so the last attribute alone would win over
+    // the action's own.
+    [Fact]
+    public async Task should_follow_the_action_attribute_over_a_stricter_convention()
+    {
+        await using var services = _CreateServices();
+        var own = new RequireIfMatchAttribute { AllowCreateOnly = true };
+        var action = _RouteEndpoint(
+            own,
+            new ActionDescriptor { EndpointMetadata = [own] },
+            new RequireIfMatchAttribute()
+        );
+        var context = MinimalApiTestHost.CreateHttpContext(services);
+        context.Request.Headers.IfNoneMatch = "*";
+
+        var guarded = await _MatchAsync(context, action);
+        await guarded.RequestDelegate!(context);
+
+        context.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
     }
 
     [Fact]

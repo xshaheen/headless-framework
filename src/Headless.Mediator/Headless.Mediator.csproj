@@ -6,7 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Api.MinimalApi" />
-    <InternalsVisibleTo Include="Headless.Api.Mvc" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="FluentValidation" />

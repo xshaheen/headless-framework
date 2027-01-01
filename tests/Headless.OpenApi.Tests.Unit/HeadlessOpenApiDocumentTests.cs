@@ -363,33 +363,6 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
     }
 
     [Fact]
-    public async Task should_document_the_api_result_contract_of_mvc_actions_returning_api_action_results()
-    {
-        var document = await _GetDocumentAsync();
-
-        // The controller requires no authorization, so no 401 or 403: the result type no longer lists them for every
-        // action, and only the authorization facts decide them.
-        var valued = document.Operation("/api/invoices/{id}", "get")["responses"]!;
-        _ResponseCodes(document.Operation("/api/invoices/{id}", "get"))
-            .Should()
-            .BeEquivalentTo(["200", "400", "404", "409", "422"]);
-        ((string?)valued["200"]!["content"]!["application/json"]!["schema"]!["$ref"])
-            .Should()
-            .Be("#/components/schemas/ProductView");
-        _ProblemSchemaRef(valued["404"]!).Should().Be("#/components/schemas/EntityNotFoundProblemDetails");
-        _ProblemSchemaRef(valued["409"]!).Should().Be("#/components/schemas/ConflictProblemDetails");
-        _ProblemSchemaRef(valued["422"]!).Should().Be("#/components/schemas/UnprocessableEntityProblemDetails");
-
-        var unit = document.Operation("/api/invoices/{id}", "delete")["responses"]!;
-        _ResponseCodes(document.Operation("/api/invoices/{id}", "delete"))
-            .Should()
-            .BeEquivalentTo(["204", "400", "404", "409", "422"]);
-        unit["204"]!["content"].Should().BeNull();
-        _ProblemSchemaRef(unit["404"]!).Should().Be("#/components/schemas/EntityNotFoundProblemDetails");
-        document["components"]!["schemas"]!.AsObject().Should().NotContainKey("ApiActionResultOfProductView");
-    }
-
-    [Fact]
     public async Task should_document_the_if_match_header_and_its_428()
     {
         var document = await _GetDocumentAsync();

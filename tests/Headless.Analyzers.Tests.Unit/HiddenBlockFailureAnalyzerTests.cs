@@ -24,8 +24,6 @@ public sealed class HiddenBlockFailureAnalyzerTests : TestBase
     [InlineData("IActionResult")]
     [InlineData("ActionResult")]
     [InlineData("ActionResult<int>")]
-    [InlineData("ApiActionResult")]
-    [InlineData("ApiActionResult<int>")]
     [InlineData("NotFoundResult")]
     public async Task should_refuse_a_block_whose_return_type_hides_the_failure(string returned)
     {

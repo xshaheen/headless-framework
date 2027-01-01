@@ -46,7 +46,7 @@ The most common defect here is a change that works on the tested path and misses
 - **Providers.** Abstraction or provider-shaped changes need a decision per provider (even "not supported here"), recorded in `*.Tests.Harness` or docs.
 - **Database engines.** Relational schema, query, or lock changes land in PostgreSQL and SQL Server (and any EF Core variant) through `SchemaContribution`.
 - **Sibling modules.** Settings, Permissions, and Features share one shape; Jobs and Messaging share storage, retry, and dashboard machinery. Check every sibling and apply the change or state why it does not apply.
-- **MVC and Minimal API.** Keep `Headless.Api.Mvc` and `Headless.Api.MinimalApi` in parity and tested on both, or state why no counterpart exists. Test shared `Headless.Api` behavior through both an MVC action and a Minimal API endpoint.
+- **Minimal API only.** Endpoint features target Minimal APIs; no package adds features to MVC controllers. `Headless.Api` middleware and metadata still run behind a plain ASP.NET Core controller, so test a change to them through both a controller action and a Minimal API endpoint.
 - **Registration.** Update `AddHeadless{Feature}`, every provider's `Use{Provider}` overload trio, and the options validator together.
 - **Generators and analyzers.** `Headless.Modules.Generator`, `Headless.Primitives.Generator`, and `*.Analyzers` target `netstandard2.0` and match APIs by name, so renaming an attribute or type breaks them without a compile error.
 - **Dashboards.** New Jobs or Messaging states or operations need dashboard views and endpoints, or a stated reason they do not.

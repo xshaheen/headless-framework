@@ -14,7 +14,6 @@
         <Project Path="src\Headless.DataProtection.Blobs\Headless.DataProtection.Blobs.csproj" />
         <Project Path="src\Headless.Api.FluentValidation\Headless.Api.FluentValidation.csproj" />
         <Project Path="src\Headless.Api.MinimalApi\Headless.Api.MinimalApi.csproj" />
-        <Project Path="src\Headless.Api.Mvc\Headless.Api.Mvc.csproj" />
         <Project Path="src\Headless.Api\Headless.Api.csproj" />
         <Project Path="src\Headless.Idempotency.ResponseReplay\Headless.Idempotency.ResponseReplay.csproj" />
         <Project Path="src\Headless.Api.Identity\Headless.Api.Identity.csproj" />
@@ -28,7 +27,6 @@
         <Project Path="benchmarks/Headless.Request.Benchmarks/Headless.Request.Benchmarks.csproj" />
         <Project Path="tests/Headless.Api.Abstractions.Tests.Unit/Headless.Api.Abstractions.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Api.MinimalApi.Tests.Unit/Headless.Api.MinimalApi.Tests.Unit.csproj" />
-        <Project Path="tests/Headless.Api.Mvc.Tests.Unit/Headless.Api.Mvc.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Api.Composition.Tests.Unit\Headless.Api.Composition.Tests.Unit.csproj" />
         <Project Path="tests\Headless.DataProtection.Blobs.Tests.Integration\Headless.DataProtection.Blobs.Tests.Integration.csproj" />
         <Project Path="tests\Headless.DataProtection.Blobs.Tests.Unit\Headless.DataProtection.Blobs.Tests.Unit.csproj" />

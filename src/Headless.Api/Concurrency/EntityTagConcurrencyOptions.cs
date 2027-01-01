@@ -2,7 +2,7 @@
 
 namespace Headless.Api;
 
-/// <summary>Configures entity-tag concurrency validation shared by MVC and Minimal APIs.</summary>
+/// <summary>Configures entity-tag concurrency validation.</summary>
 public sealed class EntityTagConcurrencyOptions
 {
     /// <summary>

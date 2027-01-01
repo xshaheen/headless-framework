@@ -5,7 +5,7 @@ packages: Api.Abstractions, Api, Api.ServiceDefaults, Api.FluentValidation, Api.
 
 # API & Web
 
-> ASP.NET Core API infrastructure: service registration, middleware, problem details, validation, logging, and endpoint integration for Minimal API and MVC.
+> ASP.NET Core API infrastructure: service registration, middleware, problem details, validation, logging, and endpoint integration for Minimal API.
 
 ## Orientation
 
@@ -17,10 +17,9 @@ Start every new Headless API with `Headless.Api.ServiceDefaults`. It brings in `
 
 Reference `Headless.Api` alone only when you compose your own pipeline from primitives such as `AddHeadlessProblemDetails()`, `AddHeadlessAntiforgery()`, or `AddHeadlessApiResponseCompression()`.
 
-Choose an endpoint style:
+Write endpoints as **Minimal APIs**: add `Headless.Api.MinimalApi` and call `ConfigureHeadlessMinimalApi()`. It adds mediator dispatch (`MapPostRequest<TRequest, TResponse>`, `sender.DispatchAsync(request, ct)`), `Result<T>` responses with complete OpenAPI metadata, and group-level validation. A class that implements `IEndpointGroup` holds a set of endpoints, and one `app.MapEndpoints()` call maps every group of the modules you added. See [Endpoint groups](api/minimal-api.md#endpoint-groups).
 
-- **Minimal API** (the default for new projects): add `Headless.Api.MinimalApi` and call `ConfigureHeadlessMinimalApi()`. It adds mediator dispatch (`MapPostRequest<TRequest, TResponse>`, `sender.DispatchAsync(request, ct)`), `Result<T>` responses with complete OpenAPI metadata, and group-level validation. A class that implements `IEndpointGroup` holds a set of endpoints, and one `app.MapEndpoints()` call maps every group of the modules you added. See [Endpoint groups](api/minimal-api.md#endpoint-groups).
-- **MVC controllers**: add `Headless.Api.Mvc` and call `ConfigureHeadlessMvc()` for base controllers, exception filters, and URL canonicalization.
+No package adds features to MVC controllers. Controllers registered with ASP.NET Core's `AddControllers()` still run behind `UseHeadless()`, with its problem details for thrown errors. To move one, see [Moving from MVC to Minimal API](api/minimal-api.md#moving-from-mvc-to-minimal-api).
 
 Other packages:
 
@@ -40,7 +39,7 @@ Other packages:
 - Antiforgery is off by default. For cookie-authenticated apps, set `options.Antiforgery.Enabled = true` and call `app.UseAntiforgery()` yourself after `UseAuthentication()` and `UseAuthorization()`. Bearer-token APIs leave it off.
 - Inject `IRequestContext` for the request's user, tenant, locale, time zone, and correlation ID. Do not read `HttpContext` in service code.
 - Branch on a problem's `error.code`, `title`, or `type`, never on `detail` or `error.message`: those are localized. Call a generated `*Errors` catalog method per response, never cache its result in a `static`. See [What clients branch on, and what is localized](api/errors-and-localization.md#what-clients-branch-on-and-what-is-localized).
-- Mark an endpoint whose body follows the request culture with `.VaryByAcceptLanguage()` (Minimal API, route group, or `MapControllers()`) or `[VaryByAcceptLanguage]` (one MVC action or controller). Do not add `Accept-Language` by assigning `Response.Headers.Vary` or with `[ResponseCache(VaryByHeader = ...)]`: both replace the names already listed. Mark an action that carries `[ResponseCache]` with `[VaryByAcceptLanguage]`, not the convention. See [Vary on the request language](api/errors-and-localization.md#vary-on-the-request-language).
+- Mark an endpoint whose body follows the request culture with `.VaryByAcceptLanguage()` (an endpoint, a route group, or `MapControllers()`). Do not add `Accept-Language` by assigning `Response.Headers.Vary` or with `[ResponseCache(VaryByHeader = ...)]`: both replace the names already listed. See [Vary on the request language](api/errors-and-localization.md#vary-on-the-request-language).
 - Write a CORS policy in code with ASP.NET Core's `AddCors`, or bind it from configuration with `services.AddHeadlessCors(configuration.GetSection("Cors"))`. Never combine `SetIsOriginAllowed(_ => true)` with `AllowCredentials()`: that reflects every origin and hands it the user's session. Approve origins known only at request time (tenant custom domains) through an `ICorsOriginSource`. See [CORS](api/cors.md#cors).
 - Use `AddHeadlessAllowAnyCors()` in Development only. It never allows credentials and fails startup outside Development unless `AllowAnyOriginOutsideDevelopment` is set for a deliberately public API.
 - Do not treat CORS as protection from non-browser callers. Native mobile clients send no `Origin` header, so no policy applies to them.
@@ -49,9 +48,8 @@ Other packages:
 - For response replay, register `services.AddHeadlessIdempotency(...)` with a provider and `services.AddHeadlessHttpIdempotency(...)`, then place `app.UseHeadlessHttpIdempotency()` after `UseAuthorization()` and `UseHeadlessTenancy()`, so a request that fails authentication or authorization never admits a key. Keep response compression outside it (`UseHeadless()` already does). Change the key header only globally through `AddHeadlessHttpIdempotency(o => o.HeaderName = ...)`: a per-endpoint `HeaderName` set through `.WithIdempotency()` is ignored.
 - `Basic` and `ApiKey` handlers authenticate only credentials sent for their own scheme. A cookie or bearer principal does not satisfy an endpoint that requires `Basic` or `ApiKey`. Query-string API keys work only with `AllowApiKeyInQueryString = true`.
 - `AddHeadless()` registers neither `IFieldEncryptor` nor `IBlindIndexer`. An app that encrypts values, including encrypted `Headless.Settings` definitions, calls `AddHeadlessEncryption(...)`. See [Encryption](encryption.md).
-- Prefer `Headless.Api.MinimalApi` for new projects. Call `.ValidateArguments()` on a route group. Use `.Validate<T>()` on one endpoint only when the group convention does not fit, and never both for one argument. Return a `Result<T>` through `ToHttpResult()`, `sender.DispatchAsync(...)`, or a `Map*Request` helper, not a hand-written bridge.
-- Register the validator of a mediator request and nothing else: every send runs it, whichever endpoint, job, or consumer sends. Endpoint validation (`ValidateArguments()`, `Validate<T>()`, `AddHeadlessMvcArgumentValidation()`) is for arguments that are not mediator requests, and skips those that are.
-- For MVC, inherit from `ApiControllerBase` and call `ConfigureHeadlessMvc()`. Do not configure `MvcOptions` by hand for what it covers.
+- Write endpoints with `Headless.Api.MinimalApi`. Call `.ValidateArguments()` on a route group. Use `.Validate<T>()` on one endpoint only when the group convention does not fit, and never both for one argument. Return a `Result<T>` through `ToHttpResult()`, `sender.DispatchAsync(...)`, or a `Map*Request` helper, not a hand-written bridge.
+- Register the validator of a mediator request and nothing else: every send runs it, whichever endpoint, job, or consumer sends. Endpoint validation (`ValidateArguments()`, `Validate<T>()`) is for arguments that are not mediator requests, and skips those that are.
 - Use the `Headless.Api.FluentValidation` rules (`FileNotEmpty()`, `LessThanOrEqualTo()`, `ContentTypes()`, `HaveSignatures()`, `PhoneNumber()`, `GeoCoordinate()`, `PageMetadata()`, `IndexPage()`) instead of hand-written file or request-contract validation.
 - In a distributed or containerized deployment, persist Data Protection keys with `PersistKeysToBlobStorage()` and give the key container a name unique to the app and environment.
 - Do not add middleware that pushes the user, account, correlation ID, client IP, or request headers into a log scope. `AddHeadless()` adds them to every entry written during a request. Classify a field by name with `ClassifyProperty` to redact it.
@@ -120,7 +118,7 @@ The build warns with [HE008](diagnostics.md#he008) for the pairs whose wrong ord
 
 ### Request size limits
 
-`[RequestSizeLimit(n)]` and `[DisableRequestSizeLimit]` (or the same metadata through `.WithMetadata(...)`) work on Minimal API endpoints and MVC actions, and the metadata closest to the endpoint wins. ASP.NET Core applies the limit to Kestrel's `IHttpMaxRequestBodySizeFeature`. `AddHeadless()`, `ConfigureHeadlessMinimalApi()`, and `ConfigureHeadlessMvc()` add the rest, wherever you place your middleware:
+`[RequestSizeLimit(n)]` and `[DisableRequestSizeLimit]` (or the same metadata through `.WithMetadata(...)`) work on Minimal API endpoints and MVC actions, and the metadata closest to the endpoint wins. ASP.NET Core applies the limit to Kestrel's `IHttpMaxRequestBodySizeFeature`. `AddHeadless()` and `ConfigureHeadlessMinimalApi()` add the rest, wherever you place your middleware:
 
 - A server without a writable feature, such as `TestServer` in integration tests, gets the same limit on the request body stream. Plain ASP.NET Core ignores the metadata there.
 - A declared `Content-Length` over the limit is refused after authorization and before the handler, even when the endpoint never reads the body. A request without `Content-Length` is refused when a read passes the limit.
@@ -137,8 +135,7 @@ Idempotency is HTTP middleware, not a mediator behavior, because only the middle
 | --- | --- |
 | You return errors or a client reads them: the problem-details contract and error codes, mapping your own exceptions, localized descriptions, request cultures, or `Vary: Accept-Language` | [Errors and localization](api/errors-and-localization.md) |
 | A browser on another origin calls the API: write or bind a CORS policy, approve tenant domains at request time, or allow any origin in Development | [Cross-origin requests](api/cors.md) |
-| You write Minimal API endpoints with `Headless.Api.MinimalApi`, or move MVC actions to Minimal API | [Minimal API](api/minimal-api.md) |
-| You write MVC controllers with `Headless.Api.Mvc`, or need ETag concurrency (`If-Match`, on either endpoint style) or URL canonicalization | [MVC](api/mvc.md) |
+| You write Minimal API endpoints with `Headless.Api.MinimalApi`, need ETag concurrency (`If-Match`), or move MVC actions to Minimal API | [Minimal API](api/minimal-api.md) |
 | You use ASP.NET Core Identity helpers, or the `Basic` or `ApiKey` authentication scheme | [ASP.NET Core Identity helpers](api/identity.md) |
 | You run more than one instance, or in containers, and must persist Data Protection keys | [Data Protection keys in blob storage](api/data-protection.md) |
 
@@ -162,7 +159,7 @@ Interfaces and contracts for request context, client information, problem detail
   - `ServiceUnavailable` is the 503 for a control that fails closed, such as a limiter whose counter store is unreachable. It writes `Extensions["retryAfter"]` only when you pass `retryAfterSeconds`. Set the matching `Retry-After` header yourself, as with `TooManyRequests`.
 - `HeadlessRateLimitMetadata` (`System.Threading.RateLimiting`): typed `MetadataName<int>` (`Limit`) and `MetadataName<TimeSpan>` (`Window`) keys backed by `RateLimitMetadataNames`. Custom `RateLimitLease` implementations can publish them so `UseHeadlessProblemDetails()` includes `limit` and `windowSeconds` in 429 responses.
 - `IAbsoluteUrlFactory`: builds absolute URLs from the current request.
-- `RequireIfMatchAttribute`: marks a conditional write for the MVC, Minimal API, and OpenAPI concurrency profiles. Set `AllowCreateOnly = true` to also accept `If-None-Match: *` as a create-only write. See [ETag concurrency](api/mvc.md#etag-concurrency).
+- `RequireIfMatchAttribute`: marks a conditional write, for enforcement and for OpenAPI. Set `AllowCreateOnly = true` to also accept `If-None-Match: *` as a create-only write. See [ETag concurrency](api/minimal-api.md#etag-concurrency).
 - `IIfMatchContext`: the scoped precondition of the current request. `EntityTag` is the strong `If-Match` tag, and `IsCreateOnly` is `true` for an accepted `If-None-Match: *`. Read a tag the write needs with `GetRequiredEntityTag()`, never `EntityTag!`: it throws `IfMatchRequiredException`, which the exception handler answers with 428 `g:if_match_required`. For a numeric version such as PostgreSQL `xmin`, call `GetRequiredUInt32()` instead of `GetRequiredEntityTag().TryGetUInt32(...)` with your own failure branch: it answers 428 the same way, and throws `IfMatchInvalidException` (400 `g:if_match_invalid`) for a tag that does not decode as a `uint`. The filters fill the context only on an endpoint that carries `RequireIfMatchAttribute`; on any other endpoint `GetRequiredEntityTag()` and `GetRequiredUInt32()` always answer 428.
 - `Error.PreconditionFailed()` (`Headless.Primitives`): return or throw it when a precondition the request sent evaluates to false, such as `If-None-Match: *` on a create-only write whose resource already exists. Both answer 412 `g:precondition_failed`.
 - `HttpContractMetadata`: endpoint metadata that a middleware or filter you write attaches to describe HTTP behavior the handler's signature does not show. It has `RequestHeaders` (`HttpRequestHeaderDescription(name, required, description)`), `IdempotencyKey` (an `HttpRequestHeaderDescription` for the header that makes a retry safe, rendered as a header parameter and as `x-headless-idempotency`; do not repeat it in `RequestHeaders`), `Responses` (`HttpResponseDescription(statusCode, description)`, with optional `ErrorCodes` that `Headless.OpenApi` lists in `x-headless-problem-codes`), and `ResponseHeaders` (`HttpResponseHeaderDescription(name, statusCode, description)`, or `(name, minStatusCode, maxStatusCode, description)` for a range such as `200` to `299`, with an optional `Required`). It describes and never enforces. An endpoint may carry several. `Headless.OpenApi` renders them as header parameters, problem responses, and response headers.
@@ -211,7 +208,7 @@ public sealed class OrderService(IRequestContext context, IOrderRepository repos
 
 #### API surfaces
 
-`IApiSurfaceMetadata` and `[ApiSurface("portal")]` identify an endpoint's API surface. `ApiSurfaceDescriptor` holds the immutable `RoutePrefix`, `DefaultAuthorizationPolicy`, `DefaultTenancyMode`, and `OpenApi` settings. `HttpContext.GetApiSurface()` (in `Headless.Api`) returns the selected endpoint's descriptor after routing. It does not describe the endpoint's effective authorization policy.
+`IApiSurfaceMetadata` identifies an endpoint's API surface. `ApiSurfaceDescriptor` holds the immutable `RoutePrefix`, `DefaultAuthorizationPolicy`, `DefaultTenancyMode`, and `OpenApi` settings. `HttpContext.GetApiSurface()` (in `Headless.Api`) returns the selected endpoint's descriptor after routing. It does not describe the endpoint's effective authorization policy.
 
 `ApiSurfaceTenancyMode` has the values `Unspecified`, `RequireTenant`, `AllowMissingTenant`, and `SkipTenantResolution`. A mode adds metadata defaults only. `RequireTenant` needs the tenancy authorization handler and a policy containing `TenantRequirement`, and selecting the mode registers neither. Skipping resolution does not permit a missing tenant. Explicit endpoint metadata wins over the mode.
 
@@ -245,6 +242,7 @@ The ASP.NET Core building blocks that `Headless.Api.ServiceDefaults` composes: s
 - `DefaultEnumLocaleAccessor`: the `IEnumLocaleAccessor` implementation.
 - Response envelopes (`Headless.Primitives` namespace): `DataEnvelope<T>` (`{ "data": ... }`), `ValueEnvelope<T>`, `IdEnvelope`, `MessageEnvelope`, `IdMessageEnvelope`, `OperationsDataEnvelope<T>`, and `OperationsCollectionEnvelope<T>`. `CollectionEnvelope<T>` (`{ "items": [...] }`) ships in `Headless.Primitives` ([extensions.md](extensions.md#headlessprimitives)).
 - `MapHostRedirects(mainHost, redirectHosts)`: maps an anonymous catch-all `GET` that answers 301 to the same path base, path, and query under `mainHost` for requests whose host is in `redirectHosts`. The entries are host names (`www.example.com`, `example.net:8080`), not URLs. Does not require `AddHeadlessProblemDetails()`.
+- `UseRedirectToCanonicalUrl()`: answers a non-canonical GET with a 301 to one canonical URL. See [URL canonicalization](#url-canonicalization).
 - `UseNoCacheWhenMissingCacheHeaders()`: adds `Cache-Control: no-cache,no-store,must-revalidate` when the response sets no `Cache-Control`.
 - `HttpContext.ApplyCacheProfile(cacheProfile)`: writes `Cache-Control` (and `Pragma` for `ResponseCacheLocation.None`) from an MVC `CacheProfile` (defaulting an omitted `Location` to `ResponseCacheLocation.Any`). It appends each comma-separated `VaryByHeader` name to the response's `Vary` header after the names already listed, and skips a name already listed in any case. A response that already sends `Vary: Origin` and applies `VaryByHeader = "Accept-Encoding"` sends both. It never removes a name that tenant, CORS, or language handling added.
 - `.VaryByAcceptLanguage()`: an endpoint convention that adds `Accept-Language` to the `Vary` header of every response from the endpoint or group. See [Vary on the request language](api/errors-and-localization.md#vary-on-the-request-language).
@@ -262,7 +260,7 @@ The ASP.NET Core building blocks that `Headless.Api.ServiceDefaults` composes: s
 
 ### Design constraints
 
-- The exception handler and the status-code rewriter run your `ProblemDetailsOptions.CustomizeProblemDetails` callback once, through ASP.NET Core's `IProblemDetailsService`. `IProblemDetailsCreator` factories do not run it. `Headless.Api.Mvc` runs it once for an MVC `ObjectResult` that carries a Headless problem.
+- The exception handler and the status-code rewriter run your `ProblemDetailsOptions.CustomizeProblemDetails` callback once, through ASP.NET Core's `IProblemDetailsService`. `IProblemDetailsCreator` factories do not run it.
 - The exception handler honors `Accept` quality values. A request that rejects JSON, or rejects `application/problem+json` with `q=0`, gets no JSON body from it and falls to the next handler.
 - Batch `IFormFile.SaveAsync(...)` keeps result order and copies at most `Environment.ProcessorCount` file streams at once.
 - `IFormFile.GetAllBytesAsync(CancellationToken cancellationToken = default)` honors cancellation while it buffers the upload.
@@ -415,7 +413,7 @@ Ignored identifiers (for example `www`) live on `TenantCatalogOptions.IgnoredIde
 
 #### API surfaces
 
-An API surface is a named set of endpoints that share routing, authorization, and tenancy defaults, plus an OpenAPI document. MVC, Minimal API, telemetry, and OpenAPI read the same definitions.
+An API surface is a named set of endpoints that share routing, authorization, and tenancy defaults, plus an OpenAPI document. Minimal API, telemetry, and OpenAPI read the same definitions.
 
 ```csharp
 using Headless.Api;
@@ -483,6 +481,26 @@ public sealed class ProductsController : ControllerBase
 **Verify:** `curl -sI https://<host>/catalog/products` shows `CDN-Cache-Control: max-age=300, stale-while-revalidate=60`, and the same request with an `Authorization` header shows `CDN-Cache-Control: no-store`.
 
 `TenantRequirement` and `[AllowMissingTenant]` work whether authorization passes the `HttpContext` or, under the `Microsoft.AspNetCore.Authorization.SuppressUseHttpContextAsAuthorizationResource` switch, the `Endpoint` as its resource.
+
+#### URL canonicalization
+
+`RedirectToCanonicalUrlRule` answers a non-canonical GET with a 301 to one canonical URL: a trailing slash appended or stripped per `RouteOptions.AppendTrailingSlash`, and the path (`PathBase` included) and query string lowercased per `RouteOptions.LowercaseUrls` while keeping `%XX` percent-encoding hex digits in the query string untouched and writing an ASCII percent-encoded `Location` header. `ConfigureHeadlessDefaultApi()` sets those to `false` and `true`.
+
+Register it after `UseRouting()`:
+
+```csharp
+app.UseRouting();
+app.UseRedirectToCanonicalUrl(); // or: UseRedirectToCanonicalUrl(appendTrailingSlash: false, lowercaseUrls: true)
+```
+
+**Verify:** with an `/orders` route mapped, `GET /Orders/` answers 301 to `/orders`.
+
+Two attributes opt an endpoint out, on the handler or through `.WithMetadata(...)`. Both are read from endpoint metadata, which exists only after routing matched the request:
+
+- `[NoTrailingSlash]`: stops the rule from appending a trailing slash.
+- `[NoLowercaseQueryString]`: keeps query-string casing for case-sensitive tokens such as OAuth `state` and `code` values or signed URLs.
+
+A request with no routed endpoint is left unchanged. Registered before `UseRouting()`, the rule canonicalizes nothing, rather than redirect past an opt-out it cannot see, and logs `HEADLESS_CANONICAL_URL_ENDPOINT_UNAVAILABLE` once.
 
 ### Runtime behavior
 
