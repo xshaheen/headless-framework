@@ -199,6 +199,15 @@ internal sealed class FluentValidatorErrorCodesCatalog : IResourceCatalog
 
     private static ResourceCatalogEntry _Entry(string code, string name, IReadOnlyList<ResourceCatalogParam> parameters)
     {
-        return new(code, ResourceCatalogKind.Error, _Package, _TypeName, name, _Group, parameters);
+        return new(
+            code,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            name,
+            _Group,
+            parameters,
+            ErrorKind: ResourceCatalogErrorKind.Validation
+        );
     }
 }

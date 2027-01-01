@@ -27,6 +27,9 @@ namespace Headless.OpenApi;
 /// </remarks>
 internal sealed class ClientSemanticsTransformer : IOpenApiOperationTransformer
 {
+    // One instance serves one document, and the catalogs are compiled in, so they are read once.
+    private CatalogErrorStatuses? _catalogStatuses;
+
     private static readonly ProblemCode _IfMatchInvalid = new(
         StatusCodes.Status400BadRequest,
         GeneralErrors.Codes.IfMatchInvalid
@@ -83,12 +86,17 @@ internal sealed class ClientSemanticsTransformer : IOpenApiOperationTransformer
             }
         }
 
+        var declaredCodes = new List<ProblemCode>();
+
         foreach (var declared in metadata.OfType<ProducesErrorCodeAttribute>())
         {
-            codes.Add(new ProblemCode(declared.StatusCode, declared.Code));
+            declaredCodes.Add(
+                new ProblemCode(declared.StatusCode ?? _CatalogStatus(declared.Code, context), declared.Code)
+            );
         }
 
-        _AddDeclaredResponses(operation, metadata);
+        codes.UnionWith(declaredCodes);
+        _AddDeclaredResponses(operation, declaredCodes);
 
         if (idempotencyKey is not null)
         {
@@ -114,14 +122,23 @@ internal sealed class ClientSemanticsTransformer : IOpenApiOperationTransformer
         return Task.CompletedTask;
     }
 
-    // An endpoint that declares a code answers a problem response at that status, so the document must show it.
-    private static void _AddDeclaredResponses(OpenApiOperation operation, IReadOnlyList<object> metadata)
+    private int _CatalogStatus(string code, OpenApiOperationTransformerContext context)
     {
-        var declared = metadata
-            .OfType<ProducesErrorCodeAttribute>()
-            .GroupBy(attribute => attribute.StatusCode)
-            .ToList();
+        _catalogStatuses ??= CatalogErrorStatuses.Read(context.ApplicationServices);
 
+        return _catalogStatuses.Find(code)
+            ?? throw new InvalidOperationException(
+                $"'{context.Description.HttpMethod} /{context.Description.RelativePath}' declares the error code "
+                    + $"'{code}' without a status, and no error catalog of the application gives that code one kind. "
+                    + "Declare the status too: ProducesErrorCode(StatusCodes.Status409Conflict, code). When the code is "
+                    + "in the catalog of an assembly this host does not reference, add that assembly to "
+                    + $"{nameof(HeadlessOpenApiOptions)}.{nameof(HeadlessOpenApiOptions.ErrorCodeAssemblies)}."
+            );
+    }
+
+    // An endpoint that declares a code answers a problem response at that status, so the document must show it.
+    private static void _AddDeclaredResponses(OpenApiOperation operation, List<ProblemCode> declared)
+    {
         if (declared.Count == 0)
         {
             return;
@@ -129,7 +146,7 @@ internal sealed class ClientSemanticsTransformer : IOpenApiOperationTransformer
 
         var responses = operation.Responses ??= [];
 
-        foreach (var group in declared)
+        foreach (var group in declared.GroupBy(static entry => entry.Status))
         {
             var codes = string.Join(", ", group.Select(entry => entry.Code).Distinct(StringComparer.Ordinal));
 

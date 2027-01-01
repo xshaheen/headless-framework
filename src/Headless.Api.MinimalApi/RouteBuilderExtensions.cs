@@ -151,8 +151,33 @@ public static class RouteBuilderExtensions
     }
 
     /// <summary>
+    /// Declares the error codes the endpoint can answer, for the API document and the clients generated from it. Each
+    /// answers with the status of the kind its error catalog states. See <see cref="ProducesErrorCodeAttribute"/>.
+    /// </summary>
+    /// <remarks>
+    /// The status is read from the catalog when the API document is built, which fails for a code no catalog has. Declare
+    /// such a code with <see cref="ProducesErrorCode{TBuilder}"/>.
+    /// </remarks>
+    /// <typeparam name="TBuilder">The endpoint or route group builder type.</typeparam>
+    /// <param name="builder">The endpoint or route group builder to configure.</param>
+    /// <param name="codes">The error codes, such as <c>OrderErrors.Codes.AlreadyCancelled</c>.</param>
+    /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="codes"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">There is no code, or one is <see langword="null"/>, empty, or white space.</exception>
+    public static TBuilder ProducesErrorCodes<TBuilder>(this TBuilder builder, params string[] codes)
+        where TBuilder : IEndpointConventionBuilder
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNullOrEmpty(codes);
+
+        return builder.WithMetadata([.. codes.Select(static code => new ProducesErrorCodeAttribute(code))]);
+    }
+
+    /// <summary>
     /// Declares an HTTP problem status and error code the endpoint can answer, for the API document and the clients
-    /// generated from it. See <see cref="ProducesErrorCodeAttribute"/>.
+    /// generated from it. Use it for a code no error catalog has, or one that answers with another status than the kind
+    /// of its catalog: <see cref="ProducesErrorCodes{TBuilder}"/> needs no status. See
+    /// <see cref="ProducesErrorCodeAttribute"/>.
     /// </summary>
     /// <typeparam name="TBuilder">The endpoint or route group builder type.</typeparam>
     /// <param name="builder">The endpoint or route group builder to configure.</param>

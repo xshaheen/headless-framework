@@ -14,12 +14,12 @@ For [file downloads](https://github.com/xshaheen/headless-framework/blob/main/do
 
 Declare error and message codes with `Headless.Resources.Generator` (zero-reflection assembly registration) or in a public static `*ErrorCodes` class as `public const string` fields. The document's root `x-headless-error-codes` and `x-headless-message-codes` tables discover your application's project assemblies and referenced Headless packages deterministically alongside `ProducesErrorCode` declarations, excluding unrelated third-party packages. For an external package or unloaded assembly outside that graph, add it with `ConfigureHeadlessOpenApi(options => options.ErrorCodeAssemblies.Add(typeof(OrderErrors).Assembly))`.
 
-Optionally declare an error code and its HTTP problem status on an endpoint so the operation's `x-headless-problem-codes` lists it for generated clients:
+Optionally declare an endpoint's error codes so the operation's `x-headless-problem-codes` lists them for generated clients. Each gets the HTTP status of the kind its catalog states:
 
 ```csharp
-app.MapPost("/orders", CreateOrder).ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.OutOfStock);
+app.MapPost("/orders", CreateOrder).ProducesErrorCodes(OrderErrors.Codes.OutOfStock);
 
-[ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.OutOfStock)] // on an MVC action or controller
+[ProducesErrorCode(OrderErrors.Codes.OutOfStock)] // on an MVC action or controller
 ```
 
 The declarations are endpoint metadata (`ProducesErrorCodeAttribute`), so a test can read an endpoint's declared set without generating the document. The [OpenAPI guide](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/openapi.md#client-semantics-extensions) documents every `x-headless-*` extension.

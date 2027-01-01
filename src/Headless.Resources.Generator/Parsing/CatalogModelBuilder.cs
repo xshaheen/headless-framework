@@ -1143,6 +1143,7 @@ internal static class CatalogModelBuilder
             {
                 var entry = _BuildStringEntry(
                     kind,
+                    errorKind,
                     catalogDisplayName,
                     memberName,
                     kind == CatalogSectionKind.Text ? null : nextWireCode,
@@ -1167,6 +1168,7 @@ internal static class CatalogModelBuilder
             {
                 var entry = _BuildPluralEntry(
                     kind,
+                    errorKind,
                     catalogDisplayName,
                     memberName,
                     kind == CatalogSectionKind.Text ? null : nextWireCode,
@@ -1771,6 +1773,7 @@ internal static class CatalogModelBuilder
 
     private static CatalogEntryModel? _BuildStringEntry(
         CatalogSectionKind kind,
+        CatalogErrorKind? errorKind,
         string catalogDisplayName,
         string memberName,
         string? wireCode,
@@ -1854,6 +1857,7 @@ internal static class CatalogModelBuilder
             _RegisterWireCode(
                 wireCode,
                 kind,
+                errorKind,
                 codesTypePath,
                 memberName,
                 neutralProp.NameLocation,
@@ -1993,6 +1997,7 @@ internal static class CatalogModelBuilder
 
     private static CatalogEntryModel? _BuildPluralEntry(
         CatalogSectionKind kind,
+        CatalogErrorKind? errorKind,
         string catalogDisplayName,
         string memberName,
         string? wireCode,
@@ -2190,6 +2195,7 @@ internal static class CatalogModelBuilder
             _RegisterWireCode(
                 wireCode,
                 kind,
+                errorKind,
                 codesTypePath,
                 memberName,
                 neutralProp.NameLocation,
@@ -2805,6 +2811,7 @@ internal static class CatalogModelBuilder
     private static void _RegisterWireCode(
         string wireCode,
         CatalogSectionKind kind,
+        CatalogErrorKind? errorKind,
         string codesTypePath,
         string constantName,
         LocationInfo? location,
@@ -2819,6 +2826,7 @@ internal static class CatalogModelBuilder
         {
             Params = wireParams,
             Description = description,
+            ErrorKind = errorKind,
         };
 
         if (wireCodeOwners.TryGetValue(wireCode, out var existing))

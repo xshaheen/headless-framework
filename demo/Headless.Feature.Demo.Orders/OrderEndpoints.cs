@@ -13,12 +13,12 @@ public sealed class OrderEndpoints : IEndpointGroup
             .MapPost<PlaceOrder>("/")
             .Created((OrderView order) => $"/orders/{order.Id}")
             .RequirePermission(OrderPermissions.Place)
-            .ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.DuplicateReference);
+            .ProducesErrorCodes(OrderErrors.Codes.DuplicateReference);
 
         orders
             .MapGet<GetOrder>("/{id:guid}")
             .RequirePermission(OrderPermissions.View)
-            .ProducesErrorCode(StatusCodes.Status404NotFound, OrderErrors.Codes.NotFound);
+            .ProducesErrorCodes(OrderErrors.Codes.NotFound);
     }
 }
 

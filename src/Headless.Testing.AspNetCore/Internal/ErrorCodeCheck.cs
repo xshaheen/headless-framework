@@ -242,26 +242,47 @@ internal sealed class ErrorCodeCheck
             kind = parent;
         }
 
-        var status = kind.Name switch
+        var (status, errorKind) = kind.Name switch
         {
-            nameof(InvalidRequestError) => nameof(StatusCodes.Status400BadRequest),
-            nameof(UnauthenticatedError) => nameof(StatusCodes.Status401Unauthorized),
-            nameof(ForbiddenError) => nameof(StatusCodes.Status403Forbidden),
-            nameof(NotFoundError) => nameof(StatusCodes.Status404NotFound),
-            nameof(PreconditionFailedError) => nameof(StatusCodes.Status412PreconditionFailed),
-            nameof(RateLimitedError) => nameof(StatusCodes.Status429TooManyRequests),
-            nameof(UnavailableError) => nameof(StatusCodes.Status503ServiceUnavailable),
-            _ => nameof(StatusCodes.Status409Conflict),
+            nameof(InvalidRequestError) => (
+                nameof(StatusCodes.Status400BadRequest),
+                ResourceCatalogErrorKind.InvalidRequest
+            ),
+            nameof(UnauthenticatedError) => (
+                nameof(StatusCodes.Status401Unauthorized),
+                ResourceCatalogErrorKind.Unauthenticated
+            ),
+            nameof(ForbiddenError) => (nameof(StatusCodes.Status403Forbidden), ResourceCatalogErrorKind.Forbidden),
+            nameof(NotFoundError) => (nameof(StatusCodes.Status404NotFound), ResourceCatalogErrorKind.NotFound),
+            nameof(PreconditionFailedError) => (
+                nameof(StatusCodes.Status412PreconditionFailed),
+                ResourceCatalogErrorKind.PreconditionFailed
+            ),
+            nameof(RateLimitedError) => (
+                nameof(StatusCodes.Status429TooManyRequests),
+                ResourceCatalogErrorKind.RateLimited
+            ),
+            nameof(UnavailableError) => (
+                nameof(StatusCodes.Status503ServiceUnavailable),
+                ResourceCatalogErrorKind.Unavailable
+            ),
+            _ => (nameof(StatusCodes.Status409Conflict), ResourceCatalogErrorKind.Conflict),
         };
         var entry = _options
             .WalkedAssemblies.SelectMany(static x => CodeAssembly.Of(x).Errors)
             .FirstOrDefault(x => string.Equals(x.Code, error.Code, StringComparison.Ordinal));
         var code = (entry is null ? null : _ConstantOf(entry)) ?? $"\"{error.Code}\"";
+        var isAction = endpoint.Metadata.GetMetadata<ControllerActionDescriptor>() is not null;
+
+        // The catalog gives the code its status, unless the code is created as another kind of error.
+        if (entry?.ErrorKind == errorKind)
+        {
+            return isAction ? $"[ProducesErrorCode({code})]" : $".ProducesErrorCodes({code})";
+        }
+
         var arguments = $"({nameof(StatusCodes)}.{status}, {code})";
 
-        return endpoint.Metadata.GetMetadata<ControllerActionDescriptor>() is null
-            ? $".ProducesErrorCode{arguments}"
-            : $"[ProducesErrorCode{arguments}]";
+        return isAction ? $"[ProducesErrorCode{arguments}]" : $".ProducesErrorCode{arguments}";
     }
 
     // OrderErrors.Codes.Closed, as code that imports the namespace of the catalog writes it. A catalog written by hand can

@@ -18,8 +18,8 @@ internal sealed class __HeadlessResourceCatalog : global::Headless.Primitives.IR
 {
     private static readonly global::Headless.Primitives.ResourceCatalogEntry[] _Entries =
     [
-        new("billing:card_expired", global::Headless.Primitives.ResourceCatalogKind.Error, "TestApp", "MyApp.Billing.BillingErrors.Codes", "CardExpired", "BillingErrors", []),
-        new("billing:limit_exceeded", global::Headless.Primitives.ResourceCatalogKind.Error, "TestApp", "MyApp.Billing.BillingErrors.Codes", "LimitExceeded", "BillingErrors", [new("limit", global::Headless.Primitives.ResourceCatalogParamType.Int)]),
+        new("billing:card_expired", global::Headless.Primitives.ResourceCatalogKind.Error, "TestApp", "MyApp.Billing.BillingErrors.Codes", "CardExpired", "BillingErrors", [], ErrorKind: global::Headless.Primitives.ResourceCatalogErrorKind.Conflict),
+        new("billing:limit_exceeded", global::Headless.Primitives.ResourceCatalogKind.Error, "TestApp", "MyApp.Billing.BillingErrors.Codes", "LimitExceeded", "BillingErrors", [new("limit", global::Headless.Primitives.ResourceCatalogParamType.Int)], ErrorKind: global::Headless.Primitives.ResourceCatalogErrorKind.Conflict),
     ];
 
     public global::System.Collections.Generic.IReadOnlyList<global::Headless.Primitives.ResourceCatalogEntry> Entries => _Entries;

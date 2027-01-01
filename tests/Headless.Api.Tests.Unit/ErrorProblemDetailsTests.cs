@@ -41,6 +41,34 @@ public sealed class ErrorProblemDetailsTests : TestBase
     }
 
     [Fact]
+    public void should_give_a_catalog_kind_the_status_of_an_error_of_that_kind()
+    {
+        // given
+        var errors = new Dictionary<ResourceCatalogErrorKind, Error>
+        {
+            [ResourceCatalogErrorKind.InvalidRequest] = Error.InvalidRequest(),
+            [ResourceCatalogErrorKind.Validation] = ValidationError.FromFields(("name", "Name is required")),
+            [ResourceCatalogErrorKind.Unauthenticated] = Error.Unauthenticated(),
+            [ResourceCatalogErrorKind.Forbidden] = new ForbiddenError("app:no_access", "No access."),
+            [ResourceCatalogErrorKind.NotFound] = new NotFoundError("order:not_found", "The order does not exist."),
+            [ResourceCatalogErrorKind.Conflict] = new ConflictError("app:taken", "Taken."),
+            [ResourceCatalogErrorKind.PreconditionFailed] = Error.PreconditionFailed(),
+            [ResourceCatalogErrorKind.RateLimited] = Error.RateLimited(TimeSpan.FromSeconds(10)),
+            [ResourceCatalogErrorKind.Unavailable] = Error.Unavailable(),
+        };
+
+        // when
+        var statuses = Enum.GetValues<ResourceCatalogErrorKind>()
+            .ToDictionary(kind => kind, ErrorProblemDetails.GetStatusCode);
+
+        // then
+        statuses
+            .Should()
+            .Equal(errors.ToDictionary(pair => pair.Key, pair => (int?)ErrorProblemDetails.GetStatusCode(pair.Value)));
+        ErrorProblemDetails.GetStatusCode((ResourceCatalogErrorKind)99).Should().BeNull();
+    }
+
+    [Fact]
     public void should_write_validation_fields_as_the_camel_case_paths_a_validator_failure_has()
     {
         // given

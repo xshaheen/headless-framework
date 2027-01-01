@@ -134,6 +134,9 @@ internal sealed record CatalogWireCodeRegistration(
 
     /// <summary>Optional description from <c>@&lt;key&gt;.description</c> in the neutral catalog.</summary>
     public string? Description { get; init; }
+
+    /// <summary>The kind the key of an error entry states. <see langword="null"/> for a message.</summary>
+    public CatalogErrorKind? ErrorKind { get; init; }
 }
 
 internal sealed record CatalogBuildResult(
