@@ -14,7 +14,9 @@ namespace Headless.Api;
 /// <remarks>
 /// <para>
 /// The success type comes from the registered handler: a <see cref="Result{T}"/> answers 200 OK with its value and a
-/// <see cref="Result"/> answers 204 No Content. A request with no handler fails when it is mapped.
+/// <see cref="Result"/> answers 204 No Content. Chain <see cref="Created{TResponse}"/> or
+/// <see cref="Accepted(RouteHandlerBuilder)"/> to answer 201 or 202 instead. A request with no handler fails when it is
+/// mapped.
 /// </para>
 /// <para>
 /// GET and DELETE bind the request from the route and the query string. POST, PUT, and PATCH bind it from the JSON body,
@@ -45,26 +47,6 @@ public static partial class HeadlessRequestEndpointRouteBuilderExtensions
     )
         where TRequest : IBaseRequest => _Map<TRequest>(endpoints, pattern, HttpMethods.Post);
 
-    /// <summary>Maps a POST route that answers 201 Created with the location of the new resource.</summary>
-    public static RouteHandlerBuilder MapPost<TRequest, TResponse>(
-        this IEndpointRouteBuilder endpoints,
-        [StringSyntax("Route")] string pattern,
-        Func<TResponse, string> location
-    )
-        where TRequest : IRequest<Result<TResponse>>
-        where TResponse : notnull
-    {
-        Argument.IsNotNull(endpoints);
-        Argument.IsNotNull(pattern);
-        Argument.IsNotNull(location);
-
-        var binding = RequestBinding.Of<TRequest>(HttpMethods.Post, pattern);
-
-        return binding.Apply<TRequest>(
-            endpoints.MapPost(pattern, Created<TRequest, TResponse>(binding.ReadsBody, location))
-        );
-    }
-
     /// <summary>Maps a PUT route that sends <typeparamref name="TRequest"/>.</summary>
     public static RouteHandlerBuilder MapPut<TRequest>(
         this IEndpointRouteBuilder endpoints,
@@ -79,6 +61,63 @@ public static partial class HeadlessRequestEndpointRouteBuilderExtensions
     )
         where TRequest : IBaseRequest => _Map<TRequest>(endpoints, pattern, HttpMethods.Patch);
 
+    /// <summary>Answers 201 Created with the handler's value and the location of the new resource.</summary>
+    /// <param name="builder">An endpoint mapped for a mediator request, such as <c>MapPost&lt;TRequest&gt;</c>.</param>
+    /// <param name="location">Builds the resource's URI from the handler's value. It runs only on success.</param>
+    /// <exception cref="InvalidOperationException">
+    /// The endpoint is not mapped for a request, or its handler does not return a <typeparamref name="TResponse"/>.
+    /// </exception>
+    public static RouteHandlerBuilder Created<TResponse>(
+        this RouteHandlerBuilder builder,
+        Func<TResponse, string> location
+    )
+        where TResponse : notnull
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNull(location);
+
+        RequestAnswer.Of(builder).UseCreated(location);
+
+        return builder;
+    }
+
+    /// <summary>
+    /// Answers 202 Accepted, with the handler's value when it returns one. Use it when the handler only starts the work,
+    /// such as enqueuing a job.
+    /// </summary>
+    /// <param name="builder">An endpoint mapped for a mediator request, such as <c>MapPost&lt;TRequest&gt;</c>.</param>
+    /// <exception cref="InvalidOperationException">The endpoint is not mapped for a request.</exception>
+    public static RouteHandlerBuilder Accepted(this RouteHandlerBuilder builder)
+    {
+        Argument.IsNotNull(builder);
+
+        RequestAnswer.Of(builder).UseAccepted();
+
+        return builder;
+    }
+
+    /// <summary>
+    /// Answers 202 Accepted with the handler's value and the location where the caller follows the work.
+    /// </summary>
+    /// <param name="builder">An endpoint mapped for a mediator request, such as <c>MapPost&lt;TRequest&gt;</c>.</param>
+    /// <param name="location">Builds the URI from the handler's value. It runs only on success.</param>
+    /// <exception cref="InvalidOperationException">
+    /// The endpoint is not mapped for a request, or its handler does not return a <typeparamref name="TResponse"/>.
+    /// </exception>
+    public static RouteHandlerBuilder Accepted<TResponse>(
+        this RouteHandlerBuilder builder,
+        Func<TResponse, string> location
+    )
+        where TResponse : notnull
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNull(location);
+
+        RequestAnswer.Of(builder).UseAccepted(location);
+
+        return builder;
+    }
+
     private static RouteHandlerBuilder _Map<TRequest>(IEndpointRouteBuilder endpoints, string pattern, string method)
         where TRequest : IBaseRequest
     {
@@ -86,8 +125,11 @@ public static partial class HeadlessRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
 
         var binding = RequestBinding.Of<TRequest>(method, pattern);
-        var handler = RequestEndpoint<TRequest>.Find(endpoints.ServiceProvider, binding.ReadsBody);
+        var endpoint = RequestEndpoint.Find<TRequest>(endpoints.ServiceProvider, binding.ReadsBody);
+        var builder = endpoints.MapMethods(pattern, [method], endpoint.Handler);
 
-        return binding.Apply<TRequest>(endpoints.MapMethods(pattern, [method], handler));
+        endpoint.Answer.Attach(builder, endpoint.Handler.Method);
+
+        return binding.Apply<TRequest>(builder);
     }
 }

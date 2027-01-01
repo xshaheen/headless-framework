@@ -80,7 +80,8 @@ public sealed class RequestContractDocumentTests : TestBase
             app =>
             {
                 app.MapPost<CreateDispatchedItem>("/dispatched").AllowAnonymous();
-                app.MapPost<CreateDispatchedItem, string>("/dispatched/created", id => $"/dispatched/{id}")
+                app.MapPost<CreateDispatchedItem>("/dispatched/created")
+                    .Created((string id) => $"/dispatched/{id}")
                     .AllowAnonymous();
                 app.MapGet<FindDispatchedItem>("/dispatched/{id}").AllowAnonymous();
             },

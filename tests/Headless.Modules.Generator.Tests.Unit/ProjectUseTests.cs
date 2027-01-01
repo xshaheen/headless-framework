@@ -18,7 +18,6 @@ public sealed class ProjectUseTests : TestBase
             public static void MapPost<TRequest, TResponse>(this object routes, string pattern) { }
             public static void MapDelete<TRequest>(this object routes, string pattern) { }
             public static void MapPut<TRequest>(this object routes, string pattern) { }
-            public static Task DispatchAsync(this ISender sender, IRequest? request) => Task.CompletedTask;
         }
         """;
 
@@ -32,7 +31,7 @@ public sealed class ProjectUseTests : TestBase
     [InlineData("static void Go(object routes) => routes.MapPost<Order, int>(\"/orders\");", "Order")]
     [InlineData("static void Go(object routes) => routes.MapDelete<Order>(\"/orders\");", "Order")]
     [InlineData("static void Go(object routes) => routes.MapPut<Page<string>>(\"/orders\");", "Page<string>")]
-    [InlineData("static Task Go(ISender sender, Order? order) => sender.DispatchAsync(order);", "Order")]
+    [InlineData("static Task Go(ISender sender, Order? order) => sender.Send(order!).AsTask();", "Order")]
     [InlineData("static async Task Go(ISender? sender) => await sender!.Send(new Page<int[]>(1));", "Page<int[]>")]
     [InlineData(
         "static async Task Go(ISender sender) => await sender.Send(request: new Order(1), cancellationToken: default);",
@@ -48,15 +47,15 @@ public sealed class ProjectUseTests : TestBase
         "Order"
     )]
     [InlineData(
-        "static Task Go(ISender sender, Small request) { return Run(request => sender.DispatchAsync(request)); static Task Run(Func<Order, Task> send) => send(new(1)); }",
+        "static Task Go(ISender sender, Small request) { return Run(request => sender.Send(request).AsTask()); static Task Run(Func<Order, Task> send) => send(new(1)); }",
         "Order"
     )]
     [InlineData(
-        "static Task Go(ISender sender, Small request) { return Inner(sender); static Task Inner(ISender sender) { var request = new Order(1); return sender.DispatchAsync(request); } }",
+        "static Task Go(ISender sender, Small request) { return Inner(sender); static Task Inner(ISender sender) { var request = new Order(1); return sender.Send(request).AsTask(); } }",
         "Order"
     )]
     [InlineData(
-        "static Task Go(ISender sender, Order request) { return Run(() => sender.DispatchAsync(request)); static Task Run(Func<Task> send) => send(); }",
+        "static Task Go(ISender sender, Order request) { return Run(() => sender.Send(request).AsTask()); static Task Run(Func<Task> send) => send(); }",
         "Order"
     )]
     public void should_state_the_request_that_a_place_sends(string method, string request)

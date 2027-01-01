@@ -3,20 +3,16 @@
 using Headless.Mediator;
 using Headless.Mediator.Internal;
 using Headless.Primitives;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.Features;
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Api;
 
-/// <summary>Builds the endpoint delegate of a request, typed by what its registered handler returns.</summary>
-/// <remarks>The handler's route knows its response type, so nothing closes a generic method by reflection.</remarks>
-internal sealed class RequestEndpoint<TRequest>(bool readsBody) : IResultTypeVisitor<Delegate>
-    where TRequest : IBaseRequest
+/// <summary>The endpoint delegate of a request, and the success answer it writes.</summary>
+internal sealed record RequestEndpoint(Delegate Handler, RequestAnswer Answer)
 {
-    public static Delegate Find(IServiceProvider services, bool readsBody)
+    /// <summary>Builds the endpoint of a request, typed by what its registered handler returns.</summary>
+    public static RequestEndpoint Find<TRequest>(IServiceProvider services, bool readsBody)
+        where TRequest : IBaseRequest
     {
         var routes = services.GetService<RequestRoutes>()
             ?? throw new InvalidOperationException(
@@ -24,19 +20,26 @@ internal sealed class RequestEndpoint<TRequest>(bool readsBody) : IResultTypeVis
                     + "handler. Add the module of its project with services.AddModule<TModule>()."
             );
 
-        return routes.FindOnly(typeof(TRequest)).AcceptResponseType(new RequestEndpoint<TRequest>(readsBody));
+        return routes.FindOnly(typeof(TRequest)).AcceptResponseType(new Visitor<TRequest>(readsBody));
     }
 
-    public Delegate VisitNoValue() =>
-        readsBody
-            ? HeadlessRequestEndpointRouteBuilderExtensions.FromBody<TRequest>
-            : HeadlessRequestEndpointRouteBuilderExtensions.FromParameters<TRequest>;
-
-    public Delegate VisitValue<T>()
-        where T : notnull
+    // The handler's route knows its response type, so nothing closes a generic method by reflection.
+    private sealed class Visitor<TRequest>(bool readsBody) : IResultTypeVisitor<RequestEndpoint>
+        where TRequest : IBaseRequest
     {
-        return readsBody
-            ? HeadlessRequestEndpointRouteBuilderExtensions.FromBody<TRequest, T>
-            : HeadlessRequestEndpointRouteBuilderExtensions.FromParameters<TRequest, T>;
+        public RequestEndpoint VisitNoValue()
+        {
+            var answer = new RequestAnswer.NoValue(typeof(TRequest));
+
+            return new(HeadlessRequestEndpointRouteBuilderExtensions.Handle<TRequest>(readsBody, answer), answer);
+        }
+
+        public RequestEndpoint VisitValue<T>()
+            where T : notnull
+        {
+            var answer = new RequestAnswer.Value<T>(typeof(TRequest));
+
+            return new(HeadlessRequestEndpointRouteBuilderExtensions.Handle<TRequest, T>(readsBody, answer), answer);
+        }
     }
 }

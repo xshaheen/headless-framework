@@ -85,6 +85,23 @@ public sealed class CustomerEndpointsTests : TestBase
     }
 
     [Fact]
+    public async Task should_accept_an_export_and_name_where_to_download_it()
+    {
+        await using var host = _StartHost();
+        using var client = await _CreateSignedInClientAsync(host);
+        var id = await _CreateAsync(client, "Contoso");
+
+        using var accepted = await client.PostAsync($"/customers/{id}/export", content: null, AbortToken);
+        accepted.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        using var export = await client.GetAsync(accepted.Headers.Location, AbortToken);
+        export.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        using var missing = await client.PostAsync($"/customers/{Guid.NewGuid()}/export", content: null, AbortToken);
+        await _ShouldBeProblemAsync(missing, HttpStatusCode.NotFound);
+        missing.Headers.Location.Should().BeNull();
+    }
+
+    [Fact]
     public async Task should_read_a_form_whose_optional_input_is_blank_and_refuse_a_blank_required_one()
     {
         await using var host = _StartHost();

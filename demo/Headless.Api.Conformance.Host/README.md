@@ -35,6 +35,7 @@ The host listens on `http://localhost:<CONFORMANCE_PORT>` in the Development env
 | `GET /customers/{id}` | 200 with the customer and its `ETag`; an unknown id: 404. |
 | `PUT /customers/{id}` `{ name, tags }` + `If-Match` | 200 with a new `ETag`. The id comes from the route and the rest from the body. 428 and 412 as for notes. |
 | `POST /customers/{id}/archive` | 204. Reads no body and finishes even when the client disconnects. |
+| `POST /customers/{id}/export` | 202 with a `Location` field that names the download. Reads no body. |
 | `POST /customers/{id}/documents` (multipart `Title`, `Note`, `File`) | 200 `{ customerId, title, note, fileName, length }`. A blank `Note` is `null`; a blank `Title`: 400. |
 | `GET /customers/{id}/export` | 200 with the customer as a JSON attachment. |
 | `GET /customers/statuses` | 200 `{ items: [{ value, displayName, ... }] }` in the request's language, with `Vary: Accept-Language`. |

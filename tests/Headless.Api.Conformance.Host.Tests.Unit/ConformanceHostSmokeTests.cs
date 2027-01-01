@@ -50,6 +50,7 @@ public sealed class ConformanceHostSmokeTests : TestBase
                 "POST /customers/",
                 "PUT /customers/{id:guid}",
                 "POST /customers/{id:guid}/archive",
+                "POST /customers/{id:guid}/export",
                 "POST /customers/{id:guid}/documents",
                 "GET /customers/{id:guid}/export",
                 "POST /orders",

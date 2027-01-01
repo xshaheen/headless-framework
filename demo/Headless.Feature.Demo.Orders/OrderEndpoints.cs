@@ -10,7 +10,8 @@ public sealed class OrderEndpoints : IEndpointGroup
         var orders = endpoints.MapGroup("/orders").WithTags("Orders");
 
         orders
-            .MapPost<PlaceOrder, OrderView>("/", order => $"/orders/{order.Id}")
+            .MapPost<PlaceOrder>("/")
+            .Created((OrderView order) => $"/orders/{order.Id}")
             .RequirePermission(OrderPermissions.Place)
             .ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.DuplicateReference);
 

@@ -126,8 +126,8 @@ internal static class ShopEndpoints
         app.MapPost("/sent-request", static async (CloseShop request, ISender sender, CancellationToken token) =>
             (await sender.Send(request, token)).ToHttpResult()
         );
-        app.MapPost("/dispatched-request", static (OpenShop request, ISender sender, CancellationToken token) =>
-            sender.DispatchAsync(request, token)
+        app.MapPost("/dispatched-request", static async (OpenShop request, ISender sender, CancellationToken token) =>
+            (await sender.Send(request, token)).ToHttpResult()
         );
         app.MapPost("/helper-request", static (ISender sender) => Rules.SendAsync(sender, new OpenShop()));
         app.MapPost<RestartShop>("/second-request");
@@ -910,10 +910,10 @@ internal static class UnseenEndpoints
     }
 
     public static void MapDynamic(IEndpointRouteBuilder app) =>
-        app.MapGet("/unseen", static (HttpContext context) => ((dynamic)context.Items["shop"]!).Close());
+        app.MapGet("/unseen", static context => ((dynamic)context.Items["shop"]!).Close());
 
     public static void MapDynamicDelegate(IEndpointRouteBuilder app) =>
-        app.MapGet("/unseen", static (HttpContext context) => ((dynamic)context.Items["close"]!)());
+        app.MapGet("/unseen", static context => ((dynamic)context.Items["close"]!)());
 
     public static void MapMissingImplementation(IEndpointRouteBuilder app) =>
         app.MapGet("/unseen", static ([FromServices] IMissing missing) => missing.Run());
