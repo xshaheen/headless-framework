@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Text.Json.Nodes;
+using Headless.Mediator;
 using Headless.OpenApi;
+using Headless.Primitives;
 using Headless.Serializer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -15,6 +17,22 @@ namespace Tests;
 /// <summary>Builds an in-memory host, serves its OpenAPI documents, and returns them parsed.</summary>
 internal static class OpenApiTestHost
 {
+    /// <summary>Registers a handler no test calls, because mapping a request reads its response type from the handler.</summary>
+    public static IServiceCollection AddUnusedHandler<TRequest, TResponse>(this IServiceCollection services)
+        where TRequest : IRequest<TResponse>
+        where TResponse : IResultFactory<TResponse>
+    {
+        return services.AddRequestHandler<TRequest, TResponse, UnusedHandler<TRequest, TResponse>>();
+    }
+
+    private sealed class UnusedHandler<TRequest, TResponse> : IRequestHandler<TRequest, TResponse>
+        where TRequest : IRequest<TResponse>
+        where TResponse : IResultFactory<TResponse>
+    {
+        public ValueTask<TResponse> Handle(TRequest request, CancellationToken cancellationToken) =>
+            throw new NotSupportedException("Reading a document sends no request.");
+    }
+
     public static async Task<JsonNode> GetDocumentAsync(
         Action<WebApplicationBuilder> configureServices,
         Action<WebApplication> mapEndpoints,

@@ -68,6 +68,10 @@ public readonly record struct Result<T> : Result<T>.IUnionMembers, IResultFactor
     /// <returns>A failed result carrying <paramref name="error"/>.</returns>
     public static Result<T> Failure(Error error) => new(error);
 
+    /// <inheritdoc cref="IResultFactory{TSelf}.AcceptType{TOut}"/>
+    public static TOut AcceptType<TOut>(IResultTypeVisitor<TOut> visitor) =>
+        Argument.IsNotNull(visitor).VisitValue<T>();
+
     /// <summary>Gets the value of a successful result.</summary>
     /// <param name="value">The value, or the default when the result failed.</param>
     /// <returns><see langword="true"/> when the operation succeeded.</returns>

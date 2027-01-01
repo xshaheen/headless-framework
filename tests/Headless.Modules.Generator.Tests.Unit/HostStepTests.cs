@@ -159,7 +159,7 @@ public sealed class HostStepTests : TestBase
             public sealed record Ping : IRequest;
             public sealed class PingHandler : IRequestHandler<Ping>
             {
-                public ValueTask Handle(Ping request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> Handle(Ping request, CancellationToken cancellationToken) => default;
             }
             """;
 
@@ -442,7 +442,7 @@ public sealed class HostStepTests : TestBase
             }
             public sealed class SecondHandler : IRequestHandler<Shop.Orders.PlaceOrder>
             {
-                public ValueTask Handle(Shop.Orders.PlaceOrder request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> Handle(Shop.Orders.PlaceOrder request, CancellationToken cancellationToken) => default;
             }
             """,
             [_Orders],

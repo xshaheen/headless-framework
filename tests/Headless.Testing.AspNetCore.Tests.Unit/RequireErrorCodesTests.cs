@@ -591,6 +591,7 @@ public sealed class RequireErrorCodesTests : TestBase
             );
             var parameters = handle.DefineGenericParameters("TRequest", "TResponse");
             parameters[0].SetInterfaceConstraints(typeof(IBaseRequest));
+            parameters[1].SetInterfaceConstraints(typeof(IResultFactory<>).MakeGenericType(parameters[1]));
             handle.SetParameters(
                 parameters[0],
                 typeof(RequestNext<,>).MakeGenericType([.. parameters]),
@@ -606,10 +607,10 @@ public sealed class RequireErrorCodesTests : TestBase
         });
 
         await using var app = await _StartAsync(
-            static app => app.MapPostRequest<PlainRequest>("/other"),
+            static app => app.MapPost<PlainRequest>("/other"),
             services =>
             {
-                services.AddRequestHandler<PlainRequest, PlainRequestHandler>();
+                services.AddRequestHandler<PlainRequest, Result, PlainRequestHandler>();
                 services.AddSingleton(typeof(IRequestBehavior), assembly.GetType("LateBehavior")!);
             }
         );

@@ -38,16 +38,16 @@ public sealed class AppMapAgreementTests : TestBase
 
             public sealed record Page<T>;
             public sealed record Place : IRequest;
-            public sealed record Find(int? Id) : IRequest<Page<(int, string[])>>;
+            public sealed record Find(int? Id) : IRequest<Result<Page<(int, string[])>>>;
 
             public static class Outer { public sealed record Nested : IRequest; }
 
             {{HostTestProjects.Handler("Place")}}
             {{HostTestProjects.Handler("Outer.Nested", "NestedHandler", "internal")}}
 
-            public sealed class FindHandler : IRequestHandler<Find, Page<(int, string[])>>
+            public sealed class FindHandler : IRequestHandler<Find, Result<Page<(int, string[])>>>
             {
-                public ValueTask<Page<(int, string[])>> Handle(Find request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result<Page<(int, string[])>>> Handle(Find request, CancellationToken cancellationToken) => default;
             }
 
             [Job("orders.sweep")]

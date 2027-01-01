@@ -4,6 +4,8 @@ using System.Text;
 using System.Text.Json;
 using Headless.Api;
 using Headless.Context;
+using Headless.Mediator;
+using Headless.Primitives;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -27,6 +29,25 @@ internal static class MinimalApiTestHost
         configure?.Invoke(services);
 
         return services.BuildServiceProvider();
+    }
+
+    /// <summary>
+    /// Registers a handler, because a mapped request answers what its handler returns. A test that substitutes the sender
+    /// never runs it.
+    /// </summary>
+    public static IServiceCollection AddUnusedHandler<TRequest, TResponse>(this IServiceCollection services)
+        where TRequest : IRequest<TResponse>
+        where TResponse : IResultFactory<TResponse>
+    {
+        return services.AddRequestHandler<TRequest, TResponse, UnusedHandler<TRequest, TResponse>>();
+    }
+
+    private sealed class UnusedHandler<TRequest, TResponse> : IRequestHandler<TRequest, TResponse>
+        where TRequest : IRequest<TResponse>
+        where TResponse : IResultFactory<TResponse>
+    {
+        public ValueTask<TResponse> Handle(TRequest request, CancellationToken cancellationToken) =>
+            throw new NotSupportedException("The test substitutes the sender.");
     }
 
     public static DefaultHttpContext CreateHttpContext(IServiceProvider services)

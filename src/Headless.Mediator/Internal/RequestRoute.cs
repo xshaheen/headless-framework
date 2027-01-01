@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Mediator.Internal;
@@ -16,6 +17,9 @@ internal abstract class RequestRoute(RequestKey key, Type handlerType)
     public RequestKey Key { get; } = key;
 
     public Type HandlerType { get; } = handlerType;
+
+    /// <summary>Passes the success type of the response to <paramref name="visitor"/>.</summary>
+    public abstract TOut AcceptResponseType<TOut>(IResultTypeVisitor<TOut> visitor);
 }
 
 /// <summary>The runtime type of a request and its response type.</summary>
@@ -23,7 +27,11 @@ internal readonly record struct RequestKey(Type Request, Type Response);
 
 /// <summary>A route the sender can call knowing only the response type.</summary>
 internal abstract class RequestRoute<TResponse>(RequestKey key, Type handlerType) : RequestRoute(key, handlerType)
+    where TResponse : IResultFactory<TResponse>
 {
+    public sealed override TOut AcceptResponseType<TOut>(IResultTypeVisitor<TOut> visitor) =>
+        TResponse.AcceptType(visitor);
+
     /// <summary>Runs the validators, the behaviors, and the handler.</summary>
     public abstract ValueTask<TResponse> SendAsync(
         IBaseRequest request,
@@ -36,6 +44,7 @@ internal abstract class RequestRoute<TResponse>(RequestKey key, Type handlerType
 internal abstract class RequestRoute<TRequest, TResponse>(Type handlerType)
     : RequestRoute<TResponse>(new RequestKey(typeof(TRequest), typeof(TResponse)), handlerType)
     where TRequest : IBaseRequest
+    where TResponse : IResultFactory<TResponse>
 {
     /// <summary>Runs the handler alone.</summary>
     public abstract ValueTask<TResponse> HandleAsync(
@@ -50,17 +59,17 @@ internal abstract class RequestRoute<TRequest, TResponse>(Type handlerType)
         CancellationToken cancellationToken
     )
     {
-        return RunAsync(
+        return _RunAsync(
             (TRequest)request,
-            GetAll<IValidator<TRequest>>(services),
-            GetAll<IRequestBehavior>(services),
+            _GetAll<IValidator<TRequest>>(services),
+            _GetAll<IRequestBehavior>(services),
             services,
             cancellationToken
         );
     }
 
     /// <summary>Runs the validators first, so that they run once whatever a behavior does with the rest.</summary>
-    protected ValueTask<TResponse> RunAsync(
+    private ValueTask<TResponse> _RunAsync(
         TRequest request,
         IValidator<TRequest>[] validators,
         IRequestBehavior[] behaviors,
@@ -75,7 +84,7 @@ internal abstract class RequestRoute<TRequest, TResponse>(Type handlerType)
 
     // The container keeps the array when every service in it is a singleton or scoped and registered by its type, so
     // asking again is free. With a transient or an instance among them it builds a new array each time.
-    protected static T[] GetAll<T>(IServiceProvider services)
+    private static T[] _GetAll<T>(IServiceProvider services)
     {
         var all = services.GetServices<T>();
 
@@ -102,9 +111,14 @@ internal abstract class RequestRoute<TRequest, TResponse>(Type handlerType)
         CancellationToken cancellationToken
     )
     {
-        await RequestValidation
-            .ThrowIfInvalidAsync(request, validators, services, cancellationToken)
+        var error = await RequestValidation
+            .FindErrorAsync(request, validators, services, cancellationToken)
             .ConfigureAwait(false);
+
+        if (error is not null)
+        {
+            return TResponse.Failure(error);
+        }
 
         return await _InvokeAsync(request, behaviors, services, cancellationToken).ConfigureAwait(false);
     }
@@ -114,6 +128,7 @@ internal abstract class RequestRoute<TRequest, TResponse>(Type handlerType)
 internal sealed class ResponseRoute<TRequest, TResponse>(Type handlerType)
     : RequestRoute<TRequest, TResponse>(handlerType)
     where TRequest : IRequest<TResponse>
+    where TResponse : IResultFactory<TResponse>
 {
     public override ValueTask<TResponse> HandleAsync(
         TRequest request,
@@ -125,84 +140,12 @@ internal sealed class ResponseRoute<TRequest, TResponse>(Type handlerType)
     }
 }
 
-/// <summary>A route the sender can call for an <see cref="IRequest"/> without knowing its type.</summary>
-internal interface INoResponseRoute
-{
-    ValueTask SendAsync(IRequest request, IServiceProvider services, CancellationToken cancellationToken);
-}
-
-/// <summary>The route of an <see cref="IRequest"/>.</summary>
-internal sealed class NoResponseRoute<TRequest>(Type handlerType)
-    : RequestRoute<TRequest, NoResponse>(handlerType),
-        INoResponseRoute
-    where TRequest : IRequest
-{
-    public ValueTask SendAsync(IRequest request, IServiceProvider services, CancellationToken cancellationToken)
-    {
-        var typed = (TRequest)request;
-        var validators = GetAll<IValidator<TRequest>>(services);
-        var behaviors = GetAll<IRequestBehavior>(services);
-
-        // With nothing around the handler its own task is the answer, so a handler that waits costs no second one.
-        if (validators.Length == 0 && behaviors.Length == 0)
-        {
-            return _Handler(services).Handle(typed, cancellationToken);
-        }
-
-        var sent = RunAsync(typed, validators, behaviors, services, cancellationToken);
-
-        if (!sent.IsCompletedSuccessfully)
-        {
-            return _DiscardAsync(sent);
-        }
-
-        _ = sent.Result;
-
-        return ValueTask.CompletedTask;
-    }
-
-    public override ValueTask<NoResponse> HandleAsync(
-        TRequest request,
-        IServiceProvider services,
-        CancellationToken cancellationToken
-    )
-    {
-        var handled = _Handler(services).Handle(request, cancellationToken);
-
-        if (!handled.IsCompletedSuccessfully)
-        {
-            return _CompleteAsync(handled);
-        }
-
-        // A pooled task source is given back only when its result is read.
-#pragma warning disable CA1849 // The task finished above, so reading it does not block.
-        handled.GetAwaiter().GetResult();
-#pragma warning restore CA1849
-
-        return ValueTask.FromResult(default(NoResponse));
-    }
-
-    private static IRequestHandler<TRequest> _Handler(IServiceProvider services) =>
-        services.GetRequiredService<IRequestHandler<TRequest>>();
-
-    private static async ValueTask<NoResponse> _CompleteAsync(ValueTask handled)
-    {
-        await handled.ConfigureAwait(false);
-
-        return default;
-    }
-
-    private static async ValueTask _DiscardAsync(ValueTask<NoResponse> sent)
-    {
-        await sent.ConfigureAwait(false);
-    }
-}
-
 /// <summary>Ends in a delegate instead of a handler, for the test of one behavior.</summary>
 internal sealed class DelegateRoute<TRequest, TResponse>(
     Func<TRequest, CancellationToken, ValueTask<TResponse>> handler
 ) : RequestRoute<TRequest, TResponse>(handler.GetType())
     where TRequest : IBaseRequest
+    where TResponse : IResultFactory<TResponse>
 {
     public override ValueTask<TResponse> HandleAsync(
         TRequest request,

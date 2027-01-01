@@ -122,16 +122,16 @@ internal static class ShopEndpoints
             ShopErrors.Payment.TooManyAttempts("a second", TimeSpan.FromSeconds(1)).ToHttpResult()
         );
         app.MapGet("/package-code", static () => GeneralErrors.ConcurrencyFailure().ToHttpResult());
-        app.MapPostRequest<CloseShop>("/request");
-        app.MapPost("/sent-request", static (CloseShop request, ISender sender, CancellationToken token) =>
-            sender.Send(request, token).AsTask()
+        app.MapPost<CloseShop>("/request");
+        app.MapPost("/sent-request", static async (CloseShop request, ISender sender, CancellationToken token) =>
+            (await sender.Send(request, token)).ToHttpResult()
         );
         app.MapPost("/dispatched-request", static (OpenShop request, ISender sender, CancellationToken token) =>
             sender.DispatchAsync(request, token)
         );
         app.MapPost("/helper-request", static (ISender sender) => Rules.SendAsync(sender, new OpenShop()));
-        app.MapPostRequest<RestartShop>("/second-request");
-        app.MapPostRequest<AuditedRequest>("/behavior");
+        app.MapPost<RestartShop>("/second-request");
+        app.MapPost<AuditedRequest>("/behavior");
         app.MapPost("/event", static () => new Order().Place());
         app.MapPost("/open-event", static () => new Order().Ship());
         app.MapPost("/unit-of-work", static (IUnitOfWorkFactory units, CancellationToken cancellationToken) =>
@@ -141,7 +141,7 @@ internal static class ShopEndpoints
         // Nothing here may be reported.
         app.MapGet("/clean-array", static () => Rules.Count());
         app.MapGet("/clean", static () => "ok");
-        app.MapPostRequest<PlainRequest>("/clean-request");
+        app.MapPost<PlainRequest>("/clean-request");
         app.MapGet("/clean-validation", static () => Error.Validation("name", ShopErrors.NameTaken()).ToHttpResult());
         app.MapGet("/clean-common", static () => Error.Conflict("Busy.").ToHttpResult());
         app.MapGet("/clean-carried", static (HttpContext context) =>
@@ -193,11 +193,11 @@ internal static class ShopEndpoints
         services.AddUnitOfWork();
         services.AddSingleton<IRequestBehavior, AuditBehavior>();
         services.AddSingleton<IRequestBehavior, DeferredAuditBehavior>();
-        services.AddRequestHandler<CloseShop, CloseShopHandler>();
+        services.AddRequestHandler<CloseShop, Result, CloseShopHandler>();
         services.AddRequestHandler<OpenShop, Result, OpenShopHandler>();
-        services.AddRequestHandler<RestartShop, RestartShopHandler>();
-        services.AddRequestHandler<AuditedRequest, AuditedRequestHandler>();
-        services.AddRequestHandler<PlainRequest, PlainRequestHandler>();
+        services.AddRequestHandler<RestartShop, Result, RestartShopHandler>();
+        services.AddRequestHandler<AuditedRequest, Result, AuditedRequestHandler>();
+        services.AddRequestHandler<PlainRequest, Result, PlainRequestHandler>();
     }
 
     private static Error _Run(Func<CultureInfo?, Error> create) => create(null);
@@ -775,17 +775,17 @@ internal sealed record CloseShop : IRequest;
 
 internal sealed class CloseShopHandler(ShopService shop) : IRequestHandler<CloseShop>
 {
-    public ValueTask Handle(CloseShop request, CancellationToken cancellationToken)
+    public ValueTask<Result> Handle(CloseShop request, CancellationToken cancellationToken)
     {
         shop.Close();
 
-        return default;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
-internal sealed record OpenShop : IRequest<Result>;
+internal sealed record OpenShop : IRequest;
 
-internal sealed class OpenShopHandler : IRequestHandler<OpenShop, Result>
+internal sealed class OpenShopHandler : IRequestHandler<OpenShop>
 {
     public async ValueTask<Result> Handle(OpenShop request, CancellationToken cancellationToken)
     {
@@ -799,10 +799,11 @@ internal sealed record RestartShop : IRequest;
 
 internal sealed class RestartShopHandler(ISender sender) : IRequestHandler<RestartShop>
 {
-    public async ValueTask Handle(RestartShop request, CancellationToken cancellationToken)
+    public async ValueTask<Result> Handle(RestartShop request, CancellationToken cancellationToken)
     {
         var close = new CloseShop();
-        await sender.Send(close, cancellationToken);
+
+        return await sender.Send(close, cancellationToken);
     }
 }
 
@@ -812,7 +813,8 @@ internal sealed record AuditedRequest : IRequest, IAudited;
 
 internal sealed class AuditedRequestHandler : IRequestHandler<AuditedRequest>
 {
-    public ValueTask Handle(AuditedRequest request, CancellationToken cancellationToken) => default;
+    public ValueTask<Result> Handle(AuditedRequest request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 // Not sealed, as requests mostly are.
@@ -822,7 +824,8 @@ internal record PlainRequest : IRequest;
 
 internal sealed class PlainRequestHandler : IRequestHandler<PlainRequest>
 {
-    public ValueTask Handle(PlainRequest request, CancellationToken cancellationToken) => default;
+    public ValueTask<Result> Handle(PlainRequest request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 
 internal sealed class AuditBehavior : IRequestBehavior
@@ -833,6 +836,7 @@ internal sealed class AuditBehavior : IRequestBehavior
         CancellationToken cancellationToken
     )
         where TRequest : IBaseRequest
+        where TResponse : IResultFactory<TResponse>
     {
         if (request is IAudited && request.ToString()?.Length > 5)
         {
@@ -853,6 +857,7 @@ internal sealed class DeferredAuditBehavior : IRequestBehavior
         CancellationToken cancellationToken
     )
         where TRequest : IBaseRequest
+        where TResponse : IResultFactory<TResponse>
     {
         Func<bool> check = () => request is IAudited && !cancellationToken.IsCancellationRequested;
 
@@ -886,8 +891,8 @@ internal static class UnseenEndpoints
         app.MapGet("/unseen", static ([FromServices] IUnlisted unlisted) => unlisted.Run());
 
     public static void MapInlineRequest(IEndpointRouteBuilder app) =>
-        app.MapPost("/unseen", static (bool open, ISender sender) =>
-            sender.Send(open ? new CloseShop() : (IRequest)new RestartShop()).AsTask()
+        app.MapPost("/unseen", static async (bool open, ISender sender) =>
+            (await sender.Send(open ? new CloseShop() : (IRequest)new RestartShop())).ToHttpResult()
         );
 
     public static void MapCapturedDelegate(IEndpointRouteBuilder app) => MapHandler(app, static () => "ok");
@@ -917,12 +922,12 @@ internal static class UnseenEndpoints
         app.MapGet("/unseen", static (HttpContext context) => Rules.Fail(context.TraceIdentifier));
 
     public static void MapUnknownRequest(IEndpointRouteBuilder app) =>
-        app.MapGet("/unseen", static (HttpContext context, ISender sender) =>
-            sender.Send((IRequest)context.Items["request"]!).AsTask()
+        app.MapGet("/unseen", static async (HttpContext context, ISender sender) =>
+            (await sender.Send((IRequest)context.Items["request"]!)).ToHttpResult()
         );
 
     public static void MapUnhandledRequest(IEndpointRouteBuilder app) =>
-        app.MapGet("/unseen", static (ISender sender) => sender.Send(new Unhandled()).AsTask());
+        app.MapGet("/unseen", static async (ISender sender) => (await sender.Send(new Unhandled())).ToHttpResult());
 
     public static void MapStoredDelegate(IEndpointRouteBuilder app) =>
         app.MapGet("/unseen", static ([FromServices] Hooks hooks) => hooks.OnClose!(1, 2, 3, 4));

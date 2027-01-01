@@ -27,6 +27,7 @@ public sealed class RegisteredClassModuleTests : TestBase
         using FluentValidation;
         using Headless.Features;
         using Headless.Mediator;
+        using Headless.Primitives;
         using Headless.Permissions;
         using Headless.Settings;
         using Tests;
@@ -37,10 +38,10 @@ public sealed class RegisteredClassModuleTests : TestBase
 
         public sealed class PlaceHandler(Repository repository) : IRequestHandler<PlaceCall>
         {
-            public ValueTask Handle(PlaceCall request, CancellationToken cancellationToken)
+            public ValueTask<Result> Handle(PlaceCall request, CancellationToken cancellationToken)
             {
                 repository.Log.Entries.Add("handler");
-                return default;
+                return new(Result.Success);
             }
         }
 
@@ -212,9 +213,10 @@ public sealed class RegisteredClassModuleTests : TestBase
         var log = scope.ServiceProvider.GetRequiredService<CallLog>();
 
         // when
-        await scope.ServiceProvider.GetRequiredService<ISender>().Send(new PlaceCall(log), AbortToken);
+        var result = await scope.ServiceProvider.GetRequiredService<ISender>().Send(new PlaceCall(log), AbortToken);
 
         // then
+        result.IsSuccess.Should().BeTrue();
         log.Entries.Count(entry => entry is "Billing.Rules").Should().Be(count);
     }
 
@@ -250,9 +252,10 @@ public sealed class RegisteredClassModuleTests : TestBase
         var log = scope.ServiceProvider.GetRequiredService<CallLog>();
 
         // when
-        await scope.ServiceProvider.GetRequiredService<ISender>().Send(new PlaceCall(log), AbortToken);
+        var result = await scope.ServiceProvider.GetRequiredService<ISender>().Send(new PlaceCall(log), AbortToken);
 
         // then
+        result.IsSuccess.Should().BeTrue();
         log.Entries[^1].Should().Be("handler");
         log.Entries[..^1].Should().BeEquivalentTo("Orders.Rules", "Orders.StockRules", "Billing.Rules");
     }

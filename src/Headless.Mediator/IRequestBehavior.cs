@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Mediator;
 
 /// <summary>
@@ -27,8 +29,8 @@ public interface IRequestBehavior
     /// </summary>
     /// <typeparam name="TRequest">The runtime type of the request.</typeparam>
     /// <typeparam name="TResponse">
-    /// The response type. For an <see cref="IRequest"/> it is a type of the framework that holds nothing, whose
-    /// <see langword="default"/> is the answer to return without calling <paramref name="next"/>.
+    /// The response type. Return <c>TResponse.Failure(error)</c> to answer the request without calling
+    /// <paramref name="next"/>.
     /// </typeparam>
     /// <param name="request">The request, which its validators accepted.</param>
     /// <param name="next">The rest of the way to the handler. Each call runs it again, which is how a behavior retries.</param>
@@ -39,5 +41,6 @@ public interface IRequestBehavior
         RequestNext<TRequest, TResponse> next,
         CancellationToken cancellationToken
     )
-        where TRequest : IBaseRequest;
+        where TRequest : IBaseRequest
+        where TResponse : IResultFactory<TResponse>;
 }

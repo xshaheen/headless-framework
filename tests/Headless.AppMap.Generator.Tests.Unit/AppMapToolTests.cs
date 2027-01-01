@@ -58,8 +58,8 @@ public sealed class AppMapToolTests : TestBase
             [assembly: ModuleFact("responder", typeof(Shop.Orders.Prices), Identity = "orders.price", Related = typeof(Headless.Messaging.IRespond<int, decimal>))]
             [assembly: ModuleFactPairs(
                 "request-handler",
-                typeof(Shop.Orders.Place), typeof(Headless.Mediator.IRequestHandler<Shop.Orders.Order>),
-                typeof(Shop.Orders.Find), typeof(Headless.Mediator.IRequestHandler<int, Shop.Orders.Order>)
+                typeof(Shop.Orders.Place), typeof(Headless.Mediator.IRequestHandler<Shop.Orders.Order, Headless.Primitives.Result>),
+                typeof(Shop.Orders.Find), typeof(Headless.Mediator.IRequestHandler<int, Headless.Primitives.Result<Shop.Orders.Order>>)
             )]
             [assembly: ModuleFact("domain-event-handler", typeof(Shop.Orders.Audit<>))]
             [assembly: ModuleFact("validator", typeof(Shop.Orders.OrderRules), Related = typeof(Shop.Orders.Order))]
@@ -71,7 +71,8 @@ public sealed class AppMapToolTests : TestBase
                 class Place; class Find; class Order; class Audit<T>; class OrderRules; class Permissions;
             }
             namespace Headless.Messaging { interface IRespond<T, TResponse>; }
-            namespace Headless.Mediator { interface IRequestHandler<T>; interface IRequestHandler<T, TResponse>; }
+            namespace Headless.Mediator { interface IRequestHandler<T, TResponse>; }
+            namespace Headless.Primitives { class Result; class Result<T>; }
             """
         );
         _app.Host(

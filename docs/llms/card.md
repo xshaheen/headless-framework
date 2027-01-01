@@ -465,7 +465,7 @@ public sealed class PlaceOrderHandler(ShopDbContext db, IUnitOfWorkFactory unitO
 }
 ```
 
-- A request with no value to return is `IRequest<Result>`, and its handler returns `Result.Success`, a property.
+- A request with no value to return is `IRequest`, its handler is `IRequestHandler<CancelOrder>`, and it returns `Result.Success`, a property.
 - Read a result with `if (!result.TryGetValue(out var order, out var error)) { return error; }`. It has no `.Value` and no `.Error`.
 - Between two units on one context, call `db.ChangeTracker.Clear()`. `RunAsync` refuses a context that already tracks an entity.
 - The caller is `ICurrentUser`, from `Headless.Context`.
@@ -525,12 +525,12 @@ public sealed class OrderEndpoints : IEndpointGroup
         var orders = endpoints.MapGroup("/orders").WithTags("Orders");
 
         orders
-            .MapPostRequest<PlaceOrder, OrderView>("/", order => $"/orders/{order.Id}")
+            .MapPost<PlaceOrder, OrderView>("/", order => $"/orders/{order.Id}")
             .RequirePermission(OrderPermissions.Place)
             .ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.DuplicateReference);
 
         orders
-            .MapGetRequest<GetOrder, OrderView>("/{id:guid}")
+            .MapGet<GetOrder>("/{id:guid}")
             .RequirePermission(OrderPermissions.View)
             .ProducesErrorCode(StatusCodes.Status404NotFound, OrderErrors.Codes.NotFound);
     }
@@ -539,11 +539,11 @@ public sealed class OrderEndpoints : IEndpointGroup
 
 | The request | Map it with |
 | --- | --- |
-| Values from the route and the query string | `MapGetRequest`, `MapDeleteRequest` |
-| Everything in the JSON body | `MapPostRequest`, `MapPutRequest`, `MapPatchRequest` |
-| An id from the route, with a JSON body or none | `MapPutRequestFromParameters<RenameOrder, OrderView>("/{id:guid}")` and its `Post` and `Patch` siblings, for a request such as `RenameOrder(Guid Id, RenameOrderBody Body)` |
+| Values from the route and the query string | `MapGet<GetOrder>("/{id:guid}")`, `MapDelete<CancelOrder>("/{id:guid}")` |
+| Everything in the JSON body | `MapPost<PlaceOrder>("/")`, `MapPut`, `MapPatch` |
+| An id from the route, with a JSON body or none | `MapPut<RenameOrder>("/{id:guid}")`, `MapPost`, `MapPatch`, for a request such as `RenameOrder(Guid Id, RenameOrderBody Body)`: the pattern names `Id`, so `Body` is the JSON body |
 
-- With one type argument (`MapDeleteRequest<CancelOrder>`), the endpoint answers 204.
+- It answers 200 with the value of a `Result<T>`, and 204 for an `IRequest`. `MapPost` with a location answers 201.
 - Give every endpoint a permission. Only a test finds one without: see [Test it](#test-it). One that any signed-in user may call takes `.RequireAuthorization().WithMetadata(new ExemptFromPermissionsAttribute("<reason>"))` instead.
 - Declare each conflict and not-found code with `ProducesErrorCode`. Validation codes need no declaration.
 

@@ -3,6 +3,7 @@
 using System.Runtime.InteropServices;
 using Headless.Checks;
 using Headless.Mediator.Internal;
+using Headless.Primitives;
 
 namespace Headless.Mediator;
 
@@ -14,6 +15,7 @@ namespace Headless.Mediator;
 #pragma warning disable CA1815 // It is called and passed on, never compared, so equality would be public API with no use.
 public readonly struct RequestNext<TRequest, TResponse>
     where TRequest : IBaseRequest
+    where TResponse : IResultFactory<TResponse>
 #pragma warning restore CA1815
 {
     private readonly RequestRoute<TRequest, TResponse> _route;

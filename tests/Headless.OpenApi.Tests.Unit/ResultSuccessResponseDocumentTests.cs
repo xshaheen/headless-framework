@@ -23,6 +23,7 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
             builder =>
             {
                 builder.Services.AddHeadlessOpenApi();
+                builder.Services.AddUnusedHandler<StopJob, Result>();
             },
             app =>
             {
@@ -34,7 +35,7 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
                 );
                 jobs.MapPost("/unit", () => Result.Success.ToAcceptedHttpResult());
                 jobs.MapPost("/finished", () => Result.Success.ToHttpResult());
-                jobs.MapPostRequest<StopJob>("/mapped");
+                jobs.MapPost<StopJob>("/mapped");
                 jobs.MapPost(
                     "/dispatched",
                     (
@@ -127,4 +128,4 @@ public sealed record JobView(string Id);
 
 public sealed record StartJob(string Name) : Headless.Mediator.IRequest<Result<JobView>>;
 
-public sealed record StopJob(string Id) : Headless.Mediator.IRequest<Result>;
+public sealed record StopJob(string Id) : Headless.Mediator.IRequest;

@@ -40,7 +40,7 @@ internal sealed class MediatorWorkload : IAsyncDisposable
         return new MediatorWorkload(services.BuildServiceProvider());
     }
 
-    public ValueTask<OrderView> SendForReferenceAsync()
+    public ValueTask<Result<OrderView>> SendForReferenceAsync()
     {
         return _sender.Send(_GetOrder, CancellationToken.None);
     }
@@ -50,7 +50,7 @@ internal sealed class MediatorWorkload : IAsyncDisposable
         return _sender.Send(_CountOrders, CancellationToken.None);
     }
 
-    public ValueTask SendWithoutResponseAsync()
+    public ValueTask<Result> SendWithoutValueAsync()
     {
         return _sender.Send(_ArchiveOrder, CancellationToken.None);
     }
@@ -62,19 +62,19 @@ internal sealed class MediatorWorkload : IAsyncDisposable
     }
 }
 
-internal sealed record GetOrder(int Id) : IRequest<OrderView>;
+internal sealed record GetOrder(int Id) : IRequest<Result<OrderView>>;
 
 internal sealed record CountOrders(int CustomerId) : IRequest<Result<int>>;
 
 internal sealed record ArchiveOrder(int Id) : IRequest;
 
-internal sealed class GetOrderHandler : IRequestHandler<GetOrder, OrderView>
+internal sealed class GetOrderHandler : IRequestHandler<GetOrder, Result<OrderView>>
 {
     private static readonly OrderView _View = new(1);
 
-    public ValueTask<OrderView> Handle(GetOrder request, CancellationToken cancellationToken)
+    public ValueTask<Result<OrderView>> Handle(GetOrder request, CancellationToken cancellationToken)
     {
-        return ValueTask.FromResult(_View);
+        return ValueTask.FromResult<Result<OrderView>>(_View);
     }
 }
 
@@ -88,9 +88,9 @@ internal sealed class CountOrdersHandler : IRequestHandler<CountOrders, Result<i
 
 internal sealed class ArchiveOrderHandler : IRequestHandler<ArchiveOrder>
 {
-    public ValueTask Handle(ArchiveOrder request, CancellationToken cancellationToken)
+    public ValueTask<Result> Handle(ArchiveOrder request, CancellationToken cancellationToken)
     {
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -102,6 +102,7 @@ internal sealed class PassThroughBehavior : IRequestBehavior
         CancellationToken cancellationToken
     )
         where TRequest : IBaseRequest
+        where TResponse : IResultFactory<TResponse>
     {
         return next.Invoke(request, cancellationToken);
     }

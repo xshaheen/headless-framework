@@ -4,6 +4,7 @@ using System.Text.Json;
 using Headless;
 using Headless.Api;
 using Headless.Mediator;
+using Headless.Primitives;
 using Microsoft.AspNetCore.Mvc;
 
 namespace ConformanceHost;
@@ -24,24 +25,24 @@ public sealed class CustomerEndpoints : IEndpointGroup
             .RequireCors(HeadlessCorsConstants.RestrictedCors)
             .WithEntityTag();
 
-        customers.MapGetRequest<ListCustomers, CustomerPage>("");
+        customers.MapGet<ListCustomers>("");
         customers.MapGetLocaleValues<CustomerStatus>("/statuses");
         customers
-            .MapGetRequest<GetCustomer, CustomerView>("/{id:guid}")
+            .MapGet<GetCustomer>("/{id:guid}")
             .WithOperationId(_GetCustomerOperationId)
             .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
 
-        customers.MapPostRequest<CreateCustomer, CustomerView>("", customer => $"/customers/{customer.Id}");
+        customers.MapPost<CreateCustomer, CustomerView>("", customer => $"/customers/{customer.Id}");
 
         customers
-            .MapPutRequestFromParameters<UpdateCustomer, CustomerView>("/{id:guid}")
+            .MapPut<UpdateCustomer>("/{id:guid}")
             .RequireIfMatch()
             .WithEntityTagSource(_GetCustomerOperationId)
             .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
 
         // The archive must not stop halfway when the client goes away.
         customers
-            .MapPostRequestFromParameters<ArchiveCustomer>("/{id:guid}/archive")
+            .MapPost<ArchiveCustomer>("/{id:guid}/archive")
             .RunToCompletion()
             .ProducesErrorCode(StatusCodes.Status404NotFound, CustomerStore.NotFoundCode);
 
@@ -78,14 +79,15 @@ public sealed class CustomerEndpoints : IEndpointGroup
 }
 
 /// <summary><paramref name="Page"/> has a default, and the other values may be left out.</summary>
-public sealed record ListCustomers(string? Search, int? Size, string[] Tags, int Page = 1) : IRequest<CustomerPage>;
+public sealed record ListCustomers(string? Search, int? Size, string[] Tags, int Page = 1)
+    : IRequest<Result<CustomerPage>>;
 
-public sealed record GetCustomer(Guid Id) : IRequest<CustomerView>;
+public sealed record GetCustomer(Guid Id) : IRequest<Result<CustomerView>>;
 
-public sealed record CreateCustomer(string Name, string[] Tags) : IRequest<CustomerView>;
+public sealed record CreateCustomer(string Name, string[] Tags) : IRequest<Result<CustomerView>>;
 
 /// <summary>The id comes from the route, and <paramref name="Details"/> is the JSON body.</summary>
-public sealed record UpdateCustomer(Guid Id, CustomerDetails Details) : IRequest<CustomerView>;
+public sealed record UpdateCustomer(Guid Id, CustomerDetails Details) : IRequest<Result<CustomerView>>;
 
 public sealed record ArchiveCustomer(Guid Id) : IRequest;
 
@@ -100,28 +102,28 @@ public sealed class CustomerDocument
 
 public sealed record DocumentView(Guid CustomerId, string Title, string? Note, string FileName, long Length);
 
-public sealed class ListCustomersHandler(CustomerStore store) : IRequestHandler<ListCustomers, CustomerPage>
+public sealed class ListCustomersHandler(CustomerStore store) : IRequestHandler<ListCustomers, Result<CustomerPage>>
 {
-    public ValueTask<CustomerPage> Handle(ListCustomers request, CancellationToken cancellationToken) =>
-        ValueTask.FromResult(store.List(request));
+    public ValueTask<Result<CustomerPage>> Handle(ListCustomers request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<Result<CustomerPage>>(store.List(request));
 }
 
-public sealed class GetCustomerHandler(CustomerStore store) : IRequestHandler<GetCustomer, CustomerView>
+public sealed class GetCustomerHandler(CustomerStore store) : IRequestHandler<GetCustomer, Result<CustomerView>>
 {
-    public ValueTask<CustomerView> Handle(GetCustomer request, CancellationToken cancellationToken) =>
-        ValueTask.FromResult(store.Get(request.Id));
+    public ValueTask<Result<CustomerView>> Handle(GetCustomer request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<Result<CustomerView>>(store.Get(request.Id));
 }
 
-public sealed class CreateCustomerHandler(CustomerStore store) : IRequestHandler<CreateCustomer, CustomerView>
+public sealed class CreateCustomerHandler(CustomerStore store) : IRequestHandler<CreateCustomer, Result<CustomerView>>
 {
-    public ValueTask<CustomerView> Handle(CreateCustomer request, CancellationToken cancellationToken) =>
-        ValueTask.FromResult(store.Create(new CustomerDetails(request.Name, request.Tags)));
+    public ValueTask<Result<CustomerView>> Handle(CreateCustomer request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<Result<CustomerView>>(store.Create(new CustomerDetails(request.Name, request.Tags)));
 }
 
 public sealed class UpdateCustomerHandler(CustomerStore store, IIfMatchContext ifMatch)
-    : IRequestHandler<UpdateCustomer, CustomerView>
+    : IRequestHandler<UpdateCustomer, Result<CustomerView>>
 {
-    public ValueTask<CustomerView> Handle(UpdateCustomer request, CancellationToken cancellationToken)
+    public ValueTask<Result<CustomerView>> Handle(UpdateCustomer request, CancellationToken cancellationToken)
     {
         var customer = store.Update(request.Id, ifMatch.GetRequiredEntityTag(), current =>
             current with
@@ -131,16 +133,16 @@ public sealed class UpdateCustomerHandler(CustomerStore store, IIfMatchContext i
             }
         );
 
-        return ValueTask.FromResult(customer);
+        return ValueTask.FromResult<Result<CustomerView>>(customer);
     }
 }
 
 public sealed class ArchiveCustomerHandler(CustomerStore store) : IRequestHandler<ArchiveCustomer>
 {
-    public ValueTask Handle(ArchiveCustomer request, CancellationToken cancellationToken)
+    public ValueTask<Result> Handle(ArchiveCustomer request, CancellationToken cancellationToken)
     {
         store.Update(request.Id, expected: null, static current => current with { Status = CustomerStatus.Archived });
 
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }

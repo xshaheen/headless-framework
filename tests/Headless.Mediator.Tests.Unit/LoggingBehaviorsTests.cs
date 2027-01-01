@@ -34,7 +34,7 @@ public sealed class LoggingBehaviorsTests : TestBase
         var result = await behavior.Handle(new TestRequest(), _CreateNext(response, () => callCount++), AbortToken);
 
         // then
-        result.Should().BeSameAs(response);
+        result.GetValueOrThrow().Should().BeSameAs(response);
         callCount.Should().Be(1);
     }
 
@@ -50,7 +50,7 @@ public sealed class LoggingBehaviorsTests : TestBase
         var result = await behavior.Handle(new TestRequest(), _CreateNext(response, () => callCount++), AbortToken);
 
         // then
-        result.Should().BeSameAs(response);
+        result.GetValueOrThrow().Should().BeSameAs(response);
         callCount.Should().Be(1);
     }
 
@@ -69,7 +69,7 @@ public sealed class LoggingBehaviorsTests : TestBase
         var result = await behavior.Handle(new TestRequest(), _CreateNext(response, () => callCount++), AbortToken);
 
         // then
-        result.Should().BeSameAs(response);
+        result.GetValueOrThrow().Should().BeSameAs(response);
         callCount.Should().Be(1);
     }
 
@@ -107,10 +107,10 @@ public sealed class LoggingBehaviorsTests : TestBase
         await using var scope = provider.CreateAsyncScope();
 
         // when
-        await behavior.Handle(
+        _ = await behavior.Handle(
             new TestRequest(),
-            new RequestNext<TestRequest, TestResponse>(
-                (_, _) => ValueTask.FromResult(new TestResponse()),
+            new RequestNext<TestRequest, Result<TestResponse>>(
+                (_, _) => ValueTask.FromResult<Result<TestResponse>>(new TestResponse()),
                 scope.ServiceProvider
             ),
             AbortToken
@@ -131,7 +131,7 @@ public sealed class LoggingBehaviorsTests : TestBase
         // when
         var result = await behavior.Handle(
             new SensitiveRequest(Password: "hunter2"),
-            new RequestNext<SensitiveRequest, TestResponse>(
+            new RequestNext<SensitiveRequest, Result<TestResponse>>(
                 async (_, cancellationToken) =>
                 {
                     // real-wait: the slow-request threshold is measured with Stopwatch.GetTimestamp, which no test clock can move
@@ -145,7 +145,7 @@ public sealed class LoggingBehaviorsTests : TestBase
         );
 
         // then: the Warning alert carries type names only; payloads are Debug-only, and elapsed time has no bogus "ms" suffix
-        result.Should().BeSameAs(response);
+        result.GetValueOrThrow().Should().BeSameAs(response);
         var warning = logger.Entries.Should().ContainSingle(e => e.Level == LogLevel.Warning).Subject;
         warning.Message.Should().Contain(nameof(SensitiveRequest));
         warning.Message.Should().NotContain("hunter2");
@@ -163,9 +163,9 @@ public sealed class LoggingBehaviorsTests : TestBase
         var behavior = new CriticalRequestLoggingBehavior(logger, _PayloadsOff);
 
         // when
-        await behavior.Handle(
+        _ = await behavior.Handle(
             new SensitiveRequest(Password: "hunter2"),
-            new RequestNext<SensitiveRequest, TestResponse>(
+            new RequestNext<SensitiveRequest, Result<TestResponse>>(
                 async (_, cancellationToken) =>
                 {
                     // real-wait: the slow-request threshold is measured with Stopwatch.GetTimestamp, which no test clock can move
@@ -193,7 +193,11 @@ public sealed class LoggingBehaviorsTests : TestBase
         var behavior = new RequestLoggingBehavior(logger, new MediatorPayloadLogging(logPayloads));
 
         // when
-        await behavior.Handle(new SensitiveRequest(Password: "hunter2"), _CreateNext<SensitiveRequest>(), AbortToken);
+        _ = await behavior.Handle(
+            new SensitiveRequest(Password: "hunter2"),
+            _CreateNext<SensitiveRequest>(),
+            AbortToken
+        );
 
         // then: the entry always names the message, and carries its content only when asked
         var entry = logger.Entries.Should().ContainSingle(e => e.EventId.Id == 1).Subject;
@@ -211,12 +215,64 @@ public sealed class LoggingBehaviorsTests : TestBase
         var behavior = new ResponseLoggingBehavior(logger, new MediatorPayloadLogging(logPayloads));
 
         // when
-        await behavior.Handle(new SensitiveRequest(Password: "hunter2"), _CreateNext<SensitiveRequest>(), AbortToken);
+        _ = await behavior.Handle(
+            new SensitiveRequest(Password: "hunter2"),
+            _CreateNext<SensitiveRequest>(),
+            AbortToken
+        );
 
         // then
         var entry = logger.Entries.Should().ContainSingle(e => e.EventId.Id == 2).Subject;
         entry.Message.Should().Contain(nameof(SensitiveRequest)).And.Contain(nameof(TestResponse));
         entry.Message.Contains("hunter2", StringComparison.Ordinal).Should().Be(logPayloads);
+    }
+
+    [Fact]
+    public async Task should_log_the_value_or_the_error_inside_a_response()
+    {
+        // given
+        var logger = new CapturingLogger<ResponseLoggingBehavior>();
+        var behavior = new ResponseLoggingBehavior(logger, _PayloadsOn);
+        Result<TestResponse>[] responses =
+        [
+            new TestResponse(),
+            Error.Conflict("order:closed", "The order is closed."),
+            default,
+        ];
+
+        // when
+        foreach (var response in responses)
+        {
+            _ = await behavior.Handle(
+                new TestRequest(),
+                new RequestNext<TestRequest, Result<TestResponse>>((_, _) => ValueTask.FromResult(response), _Services),
+                AbortToken
+            );
+        }
+
+        // then
+        logger.Entries.Should().HaveCount(3);
+        logger.Entries[0].Message.Should().EndWith("TestResponse TestResponse { }");
+        logger.Entries[1].Message.Should().Contain("ConflictError").And.Contain("order:closed");
+        logger.Entries[2].Message.Should().EndWith("(unassigned result)");
+    }
+
+    [Fact]
+    public async Task should_log_a_response_without_a_value_as_a_result()
+    {
+        // given
+        var logger = new CapturingLogger<ResponseLoggingBehavior>();
+        var behavior = new ResponseLoggingBehavior(logger, _PayloadsOn);
+
+        // when
+        _ = await behavior.Handle(
+            new EmptyRequest(),
+            new RequestNext<EmptyRequest, Result>((_, _) => ValueTask.FromResult(Result.Success), _Services),
+            AbortToken
+        );
+
+        // then
+        logger.Entries.Should().ContainSingle().Which.Message.Should().Contain("EmptyRequest { } Result");
     }
 
     [Fact]
@@ -234,7 +290,7 @@ public sealed class LoggingBehaviorsTests : TestBase
         );
 
         // when
-        await behavior.Handle(
+        _ = await behavior.Handle(
             new ClassifiedRequest("jane@example.test", "gold"),
             _CreateNext<ClassifiedRequest>(),
             AbortToken
@@ -244,32 +300,35 @@ public sealed class LoggingBehaviorsTests : TestBase
         sink.Messages.Should().ContainSingle().Which.Should().Contain("ClassifiedRequest { Email = , Tier = gold }");
     }
 
-    private static RequestNext<TRequest, TestResponse> _CreateNext<TRequest>()
-        where TRequest : IRequest<TestResponse>
+    private static RequestNext<TRequest, Result<TestResponse>> _CreateNext<TRequest>()
+        where TRequest : IRequest<Result<TestResponse>>
     {
-        return new((_, _) => ValueTask.FromResult(new TestResponse()), _Services);
+        return new((_, _) => ValueTask.FromResult<Result<TestResponse>>(new TestResponse()), _Services);
     }
 
-    private static RequestNext<TestRequest, TestResponse> _CreateNext(TestResponse response, Action onInvoke)
+    private static RequestNext<TestRequest, Result<TestResponse>> _CreateNext(TestResponse response, Action onInvoke)
     {
         return new(
             (_, _) =>
             {
                 onInvoke();
 
-                return ValueTask.FromResult(response);
+                return ValueTask.FromResult<Result<TestResponse>>(response);
             },
             _Services
         );
     }
 
-    private sealed record TestRequest : IRequest<TestResponse>;
+    private sealed record TestRequest : IRequest<Result<TestResponse>>;
 
     private sealed record TestResponse;
 
-    private sealed record SensitiveRequest(string Password) : IRequest<TestResponse>;
+    private sealed record EmptyRequest : IRequest;
 
-    private sealed record ClassifiedRequest([property: PrivateData] string Email, string Tier) : IRequest<TestResponse>;
+    private sealed record SensitiveRequest(string Password) : IRequest<Result<TestResponse>>;
+
+    private sealed record ClassifiedRequest([property: PrivateData] string Email, string Tier)
+        : IRequest<Result<TestResponse>>;
 
     private sealed class CapturingProvider : ILoggerProvider
     {

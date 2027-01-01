@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Context;
 using Headless.Mediator.Internal;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -25,6 +26,7 @@ internal sealed class RequestLoggingBehavior(
         CancellationToken cancellationToken
     )
         where TRequest : IBaseRequest
+        where TResponse : IResultFactory<TResponse>
     {
         // Gate before building args: LoggerMessage.Define checks IsEnabled inside the delegate, but the user ID string
         // is allocated first.

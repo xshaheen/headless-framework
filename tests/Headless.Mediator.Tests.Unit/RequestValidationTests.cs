@@ -31,11 +31,11 @@ public sealed class RequestValidationTests : TestBase
         await using var scope = provider.CreateAsyncScope();
 
         // when
-        var action = async () =>
-            await _Sender(scope).Send(new SecretRequest(ProductId: "", Password: "hunter2"), AbortToken);
+        var result = await _Sender(scope).Send(new SecretRequest(ProductId: "", Password: "hunter2"), AbortToken);
 
         // then: the failure names the rejected property either way; the message content needs Development
-        await action.Should().ThrowExactlyAsync<ValidationFailedException>();
+        result.TryGetError(out var error).Should().BeTrue();
+        error.Should().BeOfType<ValidationError>();
         var entry = logger.Messages.Should().ContainSingle().Subject;
         entry.Should().Contain("ProductId: 'Product Id' must not be empty.");
         entry.Contains("hunter2", StringComparison.Ordinal).Should().Be(logPayloads);
@@ -47,7 +47,7 @@ public sealed class RequestValidationTests : TestBase
         await using var provider = _BuildProvider();
         await using var scope = provider.CreateAsyncScope();
 
-        await _Sender(scope).Send(new TestRequest(ProductId: ""), AbortToken);
+        (await _Sender(scope).Send(new TestRequest(ProductId: ""), AbortToken)).ThrowIfFailed();
 
         _Calls(scope).Count.Should().Be(1);
     }
@@ -60,13 +60,13 @@ public sealed class RequestValidationTests : TestBase
         );
         await using var scope = provider.CreateAsyncScope();
 
-        await _Sender(scope).Send(new TestRequest(ProductId: "sku-1"), AbortToken);
+        (await _Sender(scope).Send(new TestRequest(ProductId: "sku-1"), AbortToken)).ThrowIfFailed();
 
         _Calls(scope).Count.Should().Be(1);
     }
 
     [Fact]
-    public async Task should_throw_with_the_failures_of_every_validator_before_any_behavior_runs()
+    public async Task should_return_the_failures_of_every_validator_before_any_behavior_runs()
     {
         // given no logging and no registration for validation
         var behavior = new CountingBehavior();
@@ -79,11 +79,11 @@ public sealed class RequestValidationTests : TestBase
         await using var scope = provider.CreateAsyncScope();
 
         // when
-        var action = async () => await _Sender(scope).Send(new TestRequest(ProductId: ""), AbortToken);
+        var result = await _Sender(scope).Send(new TestRequest(ProductId: ""), AbortToken);
 
         // then
-        var exception = await action.Should().ThrowExactlyAsync<ValidationFailedException>();
-        var fields = exception.Which.Error.Should().BeOfType<ValidationError>().Which.Errors;
+        result.TryGetError(out var error).Should().BeTrue();
+        var fields = error.Should().BeOfType<ValidationError>().Which.Errors;
         var rules = fields.Should().ContainSingle(field => field.Key == "productId").Which.Value;
         rules.Select(rule => rule.Code).Should().Equal("g:must_be_not_empty", "g:minimum_length");
         rules[1].Params.Should().Contain("MinLength", 3).And.NotContainKey("PropertyValue");
@@ -101,12 +101,12 @@ public sealed class RequestValidationTests : TestBase
         await using var scope = provider.CreateAsyncScope();
 
         // when
-        var action = async () => await _Sender(scope).Send(new TestRequest(ProductId: ""), AbortToken);
+        var result = await _Sender(scope).Send(new TestRequest(ProductId: ""), AbortToken);
 
         // then
-        var exception = await action.Should().ThrowExactlyAsync<ValidationFailedException>();
-        exception
-            .Which.Error.Should()
+        result.TryGetError(out var error).Should().BeTrue();
+        error
+            .Should()
             .Be(
                 Error.Validation(
                     "productId",
@@ -123,11 +123,12 @@ public sealed class RequestValidationTests : TestBase
         );
         await using var scope = provider.CreateAsyncScope();
 
-        var refused = async () => await _Sender(scope).Send(new SecretRequest("", "x"), AbortToken);
+        var refused = await _Sender(scope).Send(new SecretRequest("", "x"), AbortToken);
         var accepted = await _Sender(scope).Send(new SecretRequest("sku-1", "x"), AbortToken);
 
-        await refused.Should().ThrowExactlyAsync<ValidationFailedException>();
-        accepted.Should().Be("sku-1");
+        refused.TryGetError(out var error).Should().BeTrue();
+        error.Should().BeOfType<ValidationError>();
+        accepted.GetValueOrThrow().Should().Be("sku-1");
     }
 
     [Theory]
@@ -165,12 +166,12 @@ public sealed class RequestValidationTests : TestBase
         await using var scope = provider.CreateAsyncScope();
 
         // when
-        var action = async () => await _Sender(scope).Send(new TestRequest(ProductId: ""), AbortToken);
+        var result = await _Sender(scope).Send(new TestRequest(ProductId: ""), AbortToken);
 
         // then
-        var exception = await action.Should().ThrowExactlyAsync<ValidationFailedException>();
-        exception
-            .Which.Error.Should()
+        result.TryGetError(out var error).Should().BeTrue();
+        error
+            .Should()
             .BeOfType<ValidationError>()
             .Which.Errors.Should()
             .ContainSingle()
@@ -192,7 +193,7 @@ public sealed class RequestValidationTests : TestBase
         await using var scope = provider.CreateAsyncScope();
 
         // when
-        await _Sender(scope).Send(new TestRequest(ProductId: "sku-1"), AbortToken);
+        (await _Sender(scope).Send(new TestRequest(ProductId: "sku-1"), AbortToken)).ThrowIfFailed();
 
         // then
         probe.Order.Should().Equal("strict", "loose");
@@ -225,7 +226,7 @@ public sealed class RequestValidationTests : TestBase
             probe.Release();
         }
 
-        await handling.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+        (await handling.WaitAsync(TimeSpan.FromSeconds(30), AbortToken)).ThrowIfFailed();
         probe.MaxInFlight.Should().Be(1);
         probe.Order.Should().Equal("first", "second");
     }
@@ -235,8 +236,8 @@ public sealed class RequestValidationTests : TestBase
         var services = new ServiceCollection();
         services.AddScoped<HandlerCalls>();
         configure?.Invoke(services);
-        services.AddRequestHandler<TestRequest, TestRequestHandler>();
-        services.AddRequestHandler<SecretRequest, string, SecretRequestHandler>();
+        services.AddRequestHandler<TestRequest, Result, TestRequestHandler>();
+        services.AddRequestHandler<SecretRequest, Result<string>, SecretRequestHandler>();
 
         return services.BuildServiceProvider(
             new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }
@@ -255,18 +256,18 @@ public sealed class RequestValidationTests : TestBase
 
     internal sealed class TestRequestHandler(HandlerCalls calls) : IRequestHandler<TestRequest>
     {
-        public ValueTask Handle(TestRequest request, CancellationToken cancellationToken)
+        public ValueTask<Result> Handle(TestRequest request, CancellationToken cancellationToken)
         {
             calls.Count++;
 
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 
-    internal sealed class SecretRequestHandler : IRequestHandler<SecretRequest, string>
+    internal sealed class SecretRequestHandler : IRequestHandler<SecretRequest, Result<string>>
     {
-        public ValueTask<string> Handle(SecretRequest request, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(request.ProductId);
+        public ValueTask<Result<string>> Handle(SecretRequest request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<Result<string>>(request.ProductId);
     }
 
     private sealed class CountingBehavior : IRequestBehavior
@@ -279,6 +280,7 @@ public sealed class RequestValidationTests : TestBase
             CancellationToken cancellationToken
         )
             where TRequest : IBaseRequest
+            where TResponse : IResultFactory<TResponse>
         {
             Calls++;
 
@@ -288,7 +290,7 @@ public sealed class RequestValidationTests : TestBase
 
     internal sealed record TestRequest(string ProductId) : IRequest;
 
-    internal sealed record SecretRequest(string ProductId, string Password) : IRequest<string>;
+    internal sealed record SecretRequest(string ProductId, string Password) : IRequest<Result<string>>;
 
     private sealed class SecretRequestValidator : AbstractValidator<SecretRequest>
     {

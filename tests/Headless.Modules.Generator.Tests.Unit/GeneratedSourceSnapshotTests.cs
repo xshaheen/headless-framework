@@ -43,18 +43,19 @@ public sealed class GeneratedSourceSnapshotTests : TestBase
             using System.Threading;
             using System.Threading.Tasks;
             using Headless.Mediator;
+            using Headless.Primitives;
 
             namespace Orders.Features;
 
-            public sealed record GetOrder(int Id) : IRequest<string>;
+            public sealed record GetOrder(int Id) : IRequest<Result<string>>;
 
             public sealed record CancelOrder(int Id) : IRequest;
 
-            public sealed class OrderHandler : IRequestHandler<GetOrder, string>, IRequestHandler<CancelOrder>
+            public sealed class OrderHandler : IRequestHandler<GetOrder, Result<string>>, IRequestHandler<CancelOrder>
             {
-                public ValueTask<string> Handle(GetOrder request, CancellationToken cancellationToken) => new("");
+                public ValueTask<Result<string>> Handle(GetOrder request, CancellationToken cancellationToken) => default;
 
-                public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) => default;
             }
             """,
             out var diagnostics
@@ -153,6 +154,7 @@ public sealed class GeneratedSourceSnapshotTests : TestBase
             using Headless.Domain;
             using Headless.Jobs;
             using Headless.Mediator;
+            using Headless.Primitives;
             using Headless.Messaging;
             using Headless.Permissions;
             using Microsoft.AspNetCore.Routing;
@@ -184,7 +186,7 @@ public sealed class GeneratedSourceSnapshotTests : TestBase
 
             public sealed class CancelOrderHandler(Orders orders) : IRequestHandler<CancelOrder>
             {
-                public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) => default;
             }
 
             public sealed record OrderPaid(int Id);

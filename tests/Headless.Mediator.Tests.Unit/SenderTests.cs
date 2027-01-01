@@ -1,9 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Runtime.CompilerServices;
 using FluentValidation;
 using Headless.Hosting;
 using Headless.Mediator;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -20,7 +20,7 @@ public sealed class SenderTests : TestBase
         await using var provider = _BuildProvider();
         await using var scope = provider.CreateAsyncScope();
 
-        var response = await _Sender(scope).Send(new GetGreeting("Ada"), AbortToken);
+        var response = (await _Sender(scope).Send(new GetGreeting("Ada"), AbortToken)).GetValueOrThrow();
 
         response.Should().Be("Hello Ada");
     }
@@ -31,7 +31,7 @@ public sealed class SenderTests : TestBase
         await using var provider = _BuildProvider();
         await using var scope = provider.CreateAsyncScope();
 
-        var response = await _Sender(scope).Send(new CountLetters("four"), AbortToken);
+        var response = (await _Sender(scope).Send(new CountLetters("four"), AbortToken)).GetValueOrThrow();
 
         response.Should().Be(4);
     }
@@ -50,7 +50,7 @@ public sealed class SenderTests : TestBase
         });
         await using var scope = provider.CreateAsyncScope();
 
-        await _Sender(scope).Send(new Record("sent"), AbortToken);
+        (await _Sender(scope).Send(new Record("sent"), AbortToken)).ThrowIfFailed();
 
         _Trace(scope).Should().Equal(withBehavior ? ["outer>", "handler:sent", "<outer"] : ["handler:sent"]);
     }
@@ -69,7 +69,7 @@ public sealed class SenderTests : TestBase
         var sent = _Sender(scope).Send(new WaitFor(gate.Task), AbortToken).AsTask();
         var finishedEarly = sent.IsCompleted;
         gate.SetResult();
-        await sent;
+        (await sent).ThrowIfFailed();
 
         // then
         finishedEarly.Should().BeFalse();
@@ -82,8 +82,8 @@ public sealed class SenderTests : TestBase
         // given a handler that waits, so that any wrapper would need a task of its own
         await using var provider = _BuildProvider();
         await using var scope = provider.CreateAsyncScope();
-        var nothing = new TaskCompletionSource();
-        var number = new TaskCompletionSource<int>();
+        var nothing = new TaskCompletionSource<Result>();
+        var number = new TaskCompletionSource<Result<int>>();
 
         // when
         var sentNothing = _Sender(scope).Send(new Forward(nothing.Task), AbortToken).AsTask();
@@ -92,7 +92,7 @@ public sealed class SenderTests : TestBase
         // then
         sentNothing.Should().BeSameAs(nothing.Task);
         sentNumber.Should().BeSameAs(number.Task);
-        nothing.SetResult();
+        nothing.SetResult(Result.Success);
         number.SetResult(1);
     }
 
@@ -111,9 +111,10 @@ public sealed class SenderTests : TestBase
         await using var scope = provider.CreateAsyncScope();
         var failure = new InvalidDataException("handler failed");
 
-        var sendNothing = async () => await _Sender(scope).Send(new Forward(Task.FromException(failure)), AbortToken);
+        var sendNothing = async () =>
+            await _Sender(scope).Send(new Forward(Task.FromException<Result>(failure)), AbortToken);
         var sendNumber = async () =>
-            await _Sender(scope).Send(new ForwardNumber(Task.FromException<int>(failure)), AbortToken);
+            await _Sender(scope).Send(new ForwardNumber(Task.FromException<Result<int>>(failure)), AbortToken);
 
         (await sendNothing.Should().ThrowAsync<InvalidDataException>()).Which.Should().BeSameAs(failure);
         (await sendNumber.Should().ThrowAsync<InvalidDataException>()).Which.Should().BeSameAs(failure);
@@ -130,7 +131,7 @@ public sealed class SenderTests : TestBase
         });
         await using var scope = provider.CreateAsyncScope();
 
-        await _Sender(scope).Send(new Record("x"), AbortToken);
+        (await _Sender(scope).Send(new Record("x"), AbortToken)).ThrowIfFailed();
 
         _Trace(scope).Should().Equal("first>", "second>", "third>", "handler:x", "<third", "<second", "<first");
     }
@@ -149,7 +150,7 @@ public sealed class SenderTests : TestBase
         await using var scope = provider.CreateAsyncScope();
 
         // when
-        await _Sender(scope).Send(new Record("x"), AbortToken);
+        (await _Sender(scope).Send(new Record("x"), AbortToken)).ThrowIfFailed();
 
         // then the behavior inside and the handler run twice, and the validators once
         _Trace(scope).Should().Equal("inner>", "handler:x", "<inner", "inner>", "handler:x", "<inner");
@@ -169,11 +170,13 @@ public sealed class SenderTests : TestBase
         await using var scope = provider.CreateAsyncScope();
 
         // when
-        var response = await _Sender(scope).Send(new GetGreeting("Ada"), AbortToken);
-        await _Sender(scope).Send(new Record("x"), AbortToken);
+        var withValue = await _Sender(scope).Send(new GetGreeting("Ada"), AbortToken);
+        var withoutValue = await _Sender(scope).Send(new Record("x"), AbortToken);
 
         // then
-        response.Should().Be("answered");
+        var answer = Error.Conflict("test:answered", "Answered.");
+        withValue.Should().Be(Result<string>.Failure(answer));
+        withoutValue.Should().Be(Result.Failure(answer));
         _Trace(scope).Should().Equal("outer>", "<outer", "outer>", "<outer");
     }
 
@@ -188,7 +191,7 @@ public sealed class SenderTests : TestBase
         await using var scope = provider.CreateAsyncScope();
 
         // when
-        var (name, token) = await _Sender(scope).Send(new GetToken("sent"), AbortToken);
+        var (name, token) = (await _Sender(scope).Send(new GetToken("sent"), AbortToken)).GetValueOrThrow();
 
         // then
         name.Should().Be("replaced");
@@ -201,7 +204,7 @@ public sealed class SenderTests : TestBase
         await using var provider = _BuildProvider();
         await using var scope = provider.CreateAsyncScope();
 
-        var (_, token) = await _Sender(scope).Send(new GetToken("sent"), AbortToken);
+        var (_, token) = (await _Sender(scope).Send(new GetToken("sent"), AbortToken)).GetValueOrThrow();
 
         token.Should().Be(AbortToken);
     }
@@ -213,8 +216,8 @@ public sealed class SenderTests : TestBase
         await using var first = provider.CreateAsyncScope();
         await using var second = provider.CreateAsyncScope();
 
-        await _Sender(first).Send(new Record("first"), AbortToken);
-        await _Sender(second).Send(new Record("second"), AbortToken);
+        (await _Sender(first).Send(new Record("first"), AbortToken)).ThrowIfFailed();
+        (await _Sender(second).Send(new Record("second"), AbortToken)).ThrowIfFailed();
 
         _Trace(first).Should().Equal("scope", "handler:first");
         _Trace(second).Should().Equal("scope", "handler:second");
@@ -226,7 +229,7 @@ public sealed class SenderTests : TestBase
         await using var provider = _BuildProvider();
         await using var scope = provider.CreateAsyncScope();
 
-        var response = await _Sender(scope).Send(new GetLoudGreeting("Ada"), AbortToken);
+        var response = (await _Sender(scope).Send(new GetLoudGreeting("Ada"), AbortToken)).GetValueOrThrow();
 
         response.Should().Be("HELLO ADA");
     }
@@ -238,8 +241,8 @@ public sealed class SenderTests : TestBase
         await using var scope = provider.CreateAsyncScope();
         var request = new Describe("four");
 
-        var text = await _Sender(scope).Send<string>(request, AbortToken);
-        var length = await _Sender(scope).Send<int>(request, AbortToken);
+        var text = (await _Sender(scope).Send<Result<string>>(request, AbortToken)).GetValueOrThrow();
+        var length = (await _Sender(scope).Send<Result<int>>(request, AbortToken)).GetValueOrThrow();
 
         text.Should().Be("four");
         length.Should().Be(4);
@@ -250,9 +253,9 @@ public sealed class SenderTests : TestBase
     {
         await using var provider = _BuildProvider();
         await using var scope = provider.CreateAsyncScope();
-        IRequest<string> request = new GetGreeting("Ada");
+        IRequest<Result<string>> request = new GetGreeting("Ada");
 
-        var response = await _Sender(scope).Send(request, AbortToken);
+        var response = (await _Sender(scope).Send(request, AbortToken)).GetValueOrThrow();
 
         response.Should().Be("Hello Ada");
     }
@@ -269,7 +272,7 @@ public sealed class SenderTests : TestBase
         (await withResponse.Should().ThrowExactlyAsync<InvalidOperationException>())
             .Which.Message.Should()
             .Contain(typeof(Orphan).ToString())
-            .And.Contain("IRequestHandler<Orphan, Int32>")
+            .And.Contain("IRequestHandler<Orphan, Result<Int32>>")
             .And.Contain("AddModule<TModule>()")
             .And.NotContain("base type");
         (await withoutResponse.Should().ThrowExactlyAsync<InvalidOperationException>())
@@ -325,89 +328,96 @@ public sealed class SenderTests : TestBase
     /// <summary>What ran in one scope, in order.</summary>
     internal sealed class Trace : List<string>;
 
-    internal record GetGreeting(string Name) : IRequest<string>;
+    internal record GetGreeting(string Name) : IRequest<Result<string>>;
 
     internal sealed record DerivedGreeting(string Name) : GetGreeting(Name);
 
-    internal sealed class GetGreetingHandler : IRequestHandler<GetGreeting, string>
+    internal sealed class GetGreetingHandler : IRequestHandler<GetGreeting, Result<string>>
     {
-        public ValueTask<string> Handle(GetGreeting request, CancellationToken cancellationToken) =>
-            ValueTask.FromResult($"Hello {request.Name}");
+        public ValueTask<Result<string>> Handle(GetGreeting request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<Result<string>>($"Hello {request.Name}");
     }
 
-    internal sealed record GetLoudGreeting(string Name) : IRequest<string>;
+    internal sealed record GetLoudGreeting(string Name) : IRequest<Result<string>>;
 
-    internal sealed class GetLoudGreetingHandler(ISender sender) : IRequestHandler<GetLoudGreeting, string>
+    internal sealed class GetLoudGreetingHandler(ISender sender) : IRequestHandler<GetLoudGreeting, Result<string>>
     {
-        public async ValueTask<string> Handle(GetLoudGreeting request, CancellationToken cancellationToken) =>
-            (await sender.Send(new GetGreeting(request.Name), cancellationToken)).ToUpperInvariant();
+        public async ValueTask<Result<string>> Handle(GetLoudGreeting request, CancellationToken cancellationToken) =>
+            (await sender.Send(new GetGreeting(request.Name), cancellationToken)).GetValueOrThrow().ToUpperInvariant();
     }
 
-    internal sealed record CountLetters(string Text) : IRequest<int>;
+    internal sealed record CountLetters(string Text) : IRequest<Result<int>>;
 
-    internal sealed class CountLettersHandler : IRequestHandler<CountLetters, int>
+    internal sealed class CountLettersHandler : IRequestHandler<CountLetters, Result<int>>
     {
-        public ValueTask<int> Handle(CountLetters request, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(request.Text.Length);
+        public ValueTask<Result<int>> Handle(CountLetters request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<Result<int>>(request.Text.Length);
     }
 
     internal sealed record Record(string Text) : IRequest;
 
     internal sealed record WaitFor(Task Gate) : IRequest;
 
-    internal sealed record Forward(Task Task) : IRequest;
+    internal sealed record Forward(Task<Result> Task) : IRequest;
 
-    internal sealed record ForwardNumber(Task<int> Task) : IRequest<int>;
+    internal sealed record ForwardNumber(Task<Result<int>> Task) : IRequest<Result<int>>;
 
     // One class may handle several requests.
     internal sealed class TaskHandler(Trace trace)
         : IRequestHandler<Record>,
             IRequestHandler<WaitFor>,
             IRequestHandler<Forward>,
-            IRequestHandler<ForwardNumber, int>
+            IRequestHandler<ForwardNumber, Result<int>>
     {
-        public ValueTask Handle(Record request, CancellationToken cancellationToken)
+        public ValueTask<Result> Handle(Record request, CancellationToken cancellationToken)
         {
             trace.Add($"handler:{request.Text}");
 
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
 
-        public async ValueTask Handle(WaitFor request, CancellationToken cancellationToken)
+        public async ValueTask<Result> Handle(WaitFor request, CancellationToken cancellationToken)
         {
             await request.Gate;
             trace.Add("handler:waited");
+
+            return Result.Success;
         }
 
-        public ValueTask Handle(Forward request, CancellationToken cancellationToken) => new(request.Task);
+        public ValueTask<Result> Handle(Forward request, CancellationToken cancellationToken) => new(request.Task);
 
-        public ValueTask<int> Handle(ForwardNumber request, CancellationToken cancellationToken) => new(request.Task);
+        public ValueTask<Result<int>> Handle(ForwardNumber request, CancellationToken cancellationToken) =>
+            new(request.Task);
     }
 
-    internal sealed record GetToken(string Name) : IRequest<(string Name, CancellationToken Token)>;
+    internal sealed record GetToken(string Name) : IRequest<Result<(string Name, CancellationToken Token)>>;
 
-    internal sealed class GetTokenHandler : IRequestHandler<GetToken, (string Name, CancellationToken Token)>
+    internal sealed class GetTokenHandler : IRequestHandler<GetToken, Result<(string Name, CancellationToken Token)>>
     {
-        public ValueTask<(string Name, CancellationToken Token)> Handle(
+        public ValueTask<Result<(string Name, CancellationToken Token)>> Handle(
             GetToken request,
             CancellationToken cancellationToken
-        ) => ValueTask.FromResult((request.Name, cancellationToken));
+        ) => ValueTask.FromResult<Result<(string Name, CancellationToken Token)>>((request.Name, cancellationToken));
     }
 
-    internal sealed record Describe(string Text) : IRequest<string>, IRequest<int>;
+    internal sealed record Describe(string Text) : IRequest<Result<string>>, IRequest<Result<int>>;
 
-    internal sealed class DescribeHandler : IRequestHandler<Describe, string>, IRequestHandler<Describe, int>
+    internal sealed class DescribeHandler
+        : IRequestHandler<Describe, Result<string>>,
+            IRequestHandler<Describe, Result<int>>
     {
-        ValueTask<string> IRequestHandler<Describe, string>.Handle(
+        ValueTask<Result<string>> IRequestHandler<Describe, Result<string>>.Handle(
             Describe request,
             CancellationToken cancellationToken
-        ) => ValueTask.FromResult(request.Text);
+        ) => ValueTask.FromResult<Result<string>>(request.Text);
 
-        ValueTask<int> IRequestHandler<Describe, int>.Handle(Describe request, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(request.Text.Length);
+        ValueTask<Result<int>> IRequestHandler<Describe, Result<int>>.Handle(
+            Describe request,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult<Result<int>>(request.Text.Length);
     }
 
-    internal sealed record Orphan : IRequest<int>;
+    internal sealed record Orphan : IRequest<Result<int>>;
 
     internal sealed record SilentOrphan : IRequest;
 
@@ -419,6 +429,7 @@ public sealed class SenderTests : TestBase
             CancellationToken cancellationToken
         )
             where TRequest : IBaseRequest
+            where TResponse : IResultFactory<TResponse>
         {
             var trace = next.Services.GetRequiredService<Trace>();
             trace.Add($"{name}>");
@@ -437,6 +448,7 @@ public sealed class SenderTests : TestBase
             CancellationToken cancellationToken
         )
             where TRequest : IBaseRequest
+            where TResponse : IResultFactory<TResponse>
         {
             next.Services.GetRequiredService<Trace>().Add("scope");
 
@@ -452,6 +464,7 @@ public sealed class SenderTests : TestBase
             CancellationToken cancellationToken
         )
             where TRequest : IBaseRequest
+            where TResponse : IResultFactory<TResponse>
         {
             _ = await next.Invoke(request, cancellationToken);
 
@@ -467,12 +480,9 @@ public sealed class SenderTests : TestBase
             CancellationToken cancellationToken
         )
             where TRequest : IBaseRequest
+            where TResponse : IResultFactory<TResponse>
         {
-            var answer = "answered";
-
-            return ValueTask.FromResult(
-                typeof(TResponse) == typeof(string) ? Unsafe.As<string, TResponse>(ref answer) : default!
-            );
+            return ValueTask.FromResult(TResponse.Failure(Error.Conflict("test:answered", "Answered.")));
         }
     }
 
@@ -483,7 +493,8 @@ public sealed class SenderTests : TestBase
             RequestNext<TRequest, TResponse> next,
             CancellationToken cancellationToken
         )
-            where TRequest : IBaseRequest => next.Invoke((TRequest)replacement, token);
+            where TRequest : IBaseRequest
+            where TResponse : IResultFactory<TResponse> => next.Invoke((TRequest)replacement, token);
     }
 
     private sealed class CountingValidator : AbstractValidator<Record>

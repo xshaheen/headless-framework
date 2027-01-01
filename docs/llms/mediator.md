@@ -11,7 +11,7 @@ packages: Mediator
 
 `Headless.Mediator` sends a request to the one class that handles it, in the same process and the same scope.
 
-- **Declare** a request as `IRequest<TResponse>` or `IRequest`, and its handler as `IRequestHandler<TRequest, TResponse>` or `IRequestHandler<TRequest>`.
+- **Declare** a request as `IRequest<Result<T>>`, or as `IRequest` when it has no value to return, and its handler as `IRequestHandler<TRequest, Result<T>>` or `IRequestHandler<TRequest>`. Every handler returns a [`Result`](extensions.md#headlessprimitives).
 - **Register** nothing per handler. The build adds every handler of a project to the module that project declares (`public sealed partial class AppModule : IModule;`), and the host adds the module once. See [Generated module](core.md#generated-module).
 - **Send** through the scoped `ISender`.
 - **Validate** by writing a FluentValidation `IValidator<TRequest>` beside the request. The module registers it, and every send runs it.
@@ -26,7 +26,9 @@ This domain has one package and no provider choice.
 - Do not install `Mediator`, `Mediator.SourceGenerator`, or `MediatR` beside this package. Their `IRequest` and `IRequestHandler` are other types, and the generated module does not register their handlers.
 - Never register a handler by hand in a project that declares a module. Write the class, and keep the one `services.AddModule<...>()` call.
 - Inject `ISender`, not a handler. A handler resolved directly skips validation and every behavior.
-- Return nothing with `IRequest` and `IRequestHandler<TRequest>`. Do not invent an empty response type.
+- Return `OrderErrors.NotFound()` from a handler for a failure you expect. Code that a handler calls may still throw an `Error`. The mediator does not catch it, and an endpoint answers both the same way.
+- For a request with no value, declare `IRequest` and `IRequestHandler<TRequest>`, and return `Result.Success`. Do not invent an empty response type.
+- Check the result of every `Send`. A failed validation is a returned failure, not an exception. In a job or a consumer, call `GetValueOrThrow()` or `ThrowIfFailed()`, so the retry policy sees the failure.
 - Declare requests as classes or record classes. A handler of a struct request is the build error [HA006](diagnostics.md#ha006).
 - Give a derived request a handler of its own. A handler serves the exact type of its request, never a type that derives from it.
 - Do not register a validator by hand, and do not call `AddValidatorsFromAssembly`. The module registers every validator of its project. [Validators and definition providers](core.md#validators-and-definition-providers) covers a decorator, an open generic validator, and one that needs an argument.
@@ -44,7 +46,7 @@ This domain has one package and no provider choice.
 ### What one send does
 
 1. `ISender` finds the handler registered for the exact type of the request and the response type asked for. With none it throws `InvalidOperationException`, whose message names the request.
-2. Every registered `IValidator<TRequest>` runs once, one at a time, in registration order. Any failure throws one `ValidationFailedException` with the failures of all of them. Its `Error` is the `ValidationError` that an endpoint would return: each field in camelCase, with the code, message, and params of every rule it breaks. No behavior and no handler runs then.
+2. Every registered `IValidator<TRequest>` runs once, one at a time, in registration order. Any failure returns one failed result with the failures of all of them. Its error is a `ValidationError`: each field in camelCase, with the code, message, and params of every rule it breaks. No behavior and no handler runs then.
 3. The behaviors run, the first one registered outermost.
 4. The handler runs. It is scoped, and so is everything it injects.
 
@@ -52,7 +54,7 @@ Validation comes before the behaviors, so it runs exactly once per send, also wh
 
 A send adds no allocation of its own while the request has no validator and every behavior is a singleton registered by its type, as in `AddSingleton<IRequestBehavior, MyBehavior>()`.
 
-With the `Headless.Api` exception handler, a refused request answers 422 with problem details.
+An endpoint that maps the request answers a refused one with 422 and problem details.
 
 ### Built-in behaviors
 
@@ -63,6 +65,8 @@ The types are internal. Register them through the extensions. Each call is idemp
 | `AddMediatorRequestResponseLoggingBehaviors` | Before the handler, and after it returns | Debug `Mediator:Message`, then Debug `Mediator:Response` |
 | `AddMediatorSlowRequestsLoggingBehaviors` | Around the handler | Warning `Mediator:SlowMessage` when the handler takes 1 second or longer |
 | `AddMediatorLoggingBehaviors` | Both of the above | |
+
+`{@Response}` is the value of a successful result, or the error of a failed one. The response type name is the name of the value type, and `Result` for a request without a value.
 
 They log the user ID of the scope's `ICurrentUser`, and none when the host registers no `ICurrentUser`.
 
@@ -112,16 +116,18 @@ Declare a request, its handler, and a validator:
 
 ```csharp
 using FluentValidation;
+using Headless.Mediator;
+using Headless.Primitives;
 
-public sealed record CreateOrder(string ProductId) : IRequest<CreateOrderResponse>;
+public sealed record CreateOrder(string ProductId) : IRequest<Result<CreateOrderResponse>>;
 
 public sealed record CreateOrderResponse(Guid OrderId);
 
-public sealed class CreateOrderHandler : IRequestHandler<CreateOrder, CreateOrderResponse>
+public sealed class CreateOrderHandler : IRequestHandler<CreateOrder, Result<CreateOrderResponse>>
 {
-    public ValueTask<CreateOrderResponse> Handle(CreateOrder request, CancellationToken cancellationToken)
+    public ValueTask<Result<CreateOrderResponse>> Handle(CreateOrder request, CancellationToken cancellationToken)
     {
-        return ValueTask.FromResult(new CreateOrderResponse(Guid.NewGuid()));
+        return ValueTask.FromResult<Result<CreateOrderResponse>>(new CreateOrderResponse(Guid.NewGuid()));
     }
 }
 
@@ -149,29 +155,32 @@ Send it from any service of the scope:
 ```csharp
 public sealed class Checkout(ISender sender)
 {
-    public async Task<Guid> PlaceAsync(string productId, CancellationToken cancellationToken)
+    public async Task<Result<Guid>> PlaceAsync(string productId, CancellationToken cancellationToken)
     {
-        var response = await sender.Send(new CreateOrder(productId), cancellationToken);
+        var result = await sender.Send(new CreateOrder(productId), cancellationToken);
 
-        return response.OrderId;
+        return result.Map(response => response.OrderId);
     }
 }
 ```
 
 An HTTP endpoint needs no such service: map the request to a route with [the Minimal API mapping](api/minimal-api.md).
 
-**Verify:** in a test, `sender.Send(new CreateOrder(""))` throws `ValidationFailedException`, and `sender.Send(new CreateOrder("sku-1"))` returns a response. A send that throws "No handler is registered for the request" means that the module of the handler's project is not added. So does an error that `ISender` is not registered, or a Minimal API endpoint that infers its `ISender` parameter as the body: a host that adds no handler has an `ISender` only after `ConfigureHeadlessMinimalApi` or a logging behavior extension.
+**Verify:** in a test, `sender.Send(new CreateOrder(""))` returns a failed result with a `ValidationError`, and `sender.Send(new CreateOrder("sku-1"))` returns a successful one. A send that throws "No handler is registered for the request" means that the module of the handler's project is not added. So does an error that `ISender` is not registered, or a Minimal API endpoint that infers its `ISender` parameter as the body: a host that adds no handler has an `ISender` only after `ConfigureHeadlessMinimalApi` or a logging behavior extension.
 
-### Requests that return nothing
+### Requests without a value
 
 ```csharp
 public sealed record CancelOrder(Guid OrderId) : IRequest;
 
 public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 {
-    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
+
+`IRequest` is short for `IRequest<Result>`, and `IRequestHandler<CancelOrder>` for `IRequestHandler<CancelOrder, Result>`.
 
 One class may handle several requests. It implements the interface once for each.
 
@@ -192,6 +201,7 @@ public sealed class AuditBehavior(ILogger<AuditBehavior> logger) : IRequestBehav
         CancellationToken cancellationToken
     )
         where TRequest : IBaseRequest
+        where TResponse : IResultFactory<TResponse>
     {
         if (request is not IAudited)
         {
@@ -208,19 +218,19 @@ public sealed class AuditBehavior(ILogger<AuditBehavior> logger) : IRequestBehav
 
 - **Order.** The first behavior registered is the outermost.
 - **Lifetime.** Prefer a singleton. It reads a scoped service from `next.Services`, never from its constructor. A transient, or an instance instead of a type, costs an allocation per send.
-- **Answer without the handler** by returning a value and not calling `next`. For an `IRequest`, `TResponse` is a framework type that holds nothing, so return `default!`.
-- **Refuse a request** by throwing an `Error`, such as `throw Error.Conflict("order:closed", "The order is closed.")`. A behavior cannot create a failed `Result`, because its `TResponse` has no constraint. The caller gets the exception, also from a handler that returns a `Result`, and an endpoint answers both the same way.
+- **Refuse a request** by returning `TResponse.Failure(error)`, such as `return TResponse.Failure(Error.Conflict("order:closed", "The order is closed."));`, and not calling `next`.
+- **Read the outcome** of any response with `response.TryGetError(out var error)`.
 - **Retry** by calling `next` again. The later behaviors and the handler run again in the same scope, and the validators do not.
 
 ### Test a handler, a behavior, or a caller
 
 - **A handler:** construct it and call `Handle`.
 - **A behavior:** call `Handle` with a `RequestNext` that you create from a delegate.
-- **A caller:** register another handler after the module. The last registration of `IRequestHandler<CreateOrder, CreateOrderResponse>` wins, and validation and behaviors still run.
+- **A caller:** register another handler after the module. The last registration of `IRequestHandler<CreateOrder, Result<CreateOrderResponse>>` wins, and validation and behaviors still run. Name both type arguments, also for a request without a value: the sender asks for `IRequestHandler<CancelOrder, Result>`. A handler registered as `IRequestHandler<CancelOrder>` makes the first send or mapped endpoint throw `InvalidOperationException`.
 
 ```csharp
-var next = new RequestNext<CreateOrder, CreateOrderResponse>(
-    (request, ct) => ValueTask.FromResult(new CreateOrderResponse(Guid.Empty)),
+var next = new RequestNext<CreateOrder, Result<CreateOrderResponse>>(
+    (request, ct) => ValueTask.FromResult<Result<CreateOrderResponse>>(new CreateOrderResponse(Guid.Empty)),
     provider
 );
 ```
@@ -232,7 +242,8 @@ A worker, a job, or a consumer sends in the scope it runs in. Set the tenant aro
 ```csharp
 using (currentTenant.Change(tenantId))
 {
-    var response = await sender.Send(new CreateOrder(productId), cancellationToken);
+    // The retry policy of a job or a consumer acts on exceptions, so a failure must throw here.
+    var response = (await sender.Send(new CreateOrder(productId), cancellationToken)).GetValueOrThrow();
 }
 ```
 
@@ -241,7 +252,8 @@ using (currentTenant.Change(tenantId))
 A project that declares no module registers each handler with one call. The module makes the same calls. The build of the host counts the project's handlers and does not check that you registered each one, and the project gets none of the build rules below.
 
 ```csharp
-services.AddRequestHandler<CreateOrder, CreateOrderResponse, CreateOrderHandler>();
+services.AddRequestHandler<CreateOrder, Result<CreateOrderResponse>, CreateOrderHandler>();
+services.AddRequestHandler<CancelOrder, Result, CancelOrderHandler>();
 ```
 
 Adding the same class twice changes nothing. Adding a second class for one request throws `InvalidOperationException` at registration, and the message names both classes. Two modules with a handler for the same request are reported by the build of the host, as [HA020](diagnostics.md#ha020).
@@ -262,6 +274,6 @@ One source generator cannot see what another one writes. When a generator writes
 ### Design and runtime behavior
 
 - `ISender` and the handlers are scoped. Resolve `ISender` from a scope, not from the root provider.
-- A request may implement `IRequest<TResponse>` for several response types, with a handler for each. Name the one you want: `sender.Send<string>(request)`.
-- Exceptions from validators, behaviors, and handlers reach the caller unchanged. Nothing retries.
+- A request may implement `IRequest<TResponse>` for several response types, with a handler for each. Name the one you want: `sender.Send<Result<string>>(request)`. An endpoint method with one type argument, such as `MapGet<TRequest>`, refuses such a request.
+- Exceptions from validators, behaviors, and handlers reach the caller unchanged, a thrown `Error` included. Nothing turns one into a result, and nothing retries.
 - Nothing scans assemblies and nothing emits code at run time, so the package works with trimming and ahead-of-time compilation.

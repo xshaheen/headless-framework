@@ -394,7 +394,7 @@ Their error responses come from the transformers like any other operation's, so 
 
 An explicit id wins: `WithOperationId("Orders_Get")` on a Minimal API endpoint, or `[OperationId("Orders_Get")]` on an MVC action or a Minimal API handler method. The innermost one wins, so an endpoint's own id beats its route group's. Next comes a route or endpoint name (`WithName`, `[HttpGet(Name = ...)]`). An unnamed MVC action becomes `{Controller}_{Action}` without an `Async` suffix. An unnamed Minimal API endpoint takes the name of its action:
 
-- A `Map*Request` endpoint takes the name of the request it sends: `MapPostRequest<CancelOrder>(...)` is `CancelOrder`.
+- An endpoint mapped for a mediator request takes the request's name: `MapPost<CancelOrder>(...)` is `CancelOrder`.
 - An endpoint mapped to a handler method takes the method's name, without a leading `_` or an `Async` suffix: `MapPost("/{id}/cancel", CancelOrder)` is `CancelOrder`. Name the handler after the whole action, not `Cancel`, because the client sees the name without its class.
 - Handlers that share a name in one document all take their path's id instead, so `GetById` in two groups gives `GetOrdersById` and `GetCustomersById`. So does a handler whose name repeats an explicit id.
 

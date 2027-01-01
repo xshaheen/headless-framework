@@ -20,6 +20,7 @@ internal static class HostTestProjects
         global using Headless.Hosting;
         global using Headless.Jobs;
         global using Headless.Mediator;
+        global using Headless.Primitives;
         global using Headless.Messaging;
         global using Microsoft.Extensions.DependencyInjection;
 
@@ -29,7 +30,7 @@ internal static class HostTestProjects
     public static string Handler(string request, string name = "Handler", string accessibility = "public") => $$"""
         {{accessibility}} sealed class {{name}} : IRequestHandler<{{request}}>
         {
-            public ValueTask Handle({{request}} request, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> Handle({{request}} request, CancellationToken cancellationToken) => default;
         }
         """;
 

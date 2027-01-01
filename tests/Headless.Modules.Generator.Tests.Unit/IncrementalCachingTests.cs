@@ -92,6 +92,7 @@ public sealed class IncrementalCachingTests : TestBase
             using System.Threading.Tasks;
             using FluentValidation;
             using Headless.Mediator;
+            using Headless.Primitives;
             using Headless.Permissions;
             using Microsoft.Extensions.DependencyInjection;
 
@@ -101,7 +102,7 @@ public sealed class IncrementalCachingTests : TestBase
             public sealed class Counter;
             public sealed class PlaceHandler(Counter counter) : IRequestHandler<Place>
             {
-                public ValueTask Handle(Place request, CancellationToken token) => default; // comment
+                public ValueTask<Result> Handle(Place request, CancellationToken token) => default; // comment
             }
             public sealed class PlaceRules : AbstractValidator<Place>;
             public sealed class Permissions : IPermissionDefinitionProvider

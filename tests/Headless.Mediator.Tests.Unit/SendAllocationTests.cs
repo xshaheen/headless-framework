@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Mediator;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -46,9 +47,9 @@ public sealed class SendAllocationTests : TestBase
 
             for (var i = 0; i < _SendsPerRound; i++)
             {
-                sum += (await sender.Send(reference, CancellationToken.None)).Length;
-                sum += await sender.Send(number, CancellationToken.None);
-                await sender.Send(nothing, CancellationToken.None);
+                sum += (await sender.Send(reference, CancellationToken.None)).GetValueOrThrow().Length;
+                sum += (await sender.Send(number, CancellationToken.None)).GetValueOrThrow();
+                (await sender.Send(nothing, CancellationToken.None)).ThrowIfFailed();
             }
 
             allocated = GC.GetAllocatedBytesForCurrentThread() - before;
@@ -59,23 +60,25 @@ public sealed class SendAllocationTests : TestBase
         sum.Should().BePositive();
     }
 
-    internal sealed record GetCached : IRequest<string>;
+    internal sealed record GetCached : IRequest<Result<string>>;
 
-    internal sealed record GetNumber : IRequest<int>;
+    internal sealed record GetNumber : IRequest<Result<int>>;
 
     internal sealed record DoNothing : IRequest;
 
     internal sealed class CachedHandler
-        : IRequestHandler<GetCached, string>,
-            IRequestHandler<GetNumber, int>,
+        : IRequestHandler<GetCached, Result<string>>,
+            IRequestHandler<GetNumber, Result<int>>,
             IRequestHandler<DoNothing>
     {
-        public ValueTask<string> Handle(GetCached request, CancellationToken cancellationToken) =>
-            ValueTask.FromResult("cached");
+        public ValueTask<Result<string>> Handle(GetCached request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<Result<string>>("cached");
 
-        public ValueTask<int> Handle(GetNumber request, CancellationToken cancellationToken) => ValueTask.FromResult(1);
+        public ValueTask<Result<int>> Handle(GetNumber request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<Result<int>>(1);
 
-        public ValueTask Handle(DoNothing request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public ValueTask<Result> Handle(DoNothing request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     private sealed class PassThroughBehavior : IRequestBehavior
@@ -85,6 +88,7 @@ public sealed class SendAllocationTests : TestBase
             RequestNext<TRequest, TResponse> next,
             CancellationToken cancellationToken
         )
-            where TRequest : IBaseRequest => next.Invoke(request, cancellationToken);
+            where TRequest : IBaseRequest
+            where TResponse : IResultFactory<TResponse> => next.Invoke(request, cancellationToken);
     }
 }

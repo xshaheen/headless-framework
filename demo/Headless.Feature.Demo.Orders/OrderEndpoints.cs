@@ -10,12 +10,12 @@ public sealed class OrderEndpoints : IEndpointGroup
         var orders = endpoints.MapGroup("/orders").WithTags("Orders");
 
         orders
-            .MapPostRequest<PlaceOrder, OrderView>("/", order => $"/orders/{order.Id}")
+            .MapPost<PlaceOrder, OrderView>("/", order => $"/orders/{order.Id}")
             .RequirePermission(OrderPermissions.Place)
             .ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.DuplicateReference);
 
         orders
-            .MapGetRequest<GetOrder, OrderView>("/{id:guid}")
+            .MapGet<GetOrder>("/{id:guid}")
             .RequirePermission(OrderPermissions.View)
             .ProducesErrorCode(StatusCodes.Status404NotFound, OrderErrors.Codes.NotFound);
     }
