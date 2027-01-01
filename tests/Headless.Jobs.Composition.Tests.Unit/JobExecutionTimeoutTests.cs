@@ -2264,13 +2264,13 @@ public sealed class JobExecutionTimeoutTests : TestBase
         subMs.TimeoutMilliseconds.Should().Be(1, "sub-millisecond timeout must not truncate to 0 / No limit");
     }
 
-    private sealed class DelayedMiddleware(Func<JobExecuteNext, CancellationToken, Task<Result>> invoke)
+    private sealed class DelayedMiddleware(Func<JobExecuteNext, CancellationToken, ValueTask<Result>> invoke)
         : IJobExecuteMiddleware
     {
-        public Task<Result> InvokeAsync(
+        public ValueTask<Result> InvokeAsync(
             JobExecuteContext context,
             JobExecuteNext next,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         ) => invoke(next, cancellationToken);
     }
 
@@ -2492,10 +2492,10 @@ public sealed class JobExecutionTimeoutTests : TestBase
 
     private sealed class CountingMiddleware(Action onInvoke) : IJobExecuteMiddleware
     {
-        public Task<Result> InvokeAsync(
+        public ValueTask<Result> InvokeAsync(
             JobExecuteContext context,
             JobExecuteNext next,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         )
         {
             onInvoke();

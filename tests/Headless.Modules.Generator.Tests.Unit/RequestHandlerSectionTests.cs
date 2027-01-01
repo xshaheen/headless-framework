@@ -330,7 +330,7 @@ public sealed partial class RequestHandlerSectionTests : TestBase
             public interface IAudited;
             public sealed class Audit : IRequestBehavior
             {
-                public ValueTask<TResponse> Handle<TRequest, TResponse>(
+                public ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
                     TRequest request, RequestNext<TRequest, TResponse> next, CancellationToken ct
                 ) {{constraint}} where TResponse : IResultFactory<TResponse> => next.Invoke(request, ct);
             }

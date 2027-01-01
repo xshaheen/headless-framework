@@ -31,7 +31,11 @@ public sealed class LoggingBehaviorsTests : TestBase
         var callCount = 0;
 
         // when
-        var result = await behavior.Handle(new TestRequest(), _CreateNext(response, () => callCount++), AbortToken);
+        var result = await behavior.InvokeAsync(
+            new TestRequest(),
+            _CreateNext(response, () => callCount++),
+            AbortToken
+        );
 
         // then
         result.GetValueOrThrow().Should().BeSameAs(response);
@@ -47,7 +51,11 @@ public sealed class LoggingBehaviorsTests : TestBase
         var callCount = 0;
 
         // when
-        var result = await behavior.Handle(new TestRequest(), _CreateNext(response, () => callCount++), AbortToken);
+        var result = await behavior.InvokeAsync(
+            new TestRequest(),
+            _CreateNext(response, () => callCount++),
+            AbortToken
+        );
 
         // then
         result.GetValueOrThrow().Should().BeSameAs(response);
@@ -66,7 +74,11 @@ public sealed class LoggingBehaviorsTests : TestBase
         var callCount = 0;
 
         // when
-        var result = await behavior.Handle(new TestRequest(), _CreateNext(response, () => callCount++), AbortToken);
+        var result = await behavior.InvokeAsync(
+            new TestRequest(),
+            _CreateNext(response, () => callCount++),
+            AbortToken
+        );
 
         // then
         result.GetValueOrThrow().Should().BeSameAs(response);
@@ -107,7 +119,7 @@ public sealed class LoggingBehaviorsTests : TestBase
         await using var scope = provider.CreateAsyncScope();
 
         // when
-        _ = await behavior.Handle(
+        _ = await behavior.InvokeAsync(
             new TestRequest(),
             new RequestNext<TestRequest, Result<TestResponse>>(
                 (_, _) => ValueTask.FromResult<Result<TestResponse>>(new TestResponse()),
@@ -129,7 +141,7 @@ public sealed class LoggingBehaviorsTests : TestBase
         var response = new TestResponse();
 
         // when
-        var result = await behavior.Handle(
+        var result = await behavior.InvokeAsync(
             new SensitiveRequest(Password: "hunter2"),
             new RequestNext<SensitiveRequest, Result<TestResponse>>(
                 async (_, cancellationToken) =>
@@ -163,7 +175,7 @@ public sealed class LoggingBehaviorsTests : TestBase
         var behavior = new CriticalRequestLoggingBehavior(logger, _PayloadsOff);
 
         // when
-        _ = await behavior.Handle(
+        _ = await behavior.InvokeAsync(
             new SensitiveRequest(Password: "hunter2"),
             new RequestNext<SensitiveRequest, Result<TestResponse>>(
                 async (_, cancellationToken) =>
@@ -193,7 +205,7 @@ public sealed class LoggingBehaviorsTests : TestBase
         var behavior = new RequestLoggingBehavior(logger, new MediatorPayloadLogging(logPayloads));
 
         // when
-        _ = await behavior.Handle(
+        _ = await behavior.InvokeAsync(
             new SensitiveRequest(Password: "hunter2"),
             _CreateNext<SensitiveRequest>(),
             AbortToken
@@ -215,7 +227,7 @@ public sealed class LoggingBehaviorsTests : TestBase
         var behavior = new ResponseLoggingBehavior(logger, new MediatorPayloadLogging(logPayloads));
 
         // when
-        _ = await behavior.Handle(
+        _ = await behavior.InvokeAsync(
             new SensitiveRequest(Password: "hunter2"),
             _CreateNext<SensitiveRequest>(),
             AbortToken
@@ -243,7 +255,7 @@ public sealed class LoggingBehaviorsTests : TestBase
         // when
         foreach (var response in responses)
         {
-            _ = await behavior.Handle(
+            _ = await behavior.InvokeAsync(
                 new TestRequest(),
                 new RequestNext<TestRequest, Result<TestResponse>>((_, _) => ValueTask.FromResult(response), _Services),
                 AbortToken
@@ -265,7 +277,7 @@ public sealed class LoggingBehaviorsTests : TestBase
         var behavior = new ResponseLoggingBehavior(logger, _PayloadsOn);
 
         // when
-        _ = await behavior.Handle(
+        _ = await behavior.InvokeAsync(
             new EmptyRequest(),
             new RequestNext<EmptyRequest, Result>((_, _) => ValueTask.FromResult(Result.Success), _Services),
             AbortToken
@@ -290,7 +302,7 @@ public sealed class LoggingBehaviorsTests : TestBase
         );
 
         // when
-        _ = await behavior.Handle(
+        _ = await behavior.InvokeAsync(
             new ClassifiedRequest("jane@example.test", "gold"),
             _CreateNext<ClassifiedRequest>(),
             AbortToken

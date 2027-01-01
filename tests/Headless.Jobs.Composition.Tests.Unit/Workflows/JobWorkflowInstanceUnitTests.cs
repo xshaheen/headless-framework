@@ -678,10 +678,10 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
 
     private sealed class InjectCompletionFunctionMiddleware : IJobScheduleMiddleware
     {
-        public Task InvokeAsync(
+        public ValueTask InvokeAsync(
             JobScheduleContext context,
             JobScheduleNext next,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         )
         {
             if (context.Job is TimeJobEntity root && root.Children.Count > 0)

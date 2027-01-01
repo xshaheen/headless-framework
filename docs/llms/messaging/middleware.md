@@ -18,14 +18,14 @@ Messaging runs middleware at four stages:
 | Consume | `IConsumeMiddleware<TContext>` where `TContext : ConsumeContext` | The typed message after deserialization and inbox admission |
 | Batch consume | `IConsumeBatchMiddleware<TContext>` where `TContext : ConsumeBatchContext` | One batch of a [batch consumer](consumers.md#batch-consumers), once per handler call. See [Batch middleware](#batch-middleware) |
 
-A middleware gets one context and a `next` delegate. Code before `await next()` runs before the inner ring, and code after it runs once the inner ring has returned. Return without calling `next` to short-circuit.
+A middleware gets one context, a `next` delegate (`PublishNext`, `ReceiveNext`, or `ConsumeNext`), and a cancellation token, which it passes to `next`. Jobs middleware and mediator behaviors have the same shape. Code before `await next(cancellationToken)` runs before the inner ring, and code after it runs once the inner ring has returned. Return without calling `next` to short-circuit.
 
 On publish and receive, `next` returns a `ValueTask`. On consume and batch consume, it returns a `ValueTask<Result>` with the outcome of the handler, and the middleware returns the outcome the runtime acts on: pass it through, or replace it. Check `TryGetError(out var error)` before you do something that is right only after a success, because a returned error throws nothing. Wrap `await next()` in `try/catch` for the exceptions. A consume middleware that refuses a message returns an error, which the [failure policy](retries.md#classification) judges as if the handler had returned it. One that skips the handler and returns `Result.Success` completes the message.
 
 ```csharp
 public sealed class SignatureVerificationReceiveMiddleware : IReceiveMiddleware
 {
-    public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+    public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
     {
         if (!context.Headers.ContainsKey("x-signature"))
         {
@@ -33,31 +33,31 @@ public sealed class SignatureVerificationReceiveMiddleware : IReceiveMiddleware
             return ValueTask.CompletedTask;
         }
 
-        return next();
+        return next(cancellationToken);
     }
 }
 
 public sealed class AuditConsumeMiddleware(ILogger<AuditConsumeMiddleware> logger)
     : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeContext context, ConsumeNext next, CancellationToken cancellationToken)
     {
         logger.LogInformation("Consuming {MessageId}", context.MessageId);
-        return await next();
+        return await next(cancellationToken);
     }
 }
 
 public sealed class CorrelationPublishMiddleware
     : IPublishMiddleware<PublishContext<OrderPlaced>>
 {
-    public ValueTask InvokeAsync(PublishContext<OrderPlaced> context, Func<ValueTask> next)
+    public ValueTask InvokeAsync(PublishContext<OrderPlaced> context, PublishNext next, CancellationToken cancellationToken)
     {
         context.Options = (context.Options ?? new PublishOptions()) with
         {
             CorrelationId = context.Options?.CorrelationId ?? Guid.NewGuid().ToString(),
         };
 
-        return next();
+        return next(cancellationToken);
     }
 }
 
@@ -87,8 +87,28 @@ builder.Services.ConfigureMessaging(m => m.Tune("orders.projection", c => c.UseM
 ### Guarantees
 
 - An exception thrown after `next()` returned is logged and suppressed, so the publish or consume is not retried twice. The outcome of `next()` stands, a returned error included.
-- Before `next()` succeeds, an `OperationCanceledException` for `context.CancellationToken` is never swallowed, and the pipeline throws if a middleware returns normally while that token is cancelled. Once `next()` has succeeded, a cancelled token does not cause the pipeline to throw, so finished work is kept.
-- **Swapping the cancellation token.** A middleware that creates its own token calls `context.SetCancellationToken(...)` before `await next()`. Downstream middleware re-reads `context.CancellationToken` at each await instead of capturing it once.
+- Before `next()` succeeds, an `OperationCanceledException` for the middleware's own `cancellationToken` is never swallowed, and the pipeline throws if the middleware returns normally while that token is cancelled. Once `next()` has succeeded, a cancelled token does not cause the pipeline to throw, so finished work is kept.
+- **Limiting the rest of the pipeline.** To add a timeout, pass `next` a token linked to your own. Everything after you, the handler included, gets that token as its argument and from `context.CancellationToken`, and your own context token is back once `next` returns. Catch the `OperationCanceledException` of your token to turn the timeout into an error:
+
+  ```csharp
+  public sealed class TimeLimitMiddleware : IConsumeMiddleware<ConsumeContext>
+  {
+      public async ValueTask<Result> InvokeAsync(ConsumeContext context, ConsumeNext next, CancellationToken cancellationToken)
+      {
+          using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+          limit.CancelAfter(TimeSpan.FromSeconds(30));
+
+          try
+          {
+              return await next(limit.Token);
+          }
+          catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+          {
+              return Error.Unavailable("orders:too_slow", "The order took too long.");
+          }
+      }
+  }
+  ```
 
 ### Publish context
 
@@ -109,10 +129,10 @@ public sealed record StockChanged(string Sku, int Quantity);
 public sealed class BatchTimingMiddleware(ILogger<BatchTimingMiddleware> logger)
     : IConsumeBatchMiddleware<ConsumeBatchContext>
 {
-    public async ValueTask<Result> InvokeAsync(ConsumeBatchContext context, Func<ValueTask<Result>> next)
+    public async ValueTask<Result> InvokeAsync(ConsumeBatchContext context, ConsumeNext next, CancellationToken cancellationToken)
     {
         var startedAt = Stopwatch.GetTimestamp();
-        var outcome = await next();
+        var outcome = await next(cancellationToken);
         logger.LogInformation(
             "Consumed {Count} {MessageType} messages in {Elapsed}",
             context.Messages.Count,
@@ -127,14 +147,14 @@ public sealed class BatchTimingMiddleware(ILogger<BatchTimingMiddleware> logger)
 // Per message type: sees the typed messages and can fail one of them.
 public sealed class EmptySkuGuard : IConsumeBatchMiddleware<ConsumeBatchContext<StockChanged>>
 {
-    public ValueTask<Result> InvokeAsync(ConsumeBatchContext<StockChanged> context, Func<ValueTask<Result>> next)
+    public ValueTask<Result> InvokeAsync(ConsumeBatchContext<StockChanged> context, ConsumeNext next, CancellationToken cancellationToken)
     {
         foreach (var message in context.Messages.Where(m => string.IsNullOrWhiteSpace(m.Message.Sku)))
         {
             context.Fail(message, Error.Validation(("sku", "The SKU is empty.")));
         }
 
-        return next();
+        return next(cancellationToken);
     }
 }
 
@@ -178,7 +198,7 @@ Receive middleware sees the raw envelope before deserialization, with the consum
 | Accept | `await next()` completes | The message is admitted to the inbox, the transport commits, and the consumer runs |
 | Skip | `context.Skip(reason)` | The transport commits and the message is dropped: no storage row, no `OnTerminal`. Request/reply callers time out |
 | Reject | `context.Reject(reason, cause)` | A poison row is stored, the message is dead-lettered with reason `ReceiveRejected` where the transport supports it (committed elsewhere), and `OnTerminal` fires with `PermanentFailure`. The circuit breaker is not charged |
-| Cancelled | An `OperationCanceledException` for the context token | The delivery is requeued with no storage row |
+| Cancelled | An `OperationCanceledException` for the middleware's `cancellationToken`, or for a token it passed to `next` | The delivery is requeued with no storage row |
 | Throw | Any other exception, or returning without `next()` and without an outcome | Treated as a failure and reported to the circuit breaker |
 
 The Skip and Reject logs name the middleware that ended the delivery. A rejected envelope is stored as a `data:` URI capped at `MessagingOptions.MaxPoisonEnvelopeBytes` (default 1 MB).

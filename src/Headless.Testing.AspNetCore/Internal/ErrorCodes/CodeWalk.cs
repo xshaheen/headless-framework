@@ -532,7 +532,7 @@ internal sealed class CodeWalk
             }
 
             var handle = service.GetMethod(nameof(IRequestHandler<,>.Handle))!;
-            var next = typeof(IRequestBehavior).GetMethod(nameof(IRequestBehavior.Handle))!;
+            var next = typeof(IRequestBehavior).GetMethod(nameof(IRequestBehavior.InvokeAsync))!;
 
             targets.AddRange(handlers.SelectMany(x => _Created(x, handle)));
             targets.AddRange(behaviors.SelectMany(x => _Created(x, next.MakeGenericMethod(request, response))));

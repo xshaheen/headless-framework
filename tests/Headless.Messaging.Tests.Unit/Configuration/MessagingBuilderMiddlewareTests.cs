@@ -349,33 +349,45 @@ public sealed class MessagingBuilderMiddlewareTests : TestBase
 
     private sealed class NoopBusConsumeMiddleware : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class NoopBusPublishMiddleware : IPublishMiddleware<PublishContext>
     {
-        public ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(PublishContext context, PublishNext next, CancellationToken cancellationToken)
         {
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class TypedConsumeMiddleware : IConsumeMiddleware<ConsumeContext<OrderPlaced>>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeContext<OrderPlaced> context, Func<ValueTask<Result>> next)
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext<OrderPlaced> context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class TypedPublishMiddleware : IPublishMiddleware<PublishContext<OrderPlaced>>
     {
-        public ValueTask InvokeAsync(PublishContext<OrderPlaced> context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(
+            PublishContext<OrderPlaced> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
-            return next();
+            return next(cancellationToken);
         }
     }
 
@@ -394,10 +406,14 @@ public sealed class MessagingBuilderMiddlewareTests : TestBase
     private sealed class PriorityZeroPublishMiddlewareA(MiddlewareOrderRecorder recorder)
         : IPublishMiddleware<PublishContext>
     {
-        public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+        public async ValueTask InvokeAsync(
+            PublishContext context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.Record("A.before");
-            await next();
+            await next(cancellationToken);
             recorder.Record("A.after");
         }
     }
@@ -405,10 +421,14 @@ public sealed class MessagingBuilderMiddlewareTests : TestBase
     private sealed class PriorityZeroPublishMiddlewareB(MiddlewareOrderRecorder recorder)
         : IPublishMiddleware<PublishContext>
     {
-        public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+        public async ValueTask InvokeAsync(
+            PublishContext context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.Record("B.before");
-            await next();
+            await next(cancellationToken);
             recorder.Record("B.after");
         }
     }
@@ -416,10 +436,14 @@ public sealed class MessagingBuilderMiddlewareTests : TestBase
     private sealed class PriorityMinusPublishMiddleware(MiddlewareOrderRecorder recorder)
         : IPublishMiddleware<PublishContext>
     {
-        public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+        public async ValueTask InvokeAsync(
+            PublishContext context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.Record("minus.before");
-            await next();
+            await next(cancellationToken);
             recorder.Record("minus.after");
         }
     }

@@ -7,11 +7,15 @@ namespace Demo;
 
 public sealed class CustomConsumerMiddleware : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+    public async ValueTask<Result> InvokeAsync(
+        ConsumeContext context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    )
     {
         try
         {
-            return await next();
+            return await next(cancellationToken);
         }
         catch (Exception ex) when (ex.InnerException is TimeoutException)
         {

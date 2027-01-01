@@ -127,9 +127,9 @@ internal sealed class PublishMiddlewarePipeline(
         // short-circuiting middleware can mark the context completed without the inner ring executing.
         var innerRingCompleted = new StrongBox<bool>(value: false);
 
-        Func<ValueTask> next = async () =>
+        PublishNext next = async token =>
         {
-            await innerPublish(context.Options, context.CancellationToken).ConfigureAwait(false);
+            await innerPublish(context.Options, token).ConfigureAwait(false);
             innerRingCompleted.Value = true;
             _MarkCompleted(context);
         };
@@ -138,22 +138,27 @@ internal sealed class PublishMiddlewarePipeline(
         {
             var current = middleware[i];
             var innerNext = next;
-            next = () => _InvokeAsync(current, context, innerNext, innerRingCompleted);
+            next = token => _InvokeAsync(current, context, innerNext, innerRingCompleted, token);
         }
 
-        await next().ConfigureAwait(false);
+        await next(context.CancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask _InvokeAsync(
         object middleware,
         PublishContext context,
-        Func<ValueTask> innerNext,
-        StrongBox<bool> innerRingCompleted
+        PublishNext innerNext,
+        StrongBox<bool> innerRingCompleted,
+        CancellationToken cancellationToken
     )
     {
+        // The context always names the token of the code that reads it, so each ring puts back its caller's.
+        var callerToken = context.CancellationToken;
+        context.CancellationToken = cancellationToken;
+
         try
         {
-            await _InvokeMiddlewareAsync(middleware, context, innerNext).ConfigureAwait(false);
+            await _InvokeMiddlewareAsync(middleware, context, innerNext, cancellationToken).ConfigureAwait(false);
             _MarkCompleted(context);
         }
         catch (Exception ex) when (innerRingCompleted.Value)
@@ -161,27 +166,36 @@ internal sealed class PublishMiddlewarePipeline(
             logger?.PublishPostSuccessMiddlewareFailed(ex, middleware.GetType().FullName ?? middleware.GetType().Name);
             return;
         }
-        catch (Exception ex) when (_ShouldRethrowOce(ex, context.CancellationToken))
+        catch (Exception ex) when (_ShouldRethrowOce(ex, cancellationToken))
         {
             if (ex is OperationCanceledException)
             {
                 throw;
             }
 
-            throw new OperationCanceledException(ex.Message, ex, context.CancellationToken);
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+        }
+        finally
+        {
+            context.CancellationToken = callerToken;
         }
 
         if (!innerRingCompleted.Value)
         {
-            context.CancellationToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
         }
     }
 
-    private static ValueTask _InvokeMiddlewareAsync(object middleware, PublishContext context, Func<ValueTask> next)
+    private static ValueTask _InvokeMiddlewareAsync(
+        object middleware,
+        PublishContext context,
+        PublishNext next,
+        CancellationToken cancellationToken
+    )
     {
         return middleware is IPublishMiddleware<PublishContext> busMiddleware
-            ? busMiddleware.InvokeAsync(context, next)
-            : context.InvokeTypedMiddlewareAsync(middleware, next);
+            ? busMiddleware.InvokeAsync(context, next, cancellationToken)
+            : context.InvokeTypedMiddlewareAsync(middleware, next, cancellationToken);
     }
 
     /// <summary>

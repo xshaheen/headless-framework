@@ -25,26 +25,42 @@ internal sealed class ConsumeBatchMiddlewarePipeline(IServiceProvider provider) 
                 $"Consumer {descriptor.ConsumerType.FullName ?? descriptor.ConsumerType.Name} does not consume in batches."
             );
 
-        Func<ValueTask<Result>> next = () => dispatch(services, batch, cancellationToken);
+        ConsumeNext next = token => _DispatchAsync(dispatch, services, batch, token);
         var middleware = _ResolveBatchMiddleware(services, descriptor, binding);
         for (var i = middleware.Count - 1; i >= 0; i--)
         {
             var current = middleware[i];
             var innerNext = next;
             next = current is IConsumeBatchMiddleware<ConsumeBatchContext> laneWide
-                ? () => laneWide.InvokeAsync(batch, innerNext)
-                : () => binding.InvokeBatchMiddlewareAsync(current, batch, innerNext);
+                ? token => laneWide.InvokeAsync(batch, innerNext, token)
+                : token => binding.InvokeBatchMiddlewareAsync(current, batch, innerNext, token);
         }
 
         try
         {
-            return await next().ConfigureAwait(false);
+            return await next(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             // A late Fail must not change an outcome the host is about to settle.
             batch.Seal();
         }
+    }
+
+    // Each message's own context names the token the handler got, as it does for a consumer of single messages.
+    private static ValueTask<Result> _DispatchAsync(
+        MessageConsumerBatchDispatch dispatch,
+        IServiceProvider services,
+        ConsumeBatchContext batch,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var message in batch.Messages)
+        {
+            message.CancellationToken = cancellationToken;
+        }
+
+        return dispatch(services, batch, cancellationToken);
     }
 
     /// <summary>

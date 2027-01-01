@@ -414,33 +414,45 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
     private sealed class UnitOfWorkObservingConsumeMiddleware(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.RecordUnitOfWork(context.GetRequiredUnitOfWork());
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class TenantObservingConsumeMiddleware(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.Record($"tenant:{context.TenantId}");
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class HandlingConsumeMiddleware(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public async ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.Record("handler.before");
 
             try
             {
-                return await next().ConfigureAwait(false);
+                return await next(cancellationToken).ConfigureAwait(false);
             }
             catch (InvalidOperationException)
             {
@@ -454,10 +466,14 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
     private sealed class RecordingBusConsumeMiddleware(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public async ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.Record("bus.before");
-            var outcome = await next().ConfigureAwait(false);
+            var outcome = await next(cancellationToken).ConfigureAwait(false);
             recorder.Record("bus.after");
 
             return outcome;
@@ -467,10 +483,14 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
     private sealed class PriorityZeroConsumeMiddlewareA(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public async ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.Record("A.before");
-            var outcome = await next().ConfigureAwait(false);
+            var outcome = await next(cancellationToken).ConfigureAwait(false);
             recorder.Record("A.after");
 
             return outcome;
@@ -480,10 +500,14 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
     private sealed class PriorityZeroConsumeMiddlewareB(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public async ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.Record("B.before");
-            var outcome = await next().ConfigureAwait(false);
+            var outcome = await next(cancellationToken).ConfigureAwait(false);
             recorder.Record("B.after");
 
             return outcome;
@@ -493,10 +517,14 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
     private sealed class PriorityMinusConsumeMiddleware(MigratedConsumeRecorder recorder)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public async ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.Record("minus.before");
-            var outcome = await next().ConfigureAwait(false);
+            var outcome = await next(cancellationToken).ConfigureAwait(false);
             recorder.Record("minus.after");
 
             return outcome;
@@ -508,11 +536,12 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
     {
         public async ValueTask<Result> InvokeAsync(
             ConsumeContext<MigratedConsumeMessage> context,
-            Func<ValueTask<Result>> next
+            ConsumeNext next,
+            CancellationToken cancellationToken
         )
         {
             recorder.Record("typed.before");
-            var outcome = await next().ConfigureAwait(false);
+            var outcome = await next(cancellationToken).ConfigureAwait(false);
             recorder.Record("typed.after");
 
             return outcome;
@@ -524,10 +553,14 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
     {
         private readonly Guid _id = Guid.NewGuid();
 
-        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.RecordInstance(_id);
-            return next();
+            return next(cancellationToken);
         }
     }
 

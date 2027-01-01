@@ -124,6 +124,10 @@ public sealed class MiddlewareRegistryFreezeTests : TestBase
 
     private sealed class GlobalConsumeMiddleware : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next) => next();
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 }

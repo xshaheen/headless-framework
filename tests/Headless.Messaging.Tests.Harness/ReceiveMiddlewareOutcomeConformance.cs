@@ -49,16 +49,16 @@ public sealed class ConformanceReceiveConsumer : IConsume<ConformanceReceiveMess
 
 public sealed class ConformanceAcceptReceiveMiddleware : IReceiveMiddleware
 {
-    public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+    public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
     {
         context.SetHeader("x-conformance-verified", "true");
-        return next();
+        return next(cancellationToken);
     }
 }
 
 public sealed class ConformanceSkipReceiveMiddleware : IReceiveMiddleware
 {
-    public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+    public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
     {
         context.Skip("conformance-skip-requested");
         return ValueTask.CompletedTask;
@@ -67,7 +67,7 @@ public sealed class ConformanceSkipReceiveMiddleware : IReceiveMiddleware
 
 public sealed class ConformanceRejectReceiveMiddleware : IReceiveMiddleware
 {
-    public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+    public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
     {
         context.Reject("conformance-reject-requested", new InvalidOperationException("forced-conformance-reject"));
         return ValueTask.CompletedTask;
@@ -76,11 +76,9 @@ public sealed class ConformanceRejectReceiveMiddleware : IReceiveMiddleware
 
 public sealed class ConformanceCancelReceiveMiddleware : IReceiveMiddleware
 {
-    public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+    public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
     {
-        var cancelled = new CancellationToken(canceled: true);
-        context.SetCancellationToken(cancelled);
-        throw new OperationCanceledException(cancelled);
+        return next(new CancellationToken(canceled: true));
     }
 }
 

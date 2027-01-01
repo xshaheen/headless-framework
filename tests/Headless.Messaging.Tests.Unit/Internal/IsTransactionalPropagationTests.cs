@@ -267,9 +267,13 @@ public sealed class IsTransactionalPropagationTests : TestBase
     private sealed class IsTransactionalCapturingMiddleware(TransactionalCapture capture)
         : IPublishMiddleware<PublishContext<TestMessage>>
     {
-        public async ValueTask InvokeAsync(PublishContext<TestMessage> context, Func<ValueTask> next)
+        public async ValueTask InvokeAsync(
+            PublishContext<TestMessage> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
-            await next().ConfigureAwait(false);
+            await next(cancellationToken).ConfigureAwait(false);
             capture.Captured = context.IsTransactional;
         }
     }

@@ -818,13 +818,17 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
     private sealed class RecordingConsumeMiddleware(RecordingConsumeMiddlewareProbe probe)
         : IConsumeMiddleware<ConsumeContext>
     {
-        public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public async ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
             probe.RecordExecuting();
 
             try
             {
-                var outcome = await next().ConfigureAwait(false);
+                var outcome = await next(cancellationToken).ConfigureAwait(false);
                 probe.RecordExecuted();
 
                 return outcome;
@@ -1189,10 +1193,14 @@ public sealed class RuntimeSubscriberIntegrationTests : TestBase
 
     private sealed class PausingReceiveMiddleware(PausingReceiveMiddlewareGate gate) : IReceiveMiddleware
     {
-        public async ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public async ValueTask InvokeAsync(
+            ReceiveContext context,
+            ReceiveNext next,
+            CancellationToken cancellationToken
+        )
         {
             await gate.PauseAsync(context.CancellationToken).ConfigureAwait(false);
-            await next().ConfigureAwait(false);
+            await next(cancellationToken).ConfigureAwait(false);
         }
     }
 

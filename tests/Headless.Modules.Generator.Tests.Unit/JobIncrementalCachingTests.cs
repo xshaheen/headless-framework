@@ -49,12 +49,12 @@ public sealed class JobIncrementalCachingTests : TestBase
 
         public sealed class AuditMiddleware : IJobExecuteMiddleware
         {
-            public Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+            public ValueTask<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
         }
 
         public sealed class TraceMiddleware : IJobScheduleMiddleware
         {
-            public Task InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t);
+            public ValueTask InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t);
         }
 
         [Job("invoice.send", Cron = "0 */5 * * * *")]

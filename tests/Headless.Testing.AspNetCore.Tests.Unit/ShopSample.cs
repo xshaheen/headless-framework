@@ -830,7 +830,7 @@ internal sealed class PlainRequestHandler : IRequestHandler<PlainRequest>
 
 internal sealed class AuditBehavior : IRequestBehavior
 {
-    public async ValueTask<TResponse> Handle<TRequest, TResponse>(
+    public async ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
         TRequest request,
         RequestNext<TRequest, TResponse> next,
         CancellationToken cancellationToken
@@ -851,7 +851,7 @@ internal sealed class AuditBehavior : IRequestBehavior
 internal sealed class DeferredAuditBehavior : IRequestBehavior
 {
     [RuntimeAsyncMethodGeneration(false)]
-    public async ValueTask<TResponse> Handle<TRequest, TResponse>(
+    public async ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
         TRequest request,
         RequestNext<TRequest, TResponse> next,
         CancellationToken cancellationToken

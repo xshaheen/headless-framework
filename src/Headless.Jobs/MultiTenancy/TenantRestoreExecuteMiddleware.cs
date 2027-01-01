@@ -29,10 +29,10 @@ public sealed class TenantRestoreExecuteMiddleware(
     private readonly JobsTenancyOptions _options = Argument.IsNotNull(options).Value;
 
     /// <inheritdoc/>
-    public async Task<Result> InvokeAsync(
+    public async ValueTask<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(context);

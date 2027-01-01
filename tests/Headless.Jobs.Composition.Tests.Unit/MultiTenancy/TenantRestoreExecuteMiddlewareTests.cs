@@ -26,7 +26,7 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
                 _ =>
                 {
                     observed = tenant.Id;
-                    return Task.FromResult(Result.Success);
+                    return ValueTask.FromResult(Result.Success);
                 },
                 AbortToken
             )
@@ -44,7 +44,7 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
         using (tenant.Change("outer"))
         {
             (
-                await middleware.InvokeAsync(_Context("t1"), _ => Task.FromResult(Result.Success), AbortToken)
+                await middleware.InvokeAsync(_Context("t1"), _ => ValueTask.FromResult(Result.Success), AbortToken)
             ).ThrowIfFailed();
 
             tenant.Id.Should().Be("outer");
@@ -64,7 +64,7 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
                 _ =>
                 {
                     observed.Add(tenant.Id);
-                    return Task.FromResult(Result.Success);
+                    return ValueTask.FromResult(Result.Success);
                 },
                 AbortToken
             )
@@ -77,7 +77,7 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
                 _ =>
                 {
                     observed.Add(tenant.Id);
-                    return Task.FromResult(Result.Success);
+                    return ValueTask.FromResult(Result.Success);
                 },
                 AbortToken
             )
@@ -102,7 +102,7 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
                     _ =>
                     {
                         observed = tenant.Id;
-                        return Task.FromResult(Result.Success);
+                        return ValueTask.FromResult(Result.Success);
                     },
                     AbortToken
                 )
@@ -131,7 +131,7 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
                     _ =>
                     {
                         observed = tenant.Id;
-                        return Task.FromResult(Result.Success);
+                        return ValueTask.FromResult(Result.Success);
                     },
                     AbortToken
                 )
@@ -159,7 +159,7 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
                     _ =>
                     {
                         observed = tenant.Id;
-                        return Task.FromResult(Result.Success);
+                        return ValueTask.FromResult(Result.Success);
                     },
                     AbortToken
                 )
@@ -180,7 +180,8 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
 
         using (tenant.Change("outer"))
         {
-            var act = () => middleware.InvokeAsync(_Context("t1"), _ => Task.FromException<Result>(boom), AbortToken);
+            var act = () =>
+                middleware.InvokeAsync(_Context("t1"), _ => ValueTask.FromException<Result>(boom), AbortToken).AsTask();
 
             (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(boom);
             tenant.Id.Should().Be("outer");
@@ -196,7 +197,9 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
         using (tenant.Change("outer"))
         {
             var act = () =>
-                middleware.InvokeAsync(_Context("t1"), _ => Task.FromCanceled<Result>(new(canceled: true)), AbortToken);
+                middleware
+                    .InvokeAsync(_Context("t1"), _ => ValueTask.FromCanceled<Result>(new(canceled: true)), AbortToken)
+                    .AsTask();
 
             await act.Should().ThrowAsync<OperationCanceledException>();
             tenant.Id.Should().Be("outer");

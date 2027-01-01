@@ -58,7 +58,7 @@ public sealed class JobsTenancyRegistrationTests : TestBase
                 _ =>
                 {
                     nextCalled = true;
-                    return Task.CompletedTask;
+                    return ValueTask.CompletedTask;
                 },
                 AbortToken
             );
@@ -87,7 +87,7 @@ public sealed class JobsTenancyRegistrationTests : TestBase
             _ =>
             {
                 scheduleNext = true;
-                return Task.CompletedTask;
+                return ValueTask.CompletedTask;
             },
             AbortToken
         );
@@ -104,7 +104,7 @@ public sealed class JobsTenancyRegistrationTests : TestBase
                 _ =>
                 {
                     executeNext = true;
-                    return Task.FromResult(Result.Success);
+                    return ValueTask.FromResult(Result.Success);
                 },
                 AbortToken
             )
@@ -120,9 +120,10 @@ public sealed class JobsTenancyRegistrationTests : TestBase
             .GetRequiredService<JobFunctionRegistry>()
             .Middleware.DispatchScheduleAsync(
                 new JobScheduleContext(_Descriptor, job, provider),
-                _ => Task.CompletedTask,
+                _ => ValueTask.CompletedTask,
                 AbortToken
-            );
+            )
+            .AsTask();
     }
 
     private static ServiceProvider _BuildHost()

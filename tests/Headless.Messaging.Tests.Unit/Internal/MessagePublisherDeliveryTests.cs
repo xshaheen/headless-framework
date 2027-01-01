@@ -1189,7 +1189,11 @@ public sealed class MessagePublisherDeliveryTests : TestBase
 
     private sealed class ReceiptMiddleware(bool suppress) : IPublishMiddleware<PublishContext>
     {
-        public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+        public async ValueTask InvokeAsync(
+            PublishContext context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             if (suppress)
             {
@@ -1197,7 +1201,7 @@ public sealed class MessagePublisherDeliveryTests : TestBase
             }
 
             context.WithOptions(context.Options! with { MessageId = "middleware-id" });
-            await next();
+            await next(cancellationToken);
             throw new InvalidOperationException("Post-success middleware failure");
         }
     }

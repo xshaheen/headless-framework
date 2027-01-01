@@ -127,35 +127,55 @@ public sealed class MessagingBuilderBatchMiddlewareTests : TestBase
 
     private sealed class LaneBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeBatchContext context, Func<ValueTask<Result>> next) => next();
+        public ValueTask<Result> InvokeAsync(
+            ConsumeBatchContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 
     private sealed class SecondLaneBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeBatchContext context, Func<ValueTask<Result>> next) => next();
+        public ValueTask<Result> InvokeAsync(
+            ConsumeBatchContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 
     private sealed class QueueOnlyBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeBatchContext context, Func<ValueTask<Result>> next) => next();
+        public ValueTask<Result> InvokeAsync(
+            ConsumeBatchContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 
     private sealed class OrderBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext<OrderPlaced>>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeBatchContext<OrderPlaced> context, Func<ValueTask<Result>> next) =>
-            next();
+        public ValueTask<Result> InvokeAsync(
+            ConsumeBatchContext<OrderPlaced> context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 
     private sealed class OtherOrderBatchMiddleware : IConsumeBatchMiddleware<ConsumeBatchContext<OtherOrderPlaced>>
     {
         public ValueTask<Result> InvokeAsync(
             ConsumeBatchContext<OtherOrderPlaced> context,
-            Func<ValueTask<Result>> next
-        ) => next();
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 
     private sealed class PerMessageMiddleware : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next) => next();
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 }

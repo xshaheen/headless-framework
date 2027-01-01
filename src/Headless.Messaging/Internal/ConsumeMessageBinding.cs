@@ -43,7 +43,8 @@ internal abstract class ConsumeMessageBinding
     public abstract ValueTask<Result> InvokeMiddlewareAsync(
         object middleware,
         ConsumeContext context,
-        Func<ValueTask<Result>> next
+        ConsumeNext next,
+        CancellationToken cancellationToken
     );
 
     /// <summary>
@@ -58,7 +59,8 @@ internal abstract class ConsumeMessageBinding
     public abstract ValueTask<Result> InvokeBatchMiddlewareAsync(
         object middleware,
         ConsumeBatchContext context,
-        Func<ValueTask<Result>> next
+        ConsumeNext next,
+        CancellationToken cancellationToken
     );
 
     private protected static string? ResolveCorrelationId(IDictionary<string, string?> headers)
@@ -152,12 +154,14 @@ internal sealed class ConsumeMessageBinding<TMessage> : ConsumeMessageBinding
     public override ValueTask<Result> InvokeMiddlewareAsync(
         object middleware,
         ConsumeContext context,
-        Func<ValueTask<Result>> next
+        ConsumeNext next,
+        CancellationToken cancellationToken
     )
     {
         return ((IConsumeMiddleware<ConsumeContext<TMessage>>)middleware).InvokeAsync(
             (ConsumeContext<TMessage>)context,
-            next
+            next,
+            cancellationToken
         );
     }
 
@@ -175,12 +179,14 @@ internal sealed class ConsumeMessageBinding<TMessage> : ConsumeMessageBinding
     public override ValueTask<Result> InvokeBatchMiddlewareAsync(
         object middleware,
         ConsumeBatchContext context,
-        Func<ValueTask<Result>> next
+        ConsumeNext next,
+        CancellationToken cancellationToken
     )
     {
         return ((IConsumeBatchMiddleware<ConsumeBatchContext<TMessage>>)middleware).InvokeAsync(
             (ConsumeBatchContext<TMessage>)context,
-            next
+            next,
+            cancellationToken
         );
     }
 }

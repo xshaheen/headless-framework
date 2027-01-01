@@ -20,7 +20,7 @@ internal sealed class RequestLoggingBehavior(
     private readonly ILogger<RequestLoggingBehavior> _logger = Argument.IsNotNull(logger);
     private readonly bool _logPayloads = Argument.IsNotNull(payloadLogging).Enabled;
 
-    public ValueTask<TResponse> Handle<TRequest, TResponse>(
+    public ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
         TRequest request,
         RequestNext<TRequest, TResponse> next,
         CancellationToken cancellationToken

@@ -27,5 +27,6 @@ public interface IReceiveMiddleware
     /// then contract-version validation, deserialization, and the null-payload check. Must be called
     /// to continue processing.
     /// </param>
-    ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next);
+    /// <param name="cancellationToken">The token to stop on. Pass it, or one linked to it, to <paramref name="next"/>.</param>
+    ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken);
 }

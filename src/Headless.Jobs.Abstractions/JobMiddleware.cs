@@ -69,14 +69,14 @@ public sealed class JobExecuteMiddlewareAttribute<TMiddleware> : Attribute
 }
 
 /// <summary>Continuation for schedule middleware.</summary>
-public delegate Task JobScheduleNext(CancellationToken cancellationToken = default);
+public delegate ValueTask JobScheduleNext(CancellationToken cancellationToken);
 
 /// <summary>Continuation for execute middleware. It returns the outcome of the rest of the pipeline.</summary>
-public delegate Task<Result> JobExecuteNext(CancellationToken cancellationToken = default);
+public delegate ValueTask<Result> JobExecuteNext(CancellationToken cancellationToken);
 
 /// <summary>Generated callback for one schedule middleware declaration.</summary>
 [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-public delegate Task JobScheduleMiddlewareDispatch(
+public delegate ValueTask JobScheduleMiddlewareDispatch(
     JobScheduleContext context,
     JobScheduleNext next,
     CancellationToken cancellationToken
@@ -84,7 +84,7 @@ public delegate Task JobScheduleMiddlewareDispatch(
 
 /// <summary>Generated callback for one execute middleware declaration.</summary>
 [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-public delegate Task<Result> JobExecuteMiddlewareDispatch(
+public delegate ValueTask<Result> JobExecuteMiddlewareDispatch(
     JobExecuteContext context,
     JobExecuteNext next,
     CancellationToken cancellationToken
@@ -94,7 +94,7 @@ public delegate Task<Result> JobExecuteMiddlewareDispatch(
 public interface IJobScheduleMiddleware
 {
     /// <summary>Invokes this middleware and, when accepted, the next pipeline component.</summary>
-    Task InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken = default);
+    ValueTask InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken);
 }
 
 /// <summary>Middleware invoked once for every handler execution attempt.</summary>
@@ -105,11 +105,7 @@ public interface IJobExecuteMiddleware
     /// The outcome of the attempt, usually the one <paramref name="next"/> returned. What the outermost middleware
     /// returns decides the run, so a middleware can turn an error into a success and back.
     /// </returns>
-    Task<Result> InvokeAsync(
-        JobExecuteContext context,
-        JobExecuteNext next,
-        CancellationToken cancellationToken = default
-    );
+    ValueTask<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken);
 }
 
 /// <summary>Mutable scheduling state exposed to schedule middleware.</summary>

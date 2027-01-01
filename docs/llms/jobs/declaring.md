@@ -191,6 +191,8 @@ Jobs middleware attaches to two stages:
 - `Schedule` middleware runs once per submitted entity, before validation, persistence, or post-commit work.
 - `Execute` middleware runs inside every attempt, so it runs again on each retry.
 
+Both implement `InvokeAsync(context, next, cancellationToken)`. `Schedule` middleware returns `ValueTask`, and `Execute` middleware returns `ValueTask<Result>`. Pass the token to `next(cancellationToken)`, or one linked to it to limit the rest of the pipeline.
+
 Declare it with stage-specific generic attributes. An assembly-level attribute applies to every job. A class-level attribute on a `[Job]` class targets that job. A host can also attach middleware to one job with `Tune(identity, job => job.UseExecuteMiddleware<T>())` or `UseScheduleMiddleware<T>()`.
 
 ```csharp

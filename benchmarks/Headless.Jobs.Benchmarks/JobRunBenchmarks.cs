@@ -15,7 +15,7 @@ namespace Headless.Jobs.Benchmarks;
 public class JobRunBenchmarks
 {
     private readonly JobContext _jobContext = new() { FunctionName = NoOpBenchmarkJob.Identity };
-    private readonly JobExecuteNext _handler = static _ => Task.FromResult(Result.Success);
+    private readonly JobExecuteNext _handler = static _ => ValueTask.FromResult(Result.Success);
     private ServiceProvider _services = null!;
     private JobFunctionDelegate _invoker = null!;
     private JobExecuteContext _context = null!;
@@ -56,13 +56,13 @@ public class JobRunBenchmarks
     public Task<Result> Invoke() => _invoker(_services, _jobContext, CancellationToken.None);
 
     [Benchmark(Description = "Middleware chain, none")]
-    public Task<Result> DispatchNone() => _none.DispatchExecuteAsync(_context, _handler, CancellationToken.None);
+    public ValueTask<Result> DispatchNone() => _none.DispatchExecuteAsync(_context, _handler, CancellationToken.None);
 
     [Benchmark(Description = "Middleware chain, one")]
-    public Task<Result> DispatchOne() => _one.DispatchExecuteAsync(_context, _handler, CancellationToken.None);
+    public ValueTask<Result> DispatchOne() => _one.DispatchExecuteAsync(_context, _handler, CancellationToken.None);
 
     [Benchmark(Description = "Middleware chain, three")]
-    public Task<Result> DispatchThree() => _three.DispatchExecuteAsync(_context, _handler, CancellationToken.None);
+    public ValueTask<Result> DispatchThree() => _three.DispatchExecuteAsync(_context, _handler, CancellationToken.None);
 
     private static void _Register<TModule>(JobsCatalogBuilder catalog)
         where TModule : IJobsModule => TModule.Register(catalog);

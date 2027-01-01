@@ -990,7 +990,7 @@ internal sealed class BatchSubscribeExecutor(
                 descriptor.Lane,
                 CultureContextScope.Resolve(row.Origin.Headers, logger)
             );
-            context.SetCancellationToken(cancellationToken);
+            context.CancellationToken = cancellationToken;
             context.UnitOfWork = unitOfWork;
             contexts[i] = context;
             rows[i] = row;

@@ -1308,7 +1308,7 @@ public sealed class ConsumerRegisterTests : TestBase
     [Fact]
     public async Task receive_undeclared_outcome_rejects_naming_the_middleware_type()
     {
-        var middleware = RecordingReceiveMiddleware.Of(static (_, _) => ValueTask.CompletedTask);
+        var middleware = RecordingReceiveMiddleware.Of(static (_, _, _) => ValueTask.CompletedTask);
 
         await using var run = await _RunReceiveDeliveryAsync("receive-undeclared", middleware);
 
@@ -1325,12 +1325,10 @@ public sealed class ConsumerRegisterTests : TestBase
     {
         using var cancelCts = new CancellationTokenSource();
         var middleware = RecordingReceiveMiddleware.Of(
-            async (context, _) =>
+            async (_, next, _) =>
             {
-                // Adopt the token first so the thrown OCE is bound to the context's active token.
-                context.SetCancellationToken(cancelCts.Token);
                 await cancelCts.CancelAsync();
-                cancelCts.Token.ThrowIfCancellationRequested();
+                await next(cancelCts.Token);
             }
         );
 
@@ -1360,9 +1358,9 @@ public sealed class ConsumerRegisterTests : TestBase
     public async Task receive_post_success_throw_still_accepts_the_delivery()
     {
         var middleware = RecordingReceiveMiddleware.Of(
-            async (_, next) =>
+            async (_, next, cancellationToken) =>
             {
-                await next();
+                await next(cancellationToken);
                 throw new InvalidOperationException("post-success fault");
             }
         );
@@ -1378,10 +1376,10 @@ public sealed class ConsumerRegisterTests : TestBase
     public async Task receive_transformed_accept_persists_the_added_header()
     {
         var middleware = RecordingReceiveMiddleware.Of(
-            (context, next) =>
+            (context, next, cancellationToken) =>
             {
                 context.SetHeader("x-signature-valid", "true");
-                return next();
+                return next(cancellationToken);
             }
         );
 
@@ -1399,12 +1397,12 @@ public sealed class ConsumerRegisterTests : TestBase
     [Fact]
     public async Task receive_second_next_invocation_throws_invalid_operation()
     {
-        Func<ValueTask>? capturedNext = null;
+        ReceiveNext? capturedNext = null;
         var middleware = RecordingReceiveMiddleware.Of(
-            (_, next) =>
+            (_, next, cancellationToken) =>
             {
                 capturedNext = next;
-                return next();
+                return next(cancellationToken);
             }
         );
 
@@ -1412,7 +1410,7 @@ public sealed class ConsumerRegisterTests : TestBase
 
         run.Client.CommitCount.Should().Be(1, "the first delivery completes normally");
         capturedNext.Should().NotBeNull();
-        Func<Task> act = async () => await capturedNext!();
+        Func<Task> act = async () => await capturedNext!(AbortToken);
         await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
@@ -1733,7 +1731,7 @@ public sealed class ConsumerRegisterTests : TestBase
             nativeDeadLetter: true
         );
         run.Storage.Admissions.Should().ContainSingle();
-        middleware.Behavior = (context, _) =>
+        middleware.Behavior = (context, _, _) =>
         {
             context.Reject("signature-invalid", new InvalidOperationException("signature mismatch"));
             return ValueTask.CompletedTask;
@@ -2842,10 +2840,10 @@ public sealed class ConsumerRegisterTests : TestBase
             recorder.Constructed(name);
         }
 
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
         {
             _recorder.Invoked(_name);
-            return next();
+            return next(cancellationToken);
         }
     }
 
@@ -2861,7 +2859,7 @@ public sealed class ConsumerRegisterTests : TestBase
 
     private sealed class SkippingReceiveMiddleware(ReceiveMiddlewareRecorder recorder) : IReceiveMiddleware
     {
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
         {
             recorder.Invoked("skip");
             context.Skip("filtered");
@@ -2871,16 +2869,18 @@ public sealed class ConsumerRegisterTests : TestBase
 
     private sealed class RecordingReceiveMiddleware : IReceiveMiddleware
     {
-        public Func<ReceiveContext, Func<ValueTask>, ValueTask> Behavior { get; set; } = static (_, next) => next();
+        public Func<ReceiveContext, ReceiveNext, CancellationToken, ValueTask> Behavior { get; set; } =
+            static (_, next, cancellationToken) => next(cancellationToken);
 
         public int Invocations { get; private set; }
 
-        public static RecordingReceiveMiddleware Of(Func<ReceiveContext, Func<ValueTask>, ValueTask> behavior) =>
-            new() { Behavior = behavior };
+        public static RecordingReceiveMiddleware Of(
+            Func<ReceiveContext, ReceiveNext, CancellationToken, ValueTask> behavior
+        ) => new() { Behavior = behavior };
 
         public static RecordingReceiveMiddleware Skipping(string reason) =>
             Of(
-                (context, _) =>
+                (context, _, _) =>
                 {
                     context.Skip(reason);
                     return ValueTask.CompletedTask;
@@ -2889,19 +2889,19 @@ public sealed class ConsumerRegisterTests : TestBase
 
         public static RecordingReceiveMiddleware Rejecting(string reason, Exception cause) =>
             Of(
-                (context, _) =>
+                (context, _, _) =>
                 {
                     context.Reject(reason, cause);
                     return ValueTask.CompletedTask;
                 }
             );
 
-        public static RecordingReceiveMiddleware Throwing(Exception exception) => Of((_, _) => throw exception);
+        public static RecordingReceiveMiddleware Throwing(Exception exception) => Of((_, _, _) => throw exception);
 
-        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(ReceiveContext context, ReceiveNext next, CancellationToken cancellationToken)
         {
             Invocations++;
-            return Behavior(context, next);
+            return Behavior(context, next, cancellationToken);
         }
     }
 

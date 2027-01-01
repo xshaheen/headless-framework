@@ -116,25 +116,37 @@ public sealed class MessagingOptionsValidatorMiddlewareTests : TestBase
 
     private sealed class TypedBusConsumeMiddleware : IConsumeMiddleware<ConsumeContext<OrderPlaced>>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeContext<OrderPlaced> context, Func<ValueTask<Result>> next)
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext<OrderPlaced> context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class TypedBusPublishMiddleware : IPublishMiddleware<PublishContext<OrderPlaced>>
     {
-        public ValueTask InvokeAsync(PublishContext<OrderPlaced> context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(
+            PublishContext<OrderPlaced> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class ObjectBusConsumeMiddleware : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        )
         {
-            return next();
+            return next(cancellationToken);
         }
     }
 }

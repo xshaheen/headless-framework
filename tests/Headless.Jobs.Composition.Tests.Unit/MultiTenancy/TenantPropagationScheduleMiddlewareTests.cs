@@ -321,7 +321,7 @@ public sealed class TenantPropagationScheduleMiddlewareTests : TestBase
             _ =>
             {
                 nextCalled = true;
-                return Task.CompletedTask;
+                return ValueTask.CompletedTask;
             },
             AbortToken
         );

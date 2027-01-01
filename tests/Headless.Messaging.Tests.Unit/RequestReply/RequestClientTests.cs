@@ -1443,7 +1443,11 @@ public sealed class RequestClientTests : TestBase
 
     private sealed class SuppressingMiddleware : IPublishMiddleware<PublishContext<PriceQuoteRequest>>
     {
-        public ValueTask InvokeAsync(PublishContext<PriceQuoteRequest> context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(
+            PublishContext<PriceQuoteRequest> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             return ValueTask.CompletedTask;
         }
@@ -1453,10 +1457,14 @@ public sealed class RequestClientTests : TestBase
     private sealed class ClosingPendingRequestsMiddleware(PendingRequests pending)
         : IPublishMiddleware<PublishContext<PriceQuoteRequest>>
     {
-        public async ValueTask InvokeAsync(PublishContext<PriceQuoteRequest> context, Func<ValueTask> next)
+        public async ValueTask InvokeAsync(
+            PublishContext<PriceQuoteRequest> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             pending.Close();
-            await next();
+            await next(cancellationToken);
         }
     }
 
@@ -1464,16 +1472,24 @@ public sealed class RequestClientTests : TestBase
     {
         public const string ForgedMessageId = "forged-message-id";
 
-        public async ValueTask InvokeAsync(PublishContext<PriceQuoteRequest> context, Func<ValueTask> next)
+        public async ValueTask InvokeAsync(
+            PublishContext<PriceQuoteRequest> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             context.WithOptions(((QueueOptions)context.Options!) with { MessageId = ForgedMessageId });
-            await next();
+            await next(cancellationToken);
         }
     }
 
     private sealed class ReplyAddressForgingMiddleware : IPublishMiddleware<PublishContext<PriceQuoteRequest>>
     {
-        public async ValueTask InvokeAsync(PublishContext<PriceQuoteRequest> context, Func<ValueTask> next)
+        public async ValueTask InvokeAsync(
+            PublishContext<PriceQuoteRequest> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             context.WithOptions(
                 ((QueueOptions)context.Options!) with
@@ -1484,7 +1500,7 @@ public sealed class RequestClientTests : TestBase
                     },
                 }
             );
-            await next();
+            await next(cancellationToken);
         }
     }
 }

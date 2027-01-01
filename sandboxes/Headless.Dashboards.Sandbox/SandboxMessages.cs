@@ -253,10 +253,14 @@ public sealed class SandboxStockLevelProjection : IConsumeBatch<SandboxStockMove
 public sealed class SandboxBatchTimingMiddleware(ILogger<SandboxBatchTimingMiddleware> logger)
     : IConsumeBatchMiddleware<ConsumeBatchContext>
 {
-    public async ValueTask<Result> InvokeAsync(ConsumeBatchContext context, Func<ValueTask<Result>> next)
+    public async ValueTask<Result> InvokeAsync(
+        ConsumeBatchContext context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    )
     {
         var startedAt = Stopwatch.GetTimestamp();
-        var outcome = await next();
+        var outcome = await next(cancellationToken);
         if (!logger.IsEnabled(LogLevel.Information))
         {
             return Result.Success;

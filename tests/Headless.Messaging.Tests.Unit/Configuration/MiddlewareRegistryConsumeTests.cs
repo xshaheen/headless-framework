@@ -95,12 +95,19 @@ public sealed class MiddlewareRegistryConsumeTests : TestBase
 
     private sealed class OrderPlacedConsumeMiddleware : IConsumeMiddleware<ConsumeContext<OrderPlaced>>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeContext<OrderPlaced> context, Func<ValueTask<Result>> next) =>
-            next();
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext<OrderPlaced> context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 
     private sealed class GlobalConsumeMiddleware : IConsumeMiddleware<ConsumeContext>
     {
-        public ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next) => next();
+        public ValueTask<Result> InvokeAsync(
+            ConsumeContext context,
+            ConsumeNext next,
+            CancellationToken cancellationToken
+        ) => next(cancellationToken);
     }
 }

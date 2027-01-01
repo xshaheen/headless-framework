@@ -19,11 +19,17 @@ public sealed class TenantPropagationConsumeMiddlewareTests : TestBase
         string? observedDuringNext = null;
 
         // when
-        (await middleware.InvokeAsync(context, () =>
-            {
-                observedDuringNext = currentTenant.Id;
-                return ValueTask.FromResult(Result.Success);
-            })).ThrowIfFailed();
+        (
+            await middleware.InvokeAsync(
+                context,
+                _ =>
+                {
+                    observedDuringNext = currentTenant.Id;
+                    return ValueTask.FromResult(Result.Success);
+                },
+                AbortToken
+            )
+        ).ThrowIfFailed();
 
         // then
         observedDuringNext.Should().Be("acme");
@@ -40,11 +46,17 @@ public sealed class TenantPropagationConsumeMiddlewareTests : TestBase
         string? observedDuringNext = "not run";
 
         // when
-        (await middleware.InvokeAsync(context, () =>
-            {
-                observedDuringNext = currentTenant.Id;
-                return ValueTask.FromResult(Result.Success);
-            })).ThrowIfFailed();
+        (
+            await middleware.InvokeAsync(
+                context,
+                _ =>
+                {
+                    observedDuringNext = currentTenant.Id;
+                    return ValueTask.FromResult(Result.Success);
+                },
+                AbortToken
+            )
+        ).ThrowIfFailed();
 
         // then
         observedDuringNext.Should().BeNull();
@@ -61,8 +73,10 @@ public sealed class TenantPropagationConsumeMiddlewareTests : TestBase
 
         // when
         var act = async () =>
-            await middleware.InvokeAsync(context, () =>
-                ValueTask.FromException<Result>(new InvalidOperationException("handler failed"))
+            await middleware.InvokeAsync(
+                context,
+                _ => ValueTask.FromException<Result>(new InvalidOperationException("handler failed")),
+                AbortToken
             );
 
         // then
@@ -80,8 +94,10 @@ public sealed class TenantPropagationConsumeMiddlewareTests : TestBase
 
         // when
         var act = async () =>
-            await middleware.InvokeAsync(context, () =>
-                ValueTask.FromCanceled<Result>(new CancellationToken(canceled: true))
+            await middleware.InvokeAsync(
+                context,
+                _ => ValueTask.FromCanceled<Result>(new CancellationToken(canceled: true)),
+                AbortToken
             );
 
         // then

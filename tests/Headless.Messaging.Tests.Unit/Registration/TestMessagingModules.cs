@@ -113,10 +113,14 @@ public sealed class OrdersIssueInvoice : IConsume<IssueInvoiceCommand>
 /// <summary>Consume middleware a test attaches to one consumer through <c>Tune</c>.</summary>
 public sealed class AuditMiddleware(HostControlProbe probe) : IConsumeMiddleware<ConsumeContext>
 {
-    public async ValueTask<Result> InvokeAsync(ConsumeContext context, Func<ValueTask<Result>> next)
+    public async ValueTask<Result> InvokeAsync(
+        ConsumeContext context,
+        ConsumeNext next,
+        CancellationToken cancellationToken
+    )
     {
         probe.Record($"audit before {context.MessageType.Name}");
-        var outcome = await next();
+        var outcome = await next(cancellationToken);
         probe.Record($"audit after {context.MessageType.Name}");
 
         return outcome;

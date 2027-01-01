@@ -169,8 +169,14 @@ internal sealed partial class ConsumerRegister
         // outer middleware can declare the outcome afterwards.
         Type? stoppedBy = null;
 
-        Func<ValueTask> next = async () =>
+        // The token most recently passed down. A cancellation bound to it hands the delivery back, like one bound to the
+        // host's token, even after the middleware that made it has returned.
+        var deepestToken = hostShutdownToken;
+
+        ReceiveNext next = async token =>
         {
+            deepestToken = token;
+
             // Single-shot: a second invocation would re-run version stamping and deserialization on
             // a context that has already completed.
             if (innerCompleted.Value)
@@ -188,20 +194,26 @@ internal sealed partial class ConsumerRegister
                 : _AsWritableHeaders(context.Headers);
 
             innerBody = context.Body;
-            innerMessage = await innerReceive(currentHeaders, innerBody, executor, context.CancellationToken)
-                .ConfigureAwait(false);
+            innerMessage = await innerReceive(currentHeaders, innerBody, executor, token).ConfigureAwait(false);
+
+            // A token cancelled while the envelope was read hands the delivery back instead of accepting it.
+            token.ThrowIfCancellationRequested();
 
             context.MarkCompleted();
             innerCompleted.Value = true;
         };
 
-        async ValueTask InvokeMiddleware(IReceiveMiddleware middleware, Func<ValueTask> innerNext)
+        async ValueTask InvokeMiddleware(IReceiveMiddleware middleware, ReceiveNext innerNext, CancellationToken token)
         {
+            // The context always names the token of the code that reads it, so each ring puts back its caller's.
+            var callerToken = context.CancellationToken;
+            context.CancellationToken = token;
+            deepestToken = token;
             var middlewareType = middleware.GetType().FullName ?? middleware.GetType().Name;
 
             try
             {
-                await middleware.InvokeAsync(context, innerNext).ConfigureAwait(false);
+                await middleware.InvokeAsync(context, innerNext, token).ConfigureAwait(false);
 
                 if (!innerCompleted.Value)
                 {
@@ -217,14 +229,17 @@ internal sealed partial class ConsumerRegister
                 _logger.ReceivePostSuccessMiddlewareFailed(ex, middlewareType);
                 return;
             }
-            catch (OperationCanceledException ex) when (_IsReceiveCancelled(ex, context.CancellationToken))
+            catch (OperationCanceledException ex) when (_IsReceiveCancelled(ex, token))
             {
-                throw new OperationCanceledException(ex.Message, ex, context.CancellationToken);
+                throw new OperationCanceledException(ex.Message, ex, token);
+            }
+            finally
+            {
+                context.CancellationToken = callerToken;
             }
 
-            // A swapped-in token (SetCancellationToken) that became cancelled between middleware
-            // returns is a cooperative stop, not a fault.
-            context.CancellationToken.ThrowIfCancellationRequested();
+            // A token that became cancelled between middleware returns is a cooperative stop, not a fault.
+            token.ThrowIfCancellationRequested();
         }
 
         // Per-delivery scope: middleware resolves from a fresh scope so scoped registrations see
@@ -246,7 +261,7 @@ internal sealed partial class ConsumerRegister
             outermost = matched;
             var current = matched;
             var innerNext = next;
-            next = () => InvokeMiddleware(current, innerNext);
+            next = token => InvokeMiddleware(current, innerNext, token);
         }
 
         if (outermost is null)
@@ -262,9 +277,10 @@ internal sealed partial class ConsumerRegister
 
         try
         {
-            await next().ConfigureAwait(false);
+            await next(hostShutdownToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException ex) when (_IsReceiveCancelled(ex, context.CancellationToken))
+        catch (OperationCanceledException ex)
+            when (_IsReceiveCancelled(ex, hostShutdownToken) || _IsReceiveCancelled(ex, deepestToken))
         {
             return new ReceiveRingOutcome(
                 ReceiveRingResult.Cancelled,
@@ -276,7 +292,7 @@ internal sealed partial class ConsumerRegister
         catch (Exception ex)
         {
             // Faults thrown from middleware code (or the inner steps when middleware let them
-            // escape) map to the Reject row; cancellation bound to the context token was handled above.
+            // escape) map to the Reject row; cancellation bound to a token of the ring was handled above.
             return new ReceiveRingOutcome(
                 ReceiveRingResult.Rejected,
                 Exception: ex,

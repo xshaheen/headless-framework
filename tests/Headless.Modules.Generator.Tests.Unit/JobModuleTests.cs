@@ -185,7 +185,7 @@ public sealed class JobModuleTests : TestBase
 
                 public sealed class Audit : IJobExecuteMiddleware
                 {
-                    public Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext next, CancellationToken t) => next(t);
+                    public ValueTask<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext next, CancellationToken t) => next(t);
                 }
                 """;
         var compilation = JobGeneratorTestHelper.CreateCompilation("Shop.App", [("Host.cs", host)], [package]);

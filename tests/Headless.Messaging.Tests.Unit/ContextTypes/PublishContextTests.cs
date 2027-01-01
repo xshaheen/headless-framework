@@ -129,34 +129,6 @@ public sealed class PublishContextTests : TestBase
     }
 
     [Fact]
-    public void should_update_cancellation_token_for_subsequent_reads_before_completion()
-    {
-        // given
-        using var first = new CancellationTokenSource();
-        using var second = new CancellationTokenSource();
-        var context = new PublishContext<OrderPlaced>(
-            OrderPlaced.Topic,
-            new OrderPlaced("order-1"),
-            MessageLane.Bus,
-            options: null,
-            defaultDeliveryMode: DeliveryMode.Durable,
-            now: DateTimeOffset.UnixEpoch,
-            cancellationToken: first.Token
-        );
-
-        // when
-        context.SetCancellationToken(second.Token);
-        var observedBeforeCompletion = context.CancellationToken;
-        context.MarkCompleted();
-        var act = () => context.SetCancellationToken(first.Token);
-
-        // then
-        observedBeforeCompletion.Should().Be(second.Token);
-        act.Should().Throw<InvalidOperationException>().WithMessage("*read-only after next()*");
-        context.CancellationToken.Should().Be(second.Token);
-    }
-
-    [Fact]
     public void should_expose_base_and_typed_publish_fields()
     {
         // given

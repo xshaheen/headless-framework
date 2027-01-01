@@ -337,37 +337,53 @@ public sealed class PublishMiddlewarePipelineMigratedTests : TestBase
 
     private sealed class TenantStampingPublishMiddleware : IPublishMiddleware<PublishContext<MigratedPublishMessage>>
     {
-        public ValueTask InvokeAsync(PublishContext<MigratedPublishMessage> context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(
+            PublishContext<MigratedPublishMessage> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             context.Options = (context.Options ?? new PublishOptions()) with { TenantId = "tenant-from-middleware" };
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class DelayMultiplyingPublishMiddleware : IPublishMiddleware<PublishContext<MigratedPublishMessage>>
     {
-        public ValueTask InvokeAsync(PublishContext<MigratedPublishMessage> context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(
+            PublishContext<MigratedPublishMessage> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             context.DelayTime *= 2;
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class NullingOptionsPublishMiddleware : IPublishMiddleware<PublishContext<MigratedPublishMessage>>
     {
-        public ValueTask InvokeAsync(PublishContext<MigratedPublishMessage> context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(
+            PublishContext<MigratedPublishMessage> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             context.Options = null;
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class DelayNullingPublishMiddleware : IPublishMiddleware<PublishContext<MigratedPublishMessage>>
     {
-        public ValueTask InvokeAsync(PublishContext<MigratedPublishMessage> context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(
+            PublishContext<MigratedPublishMessage> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             context.DelayTime = null;
-            return next();
+            return next(cancellationToken);
         }
     }
 
@@ -376,20 +392,28 @@ public sealed class PublishMiddlewarePipelineMigratedTests : TestBase
     {
         private readonly Guid _id = Guid.NewGuid();
 
-        public ValueTask InvokeAsync(PublishContext<MigratedPublishMessage> context, Func<ValueTask> next)
+        public ValueTask InvokeAsync(
+            PublishContext<MigratedPublishMessage> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.RecordInstance(_id);
-            return next();
+            return next(cancellationToken);
         }
     }
 
     private sealed class RecordingBusPublishMiddleware(MigratedPublishRecorder recorder)
         : IPublishMiddleware<PublishContext>
     {
-        public async ValueTask InvokeAsync(PublishContext context, Func<ValueTask> next)
+        public async ValueTask InvokeAsync(
+            PublishContext context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.Record("bus.before");
-            await next().ConfigureAwait(false);
+            await next(cancellationToken).ConfigureAwait(false);
             recorder.Record("bus.after");
         }
     }
@@ -397,10 +421,14 @@ public sealed class PublishMiddlewarePipelineMigratedTests : TestBase
     private sealed class RecordingTypedPublishMiddleware(MigratedPublishRecorder recorder)
         : IPublishMiddleware<PublishContext<MigratedPublishMessage>>
     {
-        public async ValueTask InvokeAsync(PublishContext<MigratedPublishMessage> context, Func<ValueTask> next)
+        public async ValueTask InvokeAsync(
+            PublishContext<MigratedPublishMessage> context,
+            PublishNext next,
+            CancellationToken cancellationToken
+        )
         {
             recorder.Record("typed.before");
-            await next().ConfigureAwait(false);
+            await next(cancellationToken).ConfigureAwait(false);
             recorder.Record("typed.after");
         }
     }

@@ -185,7 +185,7 @@ public sealed class JobInvokerTests : TestBase
 
             public sealed class Audit(List<string> calls) : IAudit
             {
-                public Task<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken)
+                public ValueTask<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken)
                 {
                     calls.Add("audit");
                     return next(cancellationToken);
@@ -243,7 +243,9 @@ public sealed class JobInvokerTests : TestBase
             attempt: 0,
             scope.ServiceProvider
         );
-        (await middleware.Dispatch(executeContext, _ => Task.FromResult(Result.Success), AbortToken)).ThrowIfFailed();
+        (
+            await middleware.Dispatch(executeContext, _ => ValueTask.FromResult(Result.Success), AbortToken)
+        ).ThrowIfFailed();
 
         // then
         calls.Should().Equal("audit");

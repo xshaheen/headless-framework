@@ -115,19 +115,6 @@ public record ConsumeContext
     internal bool IsResponder { get; set; }
 
     /// <summary>
-    /// Replaces the active cancellation token for downstream middleware and the inner consumer invocation.
-    /// </summary>
-    public void SetCancellationToken(CancellationToken cancellationToken)
-    {
-        if (_isCompleted)
-        {
-            throw new InvalidOperationException("ConsumeContext is read-only after the consumer has completed.");
-        }
-
-        CancellationToken = cancellationToken;
-    }
-
-    /// <summary>
     /// Captures a typed response payload to publish to the current message callback.
     /// </summary>
     /// <typeparam name="TResponse">

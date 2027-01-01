@@ -423,7 +423,7 @@ public sealed class SenderTests : TestBase
 
     private sealed class TracingBehavior(string name) : IRequestBehavior
     {
-        public async ValueTask<TResponse> Handle<TRequest, TResponse>(
+        public async ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
             TRequest request,
             RequestNext<TRequest, TResponse> next,
             CancellationToken cancellationToken
@@ -442,7 +442,7 @@ public sealed class SenderTests : TestBase
 
     private sealed class ScopeBehavior : IRequestBehavior
     {
-        public ValueTask<TResponse> Handle<TRequest, TResponse>(
+        public ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
             TRequest request,
             RequestNext<TRequest, TResponse> next,
             CancellationToken cancellationToken
@@ -458,7 +458,7 @@ public sealed class SenderTests : TestBase
 
     private sealed class TwiceBehavior : IRequestBehavior
     {
-        public async ValueTask<TResponse> Handle<TRequest, TResponse>(
+        public async ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
             TRequest request,
             RequestNext<TRequest, TResponse> next,
             CancellationToken cancellationToken
@@ -474,7 +474,7 @@ public sealed class SenderTests : TestBase
 
     private sealed class AnsweringBehavior : IRequestBehavior
     {
-        public ValueTask<TResponse> Handle<TRequest, TResponse>(
+        public ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
             TRequest request,
             RequestNext<TRequest, TResponse> next,
             CancellationToken cancellationToken
@@ -488,7 +488,7 @@ public sealed class SenderTests : TestBase
 
     private sealed class ReplacingBehavior(IBaseRequest replacement, CancellationToken token) : IRequestBehavior
     {
-        public ValueTask<TResponse> Handle<TRequest, TResponse>(
+        public ValueTask<TResponse> InvokeAsync<TRequest, TResponse>(
             TRequest request,
             RequestNext<TRequest, TResponse> next,
             CancellationToken cancellationToken

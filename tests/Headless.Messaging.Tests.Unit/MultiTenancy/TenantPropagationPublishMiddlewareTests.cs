@@ -31,12 +31,16 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         );
         var nextCalled = false;
 
-        await middleware.InvokeAsync(context, () =>
-        {
-            nextCalled = true;
-            context.Options!.TenantId.Should().BeNull();
-            return ValueTask.CompletedTask;
-        });
+        await middleware.InvokeAsync(
+            context,
+            _ =>
+            {
+                nextCalled = true;
+                context.Options!.TenantId.Should().BeNull();
+                return ValueTask.CompletedTask;
+            },
+            AbortToken
+        );
 
         nextCalled.Should().BeTrue();
         context.Options.Should().BeSameAs(options);
@@ -61,11 +65,15 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         string? observedDuringNext = null;
 
         // when
-        await middleware.InvokeAsync(context, () =>
-        {
-            observedDuringNext = context.Options?.TenantId;
-            return ValueTask.CompletedTask;
-        });
+        await middleware.InvokeAsync(
+            context,
+            _ =>
+            {
+                observedDuringNext = context.Options?.TenantId;
+                return ValueTask.CompletedTask;
+            },
+            AbortToken
+        );
 
         // then
         observedDuringNext.Should().Be("acme");
@@ -89,7 +97,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         );
 
         // when
-        await middleware.InvokeAsync(context, () => ValueTask.CompletedTask);
+        await middleware.InvokeAsync(context, _ => ValueTask.CompletedTask, AbortToken);
 
         // then
         context.Options!.TenantId.Should().Be("system");
@@ -112,7 +120,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         );
 
         // when
-        await middleware.InvokeAsync(context, () => ValueTask.CompletedTask);
+        await middleware.InvokeAsync(context, _ => ValueTask.CompletedTask, AbortToken);
 
         // then
         context.Options!.TenantId.Should().Be("acme");
@@ -145,7 +153,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         );
 
         // when
-        await middleware.InvokeAsync(context, () => ValueTask.CompletedTask);
+        await middleware.InvokeAsync(context, _ => ValueTask.CompletedTask, AbortToken);
 
         // then — the same record type with only the tenant added
         var stamped = context.Options.Should().BeOfType<OutboxOptions>().Subject;
@@ -181,9 +189,9 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         );
 
         // when
-        await middleware.InvokeAsync(nullContext, () => ValueTask.CompletedTask);
+        await middleware.InvokeAsync(nullContext, _ => ValueTask.CompletedTask, AbortToken);
         currentTenant.Id = "   ";
-        await middleware.InvokeAsync(whitespaceContext, () => ValueTask.CompletedTask);
+        await middleware.InvokeAsync(whitespaceContext, _ => ValueTask.CompletedTask, AbortToken);
 
         // then
         nullContext.Options.Should().BeNull();
@@ -207,7 +215,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         );
 
         // when
-        await middleware.InvokeAsync(context, () => ValueTask.CompletedTask);
+        await middleware.InvokeAsync(context, _ => ValueTask.CompletedTask, AbortToken);
 
         // then
         context.Options.Should().BeNull();
@@ -241,7 +249,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         );
 
         // when
-        await middleware.InvokeAsync(context, () => ValueTask.CompletedTask);
+        await middleware.InvokeAsync(context, _ => ValueTask.CompletedTask, AbortToken);
 
         // then
         context.Options.Should().BeNull();
@@ -269,7 +277,7 @@ public sealed class TenantPropagationPublishMiddlewareTests : TestBase
         );
 
         // when
-        await middleware.InvokeAsync(context, () => ValueTask.CompletedTask);
+        await middleware.InvokeAsync(context, _ => ValueTask.CompletedTask, AbortToken);
 
         // then
         context.Options!.TenantId.Should().Be(exactlyMax);

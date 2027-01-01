@@ -17,10 +17,10 @@ public sealed class CultureRestoreExecuteMiddleware(ILogger<CultureRestoreExecut
     : IJobExecuteMiddleware
 {
     /// <inheritdoc/>
-    public async Task<Result> InvokeAsync(
+    public async ValueTask<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(context);

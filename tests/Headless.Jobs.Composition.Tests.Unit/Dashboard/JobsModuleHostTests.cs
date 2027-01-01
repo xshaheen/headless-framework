@@ -1057,10 +1057,10 @@ public sealed class JobsModuleHostTests : TestBase
 
     private sealed class RefusingScheduleMiddleware : IJobScheduleMiddleware
     {
-        public Task InvokeAsync(
+        public ValueTask InvokeAsync(
             JobScheduleContext context,
             JobScheduleNext next,
-            CancellationToken cancellationToken = default
+            CancellationToken cancellationToken
         ) => throw new JobValidationException("Schedule refused by host policy.");
     }
 }
