@@ -53,6 +53,55 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
     }
 
     [Fact]
+    public void should_refuse_to_map_a_kind_of_the_framework()
+    {
+        // given
+        var options = new HeadlessProblemDetailsOptions();
+
+        // when
+        var mapKind = () => options.MapError<ConflictError>(StatusCodes.Status402PaymentRequired);
+        var mapEveryError = () => options.MapError<Error>(StatusCodes.Status402PaymentRequired);
+
+        // then
+        mapKind.Should().Throw<InvalidOperationException>().WithMessage("*ConflictError*");
+        mapEveryError.Should().Throw<InvalidOperationException>();
+        options.MappedStatusCodes.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false, StatusCodes.Status503ServiceUnavailable)]
+    [InlineData(true, StatusCodes.Status502BadGateway)]
+    public void should_answer_an_application_error_as_its_kind_and_let_a_mapping_change_only_the_status(
+        bool mapped,
+        int expectedStatus
+    )
+    {
+        // given
+        var options = new HeadlessProblemDetailsOptions();
+        if (mapped)
+        {
+            options.MapError<CarrierFailedError>(StatusCodes.Status502BadGateway);
+        }
+
+        var error = new CarrierFailedError { RetryAfter = TimeSpan.FromSeconds(7) };
+
+        // when
+        var problem = ErrorProblemDetails.Create(
+            error,
+            _CreateCreator(),
+            options,
+            out var retryAfterSeconds,
+            out var noStore
+        );
+
+        // then
+        problem.Status.Should().Be(expectedStatus);
+        problem.Detail.Should().Be("The carrier did not answer.");
+        retryAfterSeconds.Should().Be(7);
+        noStore.Should().BeTrue();
+    }
+
+    [Fact]
     public void should_use_the_most_derived_mapping_and_let_a_later_registration_replace_an_earlier_one()
     {
         // given
@@ -177,7 +226,10 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
 
     private sealed class QuotaException : Exception;
 
-    private record QuotaError() : CustomError("app:quota", "The quota is used up.");
+    private record QuotaError() : ConflictError("app:quota", "The quota is used up.");
 
     private sealed record DailyQuotaError : QuotaError;
+
+    private sealed record CarrierFailedError()
+        : UnavailableError("shipping:carrier_failed", "The carrier did not answer.");
 }

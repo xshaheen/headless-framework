@@ -172,7 +172,7 @@ public sealed class RegexPatternsEquivalenceTests
 
         foreach (Match match in regex.Matches(input))
         {
-            foreach (Group group in match.Groups)
+            foreach (var group in match.Groups.Values)
             {
                 description.Append(
                     CultureInfo.InvariantCulture,

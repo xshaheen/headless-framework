@@ -606,7 +606,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         }
     }
 
-    private sealed record QuotaError() : CustomError("app:quota", "The quota is used up.");
+    private sealed record QuotaError() : ConflictError("app:quota", "The quota is used up.");
 
     [Fact]
     public async Task should_answer_an_exception_the_application_mapped_with_its_status_and_description()

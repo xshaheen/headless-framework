@@ -113,6 +113,7 @@ public sealed class RetryExceptionClassifierTests : TestBase
         _IsPermanent(Error.Conflict("order:closed", "The order is closed.")).Should().BeTrue();
         _IsPermanent(Error.Unavailable()).Should().BeFalse();
         _IsPermanent(Error.RateLimited(TimeSpan.FromSeconds(5))).Should().BeFalse();
+        _IsPermanent(new CarrierFailedError()).Should().BeFalse();
 
         static bool _IsPermanent(Error error) =>
             RetryExceptionClassifier.IsPermanent(SubscriberExecutionFailedException.Returned(error));
@@ -153,4 +154,7 @@ public sealed class RetryExceptionClassifierTests : TestBase
     }
 
     private sealed class CustomArgumentException : ArgumentException;
+
+    private sealed record CarrierFailedError()
+        : UnavailableError("shipping:carrier_failed", "The carrier did not answer.");
 }

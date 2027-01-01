@@ -198,7 +198,7 @@ public sealed class CustomerNames(IRequestClient requests)
 ```
 
 - **What crosses the wire.** The reply carries the error's kind, code, message, and `Params`, the fields of a `ValidationError`, and the wait and limits of a `RateLimitedError` or an `UnavailableError`. A `Params` value arrives as a string, a number, a Boolean, or a `JsonElement`. The message can reach the caller's own clients, so keep internal details out of it.
-- **A custom error arrives as a `ConflictError`** with its code, message, and `Params`, because the caller does not know the responder's type. Match on the code.
+- **An error type of your own arrives as the kind it derives from** with its code, message, and `Params`, because the caller does not know the responder's type. Match on the code.
 - **The attempt rolls back**, and the request ends `Failed` in the responder's inbox, like the error of [any consumer](retries.md#classification). An `UnavailableError` or a `RateLimitedError` is retried first while the deadline allows, and reaches the caller when the retries are spent.
 - **Throw for a fault.** The caller gets a `RequestFaultedException` with `handler_failed` and no detail by default. A thrown `Error` is a fault too.
 - **Update both services together.** A caller on an older version reads an error reply as a `ResponseContractMismatchException`.

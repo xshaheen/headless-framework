@@ -6,7 +6,7 @@ using Headless.Primitives;
 namespace Headless.Api;
 
 /// <summary>
-/// Maps an application's own exceptions and <see cref="CustomError"/> types to problem-details responses, so
+/// Maps an application's own exceptions and error types to problem-details responses, so
 /// <see cref="HeadlessApiExceptionHandler"/>, the <c>Result&lt;T&gt;</c> conversions, and the OpenAPI document all give
 /// them the same status. Configure it through <c>AddHeadlessProblemDetails(problems =&gt; ...)</c>.
 /// </summary>
@@ -19,8 +19,8 @@ namespace Headless.Api;
 /// <para>
 /// A mapping applies to the registered type and every type derived from it; the most derived registration wins, and
 /// registering a type again replaces its mapping. The framework's own failures keep their mappings: registering an
-/// exception type the framework already maps, or one derived from it, throws, and the framework's error kinds do not
-/// derive from <see cref="CustomError"/>.
+/// exception type the framework already maps, or one derived from it, throws, and so does registering one of the
+/// framework's error kinds.
 /// </para>
 /// </remarks>
 public sealed class HeadlessProblemDetailsOptions
@@ -67,18 +67,31 @@ public sealed class HeadlessProblemDetailsOptions
 
     /// <summary>
     /// Answers <typeparamref name="TError"/>, and every error derived from it, with <paramref name="statusCode"/>
-    /// instead of the default 409. The body carries the error's code, message, and params.
+    /// instead of the status of its kind. The body carries the error's code, message, and params.
     /// </summary>
-    /// <typeparam name="TError">The error type to map.</typeparam>
+    /// <remarks>
+    /// Only the HTTP answer changes. The error still retries, throws, and crosses to another service as its kind, and
+    /// keeps the <c>Retry-After</c> and <c>Cache-Control</c> headers its kind writes.
+    /// </remarks>
+    /// <typeparam name="TError">The application's own error type to map.</typeparam>
     /// <param name="statusCode">The response status, from 400 to 599.</param>
     /// <returns>These options, for chaining.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="statusCode"/> is outside 400 to 599.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TError"/> is one of the framework's kinds.</exception>
     public HeadlessProblemDetailsOptions MapError<TError>(int statusCode)
-        where TError : CustomError
+        where TError : Error
     {
         _EnsureErrorStatus(statusCode);
 
-        _errors[typeof(TError)] = statusCode;
+        var type = typeof(TError);
+        if (IsFrameworkKind(type))
+        {
+            throw new InvalidOperationException(
+                $"'{type.FullName}' is a kind whose status the framework decides. Derive an error of your own from it and map that type."
+            );
+        }
+
+        _errors[type] = statusCode;
 
         return this;
     }
@@ -101,7 +114,13 @@ public sealed class HeadlessProblemDetailsOptions
         return false;
     }
 
-    internal bool TryGetStatusCode(CustomError error, out int statusCode)
+    /// <summary>
+    /// Whether the framework declares <paramref name="type"/>, so its status is fixed. Every other error type is the
+    /// application's, which may map it.
+    /// </summary>
+    internal static bool IsFrameworkKind(Type type) => type.Assembly == typeof(Error).Assembly;
+
+    internal bool TryGetStatusCode(Error error, out int statusCode)
     {
         for (var type = error.GetType(); type is not null; type = type.BaseType)
         {

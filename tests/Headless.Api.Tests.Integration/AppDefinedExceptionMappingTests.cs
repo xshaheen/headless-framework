@@ -543,10 +543,11 @@ internal static class ParityResults
 }
 
 internal sealed record CreditLimitError(int Limit)
-    : CustomError("order:over_credit_limit", "The order is over the credit limit.", ("limit", Limit));
+    : ConflictError("order:over_credit_limit", "The order is over the credit limit.", ("limit", Limit));
 
-internal sealed record CardDeclinedError() : CustomError("billing:card_declined", "The card was declined.");
+internal sealed record CardDeclinedError() : ConflictError("billing:card_declined", "The card was declined.");
 
-internal sealed record CarrierFailedError() : CustomError("shipping:carrier_failed", "The carrier did not answer.");
+internal sealed record CarrierFailedError()
+    : UnavailableError("shipping:carrier_failed", "The carrier did not answer.");
 
-internal sealed record OrderLockedError() : CustomError("order:locked", "Another user is editing the order.");
+internal sealed record OrderLockedError() : ConflictError("order:locked", "Another user is editing the order.");

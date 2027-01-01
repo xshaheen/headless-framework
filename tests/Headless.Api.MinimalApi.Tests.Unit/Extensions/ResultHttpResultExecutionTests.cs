@@ -508,7 +508,7 @@ public sealed class ResultHttpResultExecutionTests : TestBase
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status409Conflict);
     }
 
-    private sealed record QuotaExceededError() : CustomError("item:quota_exceeded", "The monthly quota is used up.");
+    private sealed record QuotaExceededError() : ConflictError("item:quota_exceeded", "The monthly quota is used up.");
 
     private static Results<Created<Item>, ApiErrorHttpResult> _CreatedEndpoint() => throw new NotSupportedException();
 

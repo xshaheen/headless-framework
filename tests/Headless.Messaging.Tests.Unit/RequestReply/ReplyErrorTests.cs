@@ -37,9 +37,7 @@ public sealed class ReplyErrorTests : TestBase
     public void should_cover_every_kind_of_error()
     {
         // The compiler checks the switch that writes a kind; only this checks that a new kind is also read back.
-        var kinds = typeof(Error)
-            .Assembly.GetTypes()
-            .Where(static type => type.BaseType == typeof(Error) && type != typeof(CustomError));
+        var kinds = typeof(Error).Assembly.GetTypes().Where(static type => type.BaseType == typeof(Error));
 
         Errors.Select(static row => row.Data.GetType()).Should().BeEquivalentTo(kinds);
     }
@@ -102,12 +100,21 @@ public sealed class ReplyErrorTests : TestBase
     }
 
     [Fact]
-    public void should_read_a_custom_error_as_a_conflict_with_its_code()
+    public void should_read_an_application_error_as_the_kind_it_derives_from()
     {
-        ReplyProtocol
-            .ReadError(ReplyProtocol.WriteError(new OutOfStockError()))
-            .Should()
-            .Be(new ConflictError("stock:out", "Out of stock."));
+        // given
+        var error = new CarrierFailedError("acme") { RetryAfter = TimeSpan.FromSeconds(3) };
+
+        // when
+        var read = ReplyProtocol.ReadError(ReplyProtocol.WriteError(error));
+
+        // then
+        var expected = new UnavailableError("shipping:carrier_failed", "The carrier did not answer.")
+        {
+            RetryAfter = TimeSpan.FromSeconds(3),
+        };
+        read.Should().Be(expected);
+        read!.Params.Should().ContainKey("carrier").WhoseValue.Should().Be("acme");
     }
 
     [Fact]
@@ -142,5 +149,6 @@ public sealed class ReplyErrorTests : TestBase
         ReplyProtocol.ReadError(Encoding.UTF8.GetBytes(body)).Should().BeNull();
     }
 
-    private sealed record OutOfStockError() : CustomError("stock:out", "Out of stock.");
+    private sealed record CarrierFailedError(string Carrier)
+        : UnavailableError("shipping:carrier_failed", "The carrier did not answer.", ("carrier", Carrier));
 }

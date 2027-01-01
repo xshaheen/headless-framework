@@ -43,5 +43,5 @@ namespace DocsPrelude
         public string Reason { get; } = reason;
     }
 
-    public sealed record QuotaExceededError() : CustomError("billing:quota_exceeded", "Quota exceeded.");
+    public sealed record QuotaExceededError() : ConflictError("billing:quota_exceeded", "Quota exceeded.");
 }

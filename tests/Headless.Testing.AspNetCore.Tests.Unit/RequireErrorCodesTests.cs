@@ -147,7 +147,7 @@ public sealed class RequireErrorCodesTests : TestBase
     [InlineData("GET /literal", ShopEndpoints.Suspended, "Error.Conflict", "Status409Conflict")]
     [InlineData("GET /constructor", ShopEndpoints.Suspended, "new ForbiddenError", "Status403Forbidden")]
     [InlineData("GET /initializer", ShopEndpoints.Suspended, "Error.Code", "Status404NotFound")]
-    [InlineData("GET /custom-error", ShopEndpoints.Suspended, "new CustomError", "Status409Conflict")]
+    [InlineData("GET /custom-error", ShopEndpoints.Suspended, "new ConflictError", "Status409Conflict")]
     [InlineData("GET /parameter", ShopEndpoints.Suspended, "new ConflictError", "Status409Conflict")]
     [InlineData("GET /parameter-async", ShopEndpoints.Suspended, "new ConflictError", "Status409Conflict")]
     [InlineData("GET /choice", ShopEndpoints.Suspended, "new ConflictError", "Status409Conflict")]

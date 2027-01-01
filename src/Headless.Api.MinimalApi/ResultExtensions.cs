@@ -21,8 +21,8 @@ namespace Headless.Api;
 ///   <item><see cref="UnavailableError"/> → 503 Service Unavailable, with <c>Cache-Control: no-store</c></item>
 ///   <item><see cref="ConflictError"/> → 409 Conflict</item>
 ///   <item>
-///   <see cref="CustomError"/> → the status mapped through
-///   <see cref="HeadlessProblemDetailsOptions.MapError{TError}"/>, or 409 Conflict
+///   An application's own error type → the status mapped through
+///   <see cref="HeadlessProblemDetailsOptions.MapError{TError}"/>, or the status of the kind it derives from
 ///   </item>
 /// </list>
 /// </summary>

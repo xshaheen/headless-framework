@@ -23,7 +23,7 @@ public sealed class ErrorExceptionTests
             { Error.PreconditionFailed(), typeof(PreconditionFailedException) },
             { Error.RateLimited(TimeSpan.FromSeconds(12)), typeof(RateLimitedException) },
             { Error.Unavailable(), typeof(UnavailableException) },
-            { new AppError(), typeof(ErrorException) },
+            { new AppError(), typeof(UnavailableException) },
         };
 
     [Theory]
@@ -190,7 +190,7 @@ public sealed class ErrorExceptionTests
     }
 
     [Fact]
-    public void should_let_a_custom_error_choose_the_exception_it_is_thrown_as()
+    public void should_let_an_application_error_choose_the_exception_it_is_thrown_as()
     {
         // given
         var error = new QuotaError();
@@ -225,9 +225,9 @@ public sealed class ErrorExceptionTests
         public int OrderId { get; } = orderId;
     }
 
-    private sealed record AppError() : CustomError("app:custom", "Custom failure.");
+    private sealed record AppError() : UnavailableError("app:custom", "Custom failure.");
 
-    private sealed record QuotaError() : CustomError("billing:quota_used", "The plan's quota is used up.")
+    private sealed record QuotaError() : ConflictError("billing:quota_used", "The plan's quota is used up.")
     {
         public override QuotaException ToException(Exception? innerException = null, string? message = null)
         {
@@ -236,5 +236,5 @@ public sealed class ErrorExceptionTests
     }
 
     private sealed class QuotaException(QuotaError error, string? message, Exception? innerException)
-        : ErrorException(error, message, innerException);
+        : ConflictException(error, message, innerException);
 }
