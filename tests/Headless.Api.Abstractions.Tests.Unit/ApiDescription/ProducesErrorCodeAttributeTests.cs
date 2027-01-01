@@ -16,6 +16,15 @@ public sealed class ProducesErrorCodeAttributeTests : TestBase
         declared.Code.Should().Be("shop:out_of_stock");
     }
 
+    [Fact]
+    public void should_leave_the_status_to_the_catalog_when_only_a_code_is_given()
+    {
+        var declared = new ProducesErrorCodeAttribute("shop:out_of_stock");
+
+        declared.StatusCode.Should().BeNull();
+        declared.Code.Should().Be("shop:out_of_stock");
+    }
+
     [Theory]
     [InlineData(200)]
     [InlineData(302)]
@@ -34,7 +43,9 @@ public sealed class ProducesErrorCodeAttributeTests : TestBase
     public void should_reject_a_blank_code(string code)
     {
         var create = () => new ProducesErrorCodeAttribute(409, code);
+        var createWithoutStatus = () => new ProducesErrorCodeAttribute(code);
 
         create.Should().Throw<ArgumentException>();
+        createWithoutStatus.Should().Throw<ArgumentException>();
     }
 }

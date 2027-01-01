@@ -116,6 +116,11 @@ internal static class CatalogEmitter
                         ? $", null, {SymbolDisplay.FormatLiteral(entry.Description, quote: true)}"
                         : "";
 
+            if (entry.ErrorKind is { } errorKind)
+            {
+                trailingArgs += $", ErrorKind: global::Headless.Primitives.ResourceCatalogErrorKind.{errorKind}";
+            }
+
             sb.AppendIndentation()
                 .ContinueLine(
                     $"new({SymbolDisplay.FormatLiteral(entry.Code, quote: true)}, {kindExpr}, {SymbolDisplay.FormatLiteral(assemblyName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.TypeFullName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.ConstantName, quote: true)}, {SymbolDisplay.FormatLiteral(entry.Group, quote: true)}{trailingArgs}),"

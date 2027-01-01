@@ -118,10 +118,7 @@ public sealed class RequireErrorCodesTests : TestBase
 
         _LineOf(_Failure(app), endpoint)
             .Should()
-            .Be(
-                $"  {endpoint}: {_Closed} through {path}. "
-                    + "Add .ProducesErrorCode(StatusCodes.Status409Conflict, ShopErrors.Codes.Closed)."
-            );
+            .Be($"  {endpoint}: {_Closed} through {path}. " + "Add .ProducesErrorCodes(ShopErrors.Codes.Closed).");
     }
 
     [Theory]
@@ -151,12 +148,12 @@ public sealed class RequireErrorCodesTests : TestBase
     [InlineData("GET /parameter", ShopEndpoints.Suspended, "new ConflictError", "Status409Conflict")]
     [InlineData("GET /parameter-async", ShopEndpoints.Suspended, "new ConflictError", "Status409Conflict")]
     [InlineData("GET /choice", ShopEndpoints.Suspended, "new ConflictError", "Status409Conflict")]
-    [InlineData("GET /choice", _Closed, "new ConflictError", "Status409Conflict")]
+    [InlineData("GET /choice", _Closed, "new ConflictError", ".ProducesErrorCodes(ShopErrors.Codes.Closed)")]
     [InlineData(
         "GET /group",
         ShopErrors.Codes.Payment.TooManyAttempts,
         "ShopErrors.Payment.TooManyAttempts",
-        "Status429TooManyRequests, ShopErrors.Codes.Payment.TooManyAttempts"
+        ".ProducesErrorCodes(ShopErrors.Codes.Payment.TooManyAttempts)"
     )]
     [InlineData(
         "GET /package-code",
@@ -183,6 +180,18 @@ public sealed class RequireErrorCodesTests : TestBase
             .And.NotContain("cannot follow")
             .And.NotContain("no code it reaches creates")
             .And.NotContain("SuspendedPricing");
+    }
+
+    [Fact]
+    public async Task should_name_the_status_of_a_code_created_as_another_kind_than_its_catalog_states()
+    {
+        await using var app = await _StartAsync(static app =>
+            app.MapGet("/renamed", static () => Error.NotFound(_Closed, "It is gone.").ToHttpResult())
+        );
+
+        _Failure(app)
+            .Should()
+            .Contain("Add .ProducesErrorCode(StatusCodes.Status404NotFound, ShopErrors.Codes.Closed).");
     }
 
     [Fact]
@@ -253,7 +262,7 @@ public sealed class RequireErrorCodesTests : TestBase
             .Contain("1 error code(s) an endpoint can answer but does not declare")
             .And.Contain(
                 $"GET /action: {_Closed} through ShopController.Get → ShopController._Check → ShopErrors.Closed. Add "
-                    + "[ProducesErrorCode(StatusCodes.Status409Conflict, ShopErrors.Codes.Closed)]."
+                    + "[ProducesErrorCode(ShopErrors.Codes.Closed)]."
             );
     }
 
@@ -262,8 +271,7 @@ public sealed class RequireErrorCodesTests : TestBase
     {
         await using var app = await _StartAsync(static app =>
             app.MapGet("/open", static () => Rules.Default.Code)
-                .ProducesErrorCode(StatusCodes.Status409Conflict, _Closed)
-                .ProducesErrorCode(StatusCodes.Status409Conflict, ShopErrors.Codes.SoldOut)
+                .ProducesErrorCodes(_Closed, ShopErrors.Codes.SoldOut)
                 .ProducesErrorCode(StatusCodes.Status409Conflict, ShopEndpoints.Suspended)
                 // The framework answers these, so the application's code cannot tell.
                 .ProducesErrorCode(StatusCodes.Status409Conflict, CommonErrorCodes.Conflict)

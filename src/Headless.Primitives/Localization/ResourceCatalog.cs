@@ -15,6 +15,40 @@ public enum ResourceCatalogKind
     Message = 1,
 }
 
+/// <summary>
+/// The kind a catalog gives an error code, <c>errors.&lt;kind&gt;.&lt;name&gt;</c>. It is the <see cref="Error"/> type
+/// the code is created with.
+/// </summary>
+public enum ResourceCatalogErrorKind
+{
+    /// <summary>An <see cref="InvalidRequestError"/>.</summary>
+    InvalidRequest = 0,
+
+    /// <summary>A <see cref="ValidationError"/>.</summary>
+    Validation = 1,
+
+    /// <summary>An <see cref="UnauthenticatedError"/>.</summary>
+    Unauthenticated = 2,
+
+    /// <summary>A <see cref="ForbiddenError"/>.</summary>
+    Forbidden = 3,
+
+    /// <summary>A <see cref="NotFoundError"/>.</summary>
+    NotFound = 4,
+
+    /// <summary>A <see cref="ConflictError"/>.</summary>
+    Conflict = 5,
+
+    /// <summary>A <see cref="PreconditionFailedError"/>.</summary>
+    PreconditionFailed = 6,
+
+    /// <summary>A <see cref="RateLimitedError"/>.</summary>
+    RateLimited = 7,
+
+    /// <summary>An <see cref="UnavailableError"/>.</summary>
+    Unavailable = 8,
+}
+
 #pragma warning disable CA1720 // Enum members directly name the declared wire scalar types in resource catalogs.
 /// <summary>The declared wire scalar type of an error parameter in a generated resource catalog.</summary>
 public enum ResourceCatalogParamType
@@ -78,6 +112,10 @@ public sealed record ResourceCatalogParam(string Name, ResourceCatalogParamType 
 /// Optional human-readable description declared in the neutral catalog's <c>@&lt;key&gt;.description</c> metadata,
 /// published into generated XML docs and OpenAPI wire-contract tables.
 /// </param>
+/// <param name="ErrorKind">
+/// The kind of an error code, or <see langword="null"/> when unknown (a hand-written catalog that leaves it out) or for
+/// a message entry.
+/// </param>
 public sealed record ResourceCatalogEntry(
     string Code,
     ResourceCatalogKind Kind,
@@ -86,7 +124,8 @@ public sealed record ResourceCatalogEntry(
     string Name,
     string Group,
     IReadOnlyList<ResourceCatalogParam>? Params = null,
-    string? Description = null
+    string? Description = null,
+    ResourceCatalogErrorKind? ErrorKind = null
 )
 {
     /// <summary>The declaring class and constant name, formatted as <c>{TypeName}.{Name}</c>.</summary>

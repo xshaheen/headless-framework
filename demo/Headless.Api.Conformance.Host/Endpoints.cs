@@ -244,7 +244,7 @@ public sealed class ProblemEndpoints : IEndpointGroup
             {
                 throw GeneralErrors.ConcurrencyFailure();
             })
-            .ProducesErrorCode(StatusCodes.Status409Conflict, GeneralErrors.Codes.ConcurrencyFailure);
+            .ProducesErrorCodes(GeneralErrors.Codes.ConcurrencyFailure);
 
         // 200 once per hour, then 429 with error.code g:rate_limited and Retry-After.
         problems.MapGet("/rate-limited", () => Results.Ok()).RequireRateLimiting(RateLimitPolicy);

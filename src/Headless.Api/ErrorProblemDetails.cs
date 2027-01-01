@@ -180,6 +180,25 @@ internal static class ErrorProblemDetails
         };
     }
 
+    /// <summary>The status of an error of <paramref name="kind"/>, for a caller that has the code and no error.</summary>
+    /// <returns>The status, or <see langword="null"/> for a kind this version does not know.</returns>
+    public static int? GetStatusCode(ResourceCatalogErrorKind kind)
+    {
+        return kind switch
+        {
+            ResourceCatalogErrorKind.InvalidRequest => StatusCodes.Status400BadRequest,
+            ResourceCatalogErrorKind.Validation => StatusCodes.Status422UnprocessableEntity,
+            ResourceCatalogErrorKind.Unauthenticated => StatusCodes.Status401Unauthorized,
+            ResourceCatalogErrorKind.Forbidden => StatusCodes.Status403Forbidden,
+            ResourceCatalogErrorKind.NotFound => StatusCodes.Status404NotFound,
+            ResourceCatalogErrorKind.Conflict => StatusCodes.Status409Conflict,
+            ResourceCatalogErrorKind.PreconditionFailed => StatusCodes.Status412PreconditionFailed,
+            ResourceCatalogErrorKind.RateLimited => StatusCodes.Status429TooManyRequests,
+            ResourceCatalogErrorKind.Unavailable => StatusCodes.Status503ServiceUnavailable,
+            _ => null,
+        };
+    }
+
     // A validator's failure carries a camelCase property path, so a key an endpoint wrote with nameof(...) answers under
     // the name the client already knows for that field. A rule returned without its field has no name to answer under:
     // the empty key keeps its code in the body instead of dropping it, and HF3007 reports the code that returned it.

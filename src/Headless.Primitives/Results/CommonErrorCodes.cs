@@ -65,20 +65,44 @@ internal sealed class CommonErrorCodesCatalog : IResourceCatalog
 
     public IReadOnlyList<ResourceCatalogEntry> Entries { get; } =
     [
-        _Entry(CommonErrorCodes.InvalidRequest, nameof(CommonErrorCodes.InvalidRequest)),
-        _Entry(CommonErrorCodes.Unauthenticated, nameof(CommonErrorCodes.Unauthenticated)),
-        _Entry(CommonErrorCodes.Forbidden, nameof(CommonErrorCodes.Forbidden)),
-        _Entry(CommonErrorCodes.NotFound, nameof(CommonErrorCodes.NotFound)),
-        _Entry(CommonErrorCodes.Conflict, nameof(CommonErrorCodes.Conflict)),
-        _Entry(CommonErrorCodes.PreconditionFailed, nameof(CommonErrorCodes.PreconditionFailed)),
-        _Entry(CommonErrorCodes.ValidationFailed, nameof(CommonErrorCodes.ValidationFailed)),
-        _Entry(CommonErrorCodes.RateLimited, nameof(CommonErrorCodes.RateLimited)),
-        _Entry(CommonErrorCodes.Unavailable, nameof(CommonErrorCodes.Unavailable)),
+        _Entry(
+            CommonErrorCodes.InvalidRequest,
+            nameof(CommonErrorCodes.InvalidRequest),
+            ResourceCatalogErrorKind.InvalidRequest
+        ),
+        _Entry(
+            CommonErrorCodes.Unauthenticated,
+            nameof(CommonErrorCodes.Unauthenticated),
+            ResourceCatalogErrorKind.Unauthenticated
+        ),
+        _Entry(CommonErrorCodes.Forbidden, nameof(CommonErrorCodes.Forbidden), ResourceCatalogErrorKind.Forbidden),
+        _Entry(CommonErrorCodes.NotFound, nameof(CommonErrorCodes.NotFound), ResourceCatalogErrorKind.NotFound),
+        _Entry(CommonErrorCodes.Conflict, nameof(CommonErrorCodes.Conflict), ResourceCatalogErrorKind.Conflict),
+        _Entry(
+            CommonErrorCodes.PreconditionFailed,
+            nameof(CommonErrorCodes.PreconditionFailed),
+            ResourceCatalogErrorKind.PreconditionFailed
+        ),
+        _Entry(
+            CommonErrorCodes.ValidationFailed,
+            nameof(CommonErrorCodes.ValidationFailed),
+            ResourceCatalogErrorKind.Validation
+        ),
+        _Entry(
+            CommonErrorCodes.RateLimited,
+            nameof(CommonErrorCodes.RateLimited),
+            ResourceCatalogErrorKind.RateLimited
+        ),
+        _Entry(
+            CommonErrorCodes.Unavailable,
+            nameof(CommonErrorCodes.Unavailable),
+            ResourceCatalogErrorKind.Unavailable
+        ),
     ];
 
     // The framework sends these codes without params, so the catalog declares none instead of leaving them unknown.
-    private static ResourceCatalogEntry _Entry(string code, string name)
+    private static ResourceCatalogEntry _Entry(string code, string name, ResourceCatalogErrorKind kind)
     {
-        return new(code, ResourceCatalogKind.Error, _Package, _TypeName, name, _Group, Params: []);
+        return new(code, ResourceCatalogKind.Error, _Package, _TypeName, name, _Group, Params: [], ErrorKind: kind);
     }
 }

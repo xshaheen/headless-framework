@@ -624,10 +624,10 @@ public void should_map_only_valid_endpoints()
 
 ### Undeclared error codes
 
-`RequireErrorCodes(assemblies)` compares the codes each endpoint declares, with `.ProducesErrorCode(...)` or `[ProducesErrorCode]`, with the codes its code can create. Pass every assembly of the application that maps endpoints, handles requests, or creates errors. It reads their compiled code and runs no endpoint, so the test needs no request per error. It does create the services it meets, once, in a scope of their own.
+`RequireErrorCodes(assemblies)` compares the codes each endpoint declares, with `.ProducesErrorCodes(...)`, `.ProducesErrorCode(...)`, or `[ProducesErrorCode]`, with the codes its code can create. Pass every assembly of the application that maps endpoints, handles requests, or creates errors. It reads their compiled code and runs no endpoint, so the test needs no request per error. It does create the services it meets, once, in a scope of their own.
 
 ```text
-POST /orders: order:closed through PlaceOrderHandler.Handle → Order.Place → OrderErrors.Closed. Add .ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.Closed).
+POST /orders: order:closed through PlaceOrderHandler.Handle → Order.Place → OrderErrors.Closed. Add .ProducesErrorCodes(OrderErrors.Codes.Closed).
 ```
 
 From an endpoint or an MVC action it follows calls, lambdas, async methods, and iterators. It also follows an interface to the type the host registers, a sent request to its handler and to the application's `IRequestBehavior` types, and a created domain event to its handlers.
@@ -665,7 +665,7 @@ It reports more than a client gets where only running the code would tell:
 - Each keyed registration of a service counts, whichever key the code asks for. So does each type of the application that implements a service the host cannot create outside a request.
 - A type that followed code creates counts wherever an interface it implements is called. Inside a decorator, each implementation of the decorated interface counts.
 
-**Verify:** remove one `.ProducesErrorCode(...)`, and expect the test to fail naming the endpoint, the code, and the path to it.
+**Verify:** remove one `.ProducesErrorCodes(...)`, and expect the test to fail naming the endpoint, the code, and the path to it.
 
 ### Request binding
 

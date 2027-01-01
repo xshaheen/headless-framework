@@ -528,12 +528,12 @@ public sealed class OrderEndpoints : IEndpointGroup
             .MapPost<PlaceOrder>("/")
             .Created((OrderView order) => $"/orders/{order.Id}")
             .RequirePermission(OrderPermissions.Place)
-            .ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.DuplicateReference);
+            .ProducesErrorCodes(OrderErrors.Codes.DuplicateReference);
 
         orders
             .MapGet<GetOrder>("/{id:guid}")
             .RequirePermission(OrderPermissions.View)
-            .ProducesErrorCode(StatusCodes.Status404NotFound, OrderErrors.Codes.NotFound);
+            .ProducesErrorCodes(OrderErrors.Codes.NotFound);
     }
 }
 ```
@@ -546,7 +546,7 @@ public sealed class OrderEndpoints : IEndpointGroup
 
 - It answers 200 with a `Result<T>` value, or 204. Chain `.Created(...)` for 201, `.Accepted()` for 202.
 - Give every endpoint a permission. Only a test finds one without: see [Test it](#test-it). One that any signed-in user may call takes `.RequireAuthorization().ExemptFromPermissions("<reason>")` instead.
-- Declare each conflict and not-found code with `ProducesErrorCode`. Validation codes need none.
+- Declare each conflict and not-found code with `ProducesErrorCodes`. The catalog gives its status. Validation codes need none.
 
 ### A domain event
 

@@ -60,7 +60,7 @@ app.MapScalarOpenApi();
   - A description already set by an attribute or by the native XML-comment generator wins.
 - Reference `Microsoft.AspNetCore.OpenApi` directly in a project that calls `AddOpenApi(...)`. With only a transitive reference the build fails with CS9137 (interceptors not enabled), because the package's build targets do not flow transitively.
 - Set a stable operation id with `WithOperationId(...)` or `[OperationId(...)]`, never with `WithName`. An endpoint name must be unique across the app, so a repeated `WithName` fails every request, and it cannot repeat across surface documents. See [Operation ids](#operation-ids).
-- Declare each error code your endpoint answers with `.ProducesErrorCode(StatusCodes.Status409Conflict, MyErrors.Codes.X)` or `[ProducesErrorCode(StatusCodes.Status409Conflict, MyErrors.Codes.X)]`, never only in a description. A generated client reads codes from `x-headless-problem-codes`; a code in prose is invisible to it. See [Client semantics extensions](#client-semantics-extensions).
+- Declare each error code your endpoint answers with `.ProducesErrorCodes(MyErrors.Codes.X)` or `[ProducesErrorCode(MyErrors.Codes.X)]`, never only in a description. A generated client reads codes from `x-headless-problem-codes`; a code in prose is invisible to it. See [Client semantics extensions](#client-semantics-extensions).
 - Headless ships no Swagger UI. Use `MapScalarOpenApi()` or any UI that reads `/openapi/{documentName}.json`.
 
 ## Core Concepts
@@ -450,22 +450,29 @@ builder.Services.ConfigureHeadlessOpenApi(options =>
 );
 ```
 
-Declare the error codes and HTTP statuses your own handler or services answer so a generated client can branch on them per operation. The declaration is optional: the root table already lists every catalog code. A status the operation does not document yet is added as a typed problem response:
+Declare the error codes your own handler or services answer so a generated client can branch on them per operation. The declaration is optional: the root table already lists every catalog code. A code of a catalog needs no status, because the kind its key states gives it: `errors.conflict.out_of_stock` answers 409. A status the operation does not document yet is added as a typed problem response:
 
 ```csharp
 // Minimal API: on the endpoint or its route group.
 app.MapPost("/orders", CreateOrder)
-    .ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.OutOfStock)
-    .ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.PriceChanged)
-    .ProducesErrorCode(StatusCodes.Status422UnprocessableEntity, OrderErrors.Codes.PriceChanged);
+    .ProducesErrorCodes(OrderErrors.Codes.OutOfStock, OrderErrors.Codes.PriceChanged)
+    // MapError answers this code with 423, not with the status of its kind.
+    .ProducesErrorCode(StatusCodes.Status423Locked, OrderErrors.Codes.Frozen);
 
-// MVC: on the action or the controller, once per status/code pair.
+// MVC: on the action or the controller, once per code.
 [HttpPost]
-[ProducesErrorCode(StatusCodes.Status409Conflict, OrderErrors.Codes.OutOfStock)]
+[ProducesErrorCode(OrderErrors.Codes.OutOfStock)]
 public IActionResult Create(CreateOrderRequest request) => Ok();
 ```
 
-`ProducesErrorCodeAttribute` (`Headless.Api.Abstractions`) throws `ArgumentOutOfRangeException` when `statusCode` is outside 400 to 599 and `ArgumentException` when `code` is empty or whitespace.
+Name the status with `ProducesErrorCode(status, code)` in two cases only:
+
+- The application answers the code with another status than its kind, through `MapError` or a response it writes itself.
+- No catalog has the code, or a hand-written one leaves out its `ErrorKind`.
+
+Building the document throws `InvalidOperationException`, which names the endpoint and the code, when a code without a status has no catalog kind, or two catalogs give it different ones. For a catalog in an assembly the tables do not discover, add that assembly to `ErrorCodeAssemblies` as above.
+
+`ProducesErrorCodeAttribute` (`Headless.Api.Abstractions`) has a `null` `StatusCode` when the declaration leaves it to the catalog. It throws `ArgumentOutOfRangeException` when `statusCode` is outside 400 to 599 and `ArgumentException` when `code` is empty or whitespace.
 
 To fail a test when an endpoint answers a code it does not declare, call `EndpointAssertions.ShouldBeValid` with `RequireErrorCodes`. See [Undeclared error codes](testing.md#undeclared-error-codes).
 
