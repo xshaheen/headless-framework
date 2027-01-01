@@ -49,6 +49,10 @@ public sealed class HiddenBlockFailureAnalyzerTests : TestBase
     [InlineData(
         "Task M(bool ok) => factory.RunAsync(ct => new ValueTask<SqliteConnection>(connection), (unit, open, ct) => Task.FromResult(Answer(ok)));"
     )]
+    // The conversion of a result returns the union.
+    [InlineData(
+        "Task M(Result result) => factory.RunAsync(connection, (unit, ct) => Task.FromResult(result.ToHttpResult()));"
+    )]
     // An application's own wrapper takes the same block.
     [InlineData("Task M(bool ok) => InUnitAsync(unit => Task.FromResult(Answer(ok)));")]
     [InlineData("Task M(bool ok) => InUnitAsync(unit => new ValueTask<Results<Ok, ApiErrorHttpResult>>(Answer(ok)));")]
@@ -63,8 +67,6 @@ public sealed class HiddenBlockFailureAnalyzerTests : TestBase
     [InlineData("Result")]
     [InlineData("Result<int>")]
     [InlineData("ApiErrorHttpResult")]
-    [InlineData("ApiHttpResult")]
-    [InlineData("ApiHttpResult<int>")]
     [InlineData("int")]
     // Its value can be a Headless result, which the unit reads.
     [InlineData("IResult")]

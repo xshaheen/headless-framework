@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Mediator;
 using Headless.Primitives;
+using Microsoft.AspNetCore.Http.HttpResults;
 
 namespace Headless.Api;
 
@@ -25,7 +26,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static async Task<ApiHttpResult> DispatchAsync(
+    public static async Task<Results<NoContent, ApiErrorHttpResult>> DispatchAsync(
         this ISender sender,
         IRequest<Result>? request,
         CancellationToken cancellationToken = default
@@ -35,7 +36,7 @@ public static class HeadlessSenderExtensions
 
         if (request is null)
         {
-            return new ApiHttpResult(Error.InvalidRequest());
+            return Error.InvalidRequest().ToHttpResult();
         }
 
         var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);
@@ -53,7 +54,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static async Task<ApiHttpResult<T>> DispatchAsync<T>(
+    public static async Task<Results<Ok<T>, ApiErrorHttpResult>> DispatchAsync<T>(
         this ISender sender,
         IRequest<Result<T>>? request,
         CancellationToken cancellationToken = default
@@ -64,7 +65,7 @@ public static class HeadlessSenderExtensions
 
         if (request is null)
         {
-            return new ApiHttpResult<T>(Error.InvalidRequest());
+            return Error.InvalidRequest().ToHttpResult();
         }
 
         var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);
@@ -83,7 +84,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static async Task<ApiCreatedHttpResult<T>> DispatchCreatedAsync<T>(
+    public static async Task<Results<Created<T>, ApiErrorHttpResult>> DispatchCreatedAsync<T>(
         this ISender sender,
         IRequest<Result<T>>? request,
         Func<T, string> location,
@@ -96,7 +97,7 @@ public static class HeadlessSenderExtensions
 
         if (request is null)
         {
-            return new ApiCreatedHttpResult<T>(Error.InvalidRequest());
+            return Error.InvalidRequest().ToHttpResult();
         }
 
         var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);
@@ -114,7 +115,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static Task<ApiAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
+    public static Task<Results<Accepted<T>, ApiErrorHttpResult>> DispatchAcceptedAsync<T>(
         this ISender sender,
         IRequest<Result<T>>? request,
         CancellationToken cancellationToken = default
@@ -137,7 +138,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static Task<ApiAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
+    public static Task<Results<Accepted<T>, ApiErrorHttpResult>> DispatchAcceptedAsync<T>(
         this ISender sender,
         IRequest<Result<T>>? request,
         Func<T, string> location,
@@ -160,7 +161,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static Task<ApiAcceptedHttpResult> DispatchAcceptedAsync(
+    public static Task<Results<Accepted, ApiErrorHttpResult>> DispatchAcceptedAsync(
         this ISender sender,
         IRequest<Result>? request,
         CancellationToken cancellationToken = default
@@ -181,7 +182,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static Task<ApiAcceptedHttpResult> DispatchAcceptedAsync(
+    public static Task<Results<Accepted, ApiErrorHttpResult>> DispatchAcceptedAsync(
         this ISender sender,
         IRequest<Result>? request,
         string location,
@@ -194,7 +195,7 @@ public static class HeadlessSenderExtensions
         return _DispatchAcceptedAsync(sender, request, location, cancellationToken);
     }
 
-    private static async Task<ApiAcceptedHttpResult<T>> _DispatchAcceptedAsync<T>(
+    private static async Task<Results<Accepted<T>, ApiErrorHttpResult>> _DispatchAcceptedAsync<T>(
         ISender sender,
         IRequest<Result<T>>? request,
         Func<T, string>? location,
@@ -204,7 +205,7 @@ public static class HeadlessSenderExtensions
     {
         if (request is null)
         {
-            return new ApiAcceptedHttpResult<T>(Error.InvalidRequest());
+            return Error.InvalidRequest().ToHttpResult();
         }
 
         var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);
@@ -212,7 +213,7 @@ public static class HeadlessSenderExtensions
         return location is null ? result.ToAcceptedHttpResult() : result.ToAcceptedHttpResult(location);
     }
 
-    private static async Task<ApiAcceptedHttpResult> _DispatchAcceptedAsync(
+    private static async Task<Results<Accepted, ApiErrorHttpResult>> _DispatchAcceptedAsync(
         ISender sender,
         IRequest<Result>? request,
         string? location,
@@ -221,7 +222,7 @@ public static class HeadlessSenderExtensions
     {
         if (request is null)
         {
-            return new ApiAcceptedHttpResult(Error.InvalidRequest());
+            return Error.InvalidRequest().ToHttpResult();
         }
 
         var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);

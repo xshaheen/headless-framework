@@ -12,7 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Extensions;
 
-public sealed class ApiHttpResultExecutionTests : TestBase
+public sealed class ResultHttpResultExecutionTests : TestBase
 {
     [Fact]
     public async Task should_write_the_value_as_200_json_on_success()
@@ -128,9 +128,9 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         await result.ExecuteAsync(httpContext);
 
         // then
-        result.Location.Should().Be("/items/a1");
-        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status201Created);
-        ((IValueHttpResult)result).Value.Should().Be(new Item("a1", "Pen"));
+        ((Created<Item>)result.Result).Location.Should().Be("/items/a1");
+        ((IStatusCodeHttpResult)result.Result).StatusCode.Should().Be(StatusCodes.Status201Created);
+        ((IValueHttpResult)result.Result).Value.Should().Be(new Item("a1", "Pen"));
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status201Created);
         httpContext.Response.Headers.Location.ToString().Should().Be("/items/a1");
         var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
@@ -157,9 +157,8 @@ public sealed class ApiHttpResultExecutionTests : TestBase
 
         // then
         locationCalls.Should().Be(0);
-        result.Location.Should().BeNull();
-        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
-        ((IValueHttpResult)result).Value.Should().BeNull();
+        ((IStatusCodeHttpResult)result.Result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
+        result.Result.Should().BeOfType<ApiErrorHttpResult>();
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status404NotFound);
         httpContext.Response.Headers.Location.Should().BeEmpty();
     }
@@ -188,7 +187,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
 
         // when
         _ = RequestDelegateFactory.Create(
-            (Func<ApiCreatedHttpResult<Item>>)_CreatedEndpoint,
+            (Func<Results<Created<Item>, ApiErrorHttpResult>>)_CreatedEndpoint,
             new RequestDelegateFactoryOptions { EndpointBuilder = builder }
         );
 
@@ -214,9 +213,9 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         await result.ExecuteAsync(httpContext);
 
         // then
-        result.Location.Should().BeNull();
-        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status202Accepted);
-        ((IValueHttpResult)result).Value.Should().Be(new Item("j1", "Export"));
+        ((Accepted<Item>)result.Result).Location.Should().BeNull();
+        ((IStatusCodeHttpResult)result.Result).StatusCode.Should().Be(StatusCodes.Status202Accepted);
+        ((IValueHttpResult)result.Result).Value.Should().Be(new Item("j1", "Export"));
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status202Accepted);
         httpContext.Response.Headers.Location.Should().BeEmpty();
         var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
@@ -235,7 +234,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         await result.ExecuteAsync(httpContext);
 
         // then
-        result.Location.Should().Be("/jobs/j1");
+        ((Accepted<Item>)result.Result).Location.Should().Be("/jobs/j1");
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status202Accepted);
         httpContext.Response.Headers.Location.ToString().Should().Be("/jobs/j1");
     }
@@ -260,8 +259,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
 
         // then
         locationCalls.Should().Be(0);
-        result.Location.Should().BeNull();
-        ((IValueHttpResult)result).Value.Should().BeNull();
+        result.Result.Should().BeOfType<ApiErrorHttpResult>();
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status409Conflict);
         httpContext.Response.Headers.Location.Should().BeEmpty();
     }
@@ -283,7 +281,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         bareContext.Response.StatusCode.Should().Be(StatusCodes.Status202Accepted);
         bareContext.Response.Body.Length.Should().Be(0);
         bareContext.Response.Headers.Location.Should().BeEmpty();
-        located.Location.Should().Be("/jobs/j1");
+        ((Accepted)located.Result).Location.Should().Be("/jobs/j1");
         locatedContext.Response.StatusCode.Should().Be(StatusCodes.Status202Accepted);
         locatedContext.Response.Body.Length.Should().Be(0);
         locatedContext.Response.Headers.Location.ToString().Should().Be("/jobs/j1");
@@ -303,8 +301,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         await result.ExecuteAsync(httpContext);
 
         // then
-        result.Location.Should().BeNull();
-        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
+        ((IStatusCodeHttpResult)result.Result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status404NotFound);
         httpContext.Response.Headers.Location.Should().BeEmpty();
     }
@@ -334,11 +331,11 @@ public sealed class ApiHttpResultExecutionTests : TestBase
 
         // when
         _ = RequestDelegateFactory.Create(
-            (Func<ApiAcceptedHttpResult<Item>>)_AcceptedEndpoint,
+            (Func<Results<Accepted<Item>, ApiErrorHttpResult>>)_AcceptedEndpoint,
             new RequestDelegateFactoryOptions { EndpointBuilder = valued }
         );
         _ = RequestDelegateFactory.Create(
-            (Func<ApiAcceptedHttpResult>)_AcceptedUnitEndpoint,
+            (Func<Results<Accepted, ApiErrorHttpResult>>)_AcceptedUnitEndpoint,
             new RequestDelegateFactoryOptions { EndpointBuilder = unit }
         );
 
@@ -373,7 +370,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         // when
         var statuses = errors.Select(error => ((IStatusCodeHttpResult)error.ToHttpResult()).StatusCode);
         var resultStatuses = errors.Select(error =>
-            ((IStatusCodeHttpResult)Result.Failure(error).ToHttpResult()).StatusCode
+            ((IStatusCodeHttpResult)Result.Failure(error).ToHttpResult().Result).StatusCode
         );
 
         // then - an error the framework does not know reports no status before it executes: the application may map
@@ -438,15 +435,14 @@ public sealed class ApiHttpResultExecutionTests : TestBase
     }
 
     [Fact]
-    public void should_report_the_error_of_every_converted_failure()
+    public void should_answer_every_converted_failure_with_its_own_error()
     {
         // given
         var error = Error.Conflict("Taken.");
         var failure = Result<Item>.Failure(error);
 
-        object[] converted =
+        INestedHttpResult[] converted =
         [
-            error.ToHttpResult(),
             Result.Failure(error).ToHttpResult(),
             Result.Failure(error).ToAcceptedHttpResult(),
             failure.ToHttpResult(),
@@ -454,46 +450,26 @@ public sealed class ApiHttpResultExecutionTests : TestBase
             failure.ToAcceptedHttpResult(),
         ];
 
-        // when & then - code that receives any value, such as a transaction runner, sees the failure
-        foreach (var value in converted)
+        // when & then
+        foreach (var union in converted)
         {
-            var outcome = value.Should().BeAssignableTo<IResultOutcome>().Subject;
-            outcome.IsSuccess.Should().BeFalse();
-            outcome.TryGetError(out var reported).Should().BeTrue();
-            reported.Should().BeSameAs(error);
+            union.Result.Should().BeOfType<ApiErrorHttpResult>().Which.Error.Should().BeSameAs(error);
         }
     }
 
     [Fact]
-    public void should_report_no_error_for_every_converted_success()
+    public void should_report_the_error_to_code_that_receives_any_value()
     {
         // given
-        var success = (Result<Item>)new Item("a1", "Pen");
+        var error = Error.Conflict("Taken.");
 
-        object[] converted =
-        [
-            Result.Success.ToHttpResult(),
-            Result.Success.ToAcceptedHttpResult(),
-            success.ToHttpResult(),
-            success.ToCreatedHttpResult(item => item.Id),
-            success.ToAcceptedHttpResult(),
-        ];
+        // when
+        var outcome = (IResultOutcome)error.ToHttpResult();
 
-        // when & then
-        foreach (var value in converted)
-        {
-            var outcome = value.Should().BeAssignableTo<IResultOutcome>().Subject;
-            outcome.IsSuccess.Should().BeTrue();
-            outcome.TryGetError(out var reported).Should().BeFalse();
-            reported.Should().BeNull();
-        }
-    }
-
-    [Fact]
-    public void should_reuse_one_instance_for_a_success_that_carries_nothing()
-    {
-        Result.Success.ToHttpResult().Should().BeSameAs(Result.Success.ToHttpResult());
-        Result.Success.ToAcceptedHttpResult().Should().BeSameAs(Result.Success.ToAcceptedHttpResult());
+        // then
+        outcome.IsSuccess.Should().BeFalse();
+        outcome.TryGetError(out var reported).Should().BeTrue();
+        reported.Should().BeSameAs(error);
     }
 
     [Fact]
@@ -534,11 +510,11 @@ public sealed class ApiHttpResultExecutionTests : TestBase
 
     private sealed record QuotaExceededError() : CustomError("item:quota_exceeded", "The monthly quota is used up.");
 
-    private static ApiCreatedHttpResult<Item> _CreatedEndpoint() => throw new NotSupportedException();
+    private static Results<Created<Item>, ApiErrorHttpResult> _CreatedEndpoint() => throw new NotSupportedException();
 
-    private static ApiAcceptedHttpResult<Item> _AcceptedEndpoint() => throw new NotSupportedException();
+    private static Results<Accepted<Item>, ApiErrorHttpResult> _AcceptedEndpoint() => throw new NotSupportedException();
 
-    private static ApiAcceptedHttpResult _AcceptedUnitEndpoint() => throw new NotSupportedException();
+    private static Results<Accepted, ApiErrorHttpResult> _AcceptedUnitEndpoint() => throw new NotSupportedException();
 
     public sealed record Item(string Id, string Name);
 }

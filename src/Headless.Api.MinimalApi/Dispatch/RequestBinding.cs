@@ -2,6 +2,7 @@
 
 using System.Reflection;
 using Headless.Mediator;
+using Headless.Primitives;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -159,7 +160,7 @@ internal sealed class RequestBinding
             endpoint.FilterFactories.Insert(0, static (_, next) =>
                 context =>
                     context.HttpContext.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody != true
-                        ? ValueTask.FromResult<object?>(ApiHttpResult.MalformedRequest)
+                        ? ValueTask.FromResult<object?>(Error.InvalidRequest().ToHttpResult())
                         : next(context)
             )
         );

@@ -326,7 +326,7 @@ For a document that feeds NSwag or `typescript-fetch`, set `ProblemResponseRange
 
 An entry the operation already has keeps its own description. A header the handler binds is reused and becomes required only when the metadata requires it. A declared response or response header is not replaced. `.RequireIdempotencyKey()` and `.WithIdempotency(...)` attach this metadata, so an idempotent endpoint documents its key header and rejections. See [Headless.Idempotency.ResponseReplay](idempotency.md#headlessidempotencyresponsereplay). A controller action renders the metadata a `MapControllers()` convention attaches (`MapControllers().WithMetadata(...)`, `.RequireIdempotencyKey()`) as well as its attributes.
 
-**A converted `Result<T>` or `Result` publishes only its success response.** The types with a `T` publish 200, 201, or 202 with `T`. The types without one publish 204, or 202 with no body. It applies to endpoints that return `ApiHttpResult<T>`, `ApiHttpResult`, `ApiCreatedHttpResult<T>`, `ApiAcceptedHttpResult<T>`, or `ApiAcceptedHttpResult`.
+**A converted `Result<T>` or `Result` publishes only its success response.** The types with a `T` publish 200, 201, or 202 with `T`. The types without one publish 204, or 202 with no body. They are `Results<Ok<T>, ApiErrorHttpResult>` and its `NoContent`, `Created<T>`, `Accepted<T>`, and `Accepted` forms, and `ApiErrorHttpResult` publishes nothing by itself.
 
 Their error responses come from the transformers like any other operation's, so an anonymous endpoint lists no 401 or 403.
 

@@ -5,6 +5,7 @@ using Headless.Mediator;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 
@@ -26,13 +27,13 @@ public static partial class HeadlessRequestEndpointRouteBuilderExtensions
                 CancellationToken cancellationToken
             ) =>
                 _IsMissingBody(request, httpContext)
-                    ? Task.FromResult(new ApiCreatedHttpResult<T>(Error.InvalidRequest()))
+                    ? Task.FromResult<Results<Created<T>, ApiErrorHttpResult>>(Error.InvalidRequest().ToHttpResult())
                     : sender.DispatchCreatedAsync(_As<TRequest, T>(request), location, cancellationToken)
             : ([AsParameters] TRequest request, [FromServices] ISender sender, CancellationToken cancellationToken) =>
                 sender.DispatchCreatedAsync(_As<TRequest, T>(request), location, cancellationToken);
     }
 
-    internal static Task<ApiHttpResult<T>> FromParameters<TRequest, T>(
+    internal static Task<Results<Ok<T>, ApiErrorHttpResult>> FromParameters<TRequest, T>(
         [AsParameters] TRequest request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -40,7 +41,7 @@ public static partial class HeadlessRequestEndpointRouteBuilderExtensions
         where TRequest : IBaseRequest
         where T : notnull => sender.DispatchAsync(_As<TRequest, T>(request), cancellationToken);
 
-    internal static Task<ApiHttpResult> FromParameters<TRequest>(
+    internal static Task<Results<NoContent, ApiErrorHttpResult>> FromParameters<TRequest>(
         [AsParameters] TRequest request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -49,7 +50,7 @@ public static partial class HeadlessRequestEndpointRouteBuilderExtensions
 
     // EmptyBodyBehavior.Allow binds an empty body as null for reference types and default(T) for value types
     // without reading the stream; checking CanHaveBody ensures value-type requests also answer 400 ProblemDetails.
-    internal static Task<ApiHttpResult<T>> FromBody<TRequest, T>(
+    internal static Task<Results<Ok<T>, ApiErrorHttpResult>> FromBody<TRequest, T>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
         HttpContext httpContext,
         [FromServices] ISender sender,
@@ -59,11 +60,11 @@ public static partial class HeadlessRequestEndpointRouteBuilderExtensions
         where T : notnull
     {
         return _IsMissingBody(request, httpContext)
-            ? Task.FromResult(new ApiHttpResult<T>(Error.InvalidRequest()))
+            ? Task.FromResult<Results<Ok<T>, ApiErrorHttpResult>>(Error.InvalidRequest().ToHttpResult())
             : sender.DispatchAsync(_As<TRequest, T>(request), cancellationToken);
     }
 
-    internal static Task<ApiHttpResult> FromBody<TRequest>(
+    internal static Task<Results<NoContent, ApiErrorHttpResult>> FromBody<TRequest>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
         HttpContext httpContext,
         [FromServices] ISender sender,
@@ -72,7 +73,7 @@ public static partial class HeadlessRequestEndpointRouteBuilderExtensions
         where TRequest : IBaseRequest
     {
         return _IsMissingBody(request, httpContext)
-            ? Task.FromResult(new ApiHttpResult(Error.InvalidRequest()))
+            ? Task.FromResult<Results<NoContent, ApiErrorHttpResult>>(Error.InvalidRequest().ToHttpResult())
             : sender.DispatchAsync((IRequest<Result>)request, cancellationToken);
     }
 

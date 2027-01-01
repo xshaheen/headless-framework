@@ -5,6 +5,7 @@ using Headless.Context;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
@@ -32,9 +33,9 @@ public sealed class ResultExtensionsTests : TestBase
         var builder = _CreateEndpointBuilder();
         Delegate endpoint = endpointKind switch
         {
-            "valued" => (Func<ApiHttpResult<string>>)_GenericEndpoint,
-            "unit" => (Func<ApiHttpResult>)_UnitEndpoint,
-            "async-valued" => (Func<Task<ApiHttpResult<string>>>)_GenericAsyncEndpoint,
+            "valued" => (Func<Results<Ok<string>, ApiErrorHttpResult>>)_GenericEndpoint,
+            "unit" => (Func<Results<NoContent, ApiErrorHttpResult>>)_UnitEndpoint,
+            "async-valued" => (Func<Task<Results<Ok<string>, ApiErrorHttpResult>>>)_GenericAsyncEndpoint,
             _ => throw new ArgumentOutOfRangeException(nameof(endpointKind), endpointKind, message: null),
         };
 
@@ -100,7 +101,7 @@ public sealed class ResultExtensionsTests : TestBase
         var error = new ConflictError("test:error", "Test error message");
 
         // when
-        IResult httpResult = (hasValue, isSuccess) switch
+        INestedHttpResult httpResult = (hasValue, isSuccess) switch
         {
             (true, true) => ((Result<string>)"test-value").ToHttpResult(),
             (true, false) => Result<string>.Failure(error).ToHttpResult(),
@@ -109,12 +110,18 @@ public sealed class ResultExtensionsTests : TestBase
         };
 
         // then
-        httpResult.Should().BeOfType(hasValue ? typeof(ApiHttpResult<string>) : typeof(ApiHttpResult));
-        ((IStatusCodeHttpResult)httpResult).StatusCode.Should().Be(expectedStatus);
+        httpResult
+            .Should()
+            .BeOfType(
+                hasValue
+                    ? typeof(Results<Ok<string>, ApiErrorHttpResult>)
+                    : typeof(Results<NoContent, ApiErrorHttpResult>)
+            );
+        ((IStatusCodeHttpResult)httpResult.Result).StatusCode.Should().Be(expectedStatus);
 
         if (hasValue && isSuccess)
         {
-            ((IValueHttpResult)httpResult).Value.Should().Be("test-value");
+            ((IValueHttpResult)httpResult.Result).Value.Should().Be("test-value");
         }
     }
 
@@ -362,11 +369,12 @@ public sealed class ResultExtensionsTests : TestBase
         );
     }
 
-    private static ApiHttpResult<string> _GenericEndpoint() => throw new NotSupportedException();
+    private static Results<Ok<string>, ApiErrorHttpResult> _GenericEndpoint() => throw new NotSupportedException();
 
-    private static Task<ApiHttpResult<string>> _GenericAsyncEndpoint() => throw new NotSupportedException();
+    private static Task<Results<Ok<string>, ApiErrorHttpResult>> _GenericAsyncEndpoint() =>
+        throw new NotSupportedException();
 
-    private static ApiHttpResult _UnitEndpoint() => throw new NotSupportedException();
+    private static Results<NoContent, ApiErrorHttpResult> _UnitEndpoint() => throw new NotSupportedException();
 
     #endregion
 
