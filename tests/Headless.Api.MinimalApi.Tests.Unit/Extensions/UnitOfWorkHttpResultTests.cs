@@ -11,8 +11,9 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests.Extensions;
 
 /// <summary>
-/// A block that answers with a Headless HTTP result rolls back on its failure, as one that returns the
-/// <see cref="Result"/> does. <c>Results&lt;...&gt;</c> hides the failure, and is a build error (HF3003).
+/// A block that answers with an <see cref="ApiErrorHttpResult"/> rolls back, as one that returns the failed
+/// <see cref="Result"/> does. <c>Results&lt;...&gt;</c>, which the conversions of a result return, hides the failure, and
+/// the build reports it (HF3003).
 /// </summary>
 public sealed class UnitOfWorkHttpResultTests : TestBase
 {
@@ -25,18 +26,6 @@ public sealed class UnitOfWorkHttpResultTests : TestBase
     }
 
     [Fact]
-    public async Task should_roll_back_when_the_block_returns_a_failed_result_as_a_response()
-    {
-        (await _CountAfterAsync(() => Result.Failure(_Refused).ToHttpResult())).Should().Be(0);
-        (await _CountAfterAsync(() => Result<int>.Failure(_Refused).ToHttpResult())).Should().Be(0);
-        (await _CountAfterAsync(() => Result<int>.Failure(_Refused).ToAcceptedHttpResult())).Should().Be(0);
-        (await _CountAfterAsync(() => Result.Failure(_Refused).ToAcceptedHttpResult())).Should().Be(0);
-        (await _CountAfterAsync(() => Result<int>.Failure(_Refused).ToCreatedHttpResult(static id => $"/{id}")))
-            .Should()
-            .Be(0);
-    }
-
-    [Fact]
     public async Task should_roll_back_when_the_error_response_is_declared_as_the_interface()
     {
         (await _CountAfterAsync<IResult>(() => _Refused.ToHttpResult())).Should().Be(0);
@@ -45,8 +34,6 @@ public sealed class UnitOfWorkHttpResultTests : TestBase
     [Fact]
     public async Task should_commit_when_the_block_returns_a_success_response()
     {
-        (await _CountAfterAsync(() => Result.Success.ToHttpResult())).Should().Be(1);
-        (await _CountAfterAsync(() => ((Result<int>)5).ToHttpResult())).Should().Be(1);
         (await _CountAfterAsync<IResult>(() => TypedResults.NoContent())).Should().Be(1);
     }
 

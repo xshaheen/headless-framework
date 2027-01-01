@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
 
 namespace Headless.Api;
 
@@ -28,6 +29,8 @@ namespace Headless.Api;
 /// <remarks>
 /// The conversions build the problem body when the result executes, from the request's
 /// <see cref="IProblemDetailsCreator"/>, so an endpoint returns them without injecting the creator.
+/// A <c>Results&lt;...&gt;</c> union does not show its error to a unit of work: return the <see cref="Result"/> from the
+/// block, and convert it after the unit ends.
 /// </remarks>
 public static class ResultExtensions
 {
@@ -38,9 +41,9 @@ public static class ResultExtensions
     /// <param name="result">The result to convert.</param>
     /// <returns>An OpenAPI-aware HTTP result representing the response.</returns>
     /// <exception cref="InvalidOperationException"><paramref name="result"/> was never assigned.</exception>
-    public static ApiHttpResult ToHttpResult(this Result result)
+    public static Results<NoContent, ApiErrorHttpResult> ToHttpResult(this Result result)
     {
-        return result.TryGetError(out var error) ? new ApiHttpResult(error) : ApiHttpResult.NoContent;
+        return result.TryGetError(out var error) ? error.ToHttpResult() : TypedResults.NoContent();
     }
 
     /// <summary>
@@ -51,12 +54,10 @@ public static class ResultExtensions
     /// <param name="result">The result to convert.</param>
     /// <returns>An OpenAPI-aware HTTP result representing the response.</returns>
     /// <exception cref="InvalidOperationException"><paramref name="result"/> was never assigned.</exception>
-    public static ApiHttpResult<T> ToHttpResult<T>(this Result<T> result)
+    public static Results<Ok<T>, ApiErrorHttpResult> ToHttpResult<T>(this Result<T> result)
         where T : notnull
     {
-        return result.TryGetValue(out var value, out var error)
-            ? new ApiHttpResult<T>(value)
-            : new ApiHttpResult<T>(error);
+        return result.TryGetValue(out var value, out var error) ? TypedResults.Ok(value) : error.ToHttpResult();
     }
 
     /// <summary>
@@ -69,14 +70,17 @@ public static class ResultExtensions
     /// <returns>An OpenAPI-aware HTTP result representing the response.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="location"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="result"/> was never assigned.</exception>
-    public static ApiCreatedHttpResult<T> ToCreatedHttpResult<T>(this Result<T> result, Func<T, string> location)
+    public static Results<Created<T>, ApiErrorHttpResult> ToCreatedHttpResult<T>(
+        this Result<T> result,
+        Func<T, string> location
+    )
         where T : notnull
     {
         Argument.IsNotNull(location);
 
         return result.TryGetValue(out var value, out var error)
-            ? new ApiCreatedHttpResult<T>(value, location(value))
-            : new ApiCreatedHttpResult<T>(error);
+            ? TypedResults.Created(location(value), value)
+            : error.ToHttpResult();
     }
 
     /// <summary>
@@ -87,12 +91,12 @@ public static class ResultExtensions
     /// <param name="result">The result to convert.</param>
     /// <returns>An OpenAPI-aware HTTP result representing the response.</returns>
     /// <exception cref="InvalidOperationException"><paramref name="result"/> was never assigned.</exception>
-    public static ApiAcceptedHttpResult<T> ToAcceptedHttpResult<T>(this Result<T> result)
+    public static Results<Accepted<T>, ApiErrorHttpResult> ToAcceptedHttpResult<T>(this Result<T> result)
         where T : notnull
     {
         return result.TryGetValue(out var value, out var error)
-            ? new ApiAcceptedHttpResult<T>(value, location: null)
-            : new ApiAcceptedHttpResult<T>(error);
+            ? TypedResults.Accepted((string?)null, value)
+            : error.ToHttpResult();
     }
 
     /// <summary>
@@ -105,14 +109,17 @@ public static class ResultExtensions
     /// <returns>An OpenAPI-aware HTTP result representing the response.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="location"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="result"/> was never assigned.</exception>
-    public static ApiAcceptedHttpResult<T> ToAcceptedHttpResult<T>(this Result<T> result, Func<T, string> location)
+    public static Results<Accepted<T>, ApiErrorHttpResult> ToAcceptedHttpResult<T>(
+        this Result<T> result,
+        Func<T, string> location
+    )
         where T : notnull
     {
         Argument.IsNotNull(location);
 
         return result.TryGetValue(out var value, out var error)
-            ? new ApiAcceptedHttpResult<T>(value, location(value))
-            : new ApiAcceptedHttpResult<T>(error);
+            ? TypedResults.Accepted(location(value), value)
+            : error.ToHttpResult();
     }
 
     /// <summary>
@@ -122,9 +129,9 @@ public static class ResultExtensions
     /// <param name="result">The result to convert.</param>
     /// <returns>An OpenAPI-aware HTTP result representing the response.</returns>
     /// <exception cref="InvalidOperationException"><paramref name="result"/> was never assigned.</exception>
-    public static ApiAcceptedHttpResult ToAcceptedHttpResult(this Result result)
+    public static Results<Accepted, ApiErrorHttpResult> ToAcceptedHttpResult(this Result result)
     {
-        return result.TryGetError(out var error) ? new ApiAcceptedHttpResult(error) : ApiAcceptedHttpResult.NoLocation;
+        return result.TryGetError(out var error) ? error.ToHttpResult() : TypedResults.Accepted((string?)null);
     }
 
     /// <summary>
@@ -136,13 +143,11 @@ public static class ResultExtensions
     /// <returns>An OpenAPI-aware HTTP result representing the response.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="location"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="result"/> was never assigned.</exception>
-    public static ApiAcceptedHttpResult ToAcceptedHttpResult(this Result result, string location)
+    public static Results<Accepted, ApiErrorHttpResult> ToAcceptedHttpResult(this Result result, string location)
     {
         Argument.IsNotNull(location);
 
-        return result.TryGetError(out var error)
-            ? new ApiAcceptedHttpResult(error)
-            : new ApiAcceptedHttpResult(location);
+        return result.TryGetError(out var error) ? error.ToHttpResult() : TypedResults.Accepted(location);
     }
 
     /// <summary>

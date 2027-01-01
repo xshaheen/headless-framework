@@ -2836,7 +2836,7 @@ In a test, a lambda that is expected to throw drops its result too. Declare it w
 
 ## HF3003
 
-**Warning.** A unit-of-work block, which is any delegate that receives an `IUnitOfWork`, returns ASP.NET Core's `Results<...>` or an MVC action result (`IActionResult`, `ActionResult<T>`). The unit cannot see an error inside these types, so a block that answers with one commits.
+**Warning.** A unit-of-work block, which is any delegate that receives an `IUnitOfWork`, returns ASP.NET Core's `Results<...>` or an MVC action result (`IActionResult`, `ActionResult<T>`). The unit cannot see an error inside these types, so a block that answers with one commits. `ToHttpResult()` on a `Result` returns such a union, so a block that ends with it is reported too.
 
 **Wrong**
 
@@ -2869,7 +2869,7 @@ Return the `Result` from the block, and call `ToHttpResult()` on it after `RunAs
 ```csharp
 public sealed class CancelOrder(IUnitOfWorkFactory factory, DbContext db)
 {
-    public async Task<ApiHttpResult> HandleAsync(Guid id, CancellationToken ct)
+    public async Task<Results<NoContent, ApiErrorHttpResult>> HandleAsync(Guid id, CancellationToken ct)
     {
         var result = await factory.RunAsync<Result>(
             db,

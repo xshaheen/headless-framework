@@ -5,6 +5,7 @@ using Headless.Mediator;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Routing.Patterns;
@@ -25,8 +26,8 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var result = await sender.DispatchAsync(request, AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status200OK);
-        ((IValueHttpResult)result).Value.Should().Be(new ItemView("a1", "Pen"));
+        ((IStatusCodeHttpResult)result.Result).StatusCode.Should().Be(StatusCodes.Status200OK);
+        ((IValueHttpResult)result.Result).Value.Should().Be(new ItemView("a1", "Pen"));
     }
 
     [Fact]
@@ -43,7 +44,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var result = await sender.DispatchAsync(request, AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
+        ((IStatusCodeHttpResult)result.Result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
     }
 
     [Fact]
@@ -58,7 +59,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var result = await sender.DispatchAsync(request, AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status204NoContent);
+        ((IStatusCodeHttpResult)result.Result).StatusCode.Should().Be(StatusCodes.Status204NoContent);
     }
 
     [Fact]
@@ -73,8 +74,8 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var result = await sender.DispatchCreatedAsync(request, item => $"/items/{item.Id}", AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status201Created);
-        result.Location.Should().Be("/items/a1");
+        ((IStatusCodeHttpResult)result.Result).StatusCode.Should().Be(StatusCodes.Status201Created);
+        ((Created<ItemView>)result.Result).Location.Should().Be("/items/a1");
     }
 
     [Fact]
@@ -90,11 +91,11 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var located = await sender.DispatchAcceptedAsync(request, item => $"/jobs/{item.Id}", AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)bare).StatusCode.Should().Be(StatusCodes.Status202Accepted);
-        ((IValueHttpResult)bare).Value.Should().Be(new ItemView("j1", "Pen"));
-        bare.Location.Should().BeNull();
-        ((IStatusCodeHttpResult)located).StatusCode.Should().Be(StatusCodes.Status202Accepted);
-        located.Location.Should().Be("/jobs/j1");
+        ((IStatusCodeHttpResult)bare.Result).StatusCode.Should().Be(StatusCodes.Status202Accepted);
+        ((IValueHttpResult)bare.Result).Value.Should().Be(new ItemView("j1", "Pen"));
+        ((Accepted<ItemView>)bare.Result).Location.Should().BeNull();
+        ((IStatusCodeHttpResult)located.Result).StatusCode.Should().Be(StatusCodes.Status202Accepted);
+        ((Accepted<ItemView>)located.Result).Location.Should().Be("/jobs/j1");
     }
 
     [Fact]
@@ -110,10 +111,10 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var located = await sender.DispatchAcceptedAsync(request, "/jobs/archive-a1", AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)bare).StatusCode.Should().Be(StatusCodes.Status202Accepted);
-        bare.Location.Should().BeNull();
-        ((IStatusCodeHttpResult)located).StatusCode.Should().Be(StatusCodes.Status202Accepted);
-        located.Location.Should().Be("/jobs/archive-a1");
+        ((IStatusCodeHttpResult)bare.Result).StatusCode.Should().Be(StatusCodes.Status202Accepted);
+        ((Accepted)bare.Result).Location.Should().BeNull();
+        ((IStatusCodeHttpResult)located.Result).StatusCode.Should().Be(StatusCodes.Status202Accepted);
+        ((Accepted)located.Result).Location.Should().Be("/jobs/archive-a1");
     }
 
     [Fact]
@@ -128,11 +129,9 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var unit = await sender.DispatchAcceptedAsync((ArchiveItem?)null, "/jobs/x", AbortToken);
 
         // then
-        ((IStatusCodeHttpResult)valued).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        ((IStatusCodeHttpResult)located).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        located.Location.Should().BeNull();
-        ((IStatusCodeHttpResult)unit).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        unit.Location.Should().BeNull();
+        ((IStatusCodeHttpResult)valued.Result).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        ((IStatusCodeHttpResult)located.Result).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        ((IStatusCodeHttpResult)unit.Result).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         _ = await sender.DidNotReceiveWithAnyArgs().Send(default(CreateItem)!, AbortToken);
     }
 
@@ -170,9 +169,9 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         await valued.ExecuteAsync(httpContext);
 
         // then
-        ((IStatusCodeHttpResult)valued).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        ((IStatusCodeHttpResult)unit).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        ((IStatusCodeHttpResult)created).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        ((IStatusCodeHttpResult)valued.Result).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        ((IStatusCodeHttpResult)unit.Result).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        ((IStatusCodeHttpResult)created.Result).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         _ = await sender.DidNotReceiveWithAnyArgs().Send(default(GetItem)!, AbortToken);
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
@@ -228,7 +227,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
 
         // when
         _ = RequestDelegateFactory.Create(
-            (Func<ValueTask<ApiHttpResult<ItemView>>>)_DispatchEndpoint,
+            (Func<ValueTask<Results<Ok<ItemView>, ApiErrorHttpResult>>>)_DispatchEndpoint,
             new RequestDelegateFactoryOptions { EndpointBuilder = builder }
         );
 
@@ -238,7 +237,8 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         responses.Single(response => response.StatusCode == 200).Type.Should().Be<ItemView>();
     }
 
-    private static ValueTask<ApiHttpResult<ItemView>> _DispatchEndpoint() => throw new NotSupportedException();
+    private static ValueTask<Results<Ok<ItemView>, ApiErrorHttpResult>> _DispatchEndpoint() =>
+        throw new NotSupportedException();
 
     public sealed record ItemView(string Id, string Name);
 
