@@ -30,6 +30,7 @@ internal sealed record ReplyError(
 
     public static ReplyError From(Error error)
     {
+        // The caller does not know the responder's own types, so each one travels as the kind it derives from.
         return error switch
         {
             InvalidRequestError => _Create(Kinds.InvalidRequest, error),
@@ -56,7 +57,6 @@ internal sealed record ReplyError(
                             StringComparer.Ordinal
                         ),
             },
-            CustomError => _Create(Kinds.Custom, error),
         };
     }
 
@@ -101,9 +101,6 @@ internal sealed record ReplyError(
             Kinds.Unavailable => new UnavailableError(code, message) { Params = parameters, RetryAfter = RetryAfter },
             Kinds.Validation when Fields is { Count: > 0 } => _ReadFields(Fields),
             Kinds.Validation => new ValidationError(code, message) { Params = parameters },
-            // The caller does not know the responder's own type, so it gets the kind a custom error has over HTTP when
-            // the application maps it to no other status.
-            Kinds.Custom => new ConflictError(code, message) { Params = parameters },
             _ => null,
         };
     }
@@ -177,6 +174,5 @@ internal sealed record ReplyError(
         public const string RateLimited = "rate_limited";
         public const string Unavailable = "unavailable";
         public const string Validation = "validation";
-        public const string Custom = "custom";
     }
 }

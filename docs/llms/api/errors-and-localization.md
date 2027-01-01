@@ -112,7 +112,7 @@ An `Error` decides its response once, so a handler that returns `OrderErrors.Clo
 | `ValidationError` | `ValidationFailedException` | 422 with `errors` under camelCase field paths. A single rule returned without `Error.Validation(field, rule)` answers under the empty field name, and the build reports it as [`HF3007`](../diagnostics.md#hf3007) |
 | `RateLimitedError` | `RateLimitedException` | 429 with a `Retry-After` header (whole seconds, rounded up, at least 1), `retryAfter`, and `error` (`g:rate_limited` by default), whose message becomes `detail` |
 | `UnavailableError` | `UnavailableException` | 503 with `Cache-Control: no-store`, `error` (`g:unavailable` by default), whose message becomes `detail`, and `Retry-After` with `retryAfter` only when the error sets `RetryAfter`. Use it when a dependency the request needs cannot answer. A thrown one logs event 5016 (Warning) with the exception, so keep its message safe to log |
-| `CustomError` | `ErrorException` | The status you map with `MapError<TError>`, else 409, with the error's code, message, and `Params`. A property your type adds never reaches the body |
+| Your own type, derived from one of these kinds | The exception of its kind | The response of its kind, or the status you map with `MapError<TError>`, with the error's code, message, and `Params`. A property your type adds never reaches the body |
 
 ### Records the caller may not see
 
@@ -190,8 +190,8 @@ builder.Services.AddHeadlessProblemDetails(problems =>
         e => new ConflictError("billing:declined", e.Reason)
     );
 
-    // A CustomError a handler returns, or GetValueOrThrow() throws: 429 instead of the default 409.
-    problems.MapError<QuotaExceededError>(StatusCodes.Status429TooManyRequests);
+    // An error type of your own that derives from ConflictError: 402 instead of the 409 of its kind.
+    problems.MapError<QuotaExceededError>(StatusCodes.Status402PaymentRequired);
 });
 ```
 
@@ -201,7 +201,8 @@ builder.Services.AddHeadlessProblemDetails(problems =>
 - The status you map wins over the kind of the error you describe the exception with: the `ConflictError` above gives the body its code and message, and the answer stays 402.
 - Without `describe`, a mapped exception writes the standard fields, plus the default `error` when its status has one. Its message never reaches the response. A mapped error always carries its own code, message, and `Params`.
 - A mapped failure has the title the framework writes for that status, such as `conflict-request` for 409. A failure you map to 404 is titled `entity-not-found`, so a client can tell it from a route that does not exist (`endpoint-not-found`). A status the framework has no title for, such as 402, keeps ASP.NET Core's (`Payment Required`).
-- The framework's statuses never change. Mapping an exception in the table above, or one derived from it, throws `InvalidOperationException`. `MapError<TError>` takes only a type derived from `CustomError`, so mapping a framework error kind does not compile.
+- The framework's statuses never change. Mapping an exception in the table above, or one derived from it, throws `InvalidOperationException`. `MapError<TError>` takes only a type you derived from a kind: mapping a kind itself, such as `ConflictError`, throws `InvalidOperationException`.
+- `MapError<TError>` changes only the HTTP answer. The error still retries, throws, and crosses to another service as its kind, and keeps the `Retry-After` and `Cache-Control` headers of its kind.
 - The status must be 400 to 599. `Headless.OpenApi` lists every mapped status on every operation, under the same switch as 404, 409, and 422. See [openapi.md](../openapi.md#headlessopenapi).
 
 ## Map a request language to formatting and UI cultures

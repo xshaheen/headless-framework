@@ -82,7 +82,7 @@ public static class SetupApiServices
         /// <remarks>
         /// The exception handler maps the following exception types to HTTP status codes:
         /// <list type="bullet">
-        /// <item><description>Any exception that carries an error (<see cref="Headless.Primitives.IHasError"/>: <see cref="Headless.Primitives.ErrorException"/> and the types derived from it, and a distributed lock's wait timeout) → the response the error gets when a handler returns it: 401, 403, 404, 409, 412, 422, 429, or 503, and for a <see cref="Headless.Primitives.CustomError"/> its mapped status, else 409</description></item>
+        /// <item><description>Any exception that carries an error (<see cref="Headless.Primitives.IHasError"/>: <see cref="Headless.Primitives.ErrorException"/> and the types derived from it, and a distributed lock's wait timeout) → the response the error gets when a handler returns it: 401, 403, 404, 409, 412, 422, 429, or 503, or the status the application mapped its own error type to</description></item>
         /// <item><description><see cref="Headless.Primitives.VersionMismatchException"/> → 412 with <c>g:precondition_failed</c> instead of its 409 when the endpoint's <c>If-Match</c> check accepted the request's tag (an <see cref="IIfMatchContext"/> set by hand does not count)</description></item>
         /// <item><description><see cref="IfMatchRequiredException"/> → 428 with <c>g:if_match_required</c></description></item>
         /// <item><description><see cref="IfMatchInvalidException"/> → 400 with <c>g:if_match_invalid</c></description></item>
@@ -210,7 +210,7 @@ public static class SetupApiServices
 
         /// <summary>
         /// Registers the problem-details services and maps the application's own exceptions and
-        /// <see cref="Headless.Primitives.CustomError"/> types to statuses.
+        /// error types to statuses.
         /// </summary>
         /// <remarks>
         /// Safe to call alongside <c>AddHeadless()</c>, which registers the same services: the mappings from every

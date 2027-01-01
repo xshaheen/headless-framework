@@ -292,7 +292,7 @@ public sealed class ResultExtensionsTests : TestBase
         };
     }
 
-    private sealed record UnmappedError() : CustomError("custom:error", "Custom error message");
+    private sealed record UnmappedError() : ConflictError("custom:error", "Custom error message");
 
     // Resolves the real creator through the public registration so the test also proves that a
     // localizer registered by the application replaces the framework's no-op default.
@@ -379,5 +379,5 @@ public sealed class ResultExtensionsTests : TestBase
     #endregion
 
     private sealed record OrderLockedError(int OrderId)
-        : CustomError("order:locked", "The order is locked.", ("orderId", OrderId));
+        : ConflictError("order:locked", "The order is locked.", ("orderId", OrderId));
 }

@@ -225,7 +225,7 @@ public sealed class ErrorProblemDetailsTests : TestBase
         return services.BuildServiceProvider().GetRequiredService<IProblemDetailsCreator>();
     }
 
-    private sealed record BranchClosedError() : CustomError("app:branch_closed", "The branch is closed.");
+    private sealed record BranchClosedError() : ConflictError("app:branch_closed", "The branch is closed.");
 
     private sealed class NoAccessLocalizer : IErrorDescriptionLocalizer
     {

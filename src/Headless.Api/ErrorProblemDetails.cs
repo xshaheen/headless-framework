@@ -16,9 +16,10 @@ namespace Headless.Api;
 /// <remarks>
 /// <see cref="InvalidRequestError"/> 400, <see cref="NotFoundError"/> 404, <see cref="ValidationError"/> 422, <see cref="ForbiddenError"/> 403,
 /// <see cref="UnauthenticatedError"/> 401, <see cref="PreconditionFailedError"/> 412, <see cref="RateLimitedError"/>
-/// 429, <see cref="UnavailableError"/> 503, <see cref="ConflictError"/> 409, a <see cref="CustomError"/> the
-/// application mapped through <see cref="HeadlessProblemDetailsOptions.MapError{TError}"/> its mapped status, and every
-/// other <see cref="CustomError"/> 409. The status is the returned <see cref="ProblemDetails.Status"/>.
+/// 429, <see cref="UnavailableError"/> 503, and <see cref="ConflictError"/> 409. An application's own type answers as the
+/// kind it derives from, unless the application mapped it through
+/// <see cref="HeadlessProblemDetailsOptions.MapError{TError}"/>. The status is the returned
+/// <see cref="ProblemDetails.Status"/>.
 /// </remarks>
 internal static class ErrorProblemDetails
 {
@@ -49,6 +50,11 @@ internal static class ErrorProblemDetails
         };
         noStore = error is UnavailableError;
 
+        if (mappings?.TryGetStatusCode(error, out var statusCode) == true)
+        {
+            return Mapped(creator, statusCode, error);
+        }
+
         return error switch
         {
             InvalidRequestError e => creator.BadRequest(error: _OwnReason(e, Error.InvalidRequest())),
@@ -68,12 +74,6 @@ internal static class ErrorProblemDetails
                 error: _OwnReason(e, Error.Unavailable())
             ),
             ConflictError e => creator.Conflict(error: e),
-            CustomError e when mappings?.TryGetStatusCode(e, out var statusCode) == true => Mapped(
-                creator,
-                statusCode,
-                e
-            ),
-            CustomError e => creator.Conflict(error: e),
         };
     }
 
@@ -156,11 +156,16 @@ internal static class ErrorProblemDetails
     /// supplies the <see cref="IProblemDetailsCreator"/>.
     /// </summary>
     /// <returns>
-    /// The status, or <see langword="null"/> for a <see cref="CustomError"/>: the application may map it, and only the
-    /// request's services can say.
+    /// The status, or <see langword="null"/> for an application's own error type: the application may map it, and only
+    /// the request's services can say.
     /// </returns>
     public static int? GetStatusCode(Error error)
     {
+        if (!HeadlessProblemDetailsOptions.IsFrameworkKind(error.GetType()))
+        {
+            return null;
+        }
+
         return error switch
         {
             InvalidRequestError => StatusCodes.Status400BadRequest,
@@ -172,7 +177,6 @@ internal static class ErrorProblemDetails
             RateLimitedError => StatusCodes.Status429TooManyRequests,
             UnavailableError => StatusCodes.Status503ServiceUnavailable,
             ConflictError => StatusCodes.Status409Conflict,
-            CustomError => null,
         };
     }
 

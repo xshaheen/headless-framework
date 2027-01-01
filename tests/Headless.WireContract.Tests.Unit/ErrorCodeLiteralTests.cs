@@ -126,7 +126,7 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
 
     // A bare new("a:b", …) needs its second argument, the description: new("a:b") alone declares a cache or lock key.
     [GeneratedRegex(
-        @"(?:\bnew\s+(?:InvalidRequest|Validation|Unauthenticated|Forbidden|NotFound|Conflict|PreconditionFailed|RateLimited|Unavailable)Error|:\s*CustomError|\bError\.\w+)\s*\(\s*(?:code:\s*)?""(?<code>[^""]+)""\s*,|\bnew\s*\(\s*code:\s*""(?<code>[^""]+)""|\bnew\s*\(\s*""(?<code>[a-z][a-z0-9_]*:[a-z0-9_-]+)""\s*,",
+        @"(?:(?:\bnew\s+|:\s*)(?:InvalidRequest|Validation|Unauthenticated|Forbidden|NotFound|Conflict|PreconditionFailed|RateLimited|Unavailable)Error|\bError\.\w+)\s*\(\s*(?:code:\s*)?""(?<code>[^""]+)""\s*,|\bnew\s*\(\s*code:\s*""(?<code>[^""]+)""|\bnew\s*\(\s*""(?<code>[a-z][a-z0-9_]*:[a-z0-9_-]+)""\s*,",
         RegexOptions.None,
         matchTimeoutMilliseconds: 1000
     )]

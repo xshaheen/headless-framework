@@ -16,7 +16,8 @@ namespace Tests;
 /// <summary>
 /// Keeps <see cref="HeadlessProblemDetailsOptions"/> and <c>HeadlessApiExceptionHandler</c> in lockstep, so an exception
 /// the framework starts to handle cannot stay mappable by an application. The error kinds need no such test: the
-/// compiler checks them, because <see cref="Error"/> is closed and only a <see cref="CustomError"/> can be mapped.
+/// compiler checks that each has a status, because <see cref="Error"/> is closed, and a mapping refuses every type of its
+/// assembly.
 /// </summary>
 public sealed partial class ProblemDetailsContractSyncTests : TestBase
 {

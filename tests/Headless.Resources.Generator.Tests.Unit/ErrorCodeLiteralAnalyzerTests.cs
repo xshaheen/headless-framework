@@ -41,12 +41,12 @@ public sealed class ErrorCodeLiteralAnalyzerTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_HRESX100_for_a_raw_code_passed_to_the_base_of_a_custom_error()
+    public async Task should_report_HRESX100_for_a_raw_code_passed_to_the_base_of_an_application_error()
     {
         const string types = """
-            public sealed record Primary() : CustomError("sample:raw_1", "Raw.");
+            public sealed record Primary() : ConflictError("sample:raw_1", "Raw.");
 
-            public sealed record Body : CustomError
+            public sealed record Body : UnavailableError
             {
                 public Body() : base("sample:raw_2", "Raw.") { }
             }
@@ -87,7 +87,7 @@ public sealed class ErrorCodeLiteralAnalyzerTests : TestBase
                 public const string Known = "sample:known";
             }
 
-            public sealed record Declined(string code) : CustomError(code, "Declined.");
+            public sealed record Declined(string code) : ConflictError(code, "Declined.");
 
             {{types}}
 

@@ -6,7 +6,7 @@ namespace Headless.Primitives;
 
 /// <summary>
 /// An <see cref="Primitives.Error"/> thrown instead of returned. Every error kind has its own derived type to catch by
-/// name; a <see cref="CustomError"/> is thrown as this type.
+/// name.
 /// </summary>
 /// <remarks>
 /// <para>

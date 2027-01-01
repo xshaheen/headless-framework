@@ -6,8 +6,8 @@ using Headless.Checks;
 namespace Headless.Primitives;
 
 /// <summary>
-/// The reason an operation failed, for a failure the caller is expected to handle. The framework's kinds are the ones
-/// below; an application adds its own by deriving from <see cref="CustomError"/>.
+/// The reason an operation failed, for a failure the caller is expected to handle. Its kind is one of the records below;
+/// an application gives a failure a type of its own by deriving from the kind that fits.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -15,8 +15,14 @@ namespace Headless.Primitives;
 /// returned, thrown, or, for a <see cref="ValidationError"/>, used as a validation rule's error.
 /// </para>
 /// <para>
-/// The hierarchy is closed: a <see langword="switch"/> that names every kind and <see cref="CustomError"/> is complete,
-/// and the compiler reports the kind it misses.
+/// The hierarchy is closed: a <see langword="switch"/> that names every kind is complete, and the compiler reports the
+/// kind it misses. An application's type derives from a kind, so the same switch covers it.
+/// </para>
+/// <para>
+/// A derived type behaves as its kind everywhere: the HTTP status, whether a job or a consumer retries it, and the
+/// exception it is thrown as. A service that receives it in a reply gets the kind, with the code, message, and
+/// <see cref="Params"/>. Derive one only to match the failure by type, to read members of your own back, or to map it to
+/// a status no kind has; any other failure is an entry in an error catalog.
 /// </para>
 /// <para>
 /// The signature decides how to report it. A method that returns a <see cref="Result{T}"/> returns the error:
@@ -29,6 +35,12 @@ namespace Headless.Primitives;
 /// is ignored by equality.
 /// </para>
 /// </remarks>
+/// <example>
+/// <code>
+/// public sealed record CarrierFailedError(string Carrier)
+///     : UnavailableError(ShippingErrors.Codes.CarrierFailed, "The carrier did not answer.", ("carrier", Carrier));
+/// </code>
+/// </example>
 public closed record Error
 {
     private static readonly InvalidRequestError _InvalidRequest = new(
@@ -269,21 +281,18 @@ public closed record Error
 
     /// <summary>
     /// Creates the exception that carries this error: the type named after its kind, such as
-    /// <see cref="ConflictException"/>, or <see cref="ErrorException"/> for a <see cref="CustomError"/>.
+    /// <see cref="ConflictException"/>.
     /// </summary>
     /// <remarks>
-    /// Call it to throw with a cause: <c>throw OrderErrors.Closed().ToException(exception);</c>. Override it on a
-    /// <see cref="CustomError"/> to throw a type of your own.
+    /// Call it to throw with a cause: <c>throw OrderErrors.Closed().ToException(exception);</c>. Override it on an
+    /// error of your own to throw a type derived from the exception of its kind.
     /// </remarks>
     /// <param name="innerException">The exception that caused this failure, if any.</param>
     /// <param name="message">
     /// The text for the logs, which never reaches a response, or <see langword="null"/> for this error's code and message.
     /// </param>
     /// <returns>A new exception; the caller throws it.</returns>
-    public virtual ErrorException ToException(Exception? innerException = null, string? message = null)
-    {
-        return new ErrorException(this, message, innerException);
-    }
+    public abstract ErrorException ToException(Exception? innerException = null, string? message = null);
 
     /// <summary>
     /// Finds the error with the given code: this one, or the first broken rule with the code when this is a
@@ -321,36 +330,6 @@ public closed record Error
 }
 
 /// <summary>
-/// The base of an application's own errors, and the only place the closed <see cref="Error"/> hierarchy is open.
-/// </summary>
-/// <remarks>
-/// <para>
-/// Derive from it only for a status no kind has, or for members the application reads back. Any other error is an entry
-/// in an error catalog.
-/// </para>
-/// <para>
-/// Over HTTP a custom error answers 409 unless the application maps its type to another status through the problem
-/// details options. The response carries its code, message, and <see cref="Error.Params"/>, and never the members a
-/// derived type adds.
-/// </para>
-/// </remarks>
-/// <example>
-/// <code>
-/// public sealed record CardDeclinedError(string DeclineReason)
-///     : CustomError(BillingErrors.Codes.CardDeclined, "The card was declined.", ("reason", DeclineReason));
-/// </code>
-/// </example>
-public abstract record CustomError : Error
-{
-    /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
-    /// <param name="code">The machine-readable code.</param>
-    /// <param name="message">What went wrong. The response shows it to the client.</param>
-    /// <param name="parameters">Structured parameters for the error, which the response writes as <c>"params"</c>.</param>
-    protected CustomError(string code, string message, params ReadOnlySpan<(string Key, object? Value)> parameters)
-        : base(code, message, parameters) { }
-}
-
-/// <summary>
 /// The request itself could not be read: a missing or malformed body, or a header or parameter that does not parse. Maps
 /// to HTTP 400.
 /// </summary>
@@ -358,7 +337,7 @@ public abstract record CustomError : Error
 /// A framework or transport failure. A value that was read and breaks a rule is a <see cref="ValidationError"/>, which
 /// names the field.
 /// </remarks>
-public sealed record InvalidRequestError : Error
+public record InvalidRequestError : Error
 {
     /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
@@ -381,7 +360,7 @@ public sealed record InvalidRequestError : Error
 /// The code and message say what was missing and never the key it was looked up by. Put the key in the log text instead:
 /// <c>throw OrderErrors.NotFound().ToException(message: $"No order {id}.");</c>.
 /// </remarks>
-public sealed record NotFoundError : Error
+public record NotFoundError : Error
 {
     /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
@@ -398,7 +377,7 @@ public sealed record NotFoundError : Error
 }
 
 /// <summary>The caller is not signed in. Maps to HTTP 401.</summary>
-public sealed record UnauthenticatedError : Error
+public record UnauthenticatedError : Error
 {
     /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
@@ -422,7 +401,7 @@ public sealed record UnauthenticatedError : Error
 /// <remarks>
 /// It tells the caller that the record exists, so a record of another tenant or person is a <see cref="NotFoundError"/>.
 /// </remarks>
-public sealed record ForbiddenError : Error
+public record ForbiddenError : Error
 {
     /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
@@ -442,7 +421,7 @@ public sealed record ForbiddenError : Error
 /// The operation conflicts with the current state or a business rule. It names one broken rule; input that breaks several
 /// is a <see cref="ValidationError"/>. Maps to HTTP 409.
 /// </summary>
-public sealed record ConflictError : Error
+public record ConflictError : Error
 {
     /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
@@ -462,7 +441,7 @@ public sealed record ConflictError : Error
 /// A precondition the request sent evaluated to false (for example a stale <c>If-Match</c> tag or
 /// <c>If-None-Match: *</c> on an existing resource). Maps to HTTP 412.
 /// </summary>
-public sealed record PreconditionFailedError : Error
+public record PreconditionFailedError : Error
 {
     /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>
@@ -486,7 +465,7 @@ public sealed record PreconditionFailedError : Error
 /// The caller spent a rate or attempt budget and must wait before trying again. Maps to HTTP 429 with a
 /// <c>Retry-After</c> header.
 /// </summary>
-public sealed record RateLimitedError : Error
+public record RateLimitedError : Error
 {
     internal const string StandardMessage = "Too many requests. Try again later.";
 
@@ -536,7 +515,7 @@ public sealed record RateLimitedError : Error
 /// A dependency the request needs cannot answer now, so the same request can succeed once it recovers. Maps to HTTP 503
 /// with <c>Cache-Control: no-store</c>.
 /// </summary>
-public sealed record UnavailableError : Error
+public record UnavailableError : Error
 {
     /// <summary>Initializes the error with its code, its message, and structured parameters.</summary>
     /// <param name="code">The machine-readable code.</param>

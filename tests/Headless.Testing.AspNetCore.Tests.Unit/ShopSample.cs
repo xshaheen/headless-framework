@@ -473,7 +473,7 @@ internal sealed class Parcel : IFactory
     public static string Create() => throw ShopErrors.Closed();
 }
 
-internal sealed record SuspendedError() : CustomError(ShopEndpoints.Suspended, "The shop is suspended.");
+internal sealed record SuspendedError() : ConflictError(ShopEndpoints.Suspended, "The shop is suspended.");
 
 internal sealed record OrderPlaced;
 

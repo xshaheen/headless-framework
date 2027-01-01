@@ -4137,7 +4137,7 @@ The kind is not part of the wire code or the generated member, so adding it chan
 
 ## HRESX100
 
-**Warning.** An error gets its code from a string literal: in an `Error` factory such as `Error.Conflict(code, message)`, in the constructor of an error type, in the base call of your own `CustomError`, or in a `Code` set by an initializer or `with`. A code typed by hand has no translation and can drift from the codes clients know.
+**Warning.** An error gets its code from a string literal: in an `Error` factory such as `Error.Conflict(code, message)`, in the constructor of an error type, in the base call of your own error type, or in a `Code` set by an initializer or `with`. A code typed by hand has no translation and can drift from the codes clients know.
 
 **Wrong**
 

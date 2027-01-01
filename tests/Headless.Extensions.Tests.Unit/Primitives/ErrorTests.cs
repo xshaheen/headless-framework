@@ -345,11 +345,10 @@ public sealed class ErrorTests
                 ValidationError => 422,
                 RateLimitedError => 429,
                 UnavailableError => 503,
-                CustomError => 402,
             };
 
         status(Error.Conflict("Taken.")).Should().Be(409);
-        status(new AppError(2)).Should().Be(402);
+        status(new AppError(2)).Should().Be(409);
     }
 
     private static Dictionary<string, IReadOnlyList<ValidationError>> _Fields(
@@ -359,5 +358,5 @@ public sealed class ErrorTests
         return fields.ToDictionary(field => field.Field, field => field.Rules, StringComparer.Ordinal);
     }
 
-    private sealed record AppError(int Count) : CustomError("app:custom", "Custom failure.", ("count", Count));
+    private sealed record AppError(int Count) : ConflictError("app:custom", "Custom failure.", ("count", Count));
 }

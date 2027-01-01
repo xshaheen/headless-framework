@@ -234,7 +234,15 @@ internal sealed class ErrorCodeCheck
 
     private string _Declaration(Endpoint endpoint, CreatedError error)
     {
-        var status = error.Type.Name switch
+        var kind = error.Type;
+
+        // An application's own error answers as the kind it derives from, unless the host maps it to another status.
+        while (kind.Assembly != typeof(Error).Assembly && kind.BaseType is { } parent)
+        {
+            kind = parent;
+        }
+
+        var status = kind.Name switch
         {
             nameof(InvalidRequestError) => nameof(StatusCodes.Status400BadRequest),
             nameof(UnauthenticatedError) => nameof(StatusCodes.Status401Unauthorized),
@@ -243,7 +251,6 @@ internal sealed class ErrorCodeCheck
             nameof(PreconditionFailedError) => nameof(StatusCodes.Status412PreconditionFailed),
             nameof(RateLimitedError) => nameof(StatusCodes.Status429TooManyRequests),
             nameof(UnavailableError) => nameof(StatusCodes.Status503ServiceUnavailable),
-            // The status of an application's own error kind too, unless the host maps it to another one.
             _ => nameof(StatusCodes.Status409Conflict),
         };
         var entry = _options
