@@ -46,10 +46,10 @@ namespace Jobs.SourceGenerator.Tests
         {
         }
 
-        private static async global::System.Threading.Tasks.Task InvokeJob_Demo_Middleware_MiddlewareJob(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
+        private static async global::System.Threading.Tasks.Task<global::Headless.Primitives.Result> InvokeJob_Demo_Middleware_MiddlewareJob(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var job = global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<global::Demo.Middleware.MiddlewareJob>(serviceProvider);
-            await ((global::Headless.Jobs.IJob)job).ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
+            return await ((global::Headless.Jobs.IJob)job).ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
         }
     }
 }

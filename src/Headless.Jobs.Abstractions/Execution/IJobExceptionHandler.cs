@@ -28,10 +28,10 @@ namespace Headless.Jobs;
 public interface IJobExceptionHandler
 {
     /// <summary>
-    /// Called after each failed attempt in which the job function throws an unhandled exception
-    /// that is not a cancellation (each retryable failure and the final one).
+    /// Called after each failed attempt: one that threw an exception other than a cancellation, or one
+    /// that returned an error (each retryable failure and the final one).
     /// </summary>
-    /// <param name="exception">The exception thrown by the job function.</param>
+    /// <param name="exception">The exception the job threw, or the one its returned error converts to.</param>
     /// <param name="jobId">The identifier of the failing job row.</param>
     /// <param name="jobType">Whether the failing row is a time job or a cron occurrence.</param>
     /// <param name="cancellationToken">Token signalled on host shutdown; honor it in any async I/O.</param>

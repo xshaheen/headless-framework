@@ -6,6 +6,7 @@ using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Internal;
 using Headless.Jobs.Provider;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -20,8 +21,8 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
 {
     private sealed class NoArgStepJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     [Fact]
@@ -331,7 +332,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
                             CronExpression = string.Empty,
                             FailurePolicy = static () => new NoRetryFailurePolicy(),
                             Priority = JobPriority.Normal,
-                            Delegate = static (_, _, _) => Task.CompletedTask,
+                            Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                             MaxConcurrency = 0,
                         },
                     }
@@ -374,7 +375,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
                 Type = JobType.TimeJob,
                 WorkflowId = wfId,
                 Status = JobStatus.InProgress,
-                CachedDelegate = versionMismatch ? static (_, _, _) => Task.CompletedTask : null!,
+                CachedDelegate = versionMismatch ? static (_, _, _) => Task.FromResult(Result.Success) : null!,
             };
 
             await handler.ExecuteTaskAsync(state, isDue: false, AbortToken);
@@ -488,7 +489,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
                 WorkflowId = wfId,
                 JoinPolicy = JoinPolicy.AllSucceeded,
                 Status = JobStatus.InProgress,
-                CachedDelegate = static (_, _, _) => Task.CompletedTask,
+                CachedDelegate = static (_, _, _) => Task.FromResult(Result.Success),
             };
             joinState.TimeJobChildren.Add(
                 new JobExecutionState
@@ -595,7 +596,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
                 Retries = 0,
                 RetryCount = 1,
                 Status = JobStatus.InProgress,
-                CachedDelegate = static (_, _, _) => Task.CompletedTask,
+                CachedDelegate = static (_, _, _) => Task.FromResult(Result.Success),
             };
             state.TimeJobChildren.Add(
                 new JobExecutionState
@@ -715,7 +716,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
                         CronExpression = string.Empty,
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 0,
                         JobType = typeof(OrderJob),
                     },
@@ -731,8 +732,8 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
 
         private sealed class OrderJob : IJob<OrderStep>
         {
-            public ValueTask ExecuteAsync(JobContext<OrderStep> context, CancellationToken cancellationToken) =>
-                ValueTask.CompletedTask;
+            public ValueTask<Result> ExecuteAsync(JobContext<OrderStep> context, CancellationToken cancellationToken) =>
+                ValueTask.FromResult(Result.Success);
         }
     }
 }

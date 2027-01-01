@@ -8,6 +8,7 @@ using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -591,7 +592,11 @@ public sealed class JobRunOwnershipTests : TestBase
                     CronExpression = "",
                     Priority = JobPriority.Normal,
                     MaxConcurrency = 0,
-                    Delegate = (_, execution, token) => body(execution, token),
+                    Delegate = async (_, execution, token) =>
+                    {
+                        await body(execution, token);
+                        return Result.Success;
+                    },
                 }
             );
         }

@@ -3,6 +3,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using NSubstitute;
 
@@ -187,7 +188,7 @@ public sealed class UnitOfWorkJobsFacadeTests : TestBase
 
     private sealed class PlainJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

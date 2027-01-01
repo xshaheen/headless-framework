@@ -10,6 +10,7 @@ using Headless.Jobs.Dispatcher;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Internal;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -52,7 +53,7 @@ public sealed class JobsMetricsTests : TestBase
 
     private static readonly DateTimeOffset _Now = new(2026, 10, 13, 12, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset _Due = _Now.AddSeconds(-30);
-    private static readonly JobFunctionDelegate _Noop = static (_, _, _) => Task.CompletedTask;
+    private static readonly JobFunctionDelegate _Noop = static (_, _, _) => Task.FromResult(Result.Success);
 
     [Fact]
     public async Task should_record_one_duration_sample_and_a_succeeded_outcome_when_the_handler_succeeds()
@@ -110,7 +111,7 @@ public sealed class JobsMetricsTests : TestBase
         parent.TimeJobChildren.Add(_Job(childFunction, (_, _, _) =>
             {
                 childRan = true;
-                return Task.CompletedTask;
+                return Task.FromResult(Result.Success);
             }));
 
         // when
@@ -151,7 +152,8 @@ public sealed class JobsMetricsTests : TestBase
         var attempts = 0;
         var job = _Job(
             "metrics.retries",
-            (_, _, _) => ++attempts == 1 ? throw new InvalidOperationException("transient") : Task.CompletedTask,
+            (_, _, _) =>
+                ++attempts == 1 ? throw new InvalidOperationException("transient") : Task.FromResult(Result.Success),
             retries: 2
         );
 
@@ -429,6 +431,8 @@ public sealed class JobsMetricsTests : TestBase
         {
             started.TrySetResult();
             await Task.Delay(Timeout.InfiniteTimeSpan, token);
+
+            return Result.Success;
         });
 
         // when

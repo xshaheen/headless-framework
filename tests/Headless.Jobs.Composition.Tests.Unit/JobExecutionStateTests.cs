@@ -1,4 +1,5 @@
 using Headless.Jobs;
+using Headless.Primitives;
 
 namespace Tests;
 
@@ -124,7 +125,7 @@ public sealed class JobExecutionStateTests
     public void cached_delegate_and_priority_can_be_assigned()
     {
         var context = new JobExecutionState() { FunctionName = "Test" };
-        JobFunctionDelegate handler = (_, _, _) => Task.CompletedTask;
+        JobFunctionDelegate handler = (_, _, _) => Task.FromResult(Result.Success);
 
         context.CachedDelegate = handler;
         context.CachedPriority = JobPriority.High;

@@ -30,8 +30,8 @@ public sealed class LedgerFailurePolicy : FailurePolicy
 [Job("billing.sync-invoice", FailurePolicy = typeof(LedgerFailurePolicy))]
 public sealed class SyncInvoiceJob : IJob<SyncInvoiceArgs>
 {
-    public ValueTask ExecuteAsync(JobContext<SyncInvoiceArgs> context, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<SyncInvoiceArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -79,7 +79,7 @@ using Headless.Reliability;
 [Job("maintenance.purge-drafts", Cron = "0 0 * * * *", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class PurgeDraftsJob : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -116,7 +116,7 @@ Scheduling flattens the resolved policy into the row's durable `Retries` and `Re
 
 ## Cancellation and exceptions
 
-Cancellation of the run's own token and `TerminateExecutionException` never reach the failure policy.
+Cancellation of the run's own token, `TerminateExecutionException`, and a [returned error](#return-an-error) that no retry can change never reach the failure policy.
 
 - **The run's token** is cancelled by a durable cancel, host shutdown, or lease loss. Once it is cancelled, any `OperationCanceledException` that ends the run belongs to that cause, even one that carries a token the handler linked to the job token.
   - A durable cancel writes `Cancelled`.
@@ -126,13 +126,13 @@ Cancellation of the run's own token and `TerminateExecutionException` never reac
 - **An execution timeout** cancels the handler's token and raises `JobTimeoutException` (which derives from `TimeoutException`, fingerprint `JobFailureFingerprints.ExecutionTimedOut`). Unlike run-level cancellation, fail rules see it and the retry budget applies; declare `FailOn<JobTimeoutException>()` to end a timed-out job `Failed` without retrying ([execution.md](execution.md#execution-timeouts)).
 - Never serialize fail-rule predicates or callback delegates into job arguments.
 
-Handle an expected failure inside the job when it should complete instead of retry:
+Catch an exception inside the job when it should end the run at once or count as done:
 
 ```csharp
 [Job("orders.process")]
 public sealed class ProcessOrderJob(ILogger<ProcessOrderJob> logger) : IJob<OrderRequest>
 {
-    public async ValueTask ExecuteAsync(JobContext<OrderRequest> context, CancellationToken ct)
+    public async ValueTask<Result> ExecuteAsync(JobContext<OrderRequest> context, CancellationToken ct)
     {
         try
         {
@@ -145,40 +145,52 @@ public sealed class ProcessOrderJob(ILogger<ProcessOrderJob> logger) : IJob<Orde
         }
         catch (InvalidOperationException ex)
         {
-            logger.LogError(ex, "Permanent failure, not retrying");
-            return; // completes without retry
+            logger.LogError(ex, "The order cannot be processed");
+            return Error.Conflict("orders:not_processable", "The order cannot be processed."); // ends Failed, no retry
         }
+
+        return Result.Success;
     }
 
     private static Task ProcessAsync(OrderRequest request, CancellationToken ct) => Task.CompletedTask;
 }
 ```
 
-## Fail a run without retrying (JobContext.Fail)
+## Return an error
 
-Call `context.Fail(reason)` when the handler hits a permanent business refusal that must end `Failed` immediately without spending remaining retries:
+A job reports an expected failure by returning its `Error`. It can forward the result of a request as it is:
 
 ```csharp
 using Headless.Jobs;
+using Headless.Mediator;
+using Headless.Primitives;
 
-[Job("orders.validate")]
-public sealed class ValidateOrderJob : IJob<OrderRequest>
+public sealed record CloseOrder(Guid OrderId) : IRequest;
+
+public sealed record CloseOrderArgs(Guid OrderId);
+
+[Job("orders.close")]
+public sealed class CloseOrderJob(ISender sender) : IJob<CloseOrderArgs>
 {
-    public ValueTask ExecuteAsync(JobContext<OrderRequest> context, CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(context.Request.OrderId))
-        {
-            context.Fail("OrderId is required.");
-        }
-
-        return ValueTask.CompletedTask;
-    }
+    public async ValueTask<Result> ExecuteAsync(JobContext<CloseOrderArgs> context, CancellationToken ct) =>
+        await sender.Send(new CloseOrder(context.Request.OrderId), ct);
 }
 ```
 
-- **`[DoesNotReturn]` with an attempt-local fatal verdict.** `Fail` records a fatal verdict on the attempt before throwing `JobFailedException`. Retry predicates and failure-policy rules are bypassed even if execute middleware catches `JobFailedException`, returns normally, or throws `TerminateExecutionException`.
-- **Fingerprint and callbacks.** The failure is recorded with `JobFailureFingerprints.IntentionalFailure`, fires `IJobExceptionHandler` and `OnExhausted`, and triggers workflow `Catch` handlers normally.
-- **Precedence.** Accepted durable cancellation and a lost lease fence still take precedence over `Fail`.
+| The attempt | The run |
+| --- | --- |
+| Returns `Result.Success` | Ends `Succeeded` |
+| Returns an `UnavailableError` or a `RateLimitedError` | Retries by the failure policy, because the cause passes with time. `FailOn<UnavailableException>()` still ends it at once |
+| Returns any other error | Ends `Failed` without its remaining retries, because every attempt would get the same answer |
+| Throws, a thrown `Error` included | Follows the failure policy |
+
+- **The stored failure.** The row stores the error as the exception that a throw of it raises, such as `ConflictException`, with the message `{code}: {message}`. The [fingerprint](operations.md#failure-fingerprint) groups by the code. `IJobExceptionHandler` and `OnExhausted` receive the same exception, and a workflow's `Catch` step runs.
+- **Nothing the attempt buffered is kept.** A returned error discards the step result and the decision of the attempt, as a throw does. Checkpoints stay.
+- **A later fault does not add a retry.** When a scoped service throws on dispose after the job returned such an error, the run still ends `Failed`.
+- **Cancellation and lease loss win.** A cancelled run ends `Cancelled`, and a run that lost its lease writes nothing, whatever the job returned.
+- **`context.Fail(reason)`** ends the run the same way from code that cannot return a result, such as a helper several calls deep. It throws `JobFailedException`, and every such failure shares one fingerprint, `JobFailureFingerprints.IntentionalFailure`. Return an error wherever the signature allows it. A middleware that catches the exception cannot turn the run into a success, while it can replace a returned error.
+
+**Verify:** in a [workflow harness test](testing.md), the invocation's `Error` is the returned error and `InvocationCount` is 1.
 
 ## Stop a run with TerminateExecutionException
 
@@ -283,7 +295,7 @@ builder.Services.AddHeadlessJobs(options =>
 | `InProgress` | Running, with its lease renewing |
 | `Succeeded` | Completed |
 | `DueDone` | Completed by a fallback sweep run, counted as success |
-| `Failed` | The failure policy gave up: retries exhausted or a fail rule matched. Requeue it with `RequeueAsync` or `RequeueOccurrenceAsync` |
+| `Failed` | The job [returned an error](#return-an-error) that no retry can change, or the failure policy gave up: retries exhausted or a fail rule matched. Requeue it with `RequeueAsync` or `RequeueOccurrenceAsync` |
 | `Cancelled` | A cancel of an `Idle` job, or a running time job that exited after seeing `CancelRequested`. Host shutdown and lease loss never write this status |
 | `Skipped` | `TerminateExecutionException`, or the scheduler retired the occurrence before it ran: pause, definition update, missed-run recovery, overlap policy, a `Skip` node-death policy, a chain branch not taken, or a first attempt past its [maximum lateness](scheduling.md#maximum-lateness) |
 

@@ -3,6 +3,7 @@
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Provider;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -94,6 +95,8 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
             {
                 started.TrySetResult();
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+
+                return Result.Success;
             },
         };
 

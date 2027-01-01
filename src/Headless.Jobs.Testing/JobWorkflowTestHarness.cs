@@ -6,6 +6,7 @@ using Headless.Checks;
 using Headless.Hosting;
 using Headless.Jobs.Provider;
 using Headless.Jobs.Testing.Internal;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -149,7 +150,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
     /// Stubs the step (or every branch of a typed fan-out group) bound to <paramref name="key"/>. The stub runs inside
     /// the real attempt with the real <see cref="JobContext"/>.
     /// </summary>
-    public void Stub<T>(JobStepKey<T> key, Func<JobContext, CancellationToken, ValueTask> handler)
+    public void Stub<T>(JobStepKey<T> key, Func<JobContext, CancellationToken, ValueTask<Result>> handler)
     {
         Argument.IsNotNull(key);
         Argument.IsNotNull(handler);
@@ -168,11 +169,13 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
         {
             var value = await handler(context, ct).ConfigureAwait(false);
             context.SetResult(key, value);
+
+            return Result.Success;
         });
     }
 
     /// <summary>Stubs any workflow step carrying display label <paramref name="label"/>.</summary>
-    public void Stub(string label, Func<JobContext, CancellationToken, ValueTask> handler)
+    public void Stub(string label, Func<JobContext, CancellationToken, ValueTask<Result>> handler)
     {
         Argument.IsNotNullOrWhiteSpace(label);
         Argument.IsNotNull(handler);
@@ -180,7 +183,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
     }
 
     /// <summary>Stubs a specific fan-out branch identified by its display label <paramref name="label"/> and row <paramref name="branchId"/>.</summary>
-    public void Stub(string label, Guid branchId, Func<JobContext, CancellationToken, ValueTask> handler)
+    public void Stub(string label, Guid branchId, Func<JobContext, CancellationToken, ValueTask<Result>> handler)
     {
         Argument.IsNotNullOrWhiteSpace(label);
         Argument.IsNotNull(handler);
@@ -188,14 +191,14 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
     }
 
     /// <summary>Stubs a specific job row by <paramref name="jobId"/>.</summary>
-    public void StubById(Guid jobId, Func<JobContext, CancellationToken, ValueTask> handler)
+    public void StubById(Guid jobId, Func<JobContext, CancellationToken, ValueTask<Result>> handler)
     {
         Argument.IsNotNull(handler);
         _stubRegistry.StubById(jobId, handler);
     }
 
     /// <summary>Stubs any execution of the registered function <paramref name="functionName"/>.</summary>
-    public void StubFunction(string functionName, Func<JobContext, CancellationToken, ValueTask> handler)
+    public void StubFunction(string functionName, Func<JobContext, CancellationToken, ValueTask<Result>> handler)
     {
         Argument.IsNotNullOrWhiteSpace(functionName);
         Argument.IsNotNull(handler);
@@ -213,7 +216,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
         _stubRegistry.StubByLabel(label, (context, _) =>
         {
             context.Decide(path);
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         });
     }
 
@@ -229,6 +232,8 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
         {
             var path = await selector(context, ct).ConfigureAwait(false);
             context.Decide(path);
+
+            return Result.Success;
         });
     }
 
@@ -239,7 +244,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
         _stubRegistry.StubById(jobId, (context, _) =>
         {
             context.Decide(path);
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         });
     }
 
@@ -251,6 +256,8 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
         {
             var path = await selector(context, ct).ConfigureAwait(false);
             context.Decide(path);
+
+            return Result.Success;
         });
     }
 
@@ -262,7 +269,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
         _stubRegistry.StubByFunction(functionName, (context, _) =>
         {
             context.Decide(path);
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         });
     }
 
@@ -278,6 +285,8 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
         {
             var path = await selector(context, ct).ConfigureAwait(false);
             context.Decide(path);
+
+            return Result.Success;
         });
     }
 
@@ -311,7 +320,10 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
         _stubRegistry.StubByFunction(functionName, _CreateFailStub(reason, permanent));
     }
 
-    private static Func<JobContext, CancellationToken, ValueTask> _CreateFailStub(string? reason, bool permanent)
+    private static Func<JobContext, CancellationToken, ValueTask<Result>> _CreateFailStub(
+        string? reason,
+        bool permanent
+    )
     {
         var message = reason ?? "Simulated step failure.";
         return (context, _) =>
@@ -319,7 +331,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
             if (permanent)
             {
                 context.Fail(message);
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             }
 
             throw new InvalidOperationException(message);

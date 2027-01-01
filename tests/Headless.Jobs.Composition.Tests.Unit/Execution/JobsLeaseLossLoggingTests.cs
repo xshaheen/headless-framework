@@ -2,6 +2,7 @@
 
 using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -63,6 +64,8 @@ public sealed class JobsLeaseLossLoggingTests : TestBase
             {
                 started.TrySetResult();
                 await Task.Delay(Timeout.InfiniteTimeSpan, token);
+
+                return Result.Success;
             },
         };
 
@@ -106,7 +109,7 @@ public sealed class JobsLeaseLossLoggingTests : TestBase
                     {
                         CronExpression = "",
                         Priority = JobPriority.Normal,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 0,
                     }
                 )),

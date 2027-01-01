@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -113,7 +114,7 @@ public sealed class UnregisteredFunctionReleaseTests : TestBase
             ScheduledAt = _ScheduledAt,
             RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
-            CachedDelegate = (_, _, _) => Task.CompletedTask,
+            CachedDelegate = (_, _, _) => Task.FromResult(Result.Success),
         };
         var child = new JobExecutionState
         {

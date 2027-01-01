@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -97,7 +98,7 @@ public sealed class DecoratedTimeJobManagerTests : TestBase
                             CronExpression = "",
                             Priority = JobPriority.Normal,
                             MaxConcurrency = 0,
-                            Delegate = (_, _, _) => Task.CompletedTask,
+                            Delegate = (_, _, _) => Task.FromResult(Result.Success),
                         }
                     ),
                 ],

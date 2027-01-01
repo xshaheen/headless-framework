@@ -1,3 +1,4 @@
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -8,11 +9,11 @@ namespace Headless.Jobs.Console.Demo;
 [Job("console-demo.hello-world", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class HelloWorldJob : IJob
 {
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         System.Console.WriteLine($"[Console] Hello from Jobs! Id={context.Id}, ScheduledFor={context.ScheduledFor:O}");
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 

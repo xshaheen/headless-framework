@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Jobs;
 
 /// <summary>
@@ -49,7 +51,7 @@ internal sealed class JobMiddlewarePipeline
         return registrations[0].Dispatch(context, next, cancellationToken);
     }
 
-    internal Task DispatchExecuteAsync(
+    internal Task<Result> DispatchExecuteAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken

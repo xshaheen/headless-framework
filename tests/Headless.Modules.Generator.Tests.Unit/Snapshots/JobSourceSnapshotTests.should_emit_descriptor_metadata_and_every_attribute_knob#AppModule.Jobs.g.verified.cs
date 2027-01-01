@@ -41,16 +41,16 @@ namespace Jobs.SourceGenerator.Tests
         {
         }
 
-        private static async global::System.Threading.Tasks.Task InvokeJob_Demo_Knobs_AllKnobs(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
+        private static async global::System.Threading.Tasks.Task<global::Headless.Primitives.Result> InvokeJob_Demo_Knobs_AllKnobs(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var job = global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<global::Demo.Knobs.AllKnobs>(serviceProvider);
-            await ((global::Headless.Jobs.IJob)job).ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
+            return await ((global::Headless.Jobs.IJob)job).ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
         }
 
-        private static async global::System.Threading.Tasks.Task InvokeJob_Demo_Knobs_Defaults(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
+        private static async global::System.Threading.Tasks.Task<global::Headless.Primitives.Result> InvokeJob_Demo_Knobs_Defaults(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var job = global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<global::Demo.Knobs.Defaults>(serviceProvider);
-            await ((global::Headless.Jobs.IJob)job).ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
+            return await ((global::Headless.Jobs.IJob)job).ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
         }
     }
 }

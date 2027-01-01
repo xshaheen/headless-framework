@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -173,7 +174,7 @@ public sealed class JoinDecisionTests : TestBase
             CachedDelegate = (_, _, _) =>
             {
                 onRun();
-                return Task.CompletedTask;
+                return Task.FromResult(Result.Success);
             },
         };
 

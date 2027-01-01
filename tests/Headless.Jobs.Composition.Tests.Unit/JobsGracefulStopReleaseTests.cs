@@ -5,6 +5,7 @@ using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Internal;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -693,26 +694,26 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
 
     public sealed class StopJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class GatedStopJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class LongRunningStopJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class GatedLongRunningStopJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class StopJobsModule : IJobsModule
@@ -758,8 +759,12 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
                 CronExpression = string.Empty,
                 FailurePolicy = static () => new NoRetryFailurePolicy(),
                 Priority = priority,
-                Delegate = static (services, _, cancellationToken) =>
-                    services.GetRequiredService<StopProbe>().RunAsync(cancellationToken),
+                Delegate = static async (services, _, cancellationToken) =>
+                {
+                    await services.GetRequiredService<StopProbe>().RunAsync(cancellationToken);
+
+                    return Result.Success;
+                },
                 MaxConcurrency = maxConcurrency,
                 JobType = jobType,
             };

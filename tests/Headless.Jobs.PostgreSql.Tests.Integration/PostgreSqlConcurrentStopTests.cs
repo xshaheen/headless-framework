@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Coordination;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -284,7 +285,11 @@ public sealed class ReleasableJobsModule : IJobsModule
                     CronExpression = string.Empty,
                     FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
-                    Delegate = static (_, context, cancellationToken) => _RunAsync(context.Id, cancellationToken),
+                    Delegate = static async (_, context, cancellationToken) =>
+                    {
+                        await _RunAsync(context.Id, cancellationToken);
+                        return Result.Success;
+                    },
                     MaxConcurrency = 0,
                     JobType = typeof(ReleasableJob),
                 },
@@ -300,7 +305,7 @@ public sealed class ReleasableJobsModule : IJobsModule
 
     public sealed class ReleasableJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

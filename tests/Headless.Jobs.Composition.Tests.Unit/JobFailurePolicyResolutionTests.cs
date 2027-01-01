@@ -4,6 +4,7 @@ using System.Collections.Frozen;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
@@ -508,7 +509,7 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
                 {
                     CronExpression = cron,
                     Priority = JobPriority.Normal,
-                    Delegate = static (_, _, _) => Task.CompletedTask,
+                    Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                     MaxConcurrency = 0,
                     JobType = jobType,
                     FailurePolicy = failurePolicy,
@@ -543,20 +544,20 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
 
     public sealed class DeclaredJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class UndeclaredJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class NightlyJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class PolicyJobsModule : IJobsModule

@@ -6,6 +6,7 @@ using System.Globalization;
 using Headless;
 using Headless.Context;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -334,8 +335,8 @@ public sealed class JobsTraceLinkTests : TestBase
         /// <summary>What each run saw; the collection runs one test at a time, so a test clears it first.</summary>
         public static ConcurrentQueue<(string? CausationTraceId, ActivityTraceId OwnTraceId)> Observed { get; } = new();
 
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class TraceJobsModule : IJobsModule
@@ -345,7 +346,7 @@ public sealed class JobsTraceLinkTests : TestBase
         static void IJobsModule.Register(JobsCatalogBuilder catalog) => _Register(catalog, static (_, _, _) =>
             {
                 TraceJob.Observed.Enqueue((CausalScope.CausationTraceId, Activity.Current?.TraceId ?? default));
-                return Task.CompletedTask;
+                return Task.FromResult(Result.Success);
             });
     }
 

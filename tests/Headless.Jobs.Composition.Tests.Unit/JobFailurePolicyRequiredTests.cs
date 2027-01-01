@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
@@ -187,7 +188,7 @@ public sealed class JobFailurePolicyRequiredTests : TestBase
                     CronExpression = string.Empty,
                     FailurePolicy = failurePolicy,
                     Priority = JobPriority.Normal,
-                    Delegate = static (_, _, _) => Task.CompletedTask,
+                    Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                     MaxConcurrency = 0,
                 },
             }

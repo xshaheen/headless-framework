@@ -6,6 +6,7 @@ using Headless.EntityFramework;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -416,7 +417,7 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
                         CronExpression = _CronExpression,
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.LongRunning,
-                        Delegate = (_, _, _) => Task.CompletedTask,
+                        Delegate = (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 1,
                     },
                 }

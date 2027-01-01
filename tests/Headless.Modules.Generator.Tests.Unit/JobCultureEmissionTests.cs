@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Microsoft.CodeAnalysis;
 
 namespace Tests;
@@ -10,6 +11,7 @@ public sealed class JobCultureEmissionTests
         using System.Threading;
         using System.Threading.Tasks;
         using Headless.Jobs;
+        using Headless.Primitives;
 
         namespace Billing;
 
@@ -18,7 +20,7 @@ public sealed class JobCultureEmissionTests
     private const string _JobClass = """
         public sealed class CloseDay : IJob
         {
-            public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 

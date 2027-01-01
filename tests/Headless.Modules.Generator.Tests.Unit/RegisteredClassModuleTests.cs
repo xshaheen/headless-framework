@@ -7,6 +7,7 @@ using FluentValidation;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Mediator;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -76,6 +77,7 @@ public sealed class RegisteredClassModuleTests : TestBase
         """;
 
     private const string _Jobs = """
+        using Headless.Primitives;
         using System.Threading;
         using System.Threading.Tasks;
         using Headless.Jobs;
@@ -99,21 +101,23 @@ public sealed class RegisteredClassModuleTests : TestBase
 
         internal sealed class Audit(Ledger ledger) : IJobExecuteMiddleware
         {
-            public async Task InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken)
+            public async Task<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken)
             {
                 ledger.Write("before");
                 await next(cancellationToken);
                 ledger.Write("after");
+
+                return Result.Success;
             }
         }
 
         [Job("closing.day")]
         internal sealed class CloseDayJob(CloseLog log) : IJob<CloseDay>
         {
-            public ValueTask ExecuteAsync(JobContext<CloseDay> context, CancellationToken cancellationToken)
+            public ValueTask<Result> ExecuteAsync(JobContext<CloseDay> context, CancellationToken cancellationToken)
             {
                 log.Write(context.Request.Day);
-                return default;
+                return ValueTask.FromResult(Result.Success);
             }
         }
         """;

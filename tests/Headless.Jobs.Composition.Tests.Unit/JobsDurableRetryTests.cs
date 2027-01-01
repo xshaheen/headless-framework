@@ -532,7 +532,7 @@ public sealed class JobsDurableRetryTests : TestBase
                 {
                     Interlocked.Increment(ref _invocations);
                     run?.Invoke();
-                    return Task.FromException(new InvalidOperationException("the attempt fails"));
+                    return Task.FromException<Result>(new InvalidOperationException("the attempt fails"));
                 },
             };
         }
@@ -625,14 +625,14 @@ public sealed class JobsDurableRetryTests : TestBase
 
     public sealed class RetryJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class OtherJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class RetryJobsModule : IJobsModule
@@ -649,7 +649,11 @@ public sealed class JobsDurableRetryTests : TestBase
                         CronExpression = string.Empty,
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
-                        Delegate = static (services, _, _) => services.GetRequiredService<RetryProbe>().RunAsync(),
+                        Delegate = static async (services, _, _) =>
+                        {
+                            await services.GetRequiredService<RetryProbe>().RunAsync();
+                            return Result.Success;
+                        },
                         MaxConcurrency = 0,
                         JobType = typeof(RetryJob),
                     },
@@ -661,7 +665,7 @@ public sealed class JobsDurableRetryTests : TestBase
                         Delegate = static (services, _, _) =>
                         {
                             services.GetRequiredService<RetryProbe>().OtherRan.TrySetResult();
-                            return Task.CompletedTask;
+                            return Task.FromResult(Result.Success);
                         },
                         MaxConcurrency = 0,
                         JobType = typeof(OtherJob),

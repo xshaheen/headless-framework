@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Primitives;
 
 namespace Headless.Jobs.Testing.Internal;
 
@@ -14,7 +15,7 @@ internal sealed class HarnessExecuteMiddleware(
     TimeProvider timeProvider
 ) : IJobExecuteMiddleware
 {
-    public async Task InvokeAsync(
+    public async Task<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken = default
@@ -28,14 +29,20 @@ internal sealed class HarnessExecuteMiddleware(
         var startedAt = timeProvider.GetUtcNow();
         var wasStubbed = registry.TryResolve(jobContext, out _);
         Exception? thrown = null;
+        Error? returned = null;
 
         try
         {
             // Always flow into next(cancellationToken) so durable static compensation arming (and BeforeArming /
             // AfterArming crash scripts) runs inside JobsExecutionTaskHandler before invoking the stub or handler.
-            await next(cancellationToken).ConfigureAwait(false);
+            var result = await next(cancellationToken).ConfigureAwait(false);
 
-            lifecycleHook.CheckCrashAfterEffect(jobContext);
+            if (!result.TryGetError(out returned))
+            {
+                lifecycleHook.CheckCrashAfterEffect(jobContext);
+            }
+
+            return result;
         }
         catch (TerminateExecutionException terminate)
             when (terminate.Status is JobStatus.Succeeded or JobStatus.DueDone)
@@ -78,6 +85,7 @@ internal sealed class HarnessExecuteMiddleware(
                         thrown
                             is null
                                 or TerminateExecutionException { Status: JobStatus.Succeeded or JobStatus.DueDone }
+                        && returned is null
                         && jobContext.AttemptState?.FatalVerdict is null
                             ? jobContext.AttemptState?.SelectedDecisionPath
                             : null,
@@ -86,6 +94,7 @@ internal sealed class HarnessExecuteMiddleware(
                     CompletedAt = timeProvider.GetUtcNow(),
                     WasStubbed = wasStubbed,
                     Exception = thrown,
+                    Error = returned,
                 }
             );
         }

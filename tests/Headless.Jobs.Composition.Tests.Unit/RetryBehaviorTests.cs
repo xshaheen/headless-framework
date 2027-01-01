@@ -3,6 +3,7 @@
 using System.Collections.Frozen;
 using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -424,14 +425,16 @@ public sealed class RetryBehaviorTests : TestBase
             retryOptions: new JobsRetryOptions(),
             configureServices: static services => services.AddScoped<ThrowingOnDisposeService>()
         );
-        sut.Context.CachedDelegate = (provider, jobContext, ct) =>
+        sut.Context.CachedDelegate = async (provider, jobContext, ct) =>
         {
             _ = ct;
             sut.Attempts.Add(new Attempt(_BaseUtc, jobContext.RetryCount));
             _ = provider.GetRequiredService<ThrowingOnDisposeService>();
 
+            await Task.CompletedTask;
+
             return jobContext.RetryCount == 0
-                ? Task.CompletedTask
+                ? Result.Success
                 : throw new InvalidOperationException("the retry failed");
         };
 
@@ -457,7 +460,7 @@ public sealed class RetryBehaviorTests : TestBase
                     CronExpression = string.Empty,
                     FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
-                    Delegate = static (_, _, _) => Task.CompletedTask,
+                    Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                     MaxConcurrency = 0,
                 },
             }
@@ -483,7 +486,7 @@ public sealed class RetryBehaviorTests : TestBase
                         token
                     )
                 );
-                await next(token);
+                return await next(token);
             }
             catch (TimeoutException)
             {
@@ -495,7 +498,7 @@ public sealed class RetryBehaviorTests : TestBase
         {
             try
             {
-                await next(token);
+                return await next(token);
             }
             catch (TimeoutException)
             {
@@ -514,7 +517,9 @@ public sealed class RetryBehaviorTests : TestBase
             cachedDelegate: (_, functionContext, _) =>
             {
                 terminalInvocations++;
-                return functionContext.RetryCount == 0 ? throw new TimeoutException("transient") : Task.CompletedTask;
+                return functionContext.RetryCount == 0
+                    ? throw new TimeoutException("transient")
+                    : Task.FromResult(Result.Success);
             }
         );
 
@@ -656,7 +661,7 @@ public sealed class RetryBehaviorTests : TestBase
             type: JobType.TimeJob,
             status: JobStatus.Queued,
             functionName: "Parent",
-            cachedDelegate: static (_, _, _) => Task.CompletedTask
+            cachedDelegate: static (_, _, _) => Task.FromResult(Result.Success)
         );
         sut.Manager.UpdateTickerAsync(Arg.Is<JobExecutionState>(x => x.JobId == childId), Arg.Any<CancellationToken>())
             .Returns(_ =>
@@ -686,7 +691,7 @@ public sealed class RetryBehaviorTests : TestBase
                 CachedDelegate = (_, _, _) =>
                 {
                     childInvoked = true;
-                    return Task.CompletedTask;
+                    return Task.FromResult(Result.Success);
                 },
             }
         );
@@ -706,7 +711,7 @@ public sealed class RetryBehaviorTests : TestBase
         var sut = _CreateFixture([TimeSpan.Zero], retries: 0, type: JobType.TimeJob, cachedDelegate: (_, _, _) =>
         {
             invoked = true;
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
         sut.Manager.RenewLeaseAsync(default!, AbortToken)
             .ReturnsForAnyArgs(Task.FromResult(JobLeaseRenewalResult.Cancelled));
@@ -759,6 +764,8 @@ public sealed class RetryBehaviorTests : TestBase
                     started.TrySetResult();
                     await Task.Delay(Timeout.InfiniteTimeSpan, token);
                 }
+
+                return Result.Success;
             }
         );
         using var hostStopping = new CancellationTokenSource();
@@ -811,6 +818,8 @@ public sealed class RetryBehaviorTests : TestBase
                 started.TrySetResult();
                 await Task.Delay(Timeout.InfiniteTimeSpan, token);
             }
+
+            return Result.Success;
         };
 
         var execution = sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
@@ -853,6 +862,8 @@ public sealed class RetryBehaviorTests : TestBase
             {
                 throw new InvalidOperationException("natural failure after cancellation request");
             }
+
+            return Result.Success;
         };
 
         var execution = sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
@@ -878,7 +889,7 @@ public sealed class RetryBehaviorTests : TestBase
         var sut = _CreateFixture([TimeSpan.Zero], retries: 0, type: JobType.TimeJob, cachedDelegate: (_, _, _) =>
         {
             invoked = true;
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
         var renewalCalls = 0;
         sut.Manager.RenewLeaseAsync(default!, AbortToken)
@@ -932,6 +943,8 @@ public sealed class RetryBehaviorTests : TestBase
         {
             started.TrySetResult();
             await Task.Delay(Timeout.InfiniteTimeSpan, token);
+
+            return Result.Success;
         };
 
         var execution = sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
@@ -965,6 +978,8 @@ public sealed class RetryBehaviorTests : TestBase
         {
             started.TrySetResult();
             await complete.Task.Bounded();
+
+            return Result.Success;
         };
 
         var execution = sut.Handler.ExecuteTaskAsync(sut.Context, isDue: false, cancellationToken: AbortToken);
@@ -1005,7 +1020,11 @@ public sealed class RetryBehaviorTests : TestBase
                 LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
             },
             functionName: "LongJob",
-            cachedDelegate: static async (_, _, ct) => await Task.Delay(Timeout.Infinite, ct)
+            cachedDelegate: static async (_, _, ct) =>
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+                return Result.Success;
+            }
         );
         var renewalCalls = 0;
         sut.Manager.RenewLeaseAsync(default!, AbortToken)
@@ -1052,6 +1071,8 @@ public sealed class RetryBehaviorTests : TestBase
             {
                 started.TrySetResult();
                 await Task.Delay(Timeout.Infinite, ct);
+
+                return Result.Success;
             }
         );
 
@@ -1104,6 +1125,8 @@ public sealed class RetryBehaviorTests : TestBase
             {
                 started.TrySetResult();
                 await Task.Delay(Timeout.Infinite, ct);
+
+                return Result.Success;
             }
         );
 
@@ -1330,6 +1353,8 @@ public sealed class RetryBehaviorTests : TestBase
                 run.Token = token;
                 run.Started.TrySetResult();
                 await run.Finish.Task.WaitAsync(token);
+
+                return Result.Success;
             }
         );
         run.Sut.Manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(_ => answer(++run.RenewalCalls));
@@ -1401,6 +1426,8 @@ public sealed class RetryBehaviorTests : TestBase
                 {
                     // Ignored on purpose: this is the job that ignores cancellation.
                 }
+
+                return Result.Success;
             }
         );
         var renewalCalls = 0;
@@ -1433,7 +1460,7 @@ public sealed class RetryBehaviorTests : TestBase
             cachedDelegate: (_, _, _) =>
             {
                 invoked = true;
-                return Task.CompletedTask;
+                return Task.FromResult(Result.Success);
             }
         );
         sut.Manager.RenewLeaseAsync(default!, AbortToken)
@@ -1464,7 +1491,7 @@ public sealed class RetryBehaviorTests : TestBase
             cachedDelegate: (_, _, _) =>
             {
                 invoked = true;
-                return Task.CompletedTask;
+                return Task.FromResult(Result.Success);
             }
         );
         sut.Context.ClaimOwner = "node-a@1";
@@ -1530,7 +1557,12 @@ public sealed class RetryBehaviorTests : TestBase
             configureServices: services => services.AddSingleton(exceptionHandler),
             type: cancelledPath ? JobType.TimeJob : JobType.CronJobOccurrence,
             cachedDelegate: cancelledPath
-                ? static async (_, _, token) => await Task.Delay(Timeout.InfiniteTimeSpan, token)
+                ? static async (_, _, token) =>
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+
+                    return Result.Success;
+                }
                 : null
         );
         if (cancelledPath)
@@ -1570,7 +1602,7 @@ public sealed class RetryBehaviorTests : TestBase
             retries: 0,
             logger: logger,
             functionName: "QuickJob",
-            cachedDelegate: static (_, _, _) => Task.CompletedTask
+            cachedDelegate: static (_, _, _) => Task.FromResult(Result.Success)
         );
         // The completion write is fenced out (0 rows) — the row was already terminalized by a sweep.
         sut.Manager.UpdateTickerAsync(default!, AbortToken).ReturnsForAnyArgs(Task.FromResult(0));
@@ -1721,7 +1753,7 @@ public sealed class RetryBehaviorTests : TestBase
 
                         if (succeedOnRetryCount.HasValue && tctx.RetryCount >= succeedOnRetryCount.Value)
                         {
-                            return Task.CompletedTask;
+                            return Task.FromResult(Result.Success);
                         }
 
                         throw exceptionFactory?.Invoke() ?? new InvalidOperationException("Fail for retry test");

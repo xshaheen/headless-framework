@@ -4,6 +4,7 @@ using System.ComponentModel;
 using Headless.Checks;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Reliability;
 
 namespace Headless.Notifications;
@@ -79,10 +80,15 @@ internal sealed class NotificationDispatchJob(NotificationSendExecutor executor)
     /// <summary>The durable Jobs identity that <c>Tune</c> and configuration refer to.</summary>
     public const string Identity = "headless.notifications.dispatch";
 
-    public ValueTask ExecuteAsync(JobContext<NotificationDispatchMessage> context, CancellationToken cancellationToken)
+    public async ValueTask<Result> ExecuteAsync(
+        JobContext<NotificationDispatchMessage> context,
+        CancellationToken cancellationToken
+    )
     {
         Argument.IsNotNull(context);
 
-        return executor.ExecuteAsync(context.Request, cancellationToken);
+        await executor.ExecuteAsync(context.Request, cancellationToken).ConfigureAwait(false);
+
+        return Result.Success;
     }
 }

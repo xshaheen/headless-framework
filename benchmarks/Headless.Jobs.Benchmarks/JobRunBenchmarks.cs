@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using BenchmarkDotNet.Attributes;
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -14,7 +15,7 @@ namespace Headless.Jobs.Benchmarks;
 public class JobRunBenchmarks
 {
     private readonly JobContext _jobContext = new() { FunctionName = NoOpBenchmarkJob.Identity };
-    private readonly JobExecuteNext _handler = static _ => Task.CompletedTask;
+    private readonly JobExecuteNext _handler = static _ => Task.FromResult(Result.Success);
     private ServiceProvider _services = null!;
     private JobFunctionDelegate _invoker = null!;
     private JobExecuteContext _context = null!;
@@ -52,16 +53,16 @@ public class JobRunBenchmarks
     public void Cleanup() => _services.Dispose();
 
     [Benchmark(Description = "Generated invoker")]
-    public Task Invoke() => _invoker(_services, _jobContext, CancellationToken.None);
+    public Task<Result> Invoke() => _invoker(_services, _jobContext, CancellationToken.None);
 
     [Benchmark(Description = "Middleware chain, none")]
-    public Task DispatchNone() => _none.DispatchExecuteAsync(_context, _handler, CancellationToken.None);
+    public Task<Result> DispatchNone() => _none.DispatchExecuteAsync(_context, _handler, CancellationToken.None);
 
     [Benchmark(Description = "Middleware chain, one")]
-    public Task DispatchOne() => _one.DispatchExecuteAsync(_context, _handler, CancellationToken.None);
+    public Task<Result> DispatchOne() => _one.DispatchExecuteAsync(_context, _handler, CancellationToken.None);
 
     [Benchmark(Description = "Middleware chain, three")]
-    public Task DispatchThree() => _three.DispatchExecuteAsync(_context, _handler, CancellationToken.None);
+    public Task<Result> DispatchThree() => _three.DispatchExecuteAsync(_context, _handler, CancellationToken.None);
 
     private static void _Register<TModule>(JobsCatalogBuilder catalog)
         where TModule : IJobsModule => TModule.Register(catalog);
@@ -94,5 +95,6 @@ public sealed class NoOpBenchmarkJob(BenchmarkClock clock, BenchmarkLedger ledge
 
     public BenchmarkLedger Ledger { get; } = ledger;
 
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success);
 }

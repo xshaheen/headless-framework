@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Jobs.Testing;
 
 /// <summary>
@@ -57,4 +59,7 @@ public sealed record JobWorkflowInvocation
 
     /// <summary>The exception thrown by the attempt, if any.</summary>
     public Exception? Exception { get; init; }
+
+    /// <summary>The error the attempt returned, or <see langword="null"/> when it succeeded or threw.</summary>
+    public Error? Error { get; init; }
 }

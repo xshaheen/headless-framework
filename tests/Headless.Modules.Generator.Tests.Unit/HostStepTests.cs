@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 
@@ -147,6 +148,7 @@ public sealed class HostStepTests : TestBase
     {
         // given a call inside the namespace of the own module, in a file that also imports the module of another project
         const string source = """
+            using Headless.Primitives;
             using Shop.Orders;
 
             namespace Shop.Host.Startup;
@@ -361,7 +363,7 @@ public sealed class HostStepTests : TestBase
             [Job("sample.clean")]
             internal sealed class CleanJob : IJob
             {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             public static class SetupSample
             {

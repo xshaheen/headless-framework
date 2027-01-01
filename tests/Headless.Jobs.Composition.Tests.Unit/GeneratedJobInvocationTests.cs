@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using GeneratedFixture = Headless.Jobs.GeneratedDiscoveryFixture;
@@ -100,6 +101,6 @@ public sealed class GeneratedJobInvocationTests : TestBase
         };
         context.SetServiceScope(scope);
 
-        await registry.Functions[function].Delegate(scope.ServiceProvider, context, AbortToken);
+        (await registry.Functions[function].Delegate(scope.ServiceProvider, context, AbortToken)).ThrowIfFailed();
     }
 }

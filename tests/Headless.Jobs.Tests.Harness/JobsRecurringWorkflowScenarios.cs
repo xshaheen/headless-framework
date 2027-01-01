@@ -5,6 +5,7 @@ using Headless;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Managers;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -729,7 +730,7 @@ public sealed class RecurringWorkflowTestModule : IJobsModule
         catalog.AddFunctions(
             new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
             {
-                [First] = _Registration(typeof(FirstJob), static (_, _, _) => Task.CompletedTask),
+                [First] = _Registration(typeof(FirstJob), static (_, _, _) => Task.FromResult(Result.Success)),
                 [Second] = _Registration(typeof(SecondJob), static async (_, context, ct) =>
                 {
                     var args = (
@@ -751,6 +752,8 @@ public sealed class RecurringWorkflowTestModule : IJobsModule
                             .Release.Task.WaitAsync(gate.IgnoreCancellation ? CancellationToken.None : ct)
                             .ConfigureAwait(false);
                     }
+
+                    return Result.Success;
                 }),
                 [Undo] = _Registration(typeof(UndoJob), static async (_, context, ct) =>
                 {
@@ -762,6 +765,8 @@ public sealed class RecurringWorkflowTestModule : IJobsModule
                     {
                         throw new InvalidOperationException("The compensation fails on request.");
                     }
+
+                    return Result.Success;
                 }),
             }
         );
@@ -791,19 +796,25 @@ public sealed class RecurringWorkflowTestModule : IJobsModule
 
     public sealed class FirstJob : IJob<RecurringFirstArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<RecurringFirstArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(
+            JobContext<RecurringFirstArgs> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class SecondJob : IJob<RecurringSecondArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<RecurringSecondArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(
+            JobContext<RecurringSecondArgs> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 
     public sealed class UndoJob : IJob<RecurringUndoArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<RecurringUndoArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(
+            JobContext<RecurringUndoArgs> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 }

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Microsoft.CodeAnalysis;
 
 namespace Tests;
@@ -15,6 +16,7 @@ public sealed class JobFailurePolicyEmissionTests
         using System.Threading;
         using System.Threading.Tasks;
         using Headless.Jobs;
+        using Headless.Primitives;
         using Headless.Reliability;
 
         namespace Billing;
@@ -24,7 +26,7 @@ public sealed class JobFailurePolicyEmissionTests
     private const string _JobClass = """
         public sealed class CloseDay : IJob
         {
-            public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+            public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
         }
         """;
 
@@ -159,7 +161,7 @@ public sealed class JobFailurePolicyEmissionTests
                 [Job("billing.close-day", FailurePolicy = typeof(Policy))]
                 public sealed class CloseDay : IJob
                 {
-                    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 
                     private sealed class Policy : FailurePolicy
                     {

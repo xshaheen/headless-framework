@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -94,6 +95,8 @@ public sealed class SchedulingChaosJobsModule : IJobsModule
                                 firedAt
                             )
                         );
+
+                    return Result.Success;
                 },
                 MaxConcurrency = 1,
             };

@@ -3,6 +3,7 @@
 using System.Globalization;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.CodeAnalysis;
@@ -19,6 +20,7 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
         using System.Threading.Tasks;
         using Headless.Jobs;
         using Headless.Messaging;
+        using Headless.Primitives;
         using Headless.UnitOfWork;
         """;
 
@@ -40,6 +42,7 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
             MetadataReference.CreateFromFile(typeof(IBus).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(IQueue).Assembly.Location),
             MetadataReference.CreateFromFile(typeof(IUnitOfWork).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(Result).Assembly.Location),
         ]
     );
 
@@ -333,8 +336,8 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
 
         public sealed class CleanupJob : Headless.Jobs.IJob
         {
-            public ValueTask ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
-                ValueTask.CompletedTask;
+            public ValueTask<Result> ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+                ValueTask.FromResult(Result.Success);
         }
         """;
 
@@ -404,8 +407,8 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
 
         public sealed class CleanupJob : Headless.Jobs.IJob
         {
-            public ValueTask ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
-                ValueTask.CompletedTask;
+            public ValueTask<Result> ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+                ValueTask.FromResult(Result.Success);
         }
         """;
 

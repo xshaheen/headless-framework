@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless;
 using Headless.Jobs;
 using Headless.Logging;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -97,8 +98,8 @@ public sealed class JobTenantLogEnrichmentTests : TestBase
 
     public sealed class TenantLogJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class TenantLogJobsModule : IJobsModule
@@ -121,7 +122,7 @@ public sealed class JobTenantLogEnrichmentTests : TestBase
                                 .GetRequiredService<ILoggerFactory>()
                                 .CreateLogger("Tests.TenantLogJob")
                                 .LogInformation(_JobLogMessage);
-                            return Task.CompletedTask;
+                            return Task.FromResult(Result.Success);
                         },
                         MaxConcurrency = 0,
                         JobType = typeof(TenantLogJob),

@@ -2,6 +2,7 @@
 
 using Headless.Jobs;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -107,6 +108,8 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
             {
                 started.TrySetResult();
                 await release.Task.ConfigureAwait(false);
+
+                return Result.Success;
             },
         };
 

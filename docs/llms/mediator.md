@@ -28,7 +28,7 @@ This domain has one package and no provider choice.
 - Inject `ISender`, not a handler. A handler resolved directly skips validation and every behavior.
 - Return `OrderErrors.NotFound()` from a handler for a failure you expect. Code that a handler calls may still throw an `Error`. The mediator does not catch it, and an endpoint answers both the same way.
 - For a request with no value, declare `IRequest` and `IRequestHandler<TRequest>`, and return `Result.Success`. Do not invent an empty response type.
-- Check the result of every `Send`. A failed validation is a returned failure, not an exception. In a job or a consumer, call `GetValueOrThrow()` or `ThrowIfFailed()`, so the retry policy sees the failure.
+- Check the result of every `Send`. A failed validation is a returned failure, not an exception. A job returns it ([Return an error](jobs/failures.md#return-an-error)). In a consumer, call `GetValueOrThrow()` or `ThrowIfFailed()`, so the retry policy sees the failure.
 - Declare requests as classes or record classes. A handler of a struct request is the build error [HA006](diagnostics.md#ha006).
 - Give a derived request a handler of its own. A handler serves the exact type of its request, never a type that derives from it.
 - Do not register a validator by hand, and do not call `AddValidatorsFromAssembly`. The module registers every validator of its project. [Validators and definition providers](core.md#validators-and-definition-providers) covers a decorator, an open generic validator, and one that needs an argument.
@@ -242,7 +242,7 @@ A worker, a job, or a consumer sends in the scope it runs in. Set the tenant aro
 ```csharp
 using (currentTenant.Change(tenantId))
 {
-    // The retry policy of a job or a consumer acts on exceptions, so a failure must throw here.
+    // The retry policy of a consumer acts on exceptions, so a failure must throw here. A job returns the error.
     var response = (await sender.Send(new CreateOrder(productId), cancellationToken)).GetValueOrThrow();
 }
 ```

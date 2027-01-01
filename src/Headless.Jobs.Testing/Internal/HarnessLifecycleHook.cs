@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs.Internal;
+using Headless.Primitives;
 
 namespace Headless.Jobs.Testing.Internal;
 
@@ -49,7 +50,7 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         }
     }
 
-    public Func<JobContext, CancellationToken, ValueTask>? TryResolveHandlerOverride(JobContext context)
+    public Func<JobContext, CancellationToken, ValueTask<Result>>? TryResolveHandlerOverride(JobContext context)
     {
         HarnessStubRegistry? registry;
         lock (_gate)

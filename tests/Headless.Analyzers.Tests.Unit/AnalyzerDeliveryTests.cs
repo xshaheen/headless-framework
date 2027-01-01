@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json;
 using Headless;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -302,6 +303,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     {
         // given a recurring job, whose cron expression the generator parses inside the compiler
         const string source = """
+            using Headless.Primitives;
             using System.Threading;
             using System.Threading.Tasks;
             using Headless.Hosting;
@@ -310,7 +312,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             [Job("consumer.sweep", Cron = "0 */5 * * * *")]
             public sealed class Sweep : IJob
             {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             public static class Host
@@ -363,10 +365,10 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             [Headless.Jobs.Job("PROJECT.sweep")]
             public sealed class Sweep : Headless.Jobs.IJob
             {
-                public System.Threading.Tasks.ValueTask ExecuteAsync(
+                public System.Threading.Tasks.ValueTask<Headless.Primitives.Result> ExecuteAsync(
                     Headless.Jobs.JobContext context,
                     System.Threading.CancellationToken cancellationToken
-                ) => default;
+                ) => new(Headless.Primitives.Result.Success);
             }
             """;
         var library = await feed.WriteProjectAsync(

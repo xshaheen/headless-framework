@@ -3,6 +3,7 @@
 using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -58,7 +59,7 @@ public sealed class JobsExecutionTaskHandlerTenancyTests : TestBase
             {
                 observedTenant = tenant.Id;
 
-                return Task.CompletedTask;
+                return Task.FromResult(Result.Success);
             },
         };
 
@@ -137,7 +138,7 @@ public sealed class JobsExecutionTaskHandlerTenancyTests : TestBase
             RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             TenantId = "t1",
-            CachedDelegate = (_, _, _) => Task.FromException(new InvalidOperationException("boom")),
+            CachedDelegate = (_, _, _) => Task.FromException<Result>(new InvalidOperationException("boom")),
         };
 
         await handler.ExecuteTaskAsync(job, isDue: false, cancellationToken: AbortToken);
@@ -197,7 +198,7 @@ public sealed class JobsExecutionTaskHandlerTenancyTests : TestBase
             RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             TenantId = null,
-            CachedDelegate = (_, _, _) => Task.FromException(new InvalidOperationException("boom")),
+            CachedDelegate = (_, _, _) => Task.FromException<Result>(new InvalidOperationException("boom")),
         };
 
         using (tenant.Change("leaked"))
@@ -255,7 +256,11 @@ public sealed class JobsExecutionTaskHandlerTenancyTests : TestBase
             RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             TenantId = "t1",
-            CachedDelegate = async (_, _, token) => await Task.Delay(Timeout.InfiniteTimeSpan, token),
+            CachedDelegate = async (_, _, token) =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return Result.Success;
+            },
         };
 
         await handler.ExecuteTaskAsync(job, isDue: false, cancellationToken: AbortToken);

@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Fencing;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 
@@ -472,7 +473,11 @@ public sealed class GracefulStopJobsModule : IJobsModule
                     CronExpression = string.Empty,
                     FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
-                    Delegate = static (_, context, cancellationToken) => _RunAsync(context.Id, cancellationToken),
+                    Delegate = static async (_, context, cancellationToken) =>
+                    {
+                        await _RunAsync(context.Id, cancellationToken);
+                        return Result.Success;
+                    },
                     MaxConcurrency = 0,
                     JobType = typeof(GracefulStopJob),
                 },
@@ -488,7 +493,7 @@ public sealed class GracefulStopJobsModule : IJobsModule
 
     public sealed class GracefulStopJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

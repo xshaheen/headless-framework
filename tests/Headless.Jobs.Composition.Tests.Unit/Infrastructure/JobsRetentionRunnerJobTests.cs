@@ -7,6 +7,7 @@ using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Coordination;
 using Headless.Jobs.Internal;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -76,11 +77,13 @@ public sealed class JobsRetentionRunnerJobTests : TestBase
         registration.FailurePolicy!().Should().BeOfType<NoRetryFailurePolicy>();
 
         await using var scope = provider.CreateAsyncScope();
-        await registration.Delegate(
-            scope.ServiceProvider,
-            new JobContext { FunctionName = JobsRetentionOptions.RetentionJobName },
-            AbortToken
-        );
+        (
+            await registration.Delegate(
+                scope.ServiceProvider,
+                new JobContext { FunctionName = JobsRetentionOptions.RetentionJobName },
+                AbortToken
+            )
+        ).ThrowIfFailed();
 
         tracker.Count.Should().Be(1);
     }

@@ -2,6 +2,7 @@
 
 using Headless.Jobs;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -158,6 +159,8 @@ public sealed class JobsSchedulerShutdownDrainTests : TestBase
                 started.TrySetResult();
                 await release.Task.ConfigureAwait(false);
                 executionTokenWasCancelled = cancellationToken.IsCancellationRequested;
+
+                return Result.Success;
             },
         };
 

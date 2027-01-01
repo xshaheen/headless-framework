@@ -4,6 +4,7 @@ using System.Buffers;
 using System.Text.Json;
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
@@ -201,7 +202,7 @@ public sealed class JobsHostManifestTests : TestBase
                         CronExpression = "%Jobs:Cleanup",
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 0,
                         OnMissedRun = MissedRunPolicy.Skip,
                         MissedRunGraceSeconds = 120,
@@ -211,7 +212,7 @@ public sealed class JobsHostManifestTests : TestBase
                         CronExpression = "0 0 6 * * *",
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Low,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 1,
                     },
                     [_Notify] = new()
@@ -219,7 +220,7 @@ public sealed class JobsHostManifestTests : TestBase
                         CronExpression = string.Empty,
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.High,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 0,
                     },
                 }

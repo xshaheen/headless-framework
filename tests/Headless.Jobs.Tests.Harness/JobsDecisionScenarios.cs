@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -995,6 +996,8 @@ public sealed class DecisionTestModule : IJobsModule
                                 ctx.Decide(JobsDecisionScenarios.Approve);
                                 throw new TerminateExecutionException(JobStatus.Succeeded, "early exit after decision");
                         }
+
+                        return Result.Success;
                     },
                 },
             }
@@ -1010,7 +1013,7 @@ public sealed class DecisionTestModule : IJobsModule
 
     public sealed class DecisionStepJob : IJob<DecisionArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<DecisionArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext<DecisionArgs> context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

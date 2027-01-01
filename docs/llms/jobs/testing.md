@@ -18,6 +18,7 @@ dotnet add package Headless.Jobs.Testing
 ```csharp
 using Headless.Jobs;
 using Headless.Jobs.Testing;
+using Headless.Primitives;
 
 public static class WorkflowHarnessExample
 {
@@ -27,8 +28,8 @@ public static class WorkflowHarnessExample
     {
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveStock>("orders.reserve", (_, _) => ValueTask.CompletedTask)
-            .AddJob<ChargeCard>("orders.charge", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveStock>("orders.reserve", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<ChargeCard>("orders.charge", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         harness.Stub(_ReserveKey, (_, _) => ValueTask.FromResult("hold-42"));
@@ -37,10 +38,10 @@ public static class WorkflowHarnessExample
             async (ctx, token) =>
             {
                 var hold = await ctx.GetStepResultAsync(_ReserveKey, token);
-                if (!hold.TryGetValue(out var holdId))
-                {
-                    ctx.Fail("Missing stock hold.");
-                }
+
+                return hold.TryGetValue(out _)
+                    ? Result.Success
+                    : Error.Conflict("orders:no_stock_hold", "The stock hold is missing.");
             }
         );
 
@@ -59,7 +60,7 @@ public static class WorkflowHarnessExample
 - **Startup checks.** The harness starts no host. `await harness.ValidateStartupAsync(ct)` validates the `ValidateOnStart` options and then runs the startup checks, as a host start does, so a test catches an invalid option or a job argument type with no JSON metadata. It throws what host startup throws.
 - **Real attempts, real `JobContext`.** Stubs execute through an innermost execute middleware, so tenancy, culture, serialization, retries, checkpoints, decisions, and step-result commits all follow real scheduler semantics.
 - **Failure policies.** An `AddJob` call without a `failurePolicy` takes the `DefaultFailurePolicy` you set in `ConfigureJobs(...)`, and otherwise the job does not retry. A job from a generated module follows the host rule: with no policy from its attribute, `Tune`, or `DefaultFailurePolicy`, `Build()` throws. Set the same default as your real host.
-- **Stubbing and counts.** Stub by typed `JobStepKey<T>`, by step label, by `(label, branchId)` for a specific fan-out branch, by row `Guid`, or by function name. Inspect `harness.Invocations` and `harness.InvocationCount(...)`.
+- **Stubbing and counts.** Stub by typed `JobStepKey<T>`, by step label, by `(label, branchId)` for a specific fan-out branch, by row `Guid`, or by function name. Inspect `harness.Invocations` and `harness.InvocationCount(...)`. An invocation carries the `Error` its attempt returned or the `Exception` it threw.
 - **Decisions and pruning.** Drive a decider with `harness.StubDecision(label, path)` (or `StubDecisionById` / `StubDecisionForFunction`, including dynamic selectors), then inspect `harness.GetSelectedDecisionAsync(workflowId, label, ct)`, `harness.GetSkippedWorkflowStepsAsync(workflowId, ct)`, and each invocation's `DecisionPath` and `SelectedDecisionPath`.
 - **External waits and signals.** Deliver signals through the real `harness.Scheduler.SignalAsync(key, occurrence, payload, ct)` (there is no wrapper on the harness) and drive wait timeouts deterministically with `harness.AdvanceClockAsync(delta)`.
 - **Saga compensation and operator repair.** Fail a step with `harness.StubFail(...)`, script crashes around arming and effects with `CrashBeforeArming`, `CrashAfterArming`, and `CrashAfterEffect`, assert reverse rollback sequence with `harness.GetCompensationOrder(workflowId)` / `harness.CompensationInvocations`, drive dispatch-grace expiry with `AdvanceClockAsync` or `SweepExpiredDispatchGraceAsync`, and invoke `ResumeCompensationAsync`, `SkipCompensationAsync`, `ResolveWorkflowAsync`, `RetryWorkflowAsync`, `GetWorkflowCompensationsAsync`, and `GetWorkflowEventsAsync`.
@@ -68,6 +69,7 @@ public static class WorkflowHarnessExample
 ```csharp
 using Headless.Jobs;
 using Headless.Jobs.Testing;
+using Headless.Primitives;
 
 public static class CompensationHarnessExample
 {
@@ -75,9 +77,9 @@ public static class CompensationHarnessExample
     {
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveStock>("orders.reserve", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CancelOrder>("orders.release-stock", (_, _) => ValueTask.CompletedTask)
-            .AddJob<ShipOrder>("orders.ship", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveStock>("orders.reserve", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CancelOrder>("orders.release-stock", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<ShipOrder>("orders.ship", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         harness.StubFail("ship", "carrier unavailable");
@@ -102,6 +104,7 @@ public static class CompensationHarnessExample
 ```csharp
 using Headless.Jobs;
 using Headless.Jobs.Testing;
+using Headless.Primitives;
 
 public static class DeadlineHarnessExample
 {
@@ -109,9 +112,9 @@ public static class DeadlineHarnessExample
     {
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ReserveStock>("orders.reserve", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CancelOrder>("orders.release-stock", (_, _) => ValueTask.CompletedTask)
-            .AddJob<ShipOrder>("orders.ship", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ReserveStock>("orders.reserve", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CancelOrder>("orders.release-stock", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<ShipOrder>("orders.ship", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         var builder = JobWorkflow
@@ -137,6 +140,7 @@ public static class DeadlineHarnessExample
 ```csharp
 using Headless.Jobs;
 using Headless.Jobs.Testing;
+using Headless.Primitives;
 
 public static class DecisionHarnessExample
 {
@@ -147,9 +151,9 @@ public static class DecisionHarnessExample
     {
         await using var harness = JobWorkflowTestHarness
             .Create()
-            .AddJob<ProcessOrder>("orders.decide", (_, _) => ValueTask.CompletedTask)
-            .AddJob<ShipOrder>("orders.ship", (_, _) => ValueTask.CompletedTask)
-            .AddJob<CancelOrder>("orders.cancel", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ProcessOrder>("orders.decide", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<ShipOrder>("orders.ship", (_, _) => ValueTask.FromResult(Result.Success))
+            .AddJob<CancelOrder>("orders.cancel", (_, _) => ValueTask.FromResult(Result.Success))
             .Build();
 
         harness.StubDecision("decide", _Approve);
@@ -180,12 +184,17 @@ Construct the job and a `JobContext` directly, and call `ExecuteAsync`. A typed 
 
 ```csharp
 using Headless.Jobs;
+using Headless.Primitives;
 
 [Job("orders.process")]
 public sealed class ProcessOrderJob(IOrderService orders) : IJob<OrderRequest>
 {
-    public async ValueTask ExecuteAsync(JobContext<OrderRequest> context, CancellationToken ct) =>
+    public async ValueTask<Result> ExecuteAsync(JobContext<OrderRequest> context, CancellationToken ct)
+    {
         await orders.ProcessAsync(context.Request, ct);
+
+        return Result.Success;
+    }
 }
 
 public static class ProcessOrderJobTest

@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 
 namespace Tests;
@@ -34,7 +35,11 @@ public sealed class AlwaysFailingJobsModule : IJobsModule
                     CronExpression = string.Empty,
                     FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
-                    Delegate = static (_, context, _) => _RunAsync(context.Id),
+                    Delegate = static async (_, context, _) =>
+                    {
+                        await _RunAsync(context.Id);
+                        return Result.Success;
+                    },
                     MaxConcurrency = 0,
                     JobType = typeof(AlwaysFailingJob),
                 },
@@ -50,7 +55,7 @@ public sealed class AlwaysFailingJobsModule : IJobsModule
 
     public sealed class AlwaysFailingJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

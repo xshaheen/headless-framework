@@ -2,6 +2,7 @@
 
 using Headless.Jobs;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Options;
 
@@ -19,15 +20,17 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
         var middleware = _Create(tenant, propagate: true);
         string? observed = null;
 
-        await middleware.InvokeAsync(
-            _Context("t1"),
-            _ =>
-            {
-                observed = tenant.Id;
-                return Task.CompletedTask;
-            },
-            AbortToken
-        );
+        (
+            await middleware.InvokeAsync(
+                _Context("t1"),
+                _ =>
+                {
+                    observed = tenant.Id;
+                    return Task.FromResult(Result.Success);
+                },
+                AbortToken
+            )
+        ).ThrowIfFailed();
 
         observed.Should().Be("t1");
     }
@@ -40,7 +43,9 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
 
         using (tenant.Change("outer"))
         {
-            await middleware.InvokeAsync(_Context("t1"), _ => Task.CompletedTask, AbortToken);
+            (
+                await middleware.InvokeAsync(_Context("t1"), _ => Task.FromResult(Result.Success), AbortToken)
+            ).ThrowIfFailed();
 
             tenant.Id.Should().Be("outer");
         }
@@ -53,26 +58,30 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
         var middleware = _Create(tenant, propagate: true);
         var observed = new List<string?>();
 
-        await middleware.InvokeAsync(
-            _Context("t1"),
-            _ =>
-            {
-                observed.Add(tenant.Id);
-                return Task.CompletedTask;
-            },
-            AbortToken
-        );
+        (
+            await middleware.InvokeAsync(
+                _Context("t1"),
+                _ =>
+                {
+                    observed.Add(tenant.Id);
+                    return Task.FromResult(Result.Success);
+                },
+                AbortToken
+            )
+        ).ThrowIfFailed();
         tenant.Id.Should().BeNull("the first attempt scope was disposed");
 
-        await middleware.InvokeAsync(
-            _Context("t2"),
-            _ =>
-            {
-                observed.Add(tenant.Id);
-                return Task.CompletedTask;
-            },
-            AbortToken
-        );
+        (
+            await middleware.InvokeAsync(
+                _Context("t2"),
+                _ =>
+                {
+                    observed.Add(tenant.Id);
+                    return Task.FromResult(Result.Success);
+                },
+                AbortToken
+            )
+        ).ThrowIfFailed();
 
         observed.Should().Equal("t1", "t2");
         tenant.Id.Should().BeNull();
@@ -87,15 +96,17 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
 
         using (tenant.Change("leaked"))
         {
-            await middleware.InvokeAsync(
-                _Context(tenantId: null),
-                _ =>
-                {
-                    observed = tenant.Id;
-                    return Task.CompletedTask;
-                },
-                AbortToken
-            );
+            (
+                await middleware.InvokeAsync(
+                    _Context(tenantId: null),
+                    _ =>
+                    {
+                        observed = tenant.Id;
+                        return Task.FromResult(Result.Success);
+                    },
+                    AbortToken
+                )
+            ).ThrowIfFailed();
 
             tenant.Id.Should().Be("leaked", "the leaked ambient is restored on scope disposal");
         }
@@ -114,15 +125,17 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
 
         using (tenant.Change("outer"))
         {
-            await middleware.InvokeAsync(
-                _Context(tenantId: null),
-                _ =>
-                {
-                    observed = tenant.Id;
-                    return Task.CompletedTask;
-                },
-                AbortToken
-            );
+            (
+                await middleware.InvokeAsync(
+                    _Context(tenantId: null),
+                    _ =>
+                    {
+                        observed = tenant.Id;
+                        return Task.FromResult(Result.Success);
+                    },
+                    AbortToken
+                )
+            ).ThrowIfFailed();
         }
 
         observed.Should().Be("outer");
@@ -140,15 +153,17 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
 
         using (tenant.Change("outer"))
         {
-            await middleware.InvokeAsync(
-                _Context("t1"),
-                _ =>
-                {
-                    observed = tenant.Id;
-                    return Task.CompletedTask;
-                },
-                AbortToken
-            );
+            (
+                await middleware.InvokeAsync(
+                    _Context("t1"),
+                    _ =>
+                    {
+                        observed = tenant.Id;
+                        return Task.FromResult(Result.Success);
+                    },
+                    AbortToken
+                )
+            ).ThrowIfFailed();
 
             tenant.Id.Should().Be("outer", "the prior ambient is restored on scope disposal");
         }
@@ -165,7 +180,7 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
 
         using (tenant.Change("outer"))
         {
-            var act = () => middleware.InvokeAsync(_Context("t1"), _ => Task.FromException(boom), AbortToken);
+            var act = () => middleware.InvokeAsync(_Context("t1"), _ => Task.FromException<Result>(boom), AbortToken);
 
             (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(boom);
             tenant.Id.Should().Be("outer");
@@ -181,7 +196,7 @@ public sealed class TenantRestoreExecuteMiddlewareTests : TestBase
         using (tenant.Change("outer"))
         {
             var act = () =>
-                middleware.InvokeAsync(_Context("t1"), _ => Task.FromCanceled(new(canceled: true)), AbortToken);
+                middleware.InvokeAsync(_Context("t1"), _ => Task.FromCanceled<Result>(new(canceled: true)), AbortToken);
 
             await act.Should().ThrowAsync<OperationCanceledException>();
             tenant.Id.Should().Be("outer");

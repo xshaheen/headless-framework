@@ -3,6 +3,7 @@
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Hosting;
 
@@ -211,7 +212,7 @@ public sealed class JobsSchedulerRestartTests : TestBase
                 {
                     CronExpression = string.Empty,
                     Priority = JobPriority.LongRunning,
-                    Delegate = (_, _, _) => Task.CompletedTask,
+                    Delegate = (_, _, _) => Task.FromResult(Result.Success),
                     MaxConcurrency = 0,
                 },
             },
@@ -309,14 +310,14 @@ public sealed class JobsSchedulerRestartTests : TestBase
                 {
                     CronExpression = string.Empty,
                     Priority = JobPriority.High,
-                    Delegate = (_, _, _) => Task.CompletedTask,
+                    Delegate = (_, _, _) => Task.FromResult(Result.Success),
                     MaxConcurrency = 0,
                 },
                 [jobB.FunctionName] = new()
                 {
                     CronExpression = string.Empty,
                     Priority = JobPriority.Low,
-                    Delegate = (_, _, _) => Task.CompletedTask,
+                    Delegate = (_, _, _) => Task.FromResult(Result.Success),
                     MaxConcurrency = 0,
                 },
             },

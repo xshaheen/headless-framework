@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Fencing;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -480,6 +481,8 @@ public sealed class MaxLatenessTestModule : IJobsModule
                             await JobsRequestProvider.GetRequestAsync<LatenessArgs>(ctx, ct).ConfigureAwait(false)
                         )!;
                         _Invocations.AddOrUpdate(args.Correlation, 1, static (_, count) => count + 1);
+
+                        return Result.Success;
                     },
                 },
             }
@@ -495,7 +498,7 @@ public sealed class MaxLatenessTestModule : IJobsModule
 
     public sealed class LatenessJob : IJob<LatenessArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<LatenessArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext<LatenessArgs> context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

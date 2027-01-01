@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -212,7 +213,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
                             CronExpression = "",
                             Priority = JobPriority.Normal,
                             MaxConcurrency = 0,
-                            Delegate = (_, _, _) => Task.CompletedTask,
+                            Delegate = (_, _, _) => Task.FromResult(Result.Success),
                             JobType = typeof(DeadlineJob),
                         }
                     ),
@@ -308,7 +309,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
                                 CronExpression = "",
                                 Priority = JobPriority.Normal,
                                 MaxConcurrency = 0,
-                                Delegate = (_, _, _) => Task.CompletedTask,
+                                Delegate = (_, _, _) => Task.FromResult(Result.Success),
                                 JobType = typeof(DeadlineJob),
                             }
                         ),
@@ -415,7 +416,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
 
     private sealed class DeadlineJob : Headless.Jobs.IJob
     {
-        public ValueTask ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(Headless.Jobs.JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

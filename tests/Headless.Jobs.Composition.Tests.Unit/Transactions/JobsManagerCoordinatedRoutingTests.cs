@@ -1870,7 +1870,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                     {
                         CronExpression = "0 0 * * *",
                         Priority = priority,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 1,
                         JobType = typeof(RoutingJob),
                     }

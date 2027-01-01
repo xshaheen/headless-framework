@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Microsoft.CodeAnalysis;
 
 namespace Tests;
@@ -15,6 +16,7 @@ public sealed class JobSourceSnapshotTests
     {
         return _VerifyGenerated(
             """
+            using Headless.Primitives;
             using System;
             using System.Threading;
             using System.Threading.Tasks;
@@ -30,26 +32,26 @@ public sealed class JobSourceSnapshotTests
             [Job("shapes.plain")]
             public sealed class CloseDay(IClock clock) : IJob
             {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             [Job("shapes.typed")]
             public sealed class SendInvoice : IJob<InvoiceArgs>
             {
-                public ValueTask ExecuteAsync(JobContext<InvoiceArgs> context, CancellationToken cancellationToken) =>
-                    default;
+                public ValueTask<Result> ExecuteAsync(JobContext<InvoiceArgs> context, CancellationToken cancellationToken) =>
+                    ValueTask.FromResult(Result.Success);
             }
 
             [Job("shapes.explicit")]
             internal sealed class ExplicitJob : IJob
             {
-                ValueTask IJob.ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                ValueTask<Result> IJob.ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             [Job("shapes.disposable")]
             public sealed class DisposableJob : IJob, IDisposable
             {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 
                 public void Dispose() { }
             }
@@ -57,7 +59,7 @@ public sealed class JobSourceSnapshotTests
             [Job("shapes.async-disposable")]
             public sealed class AsyncDisposableJob : IJob, IAsyncDisposable
             {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
 
                 public ValueTask DisposeAsync() => default;
             }
@@ -70,6 +72,7 @@ public sealed class JobSourceSnapshotTests
     {
         return _VerifyGenerated(
             """
+            using Headless.Primitives;
             using System.Threading;
             using System.Threading.Tasks;
             using Headless.Jobs;
@@ -81,8 +84,8 @@ public sealed class JobSourceSnapshotTests
                 [Job("root.payload")]
                 public sealed class RootJob : IJob<Payload>
                 {
-                    public ValueTask ExecuteAsync(JobContext<Payload> context, CancellationToken cancellationToken) =>
-                        default;
+                    public ValueTask<Result> ExecuteAsync(JobContext<Payload> context, CancellationToken cancellationToken) =>
+                        ValueTask.FromResult(Result.Success);
                 }
             }
 
@@ -93,8 +96,8 @@ public sealed class JobSourceSnapshotTests
                 [Job("billing.run", Cron = "%Jobs:Billing:Cron")]
                 public sealed class BillingJob : IJob<Payload>
                 {
-                    public ValueTask ExecuteAsync(JobContext<Payload> context, CancellationToken cancellationToken) =>
-                        default;
+                    public ValueTask<Result> ExecuteAsync(JobContext<Payload> context, CancellationToken cancellationToken) =>
+                        ValueTask.FromResult(Result.Success);
                 }
             }
             """
@@ -106,6 +109,7 @@ public sealed class JobSourceSnapshotTests
     {
         return _VerifyGenerated(
             """
+            using Headless.Primitives;
             using System.Threading;
             using System.Threading.Tasks;
             using Headless.Jobs;
@@ -126,13 +130,13 @@ public sealed class JobSourceSnapshotTests
             )]
             public sealed class AllKnobs : IJob
             {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             [Job("knobs.defaults")]
             public sealed class Defaults : IJob
             {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """
         );
@@ -144,6 +148,7 @@ public sealed class JobSourceSnapshotTests
         var reference = JobGeneratorTestHelper.EmitReference(
             "Snapshot.Producer",
             """
+            using Headless.Primitives;
             using System.Threading;
             using System.Threading.Tasks;
             using Headless.Jobs;
@@ -153,7 +158,7 @@ public sealed class JobSourceSnapshotTests
             [Job("producer.run")]
             public sealed class ProducerJob : IJob
             {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """,
             out var referenceDiagnostics
@@ -162,6 +167,7 @@ public sealed class JobSourceSnapshotTests
 
         return _VerifyGenerated(
             """
+            using Headless.Primitives;
             using System.Threading;
             using System.Threading.Tasks;
             using Headless.Jobs;
@@ -179,19 +185,19 @@ public sealed class JobSourceSnapshotTests
 
             public sealed class GlobalExecute : IJobExecuteMiddleware
             {
-                public Task InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+                public Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
             }
 
             public sealed class LocalExecute : IJobExecuteMiddleware
             {
-                public Task InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
+                public Task<Result> InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t);
             }
 
             [Job("middleware.local")]
             [JobExecuteMiddleware<LocalExecute>(Priority = 1)]
             public sealed class MiddlewareJob : IJob
             {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """,
             reference
@@ -203,6 +209,7 @@ public sealed class JobSourceSnapshotTests
     {
         return _VerifyGenerated(
             """
+            using Headless.Primitives;
             using System.Threading;
             using System.Threading.Tasks;
             using Headless.Jobs;
@@ -210,7 +217,7 @@ public sealed class JobSourceSnapshotTests
             [Job("global.run")]
             public sealed class GlobalJob : IJob
             {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """
         );
@@ -240,6 +247,7 @@ public sealed class JobSourceSnapshotTests
     {
         var driver = JobGeneratorTestHelper.Run(
             """
+            using Headless.Primitives;
             using System.Threading;
             using System.Threading.Tasks;
             using Headless.Jobs;
@@ -249,7 +257,7 @@ public sealed class JobSourceSnapshotTests
             [Job("module.run")]
             public sealed class ModuleJob : IJob
             {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
 
             public static class Host

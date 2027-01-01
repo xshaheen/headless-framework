@@ -9,10 +9,11 @@ packages:
 
 ## Declaring a job
 
-A job is a class that implements `IJob` or `IJob<TArgs>` and carries `[Job(identity)]`. `ExecuteAsync` receives a `JobContext` (or `JobContext<TArgs>`, whose `Request` holds the deserialized argument) and the cancellation token, and returns `ValueTask`.
+A job is a class that implements `IJob` or `IJob<TArgs>` and carries `[Job(identity)]`. `ExecuteAsync` receives a `JobContext` (or `JobContext<TArgs>`, whose `Request` holds the deserialized argument) and the cancellation token, and returns `ValueTask<Result>`: `Result.Success`, or the error that ended the work. [Failures](failures.md#return-an-error) says what each error does to the run.
 
 ```csharp
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 
 public sealed record ProcessOrderArgs(string OrderId);
@@ -33,16 +34,24 @@ public sealed class OrdersFailurePolicy : FailurePolicy
 )]
 public sealed class DailyReportJob(IReportService reports) : IJob
 {
-    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+    public async ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    {
         await reports.BuildDailyAsync(cancellationToken);
+
+        return Result.Success;
+    }
 }
 
 // Job with a typed argument, scheduled on demand.
 [Job("orders.process", FailurePolicy = typeof(OrdersFailurePolicy))]
 public sealed class ProcessOrderJob(IOrderService orders) : IJob<ProcessOrderArgs>
 {
-    public async ValueTask ExecuteAsync(JobContext<ProcessOrderArgs> context, CancellationToken cancellationToken) =>
+    public async ValueTask<Result> ExecuteAsync(JobContext<ProcessOrderArgs> context, CancellationToken cancellationToken)
+    {
         await orders.ProcessAsync(context.Request.OrderId, cancellationToken);
+
+        return Result.Success;
+    }
 }
 ```
 
@@ -191,7 +200,7 @@ Declare it with stage-specific generic attributes. An assembly-level attribute a
 [JobExecuteMiddleware<InvoiceExecutionMiddleware>]
 public sealed class CreateInvoiceJob : IJob<InvoiceRequest>
 {
-    public ValueTask ExecuteAsync(JobContext<InvoiceRequest> context, CancellationToken ct) => ValueTask.CompletedTask;
+    public ValueTask<Result> ExecuteAsync(JobContext<InvoiceRequest> context, CancellationToken ct) => ValueTask.FromResult(Result.Success);
 }
 ```
 
@@ -212,6 +221,7 @@ builder.Services.AddSingleton<ExternalInvoiceMiddleware>();
 ```
 
 - Schedule middleware implements `IJobScheduleMiddleware` and execute middleware `IJobExecuteMiddleware`. Each must call `next` to accept the operation.
+- For execute middleware, `next` returns the job's `Result`. Return it: what the outermost middleware returns decides the run. A middleware that opens a unit of work must roll it back when `next` returned an error.
 - Declarations run in ascending priority, then by middleware type identity.
 - The module of the project that declares the middleware adds it to the pipeline, so add that module even for a project with middleware and no jobs.
 - Middleware cannot be added after the host's registry freezes. Runtime plugin discovery is unsupported.

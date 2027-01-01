@@ -4,6 +4,7 @@ using Headless;
 using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Managers;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -220,6 +221,8 @@ public sealed class UnreadableJobRequestTests : TestBase
                 var attempt = ++_attempts;
                 Task read() => JobsRequestProvider.GetRequestAsync<SampleRequest>(context, cancellationToken);
                 await (body?.Invoke(read, attempt) ?? read());
+
+                return Result.Success;
             },
         };
 

@@ -6,6 +6,7 @@ using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -1720,6 +1721,8 @@ public sealed class SignalTestModule : IJobsModule
                                 ctx.Fail("parent failed fatally");
                                 break;
                         }
+
+                        return Result.Success;
                     },
                 },
             }
@@ -1735,7 +1738,9 @@ public sealed class SignalTestModule : IJobsModule
 
     public sealed class SignalStepJob : IJob<SignalStepArgs>
     {
-        public ValueTask ExecuteAsync(JobContext<SignalStepArgs> context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(
+            JobContext<SignalStepArgs> context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Result.Success);
     }
 }

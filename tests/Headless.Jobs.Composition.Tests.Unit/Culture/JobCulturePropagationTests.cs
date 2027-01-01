@@ -8,6 +8,7 @@ using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Internal;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -202,16 +203,18 @@ public sealed class JobCulturePropagationTests : TestBase
 
         using (CultureHelper.Use("en-US", "en-GB"))
         {
-            await middleware.InvokeAsync(
-                _ExecuteContext("fr-FR", "ar-EG"),
-                _ =>
-                {
-                    observedCulture = CultureInfo.CurrentCulture.Name;
-                    observedUICulture = CultureInfo.CurrentUICulture.Name;
-                    return Task.CompletedTask;
-                },
-                AbortToken
-            );
+            (
+                await middleware.InvokeAsync(
+                    _ExecuteContext("fr-FR", "ar-EG"),
+                    _ =>
+                    {
+                        observedCulture = CultureInfo.CurrentCulture.Name;
+                        observedUICulture = CultureInfo.CurrentUICulture.Name;
+                        return Task.FromResult(Result.Success);
+                    },
+                    AbortToken
+                )
+            ).ThrowIfFailed();
 
             CultureInfo.CurrentCulture.Name.Should().Be("en-US");
             CultureInfo.CurrentUICulture.Name.Should().Be("en-GB");
@@ -230,16 +233,18 @@ public sealed class JobCulturePropagationTests : TestBase
 
         using (CultureHelper.Use("es-ES", "it-IT"))
         {
-            await middleware.InvokeAsync(
-                _ExecuteContext(null, null),
-                _ =>
-                {
-                    observedCulture = CultureInfo.CurrentCulture.Name;
-                    observedUICulture = CultureInfo.CurrentUICulture.Name;
-                    return Task.CompletedTask;
-                },
-                AbortToken
-            );
+            (
+                await middleware.InvokeAsync(
+                    _ExecuteContext(null, null),
+                    _ =>
+                    {
+                        observedCulture = CultureInfo.CurrentCulture.Name;
+                        observedUICulture = CultureInfo.CurrentUICulture.Name;
+                        return Task.FromResult(Result.Success);
+                    },
+                    AbortToken
+                )
+            ).ThrowIfFailed();
         }
 
         observedCulture.Should().Be("es-ES");
@@ -256,7 +261,7 @@ public sealed class JobCulturePropagationTests : TestBase
             var faultAct = () =>
                 middleware.InvokeAsync(
                     _ExecuteContext("fr-FR", "ar-EG"),
-                    _ => Task.FromException(new InvalidOperationException("boom")),
+                    _ => Task.FromException<Result>(new InvalidOperationException("boom")),
                     AbortToken
                 );
 
@@ -267,7 +272,7 @@ public sealed class JobCulturePropagationTests : TestBase
             var cancelAct = () =>
                 middleware.InvokeAsync(
                     _ExecuteContext("de-DE", "ja-JP"),
-                    _ => Task.FromCanceled(new CancellationToken(canceled: true)),
+                    _ => Task.FromCanceled<Result>(new CancellationToken(canceled: true)),
                     AbortToken
                 );
 
@@ -288,16 +293,18 @@ public sealed class JobCulturePropagationTests : TestBase
 
         using (CultureHelper.Use("en-US", "en-GB"))
         {
-            await middleware.InvokeAsync(
-                _ExecuteContext("not-a-valid-culture-zzz", "ar-EG"),
-                _ =>
-                {
-                    observedCulture = CultureInfo.CurrentCulture.Name;
-                    observedUICulture = CultureInfo.CurrentUICulture.Name;
-                    return Task.CompletedTask;
-                },
-                AbortToken
-            );
+            (
+                await middleware.InvokeAsync(
+                    _ExecuteContext("not-a-valid-culture-zzz", "ar-EG"),
+                    _ =>
+                    {
+                        observedCulture = CultureInfo.CurrentCulture.Name;
+                        observedUICulture = CultureInfo.CurrentUICulture.Name;
+                        return Task.FromResult(Result.Success);
+                    },
+                    AbortToken
+                )
+            ).ThrowIfFailed();
         }
 
         observedCulture.Should().Be("en-US");
@@ -379,7 +386,7 @@ public sealed class JobCulturePropagationTests : TestBase
             {
                 observedInDelegate = (CultureInfo.CurrentCulture.Name, CultureInfo.CurrentUICulture.Name);
                 observedContext = (ctx.Culture, ctx.UICulture);
-                return Task.FromException(new InvalidOperationException("boom"));
+                return Task.FromException<Result>(new InvalidOperationException("boom"));
             },
         };
 
@@ -872,16 +879,18 @@ public sealed class JobCulturePropagationTests : TestBase
         string? observedUICulture = null;
         using (CultureHelper.Use("en-US", "en-US"))
         {
-            await executeMiddleware.InvokeAsync(
-                _ExecuteContext(job.Culture, job.UICulture),
-                _ =>
-                {
-                    observedCulture = CultureInfo.CurrentCulture.Name;
-                    observedUICulture = CultureInfo.CurrentUICulture.Name;
-                    return Task.CompletedTask;
-                },
-                AbortToken
-            );
+            (
+                await executeMiddleware.InvokeAsync(
+                    _ExecuteContext(job.Culture, job.UICulture),
+                    _ =>
+                    {
+                        observedCulture = CultureInfo.CurrentCulture.Name;
+                        observedUICulture = CultureInfo.CurrentUICulture.Name;
+                        return Task.FromResult(Result.Success);
+                    },
+                    AbortToken
+                )
+            ).ThrowIfFailed();
         }
 
         observedCulture.Should().Be("ar-001");
@@ -922,10 +931,10 @@ public sealed class JobCulturePropagationTests : TestBase
 
     private sealed class WiredCultureJob(Action<JobContext> onExecute) : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
         {
             onExecute(context);
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 
@@ -1033,7 +1042,7 @@ public sealed class JobCulturePropagationTests : TestBase
                             CronExpression = "",
                             FailurePolicy = static () => new NoRetryFailurePolicy(),
                             Priority = JobPriority.Normal,
-                            Delegate = (_, _, _) => Task.CompletedTask,
+                            Delegate = (_, _, _) => Task.FromResult(Result.Success),
                             MaxConcurrency = 0,
                         }
                     ),

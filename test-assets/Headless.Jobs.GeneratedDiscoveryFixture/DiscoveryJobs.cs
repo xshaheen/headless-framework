@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Headless.Reliability;
 
 namespace Headless.Jobs.GeneratedDiscoveryFixture;
@@ -44,10 +45,10 @@ public sealed class DiscoveryJobs(DiscoveryProbe probe) : IJob<DiscoveryRequest>
 {
     public const string FunctionName = "tests.discovery.generated";
 
-    public ValueTask ExecuteAsync(JobContext<DiscoveryRequest> context, CancellationToken cancellationToken)
+    public ValueTask<Result> ExecuteAsync(JobContext<DiscoveryRequest> context, CancellationToken cancellationToken)
     {
         probe.RecordExecution(context.Request);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 }
 
@@ -56,10 +57,10 @@ public sealed class DiscoveryCloseDay(DiscoveryProbe probe) : IJob, IDisposable
 {
     public const string FunctionName = "tests.discovery.close-day";
 
-    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         probe.RecordExecution(this);
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(Result.Success);
     }
 
     public void Dispose() => probe.RecordDisposal();

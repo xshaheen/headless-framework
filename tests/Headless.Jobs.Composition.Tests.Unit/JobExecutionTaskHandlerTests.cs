@@ -10,6 +10,7 @@ using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -169,7 +170,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
                                 version.Should().Be(storedVersion);
                                 execution.ContractVersion.Should().Be(storedVersion);
                                 invocations++;
-                                return Task.CompletedTask;
+                                return Task.FromResult(Result.Success);
                             },
                         }
                     ),
@@ -244,18 +245,22 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
             parentStarted.TrySetResult();
             await inProgressStarted.Task.ConfigureAwait(false);
             parentCompleted = true;
+
+            return Result.Success;
         });
         parent.TimeJobChildren.Add(_Job("Concurrent", RunCondition.InProgress, async (_, _, _) =>
             {
                 await parentStarted.Task.ConfigureAwait(false);
                 inProgressStarted.TrySetResult();
                 await releaseInProgress.Task.WaitAsync(AbortToken).ConfigureAwait(false);
+
+                return Result.Success;
             }));
         parent.TimeJobChildren.Add(_Job("Deferred", RunCondition.OnSuccess, (_, _, _) =>
             {
                 deferredObservedParentCompletion = parentCompleted;
                 deferredStarted.TrySetResult();
-                return Task.CompletedTask;
+                return Task.FromResult(Result.Success);
             }));
 
         var execution = h.ExecuteAsync(parent);
@@ -303,7 +308,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         var job = _Job("flushes-on-dispose", RunCondition.OnSuccess, (provider, _, _) =>
         {
             probe = provider.GetRequiredService<DisposeTimeCausalProbe>();
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
         job.CorrelationId = "order-7";
 
@@ -404,8 +409,11 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
                 throw new TerminateExecutionException("terminate mid-run")
             ),
             "durable-cancel-fenced" => _Job("root", RunCondition.OnSuccess, async (_, _, token) =>
-                await Task.Delay(Timeout.Infinite, token)
-            ),
+            {
+                await Task.Delay(Timeout.Infinite, token);
+
+                return Result.Success;
+            }),
             _ => _Node("root", () => { }),
         };
         root.TimeJobChildren.Add(_Node("child", () => childRan = true));
@@ -639,7 +647,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
                 throw new InvalidOperationException("transient attempt 1 failure");
             }
 
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
         job.WorkflowId = Guid.NewGuid();
         job.Retries = 1;
@@ -658,7 +666,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         // Case 1: join waiting for an incomplete branch releases back to Idle.
         await using var joinHarness = new HandlerHarness();
         var joinId = Guid.NewGuid();
-        var join = _Job("orders.join", RunCondition.OnSuccess, (_, _, _) => Task.CompletedTask);
+        var join = _Job("orders.join", RunCondition.OnSuccess, (_, _, _) => Task.FromResult(Result.Success));
         join.JobId = joinId;
         join.JoinPolicy = JoinPolicy.AllSucceeded;
         join.WorkflowId = Guid.NewGuid();
@@ -748,7 +756,9 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
                 },
             }
         );
-        var exhaustedJob = _Job("orders.exhausted", RunCondition.OnSuccess, (_, _, _) => Task.CompletedTask);
+        var exhaustedJob = _Job("orders.exhausted", RunCondition.OnSuccess, (_, _, _) =>
+            Task.FromResult(Result.Success)
+        );
         exhaustedJob.Retries = 1;
         exhaustedJob.RetryCount = 2;
 
@@ -786,6 +796,8 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         {
             cancelRegistry.TrySignalDurableCancellation(_CurrentRegistration(cancelRegistry, context.Id));
             await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+
+            return Result.Success;
         });
 
         await cancelHarness.ExecuteAsync(cancelJob);
@@ -809,7 +821,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         {
             registry1.TrySignalDurableCancellation(_CurrentRegistration(registry1, context.Id));
             context.Fail("fatal during cancel");
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
 
         await h1.ExecuteAsync(job1);
@@ -830,7 +842,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         var job2 = _Job("orders.refused-fatal", RunCondition.OnSuccess, (_, context, _) =>
         {
             context.Fail("fatal refused by cancel");
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
         h2.Manager.UpdateTickerAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
             .Returns(call =>
@@ -1065,7 +1077,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
     ) => _Job(functionName, runCondition, (_, _, _) =>
         {
             onRun();
-            return Task.CompletedTask;
+            return Task.FromResult(Result.Success);
         });
 
     private static JobExecutionState _Job(

@@ -294,7 +294,7 @@ internal static partial class SnippetCompiler
                 HasModule: true
             ),
             ['H', 'F', '0', ..] => new(
-                ["Headless.Jobs", "Headless.Reliability"],
+                ["Headless.Jobs", "Headless.Primitives", "Headless.Reliability"],
                 () => new AppModuleGenerator().AsSourceGenerator(),
                 [],
                 HasModule: true
@@ -316,6 +316,7 @@ internal static partial class SnippetCompiler
                     "Headless.Settings",
                     "Headless.Features",
                     "Headless.Emails",
+                    "Headless.Primitives",
                     "Microsoft.EntityFrameworkCore",
                 ],
                 Generator: null,

@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Jobs;
 
 /// <summary>
@@ -9,7 +11,8 @@ namespace Headless.Jobs;
 /// <param name="serviceProvider">The scoped service provider for this execution.</param>
 /// <param name="context">Scheduling metadata and cooperative-cancel hook for this execution.</param>
 /// <param name="cancellationToken">Token signalled when the job is cancelled or the host is shutting down.</param>
-public delegate Task JobFunctionDelegate(
+/// <returns>The outcome the job returned.</returns>
+public delegate Task<Result> JobFunctionDelegate(
     IServiceProvider serviceProvider,
     JobContext context,
     CancellationToken cancellationToken

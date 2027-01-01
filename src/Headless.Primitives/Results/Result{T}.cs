@@ -106,7 +106,7 @@ public readonly record struct Result<T> : Result<T>.IUnionMembers, IResultFactor
 
     /// <summary>
     /// Gets the value of a successful result, or throws the error of a failed one. Use it in a method that returns no
-    /// result, such as a job, a message consumer, or a hosted service, whose retry policy acts on exceptions.
+    /// result, such as a message consumer or a hosted service, whose retry policy acts on exceptions.
     /// </summary>
     /// <returns>The value.</returns>
     /// <exception cref="ErrorException">The operation failed; the type is the one <see cref="Error.ToException"/> creates.</exception>

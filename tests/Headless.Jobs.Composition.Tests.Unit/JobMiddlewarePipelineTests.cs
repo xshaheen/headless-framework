@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -92,7 +93,7 @@ public sealed class JobMiddlewarePipelineTests : TestBase
         seen.Should().Equal(AbortToken, replacement.Token, replacement.Token);
     }
 
-    private Task _DispatchAsync(
+    private async Task _DispatchAsync(
         bool schedule,
         int count,
         int? repeats = null,
@@ -134,7 +135,7 @@ public sealed class JobMiddlewarePipelineTests : TestBase
 
         if (schedule)
         {
-            return JobMiddlewarePipeline
+            await JobMiddlewarePipeline
                 .Create(
                     indexes.ConvertAll(index => new JobScheduleMiddlewareRegistration(
                         $"m-{index}",
@@ -145,18 +146,38 @@ public sealed class JobMiddlewarePipelineTests : TestBase
                     []
                 )
                 .DispatchScheduleAsync(new(descriptor, null!, null!), handlerAsync, AbortToken);
+
+            return;
         }
 
-        return JobMiddlewarePipeline
+        var result = await JobMiddlewarePipeline
             .Create(
                 [],
                 indexes.ConvertAll(index => new JobExecuteMiddlewareRegistration(
                     $"m-{index}",
                     Function: null,
                     Priority: index,
-                    (_, next, token) => runAsync(index, t => next(t), token)
+                    async (_, next, token) =>
+                    {
+                        var outcome = Result.Success;
+                        await runAsync(index, async t => outcome = await next(t), token);
+
+                        return outcome;
+                    }
                 ))
             )
-            .DispatchExecuteAsync(new(descriptor, null!, null!, 0, null!), handlerAsync, AbortToken);
+            .DispatchExecuteAsync(
+                new(descriptor, null!, null!, 0, null!),
+                async token =>
+                {
+                    await handlerAsync(token);
+
+                    return Error.Conflict("orders:closed", "The order is closed.");
+                },
+                AbortToken
+            );
+
+        // A middleware that never calls next decides the outcome itself.
+        result.IsSuccess.Should().Be(stopsAt is not null, "the handler's outcome passes through every middleware");
     }
 }

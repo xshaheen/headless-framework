@@ -19,7 +19,7 @@ internal static class JobsSourceEmitter
     private const string _Module = _Jobs + "IJobsModule";
     private const string _Catalog = _Jobs + "JobsCatalogBuilder";
     private const string _Dictionary = "global::System.Collections.Generic.Dictionary<string, ";
-    private const string _Task = "global::System.Threading.Tasks.Task";
+    private const string _TaskOfResult = "global::System.Threading.Tasks.Task<global::Headless.Primitives.Result>";
     private const string _DependencyInjection = "global::Microsoft.Extensions.DependencyInjection.";
 
     public static string Emit(ModuleTarget module, JobsRegistrationModel model)
@@ -225,7 +225,7 @@ internal static class JobsSourceEmitter
     private static void _WriteInvoker(SourceCodeBuilder writer, JobModel job)
     {
         writer.AppendLine(
-            $"private static async {_Task} {job.InvokerName}(global::System.IServiceProvider serviceProvider, {_Jobs}JobContext context, global::System.Threading.CancellationToken cancellationToken)"
+            $"private static async {_TaskOfResult} {job.InvokerName}(global::System.IServiceProvider serviceProvider, {_Jobs}JobContext context, global::System.Threading.CancellationToken cancellationToken)"
         );
         writer.OpenBracket();
 
@@ -258,7 +258,7 @@ internal static class JobsSourceEmitter
 
     private static void _WriteExecute(SourceCodeBuilder writer, string jobInterface, string contextExpression) =>
         writer.AppendLine(
-            $"await (({jobInterface})job).ExecuteAsync({contextExpression}, cancellationToken).ConfigureAwait(false);"
+            $"return await (({jobInterface})job).ExecuteAsync({contextExpression}, cancellationToken).ConfigureAwait(false);"
         );
 
     private static void _WriteDescriptorRegistration(SourceCodeBuilder writer, List<JobModel> jobs)

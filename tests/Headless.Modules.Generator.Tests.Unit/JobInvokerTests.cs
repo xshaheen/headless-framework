@@ -2,6 +2,7 @@
 
 using System.Runtime.Loader;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,6 +18,7 @@ public sealed class JobInvokerTests : TestBase
         using System.Threading;
         using System.Threading.Tasks;
         using Headless.Jobs;
+        using Headless.Primitives;
         using Microsoft.Extensions.DependencyInjection;
 
         namespace Demo;
@@ -39,10 +41,10 @@ public sealed class JobInvokerTests : TestBase
 
                 public CloseLedger(List<string> calls, LedgerClock clock) => (_calls, _constructor) = (calls, "long");
 
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
                 {
                     _calls.Add(_constructor);
-                    return ValueTask.CompletedTask;
+                    return ValueTask.FromResult(Result.Success);
                 }
             }
             """;
@@ -62,10 +64,10 @@ public sealed class JobInvokerTests : TestBase
 
                 public CloseLedger(List<string> calls, LedgerClock clock) => (_calls, _constructor) = (calls, "long");
 
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
                 {
                     _calls.Add(_constructor);
-                    return ValueTask.CompletedTask;
+                    return ValueTask.FromResult(Result.Success);
                 }
             }
             """;
@@ -76,10 +78,10 @@ public sealed class JobInvokerTests : TestBase
             [Job("ledger.close")]
             public sealed class CloseLedger(List<string> calls, Guid scopeId, int copies = 2) : IJob, IDisposable
             {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
                 {
                     calls.Add(scopeId + ":" + copies);
-                    return ValueTask.CompletedTask;
+                    return ValueTask.FromResult(Result.Success);
                 }
 
                 public void Dispose() => calls.Add("disposed");
@@ -99,9 +101,9 @@ public sealed class JobInvokerTests : TestBase
             .BuildServiceProvider();
 
         // when
-        await invoke(withoutClock, _Context(), AbortToken);
-        await invoke(withClock, _Context(), AbortToken);
-        await invoke(withoutClock, _Context(), AbortToken);
+        (await invoke(withoutClock, _Context(), AbortToken)).ThrowIfFailed();
+        (await invoke(withClock, _Context(), AbortToken)).ThrowIfFailed();
+        (await invoke(withoutClock, _Context(), AbortToken)).ThrowIfFailed();
 
         // then: the longest resolvable constructor, chosen on every run
         calls.Should().Equal("short", "long", "short");
@@ -119,8 +121,8 @@ public sealed class JobInvokerTests : TestBase
             .BuildServiceProvider();
 
         // when
-        await invoke(provider, _Context(), AbortToken);
-        await invoke(provider, _Context(), AbortToken);
+        (await invoke(provider, _Context(), AbortToken)).ThrowIfFailed();
+        (await invoke(provider, _Context(), AbortToken)).ThrowIfFailed();
 
         // then
         calls.Should().Equal("preferred", "preferred");
@@ -143,7 +145,7 @@ public sealed class JobInvokerTests : TestBase
         for (var run = 0; run < 2; run++)
         {
             await using var scope = provider.CreateAsyncScope();
-            await invoke(scope.ServiceProvider, _Context(), AbortToken);
+            (await invoke(scope.ServiceProvider, _Context(), AbortToken)).ThrowIfFailed();
         }
 
         // then
@@ -169,6 +171,7 @@ public sealed class JobInvokerTests : TestBase
     {
         // given — the host registers Audit under an interface before AddModule; the generated pipeline still resolves Audit
         const string source = """
+            using Headless.Primitives;
             using System.Collections.Generic;
             using System.Threading;
             using System.Threading.Tasks;
@@ -182,7 +185,7 @@ public sealed class JobInvokerTests : TestBase
 
             public sealed class Audit(List<string> calls) : IAudit
             {
-                public Task InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken)
+                public Task<Result> InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken)
                 {
                     calls.Add("audit");
                     return next(cancellationToken);
@@ -192,7 +195,7 @@ public sealed class JobInvokerTests : TestBase
             [Job("ledger.close")]
             public sealed class CloseLedger : IJob
             {
-                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+                public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.FromResult(Result.Success);
             }
             """;
 
@@ -240,7 +243,7 @@ public sealed class JobInvokerTests : TestBase
             attempt: 0,
             scope.ServiceProvider
         );
-        await middleware.Dispatch(executeContext, _ => Task.CompletedTask, AbortToken);
+        (await middleware.Dispatch(executeContext, _ => Task.FromResult(Result.Success), AbortToken)).ThrowIfFailed();
 
         // then
         calls.Should().Equal("audit");

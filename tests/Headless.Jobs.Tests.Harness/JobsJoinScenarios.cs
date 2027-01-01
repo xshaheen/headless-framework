@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -394,21 +395,37 @@ public sealed class JoinJobsModule : IJobsModule
         // The registry maps each job type to one function, so every function names its own type.
         var functions = new Dictionary<string, (JobFunctionDelegate Run, Type JobType)>(StringComparer.Ordinal)
         {
-            [Start] = (static (_, _, _) => Task.CompletedTask, typeof(StartJob)),
-            [SucceedingBranch] = (static (_, _, _) => Task.CompletedTask, typeof(SucceedingBranchJob)),
+            [Start] = (static (_, _, _) => Task.FromResult(Result.Success), typeof(StartJob)),
+            [SucceedingBranch] = (static (_, _, _) => Task.FromResult(Result.Success), typeof(SucceedingBranchJob)),
             [FailingBranch] = (
-                static (_, _, _) => Task.FromException(new InvalidOperationException("The branch failed on purpose.")),
+                static (_, _, _) =>
+                    Task.FromException<Result>(new InvalidOperationException("The branch failed on purpose.")),
                 typeof(FailingBranchJob)
             ),
             [HeldBranch] = (
-                static (_, context, cancellationToken) => _RunHeldAsync(context, cancellationToken),
+                static async (_, context, cancellationToken) =>
+                {
+                    await _RunHeldAsync(context, cancellationToken);
+                    return Result.Success;
+                },
                 typeof(HeldBranchJob)
             ),
             [Join] = (
-                static (_, context, cancellationToken) => _RunJoinAsync(context, cancellationToken),
+                static async (_, context, cancellationToken) =>
+                {
+                    await _RunJoinAsync(context, cancellationToken);
+                    return Result.Success;
+                },
                 typeof(JoinJob)
             ),
-            [Compensate] = (static (_, context, _) => _RunCompensateAsync(context), typeof(CompensateJob)),
+            [Compensate] = (
+                static async (_, context, _) =>
+                {
+                    await _RunCompensateAsync(context);
+                    return Result.Success;
+                },
+                typeof(CompensateJob)
+            ),
         };
 
         catalog.AddFunctions(
@@ -454,37 +471,37 @@ public sealed class JoinJobsModule : IJobsModule
 
     public sealed class StartJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class SucceedingBranchJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class FailingBranchJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class HeldBranchJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class JoinJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     public sealed class CompensateJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

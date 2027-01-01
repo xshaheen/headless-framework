@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -314,24 +315,26 @@ public sealed class JobsTuningTests : TestBase
     private static async Task _ExecuteAsync(JobFunctionRegistry registry, IServiceProvider provider, string function)
     {
         await using var scope = provider.CreateAsyncScope();
-        await registry.Middleware.DispatchExecuteAsync(
-            new JobExecuteContext(
-                registry.Descriptors[function],
-                new JobExecutionState { FunctionName = function },
-                new JobContext { FunctionName = function },
-                attempt: 0,
-                scope.ServiceProvider
-            ),
-            _ => Task.CompletedTask,
-            AbortToken
-        );
+        (
+            await registry.Middleware.DispatchExecuteAsync(
+                new JobExecuteContext(
+                    registry.Descriptors[function],
+                    new JobExecutionState { FunctionName = function },
+                    new JobContext { FunctionName = function },
+                    attempt: 0,
+                    scope.ServiceProvider
+                ),
+                _ => Task.FromResult(Result.Success),
+                AbortToken
+            )
+        ).ThrowIfFailed();
     }
 
     private sealed class CountingExecuteMiddleware : IJobExecuteMiddleware
     {
         public List<string> Functions { get; } = [];
 
-        public Task InvokeAsync(
+        public Task<Result> InvokeAsync(
             JobExecuteContext context,
             JobExecuteNext next,
             CancellationToken cancellationToken = default

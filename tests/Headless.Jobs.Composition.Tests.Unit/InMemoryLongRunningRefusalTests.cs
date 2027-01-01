@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -105,8 +106,12 @@ public sealed class InMemoryLongRunningRefusalTests : TestBase
                         CronExpression = string.Empty,
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.LongRunning,
-                        Delegate = static (services, _, cancellationToken) =>
-                            services.GetRequiredService<Gate>().Open.Task.WaitAsync(cancellationToken),
+                        Delegate = static async (services, _, cancellationToken) =>
+                        {
+                            await services.GetRequiredService<Gate>().Open.Task.WaitAsync(cancellationToken);
+
+                            return Result.Success;
+                        },
                         MaxConcurrency = 0,
                         JobType = typeof(GatedLongRunningJob),
                     },
@@ -123,7 +128,7 @@ public sealed class InMemoryLongRunningRefusalTests : TestBase
 
     private sealed class GatedLongRunningJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 }

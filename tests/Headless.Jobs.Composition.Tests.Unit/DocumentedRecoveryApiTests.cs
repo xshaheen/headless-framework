@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -17,19 +18,19 @@ public sealed class DocumentedRecoveryApiTests : TestBase
     private sealed class DocumentedJob : IJob
     {
         // The job-visible context example from "What an executing job sees".
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken)
         {
             if (context.IsRecoveryRun)
             {
                 _ = context.RecoveredFrom!.Value;
                 _ = context.Lateness;
 
-                return ValueTask.CompletedTask;
+                return ValueTask.FromResult(Result.Success);
             }
 
             _ = context.ScheduledFor;
 
-            return ValueTask.CompletedTask;
+            return ValueTask.FromResult(Result.Success);
         }
     }
 

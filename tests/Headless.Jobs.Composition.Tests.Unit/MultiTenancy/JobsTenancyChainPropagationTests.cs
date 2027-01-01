@@ -6,6 +6,7 @@ using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -661,7 +662,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
                 {
                     CronExpression = "",
                     Priority = Headless.Jobs.JobPriority.Normal,
-                    Delegate = (_, _, _) => Task.CompletedTask,
+                    Delegate = (_, _, _) => Task.FromResult(Result.Success),
                     MaxConcurrency = 0,
                 },
             }

@@ -15,6 +15,7 @@ using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
 using Headless.Jobs.Temps;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Serializer;
 using Headless.UnitOfWork;
@@ -536,12 +537,10 @@ public static class SetupJobs
         var middleware = context.Services.GetService<TenantRestoreExecuteMiddleware>();
         if (middleware is null)
         {
-            await next(cancellationToken).ConfigureAwait(false);
-
-            return;
+            return await next(cancellationToken).ConfigureAwait(false);
         }
 
-        await middleware.InvokeAsync(context, next, cancellationToken).ConfigureAwait(false);
+        return await middleware.InvokeAsync(context, next, cancellationToken).ConfigureAwait(false);
     };
 
     private static readonly JobScheduleMiddlewareDispatch _CultureScheduleDispatch = static async (
@@ -570,12 +569,10 @@ public static class SetupJobs
         var middleware = context.Services.GetService<CultureRestoreExecuteMiddleware>();
         if (middleware is null)
         {
-            await next(cancellationToken).ConfigureAwait(false);
-
-            return;
+            return await next(cancellationToken).ConfigureAwait(false);
         }
 
-        await middleware.InvokeAsync(context, next, cancellationToken).ConfigureAwait(false);
+        return await middleware.InvokeAsync(context, next, cancellationToken).ConfigureAwait(false);
     };
 
     private static readonly JobFunctionDelegate _RetentionJobDispatch = static async (
@@ -587,7 +584,7 @@ public static class SetupJobs
         var runner = serviceProvider.GetService<IRetentionRunner>();
         if (runner is null)
         {
-            return;
+            return Result.Success;
         }
 
         var summary = await runner.RunAllAsync(cancellationToken).ConfigureAwait(false);
@@ -601,6 +598,8 @@ public static class SetupJobs
             );
             jobContext.Fail($"Retention failed for target(s): {failed}.");
         }
+
+        return Result.Success;
     };
 
     private static JobFunctionRegistry _BuildRegistry(

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Reflection;
 using Headless.Context;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -195,7 +196,7 @@ public sealed class JobSchedulerTests : TestBase
                         CronExpression = canonicalDescriptor.CronExpression,
                         Priority = JobPriority.Normal,
                         MaxConcurrency = 0,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         JobType = typeof(ConfiguredJob),
                     }
                 ),
@@ -581,7 +582,7 @@ public sealed class JobSchedulerTests : TestBase
                             CronExpression = "",
                             Priority = JobPriority.Normal,
                             MaxConcurrency = 0,
-                            Delegate = static (_, _, _) => Task.CompletedTask,
+                            Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         }
                     ),
                 ],
@@ -724,8 +725,8 @@ public sealed class JobSchedulerTests : TestBase
 
     private abstract class NoopJob : IJob
     {
-        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask<Result> ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success);
     }
 
     private sealed class CleanupJob : NoopJob;

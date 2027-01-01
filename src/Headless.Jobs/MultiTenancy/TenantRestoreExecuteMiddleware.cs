@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -28,7 +29,7 @@ public sealed class TenantRestoreExecuteMiddleware(
     private readonly JobsTenancyOptions _options = Argument.IsNotNull(options).Value;
 
     /// <inheritdoc/>
-    public async Task InvokeAsync(
+    public async Task<Result> InvokeAsync(
         JobExecuteContext context,
         JobExecuteNext next,
         CancellationToken cancellationToken = default
@@ -45,9 +46,7 @@ public sealed class TenantRestoreExecuteMiddleware(
         // propagation-enabled host still opens Change(null) below to clear a leaked ambient for system jobs.
         if (tenantId is null && !_options.PropagateTenant)
         {
-            await next(cancellationToken).ConfigureAwait(false);
-
-            return;
+            return await next(cancellationToken).ConfigureAwait(false);
         }
 
         // Change is opened in THIS frame so the AsyncLocal set flows down into the awaited handler; a null tenant clears
@@ -60,7 +59,7 @@ public sealed class TenantRestoreExecuteMiddleware(
             logger?.TenantScopeRestored(tenantId);
         }
 
-        await next(cancellationToken).ConfigureAwait(false);
+        return await next(cancellationToken).ConfigureAwait(false);
     }
 }
 

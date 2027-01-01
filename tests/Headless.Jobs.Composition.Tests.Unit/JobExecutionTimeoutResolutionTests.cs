@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
@@ -209,7 +210,7 @@ public sealed class JobExecutionTimeoutResolutionTests : TestBase
     {
         public static void Register(JobsCatalogBuilder catalog)
         {
-            JobFunctionDelegate noop = static (_, _, _) => Task.CompletedTask;
+            JobFunctionDelegate noop = static (_, _, _) => Task.FromResult(Result.Success);
             catalog.AddFunctions(
                 new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
                 {
@@ -264,7 +265,7 @@ public sealed class JobExecutionTimeoutResolutionTests : TestBase
                         CronExpression = string.Empty,
                         FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
-                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        Delegate = static (_, _, _) => Task.FromResult(Result.Success),
                         MaxConcurrency = 0,
                         ExecutionTimeout = TimeSpan.FromSeconds(-5),
                     },

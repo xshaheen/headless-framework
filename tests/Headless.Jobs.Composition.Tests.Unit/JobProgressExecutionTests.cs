@@ -6,6 +6,7 @@ using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -185,7 +186,11 @@ public sealed class JobProgressExecutionTests : TestBase
                             CronExpression = "",
                             Priority = JobPriority.Normal,
                             MaxConcurrency = 0,
-                            Delegate = (_, execution, _) => body(execution, execution.RetryCount),
+                            Delegate = async (_, execution, _) =>
+                            {
+                                await body(execution, execution.RetryCount);
+                                return Result.Success;
+                            },
                         }
                     ),
                 ],

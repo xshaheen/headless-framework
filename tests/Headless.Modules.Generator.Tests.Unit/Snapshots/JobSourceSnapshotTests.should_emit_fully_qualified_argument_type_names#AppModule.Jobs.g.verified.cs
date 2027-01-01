@@ -45,18 +45,18 @@ namespace Jobs.SourceGenerator.Tests
             catalog.AddRequestTypes(requestTypes);
         }
 
-        private static async global::System.Threading.Tasks.Task InvokeJob_Billing_BillingJob(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
+        private static async global::System.Threading.Tasks.Task<global::Headless.Primitives.Result> InvokeJob_Billing_BillingJob(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var request = await global::Headless.Jobs.JobsRequestProvider.GetRequestAsync<global::Billing.Payload>(context, cancellationToken).ConfigureAwait(false);
             var job = global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<global::Billing.BillingJob>(serviceProvider);
-            await ((global::Headless.Jobs.IJob<global::Billing.Payload>)job).ExecuteAsync(new global::Headless.Jobs.JobContext<global::Billing.Payload>(context, request), cancellationToken).ConfigureAwait(false);
+            return await ((global::Headless.Jobs.IJob<global::Billing.Payload>)job).ExecuteAsync(new global::Headless.Jobs.JobContext<global::Billing.Payload>(context, request), cancellationToken).ConfigureAwait(false);
         }
 
-        private static async global::System.Threading.Tasks.Task InvokeJob_Jobs_SourceGenerator_Tests_RootJob(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
+        private static async global::System.Threading.Tasks.Task<global::Headless.Primitives.Result> InvokeJob_Jobs_SourceGenerator_Tests_RootJob(global::System.IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, global::System.Threading.CancellationToken cancellationToken)
         {
             var request = await global::Headless.Jobs.JobsRequestProvider.GetRequestAsync<global::Jobs.SourceGenerator.Tests.Payload>(context, cancellationToken).ConfigureAwait(false);
             var job = global::Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<global::Jobs.SourceGenerator.Tests.RootJob>(serviceProvider);
-            await ((global::Headless.Jobs.IJob<global::Jobs.SourceGenerator.Tests.Payload>)job).ExecuteAsync(new global::Headless.Jobs.JobContext<global::Jobs.SourceGenerator.Tests.Payload>(context, request), cancellationToken).ConfigureAwait(false);
+            return await ((global::Headless.Jobs.IJob<global::Jobs.SourceGenerator.Tests.Payload>)job).ExecuteAsync(new global::Headless.Jobs.JobContext<global::Jobs.SourceGenerator.Tests.Payload>(context, request), cancellationToken).ConfigureAwait(false);
         }
     }
 }

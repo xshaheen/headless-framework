@@ -79,7 +79,7 @@ public readonly record struct Result : IResultFactory<Result>
 
     /// <summary>
     /// Throws the error of a failed result and does nothing for a successful one. Use it in a method that returns no
-    /// result, such as a job, a message consumer, or a hosted service, whose retry policy acts on exceptions.
+    /// result, such as a message consumer or a hosted service, whose retry policy acts on exceptions.
     /// </summary>
     /// <exception cref="ErrorException">The operation failed; the type is the one <see cref="Error.ToException"/> creates.</exception>
     /// <exception cref="InvalidOperationException">The result was never assigned.</exception>
