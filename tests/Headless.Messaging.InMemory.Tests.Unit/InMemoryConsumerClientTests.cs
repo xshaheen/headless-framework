@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Messaging;
 using Headless.Messaging.InMemory;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.Threading;
 using Microsoft.Extensions.Logging;
@@ -1565,7 +1566,7 @@ public sealed class InMemoryConsumerClientTests : TestBase
         Volatile.Read(ref deliveries).Should().Be(2);
     }
 
-    private static async Task _WaitForDeliveryAwaitingStartAsync(InMemoryConsumerClient client)
+    private static Task _WaitForDeliveryAwaitingStartAsync(InMemoryConsumerClient client)
     {
         var field = typeof(InMemoryConsumerClient).GetField(
             "_deliveryAwaitingStart",
@@ -1574,17 +1575,11 @@ public sealed class InMemoryConsumerClientTests : TestBase
                 | System.Reflection.BindingFlags.DeclaredOnly
         )!;
 
-        for (var i = 0; i < 10_000; i++)
-        {
-            if (field.GetValue(client) is not null)
-            {
-                return;
-            }
-
-            await Task.Yield();
-        }
-
-        throw new TimeoutException("Expected delivery to park in _deliveryAwaitingStart.");
+        return Eventually.UntilAsync(
+            () => field.GetValue(client) is not null,
+            cancellationToken: AbortToken,
+            conditionExpression: "a delivery waits for a free slot"
+        );
     }
 
     // The first redelivery waits about a second, jittered down by at most a quarter.
