@@ -136,13 +136,7 @@ internal sealed class ConsumeOutcomes(
         // by the polling query on restart (Failed/NULL is filtered out). Only transition to Failed on terminal
         // decisions (Stop, Exhausted) or when persisting for the persisted-retry processor (Continue with inline budget
         // exhausted, NextRetryAt set).
-        var state = RetryHelper.ResolveNextState(
-            decision,
-            message.Retries,
-            InlineRetriesCompleted(message),
-            budget,
-            _retryPolicy.InitialDispatchGrace
-        );
+        var state = RetryHelper.ResolveNextState(decision, _retryPolicy.InitialDispatchGrace);
 
         // The only place the persisted-pickup count advances: the inline budget is consumed and the decision continues,
         // so the next attempt is a delayed retry.

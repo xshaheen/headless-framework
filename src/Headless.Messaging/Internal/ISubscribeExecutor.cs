@@ -971,8 +971,8 @@ internal sealed class SubscribeExecutor(
         CancellationToken cancellationToken
     )
     {
-        var decision = budget.Decide(message.Retries, ConsumeOutcomes.InlineRetriesCompleted(message));
-        if (_EndsRequestRetries(message, budget, decision))
+        var decision = budget.Decide(message.Retries, ConsumeOutcomes.InlineRetriesCompleted(message), exception);
+        if (_EndsRequestRetries(message, decision))
         {
             decision = MessagingRetryDecision.Exhausted;
         }
@@ -996,7 +996,7 @@ internal sealed class SubscribeExecutor(
     /// only until the deadline, so a retry that starts after it, or that waits for the persisted retry processor, can
     /// never answer the caller; ending now sends the caller a fault while it still listens.
     /// </summary>
-    private bool _EndsRequestRetries(MediumMessage message, ConsumeRetryBudget budget, MessagingRetryDecision decision)
+    private bool _EndsRequestRetries(MediumMessage message, MessagingRetryDecision decision)
     {
         var headers = message.Origin.Headers;
         if (
@@ -1008,7 +1008,7 @@ internal sealed class SubscribeExecutor(
         }
 
         // Only an immediate retry runs in this dispatch; a delayed one waits for the persisted retry processor.
-        if (!budget.HasMoreInlineAttempts(message.Retries, ConsumeOutcomes.InlineRetriesCompleted(message)))
+        if (!decision.IsImmediate)
         {
             return true;
         }

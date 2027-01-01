@@ -2,6 +2,7 @@
 
 using System.Runtime.InteropServices;
 using Headless.Checks;
+using Headless.Primitives;
 using Headless.Reliability;
 
 namespace Headless.Messaging.Retry;
@@ -58,17 +59,36 @@ internal readonly record struct ConsumeRetryBudget
     /// Decides what a retryable failure leads to: another attempt in this dispatch, a delayed retry persisted for a
     /// later pickup, or the end of the budget.
     /// </summary>
+    /// <remarks>
+    /// A wait the failing dependency asked for skips the immediate retries left, because each would run before the wait
+    /// ends, and the delayed retry waits at least that long. With no delayed retry left there is nowhere to wait, so an
+    /// immediate retry still runs.
+    /// </remarks>
     /// <param name="retries">The delayed retries the row has used, before this failure.</param>
     /// <param name="inlineRetriesCompleted">The back-to-back retries this dispatch has already run.</param>
-    public MessagingRetryDecision Decide(int retries, int inlineRetriesCompleted)
+    /// <param name="exception">
+    /// The failure, which may carry a wait through <see cref="IHasRetryAfter"/>, or <see langword="null"/> when no handler
+    /// failed, as in crash recovery.
+    /// </param>
+    public MessagingRetryDecision Decide(int retries, int inlineRetriesCompleted, Exception? exception)
     {
-        if (HasMoreInlineAttempts(retries, inlineRetriesCompleted))
+        var retryAfter = exception is null
+            ? null
+            : (RetryExceptionClassifier.Unwrap(exception) as IHasRetryAfter)?.RetryAfter;
+        var hasDelayedRetryLeft = HasDelayedRetryLeft(retries);
+
+        if (
+            HasMoreInlineAttempts(retries, inlineRetriesCompleted)
+            && !(hasDelayedRetryLeft && retryAfter > TimeSpan.Zero)
+        )
         {
-            return MessagingRetryDecision.Continue(TimeSpan.Zero);
+            return MessagingRetryDecision.ContinueImmediately;
         }
 
-        return HasDelayedRetryLeft(retries)
-            ? MessagingRetryDecision.Continue(Policy.GetDelayedRetryDelay(retries + 1))
+        return hasDelayedRetryLeft
+            ? MessagingRetryDecision.Continue(
+                Policy.ApplyRetryAfter(Policy.GetDelayedRetryDelay(retries + 1), retryAfter)
+            )
             : MessagingRetryDecision.Exhausted;
     }
 }

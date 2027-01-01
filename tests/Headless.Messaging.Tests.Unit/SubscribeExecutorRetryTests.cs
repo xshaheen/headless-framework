@@ -599,6 +599,28 @@ public sealed class SubscribeExecutorRetryTests : TestBase
         harness.Exhausted.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_persist_the_first_retry_for_the_wait_when_the_failure_asks_for_one(bool returned)
+    {
+        var wait = TimeSpan.FromSeconds(90);
+        Error error = Error.RateLimited(wait);
+        await using var harness = new SubscribeExecutorHarness(invoke: _ =>
+            returned ? _ReturnedAsync(error) : throw error.ToException()
+        );
+        var message = _CreateMediumMessage();
+
+        await harness.ExecuteAsync(message, _Policy(2, 3, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(15)));
+
+        harness.Invocations.Should().Be(1, "an immediate retry would run before the wait ends");
+        var write = harness.AssertSingleWrite();
+        write.Status.Should().Be(StatusName.Failed);
+        write.Delay.Should().Be(RetryDelay.Exactly(wait));
+        message.Retries.Should().Be(1);
+        message.InlineAttempts.Should().Be(0);
+    }
+
     [Fact]
     public async Task should_fail_at_once_when_a_fail_rule_matches_a_returned_error_that_can_pass()
     {

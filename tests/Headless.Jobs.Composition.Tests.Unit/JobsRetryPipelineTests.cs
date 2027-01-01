@@ -2,6 +2,7 @@
 
 using System.Collections.Frozen;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -274,15 +275,75 @@ public sealed class JobsRetryPipelineTests : TestBase
         run.Delays.Should().Equal(TimeSpan.FromSeconds(60));
     }
 
+    [Fact]
+    public async Task should_hand_back_an_immediate_retry_when_the_failure_asks_for_a_wait()
+    {
+        var policy = new FailurePolicyBuilder()
+            .Immediate(1)
+            .Delayed(3, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(15))
+            .Build();
+
+        var (deferral, attempts, delays) = await _RunDeferrableAsync(
+            retries: 4,
+            retryDelays: [TimeSpan.Zero, TimeSpan.FromSeconds(30)],
+            policy: policy,
+            failure: static () => _RateLimited(TimeSpan.FromSeconds(90))
+        );
+
+        attempts.Should().Equal(0);
+        delays.Should().BeEmpty();
+        deferral.Should().NotBeNull();
+        deferral!.RetryCount.Should().Be(1);
+        deferral.Delay.Should().Be(TimeSpan.FromSeconds(90));
+    }
+
+    [Fact]
+    public async Task should_wait_the_longer_of_the_stored_delay_and_the_wait_the_failure_asks_for()
+    {
+        var policy = new FailurePolicyBuilder().Delayed(3, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(15)).Build();
+
+        var run = await _RunToExhaustionAsync<RateLimitedException>(
+            policy,
+            retries: 3,
+            retryDelays: [TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(5), TimeSpan.FromHours(1)],
+            failure: static () => _RateLimited(TimeSpan.FromSeconds(90))
+        );
+
+        run.Delays.Should().Equal(TimeSpan.FromSeconds(90), TimeSpan.FromMinutes(5), TimeSpan.FromHours(1));
+    }
+
+    [Fact]
+    public async Task should_cap_the_wait_the_failure_asks_for_at_the_policy_maximum()
+    {
+        var policy = new FailurePolicyBuilder().Delayed(1, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(15)).Build();
+
+        var run = await _RunToExhaustionAsync<RateLimitedException>(
+            policy,
+            retries: 1,
+            retryDelays: null,
+            failure: static () => _RateLimited(TimeSpan.FromHours(2))
+        );
+
+        run.Delays.Should().Equal(TimeSpan.FromMinutes(15));
+    }
+
+    private static RateLimitedException _RateLimited(TimeSpan retryAfter) => new(Error.RateLimited(retryAfter));
+
     // Runs a deferrable job whose attempts all fail. A run that ends in process rethrows, which this records as no
     // deferral.
     private static async Task<(
         JobsRetryDeferral? Deferral,
         List<int> Attempts,
         List<TimeSpan> Delays
-    )> _RunDeferrableAsync(int retries, TimeSpan[] retryDelays, int retryCount = 0)
+    )> _RunDeferrableAsync(
+        int retries,
+        TimeSpan[] retryDelays,
+        int retryCount = 0,
+        FailurePolicyDefinition? policy = null,
+        Func<Exception>? failure = null
+    )
     {
-        var (pipeline, timeProvider) = _CreatePipeline(FailurePolicyDefinition.None);
+        var (pipeline, timeProvider) = _CreatePipeline(policy ?? FailurePolicyDefinition.None);
         var job = _CreateJob(retries, retryDelays, retryCount);
         var attempts = new List<int>();
         var delays = new List<TimeSpan>();
@@ -296,7 +357,7 @@ public sealed class JobsRetryPipelineTests : TestBase
                 (attemptRetryCount, _) =>
                 {
                     attempts.Add(attemptRetryCount);
-                    return ValueTask.FromException(new TimeoutException("transient"));
+                    return ValueTask.FromException(failure?.Invoke() ?? new TimeoutException("transient"));
                 },
                 (nextRetryCount, _, _, _) =>
                 {

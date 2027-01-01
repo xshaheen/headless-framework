@@ -9,8 +9,11 @@ namespace Headless.Primitives;
 /// <param name="innerException">The exception that caused this failure, if any.</param>
 /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
 public class RateLimitedException(RateLimitedError error, string? message = null, Exception? innerException = null)
-    : ErrorException(error, message, innerException)
+    : ErrorException(error, message, innerException),
+        IHasRetryAfter
 {
     /// <summary>How long the caller must wait before the budget reopens, from the thrown <see cref="RateLimitedError"/>.</summary>
     public TimeSpan RetryAfter => ((RateLimitedError)Error).RetryAfter;
+
+    TimeSpan? IHasRetryAfter.RetryAfter => RetryAfter;
 }

@@ -7,6 +7,7 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Retry;
+using Headless.Primitives;
 using Headless.Reliability;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -305,6 +306,42 @@ public sealed class BatchSettlementFaultTests : TestBase
             .ReportFailureAsync(Arg.Any<string>(), Arg.Any<long>(), Arg.Any<Exception>(), Arg.Any<CancellationToken>());
         _ReleasedProbes(rows).Should().OnlyContain(static count => count == 1);
         _ReportedOutcomes().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_give_each_failed_member_the_wait_its_own_failure_asks_for()
+    {
+        // given: m-1 and m-2 are rate limited for different waits, and m-3 fails without one
+        _probe.Behavior = static (batch, _, _) =>
+        {
+            if (batch.Messages.Count == 3)
+            {
+                batch.Fail(batch.Messages[0], new RateLimitedException(Error.RateLimited(TimeSpan.FromSeconds(90))));
+                batch.Fail(batch.Messages[1], new RateLimitedException(Error.RateLimited(TimeSpan.FromMinutes(5))));
+                batch.Fail(batch.Messages[2], new TimeoutException("dependency timed out"));
+            }
+
+            return ValueTask.CompletedTask;
+        };
+        await using var host = await _StartAsync(static consumer =>
+            consumer.FailurePolicy(static policy =>
+                policy.Immediate(1).Delayed(1, _RetryDelay, TimeSpan.FromMinutes(15))
+            )
+        );
+        var rows = await _AdmitAsync(host, 3);
+        var startedAt = host.Clock.GetUtcNow();
+        await using var executor = _Executor(host);
+
+        // when
+        await executor.ExecuteAsync(_Batch(host, rows), AbortToken);
+
+        // then: only m-3 takes the immediate retry; the others wait what each one's provider asked for
+        _probe.Calls.Should().HaveCount(2);
+        _probe.Calls[^1].Ids.Should().Equal("m-3");
+        var stored = await _RowsAsync(host);
+        _Row(stored, "m-1").NextRetryAt.Should().Be(startedAt + TimeSpan.FromSeconds(90));
+        _Row(stored, "m-2").NextRetryAt.Should().Be(startedAt + TimeSpan.FromMinutes(5));
+        _Row(stored, "m-3").StatusName.Should().Be(StatusName.Succeeded);
     }
 
     [Fact]

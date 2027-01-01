@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs.Internal;
+using Headless.Primitives;
 using Headless.Reliability;
 using Microsoft.Extensions.Logging;
 using Polly;
@@ -167,7 +168,7 @@ internal sealed class JobsRetryPipeline
 
         if (execution.CanDefer)
         {
-            var delay = _RetryDelay(execution, retryIndex);
+            var delay = _RetryDelay(execution, retryIndex, exception);
             if (delay > DeferThreshold || execution.ForceDefer?.Invoke() == true)
             {
                 execution.Deferral = new JobsRetryDeferral(retryIndex + 1, delay, exception);
@@ -182,17 +183,20 @@ internal sealed class JobsRetryPipeline
     {
         var execution = args.Context.Properties.GetValue(_ExecutionKey, null!);
         return ValueTask.FromResult<TimeSpan?>(
-            _RetryDelay(execution, execution.StartingRetryCount + args.AttemptNumber)
+            _RetryDelay(execution, execution.StartingRetryCount + args.AttemptNumber, args.Outcome.Exception)
         );
     }
 
     // The durable count, not Polly's in-process attempt number, indexes the schedule, so a run resumed after a crash
-    // or a deferred retry continues where the previous attempt stopped.
-    private static TimeSpan _RetryDelay(ExecutionState execution, int retryIndex)
+    // or a deferred retry continues where the previous attempt stopped. A wait the failing dependency asked for holds
+    // every retry back, an immediate one and one with a stored delay included.
+    private static TimeSpan _RetryDelay(ExecutionState execution, int retryIndex, Exception? exception)
     {
-        return execution.Job.RetryDelays is { Length: > 0 } delays
+        var delay = execution.Job.RetryDelays is { Length: > 0 } delays
             ? JobRetryDelayRules.GetDelay(delays, retryIndex)
             : _PolicyDelay(execution.Policy, retryIndex);
+
+        return execution.Policy.ApplyRetryAfter(delay, (exception as IHasRetryAfter)?.RetryAfter);
     }
 
     // A row that stores no delays (a manager-added row, or a call that set only a retry count) is paced by the
