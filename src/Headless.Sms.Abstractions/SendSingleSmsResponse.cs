@@ -40,6 +40,13 @@ public sealed class SendSingleSmsResponse
     /// </summary>
     public SmsFailureKind FailureKind { get; private init; }
 
+    /// <summary>
+    /// Gets the provider's own error code for the failure (for example <c>21211</c> or <c>OptedOut</c>), or
+    /// <see langword="null"/> when the provider reported none. It is an identifier that can be stored and grouped by:
+    /// unlike <see cref="FailureError"/>, it never carries an address or other free text.
+    /// </summary>
+    public string? FailureCode { get; private init; }
+
     /// <summary>Creates a response indicating the provider accepted the message.</summary>
     /// <param name="providerMessageId">The provider-assigned message identifier, when available.</param>
     /// <returns>A new <see cref="SendSingleSmsResponse"/> instance indicating success.</returns>
@@ -51,16 +58,24 @@ public sealed class SendSingleSmsResponse
     /// <summary>Creates a response indicating the provider rejected the message.</summary>
     /// <param name="failureError">The human-readable failure reason.</param>
     /// <param name="failureKind">The failure classification. Defaults to <see cref="SmsFailureKind.Unknown"/>.</param>
+    /// <param name="failureCode">
+    /// The provider's machine-readable error code, read from a typed field and never parsed from text, when it has one.
+    /// </param>
     /// <returns>A new <see cref="SendSingleSmsResponse"/> instance indicating failure.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="failureError"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="failureError"/> is empty.</exception>
-    public static SendSingleSmsResponse Failed(string failureError, SmsFailureKind failureKind = SmsFailureKind.Unknown)
+    public static SendSingleSmsResponse Failed(
+        string failureError,
+        SmsFailureKind failureKind = SmsFailureKind.Unknown,
+        string? failureCode = null
+    )
     {
         return new SendSingleSmsResponse
         {
             Success = false,
             FailureError = Argument.IsNotNullOrEmpty(failureError),
             FailureKind = failureKind,
+            FailureCode = failureCode,
         };
     }
 
@@ -70,19 +85,26 @@ public sealed class SendSingleSmsResponse
     /// <c>Headless.Sms</c>), which is Polly-aware, so providers pass its result here rather than have this
     /// contract type re-derive a kind. Surfaces the exception message, falling back to the exception type
     /// name when the message is empty, so the non-empty-message guarantee of
-    /// <see cref="Failed(string, SmsFailureKind)"/> always holds.
+    /// <see cref="Failed(string, SmsFailureKind, string?)"/> always holds.
     /// </summary>
     /// <param name="exception">The caught exception.</param>
     /// <param name="failureKind">The failure classification derived from the provider's own contract.</param>
+    /// <param name="failureCode">
+    /// The provider's machine-readable error code, read from a typed field and never parsed from text, when it has one.
+    /// </param>
     /// <returns>A new <see cref="SendSingleSmsResponse"/> instance indicating failure.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="exception"/> is <see langword="null"/>.</exception>
-    public static SendSingleSmsResponse FromException(Exception exception, SmsFailureKind failureKind)
+    public static SendSingleSmsResponse FromException(
+        Exception exception,
+        SmsFailureKind failureKind,
+        string? failureCode = null
+    )
     {
         Argument.IsNotNull(exception);
 
         var message = string.IsNullOrWhiteSpace(exception.Message) ? exception.GetType().Name : exception.Message;
 
-        return Failed(message, failureKind);
+        return Failed(message, failureKind, failureCode);
     }
 }
 

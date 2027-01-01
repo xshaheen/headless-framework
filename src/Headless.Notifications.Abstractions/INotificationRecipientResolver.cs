@@ -50,6 +50,9 @@ public sealed record NotificationRecipientContext
 
     /// <summary>Gets the recipient identifier within <see cref="RecipientKind"/>.</summary>
     public required string RecipientId { get; init; }
+
+    /// <summary>Gets the application record the send is about, when the request named one.</summary>
+    public NotificationReference? Reference { get; init; }
 }
 
 /// <summary>Where to deliver one notification. Held in memory during the send and never stored.</summary>

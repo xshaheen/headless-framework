@@ -95,11 +95,24 @@ public sealed record NotificationSendRecord
     /// <summary>Gets the last recorded failure kind tag, when failed, retrying, or unknown.</summary>
     public string? FailureKind { get; init; }
 
+    /// <summary>Gets the provider's error code for the last recorded failure, when it reported one.</summary>
+    public string? FailureCode { get; init; }
+
     /// <summary>
     /// Gets the last recorded failure error summary, when failed, retrying, or unknown. It carries the provider's own
-    /// text, which can repeat the address or phone number it rejected.
+    /// text, which can repeat the address or phone number it rejected, only when
+    /// <c>NotificationsOptions.StoreProviderErrorText</c> is set.
     /// </summary>
     public string? FailureError { get; init; }
+
+    /// <summary>
+    /// Gets the provider's error or bounce code for the current <see cref="DeliveryStatus"/>, or
+    /// <see langword="null"/> when the callback that set the status carried none.
+    /// </summary>
+    public string? DeliveryFailureCode { get; init; }
+
+    /// <summary>Gets the application record the send is about, when the request named one.</summary>
+    public NotificationReference? Reference { get; init; }
 
     /// <summary>Gets how many send attempts have claimed this row.</summary>
     public required int AttemptCount { get; init; }
@@ -189,6 +202,18 @@ public sealed record NotificationLedgerQuery
 
     /// <summary>Gets an optional exact recipient identifier filter.</summary>
     public string? RecipientId { get; init; }
+
+    /// <summary>Gets an optional filter on the application record a send is about. Kind and identifier both match exactly.</summary>
+    public NotificationReference? Reference { get; init; }
+
+    /// <summary>Gets an optional inclusive lower bound on <see cref="NotificationSendRecord.CreatedAt"/>.</summary>
+    public DateTimeOffset? CreatedFrom { get; init; }
+
+    /// <summary>
+    /// Gets an optional exclusive upper bound on <see cref="NotificationSendRecord.CreatedAt"/>. It must be later than
+    /// <see cref="CreatedFrom"/> when both are set.
+    /// </summary>
+    public DateTimeOffset? CreatedBefore { get; init; }
 
     /// <summary>Gets an optional exact persisted locale filter (for example <c>ar-EG</c>).</summary>
     public string? Locale { get; init; }

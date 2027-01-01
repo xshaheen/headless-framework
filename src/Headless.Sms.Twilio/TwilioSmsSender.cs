@@ -102,7 +102,7 @@ internal sealed class TwilioSmsSender(
             var (error, kind) = Classify(exception, status.Status);
             logger.LogFailedToSendSms(destinationCount: 1, error, kind);
 
-            return SendSingleSmsResponse.Failed(error, kind);
+            return SendSingleSmsResponse.Failed(error, kind, _ProviderCode(exception));
         }
 
         if (response is null)
@@ -119,7 +119,7 @@ internal sealed class TwilioSmsSender(
             var kind = _ClassifyApiFailure(status: 0, errorCode);
             logger.LogFailedToSendSms(destinationCount: 1, error, kind);
 
-            return SendSingleSmsResponse.Failed(error, kind);
+            return SendSingleSmsResponse.Failed(error, kind, errorCode.ToString(CultureInfo.InvariantCulture));
         }
 
         if (string.IsNullOrWhiteSpace(response.Sid) || _IsFailedStatus(response.Status))
@@ -281,6 +281,19 @@ internal sealed class TwilioSmsSender(
         return status == MessageResource.StatusEnum.Failed
             || status == MessageResource.StatusEnum.Undelivered
             || status == MessageResource.StatusEnum.Canceled;
+    }
+
+    // Twilio's own error number, without the prefix, so it reads the same as the ErrorCode of a status callback.
+    private static string? _ProviderCode(Exception exception)
+    {
+        var code = exception switch
+        {
+            ApiException api => api.Code,
+            ApiStandardException standard => standard.Code,
+            _ => 0,
+        };
+
+        return code == 0 ? null : code.ToString(CultureInfo.InvariantCulture);
     }
 
     private static string _CodeError(int code) => $"twilio:{code.ToString(CultureInfo.InvariantCulture)}";

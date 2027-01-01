@@ -48,6 +48,25 @@ internal static class VictoryLinkResponseCodes
         };
     }
 
+    /// <summary>
+    /// The response code when it is a documented one. Anything else is the raw body, which can be a gateway page that
+    /// repeats the request, so it is no code.
+    /// </summary>
+    public static string? GetFailureCode(string code)
+    {
+        return
+            code
+                is _UserError
+                    or _CreditError
+                    or _LanguageError
+                    or _SmsError
+                    or _SenderError
+                    or _SendingRateError
+                    or _OtherError
+            ? code
+            : null;
+    }
+
     public static bool IsSuccess(string code)
     {
         return code is _Ok or _OkQueued;

@@ -64,9 +64,13 @@ public sealed class InMemoryLongRunningRefusalTests : TestBase
                 return [.. statuses];
             }
 
-            (await readStatusesAsync(AbortToken))
-                .Should()
-                .Contain(JobStatus.Idle, "the backlog refused some of the jobs");
+            // A refused job stays Queued until the scheduler hands it back, which happens after AddAsync returns.
+            await Eventually.UntilAsync(
+                readStatusesAsync,
+                static statuses => statuses.Contains(JobStatus.Idle),
+                _WaitBudget,
+                cancellationToken: AbortToken
+            );
 
             // when
             gate.Open.SetResult();

@@ -75,6 +75,7 @@ public sealed class VictoryLinkSmsSenderTests : TestBase, IClassFixture<SmsWireM
         var result = await _CreateSender().SendAsync(SmsRequests.Single(), AbortToken);
         result.Success.Should().BeFalse();
         result.FailureKind.Should().Be(SmsFailureKind.OutOfCredit);
+        result.FailureCode.Should().Be("-5");
     }
 
     [Fact]
@@ -118,6 +119,7 @@ public sealed class VictoryLinkSmsSenderTests : TestBase, IClassFixture<SmsWireM
             .SendAsync(SmsRequests.Single(code: 20, number: phoneNumber), AbortToken);
 
         result.Success.Should().BeFalse();
+        result.FailureCode.Should().BeNull("the body is a gateway page that repeats the number");
         var entry = loggerProvider.Entries.Should().ContainSingle().Subject;
         entry.Exception.Should().BeNull();
         entry.Message.Should().Contain("Unknown response code").And.NotContain(phoneNumber);

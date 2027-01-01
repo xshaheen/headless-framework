@@ -79,7 +79,7 @@ internal sealed class InfobipSmsSender(
             // Log only the status/error code — the raw ApiException message includes the API error payload.
             logger.LogSmsSendFailed(destinationCount: 1, e.ErrorCode);
 
-            return SendSingleSmsResponse.Failed(_FormatApiError(e));
+            return _ToFailure(e);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -132,10 +132,7 @@ internal sealed class InfobipSmsSender(
         {
             logger.LogSmsSendFailed(request.Destinations.Count, e.ErrorCode);
 
-            return SendBulkSmsResponse.FromAggregate(
-                request.Destinations,
-                SendSingleSmsResponse.Failed(_FormatApiError(e))
-            );
+            return SendBulkSmsResponse.FromAggregate(request.Destinations, _ToFailure(e));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -234,7 +231,7 @@ internal sealed class InfobipSmsSender(
             ? $"Infobip message status {status?.Name ?? status?.GroupName?.ToString() ?? "unknown"}"
             : status.Description;
 
-        return SendSingleSmsResponse.Failed(failure, _MapMessageFailureKind(status));
+        return SendSingleSmsResponse.Failed(failure, _MapMessageFailureKind(status), status?.Name);
     }
 
     // Infobip's only reliably-typed failure signal is the delivery group (MessageGeneralStatus); the specific
@@ -252,10 +249,13 @@ internal sealed class InfobipSmsSender(
         };
     }
 
-    private static string _FormatApiError(ApiException exception)
+    private static SendSingleSmsResponse _ToFailure(ApiException exception)
     {
         FormattableString error = $"ErrorCode: {exception.ErrorCode} {exception.Message}";
 
-        return error.ToInvariantString();
+        return SendSingleSmsResponse.Failed(
+            error.ToInvariantString(),
+            failureCode: exception.ErrorCode.ToString(CultureInfo.InvariantCulture)
+        );
     }
 }

@@ -34,6 +34,31 @@ public sealed record NotificationSweepResult
     public int TotalEnded => ExpiredLeasesMarkedUnknown + AbandonedPendingMarkedFailed;
 }
 
+/// <summary>One finished send attempt, as handed to <see cref="INotificationSendObserver.OnAttemptCompletedAsync"/>.</summary>
+public sealed record NotificationAttemptContext
+{
+    /// <summary>Gets the send-ledger row identifier.</summary>
+    public required Guid SendId { get; init; }
+
+    /// <summary>Gets the natural key of the send-ledger row.</summary>
+    public required NotificationLedgerKey Key { get; init; }
+
+    /// <summary>Gets the notification type identifier.</summary>
+    public required string NotificationType { get; init; }
+
+    /// <summary>
+    /// Gets how many attempts have claimed the send, this one included. A send that expired before it was claimed
+    /// reports only the earlier attempts.
+    /// </summary>
+    public required int AttemptCount { get; init; }
+
+    /// <summary>Gets the outcome as the ledger recorded it.</summary>
+    public required NotificationChannelSendResult Result { get; init; }
+
+    /// <summary>Gets the application record the send is about, when the request named one.</summary>
+    public NotificationReference? Reference { get; init; }
+}
+
 /// <summary>
 /// Composable observer notified of notification dispatch, attempt completion, delivery-status callback, and sweep
 /// milestones. Intended for testing harnesses, metrics, and application-side auditing.
@@ -48,12 +73,8 @@ public interface INotificationSendObserver
     ) => ValueTask.CompletedTask;
 
     /// <summary>Called after a send attempt finishes and its outcome has been recorded in the ledger.</summary>
-    ValueTask OnAttemptCompletedAsync(
-        Guid sendId,
-        NotificationLedgerKey key,
-        NotificationChannelSendResult result,
-        CancellationToken cancellationToken
-    ) => ValueTask.CompletedTask;
+    ValueTask OnAttemptCompletedAsync(NotificationAttemptContext context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
 
     /// <summary>Called after a verified callback updates (or idempotently matches) a send's delivery status.</summary>
     ValueTask OnDeliveryStatusUpdatedAsync(

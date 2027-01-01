@@ -57,6 +57,7 @@ public static class SandboxNotifications
                         EventId = $"order-shipped:{stamp}",
                         NotificationType = "orders.shipped",
                         TemplateCode = "order_shipped",
+                        Reference = new NotificationReference("order", stamp),
                         Channels = [NotificationChannels.Email, NotificationChannels.Sms, NotificationChannels.Push],
                         Recipients =
                         [

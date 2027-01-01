@@ -30,8 +30,13 @@ internal static class FcmFailureClassifier
         return new FcmSendResult
         {
             Response = unregistered
-                ? PushNotificationResponse.Unregistered(target)
-                : PushNotificationResponse.Failed(target, Describe(failure), _ToPushFailureKind(kind, failure)),
+                ? PushNotificationResponse.Unregistered(target, errorCode)
+                : PushNotificationResponse.Failed(
+                    target,
+                    Describe(failure),
+                    _ToPushFailureKind(kind, failure),
+                    errorCode
+                ),
             ErrorCode = errorCode,
             FailureKind = kind,
             RetryAfter = _RetryAfter(failure, kind, timeProvider),

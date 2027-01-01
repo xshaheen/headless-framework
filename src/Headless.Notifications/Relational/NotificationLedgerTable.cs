@@ -56,6 +56,10 @@ internal sealed class NotificationLedgerTable
         ExpiresAt = column("ExpiresAt");
         SenderName = column("SenderName");
         IsCritical = column("IsCritical");
+        FailureCode = column("FailureCode");
+        DeliveryFailureCode = column("DeliveryFailureCode");
+        ReferenceKind = column("ReferenceKind");
+        ReferenceId = column("ReferenceId");
         LeaseGeneration = dialect.Quote(LeaseColumns.Generation);
         LeaseState = dialect.Quote(LeaseColumns.State);
         LeaseExpiresAt = dialect.Quote(LeaseColumns.ExpiresAt);
@@ -105,6 +109,10 @@ internal sealed class NotificationLedgerTable
             LeaseTakeoverCount,
             SenderName,
             IsCritical,
+            FailureCode,
+            DeliveryFailureCode,
+            ReferenceKind,
+            ReferenceId,
         ];
     }
 
@@ -167,6 +175,14 @@ internal sealed class NotificationLedgerTable
     public string SenderName { get; }
 
     public string IsCritical { get; }
+
+    public string FailureCode { get; }
+
+    public string DeliveryFailureCode { get; }
+
+    public string ReferenceKind { get; }
+
+    public string ReferenceId { get; }
 
     public string LeaseGeneration { get; }
 

@@ -83,7 +83,8 @@ internal sealed class AzureCommunicationEmailSender(EmailClient client, ILogger<
             return SendSingleEmailResponse.FromException(
                 ex,
                 _ClassifyRequestFailedException(ex),
-                _TryGetRetryAfter(ex)
+                _TryGetRetryAfter(ex),
+                ex.ErrorCode
             );
         }
         catch (Exception ex)

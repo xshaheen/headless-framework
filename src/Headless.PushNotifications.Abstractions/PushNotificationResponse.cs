@@ -45,6 +45,13 @@ public sealed record PushNotificationResponse
     public PushFailureKind FailureKind { get; private init; }
 
     /// <summary>
+    /// Gets the provider's own error code for a failed or unregistered send (for example <c>BadDeviceToken</c> or <c>QUOTA_EXCEEDED</c>), or
+    /// <see langword="null"/> when the provider reported none. It is an identifier that can be stored and grouped by:
+    /// unlike <see cref="FailureError"/>, it never carries a token or other free text.
+    /// </summary>
+    public string? FailureCode { get; private init; }
+
+    /// <summary>
     /// Returns <see langword="true"/> when the provider accepted the notification, in which case
     /// <see cref="MessageId"/> is non-null.
     /// </summary>
@@ -115,13 +122,17 @@ public sealed record PushNotificationResponse
     /// <param name="clientIdentifier">The provider-issued client identifier.</param>
     /// <param name="failureError">The failure description.</param>
     /// <param name="failureKind">The failure classification. Defaults to <see cref="PushFailureKind.Unknown"/>.</param>
+    /// <param name="failureCode">
+    /// The provider's machine-readable error code, read from a typed field and never parsed from text, when it has one.
+    /// </param>
     /// <returns>A failed response instance.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="clientIdentifier"/> or <paramref name="failureError"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="clientIdentifier"/> or <paramref name="failureError"/> is empty or white space.</exception>
     public static PushNotificationResponse Failed(
         string clientIdentifier,
         string failureError,
-        PushFailureKind failureKind = PushFailureKind.Unknown
+        PushFailureKind failureKind = PushFailureKind.Unknown,
+        string? failureCode = null
     )
     {
         return new PushNotificationResponse
@@ -130,6 +141,7 @@ public sealed record PushNotificationResponse
             ClientIdentifier = Argument.IsNotNullOrWhiteSpace(clientIdentifier),
             FailureError = Argument.IsNotNullOrWhiteSpace(failureError),
             FailureKind = failureKind,
+            FailureCode = failureCode,
             MessageId = null,
         };
     }
@@ -139,16 +151,20 @@ public sealed record PushNotificationResponse
     /// Callers should delete such identifiers from their store.
     /// </summary>
     /// <param name="clientIdentifier">The unregistered client identifier.</param>
+    /// <param name="failureCode">
+    /// The provider's machine-readable error code, read from a typed field and never parsed from text, when it has one.
+    /// </param>
     /// <returns>An unregistered response instance.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="clientIdentifier"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="clientIdentifier"/> is empty or white space.</exception>
-    public static PushNotificationResponse Unregistered(string clientIdentifier)
+    public static PushNotificationResponse Unregistered(string clientIdentifier, string? failureCode = null)
     {
         return new PushNotificationResponse
         {
             Status = PushNotificationResponseStatus.Unregistered,
             ClientIdentifier = Argument.IsNotNullOrWhiteSpace(clientIdentifier),
             FailureKind = PushFailureKind.InvalidToken,
+            FailureCode = failureCode,
             MessageId = null,
         };
     }

@@ -100,7 +100,7 @@ internal static class ApnsResponseMapper
         // Apple defines 410 as a token that is no longer active for the topic, whatever reason accompanies it.
         if (status == HttpStatusCode.Gone)
         {
-            return PushNotificationResponse.Unregistered(deviceToken);
+            return PushNotificationResponse.Unregistered(deviceToken, reason);
         }
 
         // BadDeviceToken also means "token from the other environment", so reporting it as unregistered is
@@ -111,7 +111,7 @@ internal static class ApnsResponseMapper
             && string.Equals(reason, _BadDeviceTokenReason, StringComparison.Ordinal)
         )
         {
-            return PushNotificationResponse.Unregistered(deviceToken);
+            return PushNotificationResponse.Unregistered(deviceToken, reason);
         }
 
         var classified = apnsFailureKind ?? ApnsFailureClassifier.Classify(status, reason);
@@ -123,7 +123,7 @@ internal static class ApnsResponseMapper
                 ? PushFailureKind.Unknown
                 : ToPushFailureKind(classified);
 
-        return PushNotificationResponse.Failed(deviceToken, DescribeRejection(status, reason), pushFailureKind);
+        return PushNotificationResponse.Failed(deviceToken, DescribeRejection(status, reason), pushFailureKind, reason);
     }
 
     public static PushFailureKind ToPushFailureKind(ApnsFailureKind? kind)

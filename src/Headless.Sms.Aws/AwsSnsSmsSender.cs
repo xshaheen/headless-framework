@@ -98,7 +98,7 @@ internal sealed class AwsSnsSmsSender(
                 _ => SmsFailureKinds.FromException(e),
             };
 
-            return SendSingleSmsResponse.FromException(e, kind);
+            return SendSingleSmsResponse.FromException(e, kind, e.ErrorCode);
         }
         catch (Exception e)
         {

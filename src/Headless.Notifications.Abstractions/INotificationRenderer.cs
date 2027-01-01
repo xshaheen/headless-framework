@@ -58,6 +58,9 @@ public sealed record NotificationRenderContext
     /// </summary>
     public string? Locale { get; init; }
 
+    /// <summary>Gets the application record the send is about, when the request named one.</summary>
+    public NotificationReference? Reference { get; init; }
+
     /// <summary>Gets the opaque callback token generated for this send, when available.</summary>
     public string? CallbackToken { get; init; }
 

@@ -201,6 +201,9 @@ internal sealed class NotificationsHost : IAsyncDisposable
         string? callbackToken = "secret-callback-token-must-never-leak",
         string? failureKind = null,
         string? failureError = null,
+        string? failureCode = null,
+        string? deliveryFailureCode = null,
+        NotificationReference? reference = null,
         int attemptCount = 1,
         DateTimeOffset? createdAt = null,
         RowLeaseState leaseState = RowLeaseState.Settled
@@ -228,6 +231,9 @@ internal sealed class NotificationsHost : IAsyncDisposable
             CallbackToken = callbackToken,
             FailureKind = failureKind,
             FailureError = failureError,
+            FailureCode = failureCode,
+            DeliveryFailureCode = deliveryFailureCode,
+            Reference = reference,
             AttemptCount = attemptCount,
             CreatedAt = created,
             UpdatedAt = created.AddSeconds(5),
@@ -410,6 +416,9 @@ internal sealed class FakeNotificationLedgerInspector : INotificationLedgerInspe
                 || string.Equals(r.RecipientKind, query.RecipientKind, StringComparison.Ordinal)
             )
             && (query.RecipientId is null || string.Equals(r.RecipientId, query.RecipientId, StringComparison.Ordinal))
+            && (query.Reference is null || r.Reference == query.Reference)
+            && (query.CreatedFrom is null || r.CreatedAt >= query.CreatedFrom)
+            && (query.CreatedBefore is null || r.CreatedAt < query.CreatedBefore)
             && (query.Locale is null || string.Equals(r.Locale, query.Locale, StringComparison.Ordinal))
             && (query.SendStatus is null || r.SendStatus == query.SendStatus)
             && (query.DeliveryStatus is null || r.DeliveryStatus == query.DeliveryStatus)

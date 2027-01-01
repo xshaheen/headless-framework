@@ -90,6 +90,17 @@ public sealed class NotificationTestHarness(INotificationLedgerInspector inspect
         }
     }
 
+    /// <summary>Returns all observed dispatches about the specified application record, resends included.</summary>
+    public IReadOnlyList<RecordedNotificationDispatch> GetDispatchedFor(NotificationReference reference)
+    {
+        Argument.IsNotNull(reference);
+
+        lock (_gate)
+        {
+            return [.. _dispatched.Where(entry => entry.Reference == reference)];
+        }
+    }
+
     /// <summary>
     /// Returns <see langword="true"/> when at least one dispatch matching the recipient, channel, and optional
     /// <paramref name="outcome"/> was observed.
@@ -237,6 +248,7 @@ public sealed class NotificationTestHarness(INotificationLedgerInspector inspect
                         DenialReason = entry.DenialReason,
                         CallbackToken = entry.CallbackToken,
                         Locale = entry.Locale,
+                        Reference = request.Reference,
                     }
                 );
             }
@@ -248,9 +260,7 @@ public sealed class NotificationTestHarness(INotificationLedgerInspector inspect
     }
 
     ValueTask INotificationSendObserver.OnAttemptCompletedAsync(
-        Guid sendId,
-        NotificationLedgerKey key,
-        NotificationChannelSendResult result,
+        NotificationAttemptContext context,
         CancellationToken cancellationToken
     )
     {
@@ -259,9 +269,12 @@ public sealed class NotificationTestHarness(INotificationLedgerInspector inspect
             _attempts.Add(
                 new RecordedNotificationAttempt
                 {
-                    SendId = sendId,
-                    Key = key,
-                    Result = result,
+                    SendId = context.SendId,
+                    Key = context.Key,
+                    Result = context.Result,
+                    NotificationType = context.NotificationType,
+                    AttemptCount = context.AttemptCount,
+                    Reference = context.Reference,
                 }
             );
             _PulseLocked();
@@ -343,6 +356,9 @@ public sealed record RecordedNotificationDispatch
 
     /// <summary>Gets the resolved BCP-47 locale tag recorded for this send, when available.</summary>
     public string? Locale { get; init; }
+
+    /// <summary>Gets the application record the request named, when any.</summary>
+    public NotificationReference? Reference { get; init; }
 }
 
 /// <summary>Recorded send-attempt completion observation.</summary>
@@ -356,6 +372,18 @@ public sealed record RecordedNotificationAttempt
 
     /// <summary>Gets the classified attempt result.</summary>
     public required NotificationChannelSendResult Result { get; init; }
+
+    /// <summary>Gets the notification type of the send.</summary>
+    public required string NotificationType { get; init; }
+
+    /// <summary>
+    /// Gets how many attempts have claimed the send, this one included. A send that expired before it was claimed
+    /// reports only the earlier attempts.
+    /// </summary>
+    public required int AttemptCount { get; init; }
+
+    /// <summary>Gets the application record the request named, when any.</summary>
+    public NotificationReference? Reference { get; init; }
 }
 
 /// <summary>Inline delegate-based <see cref="INotificationRenderer"/> for tests.</summary>

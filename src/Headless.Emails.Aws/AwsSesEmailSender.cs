@@ -149,7 +149,7 @@ internal sealed class AwsSesEmailSender(
             // the response but never written to a log sink.
             logger.LogSesRejectedEmail(ex.ErrorCode, (int)ex.StatusCode, ex.RequestId);
 
-            return SendSingleEmailResponse.FromException(ex, _ClassifySesException(ex));
+            return SendSingleEmailResponse.FromException(ex, _ClassifySesException(ex), failureCode: ex.ErrorCode);
         }
         catch (Exception ex)
         {

@@ -18,6 +18,10 @@ namespace Headless.Notifications;
 /// automatically retried.
 /// </para>
 /// <para>
+/// The provider's text goes to <see cref="NotificationChannelSendResult.ProviderErrorText"/> and never to
+/// <see cref="NotificationChannelSendResult.FailureError"/>, because it can repeat the address it rejected.
+/// </para>
+/// <para>
 /// Every switch handles unknown and future enum values via the default arm, degrading safely to
 /// <see cref="NotificationChannelSendOutcome.Unknown"/>.
 /// </para>
@@ -84,15 +88,17 @@ public static class NotificationFailureClassifier
             return NotificationChannelSendResult.Fail(
                 nameof(PushFailureKind.InvalidToken),
                 "Push token or subscription is unregistered.",
-                isUnregisteredToken: true
+                isUnregisteredToken: true,
+                response.FailureCode
             );
         }
 
         return _ToSendResult(
             ClassifyPush(response.FailureKind),
             response.FailureKind.ToString(),
+            response.FailureCode,
             response.FailureError,
-            defaultError: "Push notification failed.",
+            summary: "Push notification failed.",
             isUnregisteredToken: response.FailureKind == PushFailureKind.InvalidToken
         );
     }
@@ -110,8 +116,9 @@ public static class NotificationFailureClassifier
         return _ToSendResult(
             ClassifyEmail(response.FailureKind),
             response.FailureKind.ToString(),
+            response.FailureCode,
             response.FailureError,
-            defaultError: "Email notification failed."
+            summary: "Email notification failed."
         );
     }
 
@@ -128,30 +135,37 @@ public static class NotificationFailureClassifier
         return _ToSendResult(
             ClassifySms(response.FailureKind),
             response.FailureKind.ToString(),
+            response.FailureCode,
             response.FailureError,
-            defaultError: "SMS notification failed."
+            summary: "SMS notification failed."
         );
     }
 
     private static NotificationChannelSendResult _ToSendResult(
         NotificationChannelSendOutcome outcome,
         string kindTag,
-        string? error,
-        string defaultError,
+        string? code,
+        string? providerErrorText,
+        string summary,
         bool isUnregisteredToken = false
     )
     {
-        var message = string.IsNullOrWhiteSpace(error) ? defaultError : error;
-
         return outcome switch
         {
-            NotificationChannelSendOutcome.Retrying => NotificationChannelSendResult.Retry(kindTag, message),
+            NotificationChannelSendOutcome.Retrying => NotificationChannelSendResult.Retry(
+                kindTag,
+                summary,
+                code,
+                providerErrorText
+            ),
             NotificationChannelSendOutcome.Failed => NotificationChannelSendResult.Fail(
                 kindTag,
-                message,
-                isUnregisteredToken: isUnregisteredToken
+                summary,
+                isUnregisteredToken,
+                code,
+                providerErrorText
             ),
-            _ => NotificationChannelSendResult.Unknown(kindTag, message),
+            _ => NotificationChannelSendResult.Unknown(kindTag, summary, code, providerErrorText),
         };
     }
 }

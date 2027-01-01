@@ -166,6 +166,7 @@ public sealed class AzureCommunicationEmailSenderTests : TestBase
 
             response.Success.Should().BeFalse();
             response.FailureKind.Should().Be(expected, $"for {exception.Message}");
+            response.FailureCode.Should().Be((exception as RequestFailedException)?.ErrorCode);
         }
     }
 

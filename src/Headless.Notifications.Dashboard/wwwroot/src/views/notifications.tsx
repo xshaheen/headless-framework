@@ -31,6 +31,13 @@ import {
   type PageFrameState,
 } from '@headless/dashboard-sdk/components'
 import { DashboardApiError, useDashboardKeysetList } from '@headless/dashboard-sdk/data'
+import {
+  DateRangeField,
+  timeRangePresets,
+  useListRange,
+  useTimeRangeSearch,
+  type TimeRange,
+} from '@headless/dashboard-sdk/date-range'
 import { ListIcon, PublishedIcon } from '@headless/dashboard-sdk/icons'
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQueryClient } from '@headless/dashboard-sdk/query'
@@ -45,6 +52,7 @@ import {
   leaseStateLabels,
   readFilter,
   refreshNotifications,
+  refreshSends,
   sendStatuses,
   sendStatusMarks,
   sendsTopic,
@@ -79,6 +87,11 @@ const filterParamNames = [
   'channel',
   'recipientKind',
   'recipientId',
+  'referenceKind',
+  'referenceId',
+  'range',
+  'from',
+  'to',
   'locale',
   'sendStatus',
   'deliveryStatus',
@@ -102,21 +115,36 @@ type SendList = { kind: 'read'; list: ReturnType<typeof useSendList> } | { kind:
 
 export default function NotificationsView() {
   const [params] = useSearchParams()
-  const filter = readFilter(params)
+  const [timeRange, setTimeRange] = useTimeRangeSearch({ presets: timeRangePresets })
+  const range = useListRange(timeRange)
+  const filter = { ...readFilter(params), createdFrom: range?.start, createdBefore: range?.end }
+  const created = { value: timeRange, onChange: setTimeRange }
   const searchKey = params.toString()
 
   // A tenant scope with no id reads nothing, so the list is never mounted for it and no request goes out.
   return isReadable(filter) ? (
-    <ReadPage filter={filter} searchKey={searchKey} />
+    <ReadPage filter={filter} created={created} searchKey={searchKey} />
   ) : (
-    <Page filter={filter} searchKey={searchKey} sends={{ kind: 'waiting' }} />
+    <Page filter={filter} created={created} searchKey={searchKey} sends={{ kind: 'waiting' }} />
   )
 }
 
-function ReadPage({ filter, searchKey }: { filter: NotificationFilter; searchKey: string }) {
+/** The creation-time range as the URL holds it, beside the instants it resolves to in the filter. */
+interface CreatedRange {
+  value: TimeRange | undefined
+  onChange: (range: TimeRange | undefined) => void
+}
+
+interface ReadPageProps {
+  filter: NotificationFilter
+  created: CreatedRange
+  searchKey: string
+}
+
+function ReadPage({ filter, created, searchKey }: ReadPageProps) {
   const list = useSendList(filter)
 
-  return <Page filter={filter} searchKey={searchKey} sends={{ kind: 'read', list }} />
+  return <Page filter={filter} created={created} searchKey={searchKey} sends={{ kind: 'read', list }} />
 }
 
 function useSendList(filter: NotificationFilter) {
@@ -129,7 +157,7 @@ function useSendList(filter: NotificationFilter) {
   })
 }
 
-function Page({ filter, searchKey, sends }: { filter: NotificationFilter; searchKey: string; sends: SendList }) {
+function Page({ filter, created, searchKey, sends }: ReadPageProps & { sends: SendList }) {
   const format = useFormat()
   const [, setParams] = useSearchParams()
   const counts = useCounts(filter)
@@ -153,6 +181,8 @@ function Page({ filter, searchKey, sends }: { filter: NotificationFilter; search
     filter.channel,
     filter.recipientKind,
     filter.recipientId,
+    filter.referenceId,
+    created.value,
     filter.locale,
   ].filter(Boolean).length
 
@@ -205,7 +235,7 @@ function Page({ filter, searchKey, sends }: { filter: NotificationFilter; search
     })
   }
 
-  function applyMoreFilters(values: MoreFilterValues) {
+  function applyMoreFilters(values: Partial<MoreFilterValues>) {
     update((next) => {
       for (const [key, value] of Object.entries(values) as [keyof MoreFilterValues, string][]) {
         const trimmed = value.trim()
@@ -238,6 +268,16 @@ function Page({ filter, searchKey, sends }: { filter: NotificationFilter; search
     }
   }, [client, isReadableFilter])
 
+  function refreshToNow() {
+    // A preset window ends when it was picked, so picking it again is what lets newer sends in.
+    if (isReadableFilter && created.value?.kind === 'preset') {
+      created.onChange(created.value)
+      refreshSends(client)
+    } else {
+      refresh()
+    }
+  }
+
   // The inspector serves no change feed, so the view reads again when the operator comes back to the window.
   useEffect(() => {
     if (!isReadableFilter) {
@@ -262,7 +302,7 @@ function Page({ filter, searchKey, sends }: { filter: NotificationFilter; search
               : undefined
           }
           description={<ReadAt list={list} />}
-          actions={<Button onPress={refresh}>Refresh</Button>}
+          actions={<Button onPress={refreshToNow}>Refresh</Button>}
           toolbar={
             <FilterToolbar
               active={toolbarActive}
@@ -272,6 +312,7 @@ function Page({ filter, searchKey, sends }: { filter: NotificationFilter; search
                   filter={filter}
                   onPickStatus={(status) => setParam('sendStatus', status)}
                   onClearParam={(param) => setParam(param, undefined)}
+                  onClearReference={() => applyMoreFilters({ referenceKind: '', referenceId: '' })}
                 />
               }
               search={
@@ -284,7 +325,18 @@ function Page({ filter, searchKey, sends }: { filter: NotificationFilter; search
                   onSearch={(value) => setParam('eventId', value || undefined)}
                 />
               }
-              more={<MoreFiltersForm filter={filter} onApply={applyMoreFilters} />}
+              more={
+                <>
+                  <DateRangeField
+                    label="Created"
+                    value={created.value}
+                    onChange={created.onChange}
+                    presets={timeRangePresets}
+                    compact
+                  />
+                  <MoreFiltersForm filter={filter} onApply={applyMoreFilters} />
+                </>
+              }
             >
               <SegmentedControl label="Scope" options={scopeOptions} value={scopeChoice} onChange={chooseScope} />
               {scopeChoice === 'tenant' ? (
@@ -335,6 +387,8 @@ interface MoreFilterValues {
   channel: string
   recipientKind: string
   recipientId: string
+  referenceKind: string
+  referenceId: string
   locale: string
 }
 
@@ -349,19 +403,40 @@ function MoreFiltersForm({
   const [channel, setChannel] = useState(filter.channel ?? '')
   const [recipientKind, setRecipientKind] = useState(filter.recipientKind ?? '')
   const [recipientId, setRecipientId] = useState(filter.recipientId ?? '')
+  const [referenceKind, setReferenceKind] = useState(filter.referenceKind ?? '')
+  const [referenceId, setReferenceId] = useState(filter.referenceId ?? '')
+  const [isReferenceChecked, setIsReferenceChecked] = useState(false)
   const [locale, setLocale] = useState(filter.locale ?? '')
+  const isKindMissing = !referenceKind.trim() && Boolean(referenceId.trim())
+  const isIdMissing = !referenceId.trim() && Boolean(referenceKind.trim())
 
   useEffect(() => {
     setNotificationType(filter.notificationType ?? '')
     setChannel(filter.channel ?? '')
     setRecipientKind(filter.recipientKind ?? '')
     setRecipientId(filter.recipientId ?? '')
+    setReferenceKind(filter.referenceKind ?? '')
+    setReferenceId(filter.referenceId ?? '')
     setLocale(filter.locale ?? '')
-  }, [filter.notificationType, filter.channel, filter.recipientKind, filter.recipientId, filter.locale])
+  }, [
+    filter.notificationType,
+    filter.channel,
+    filter.recipientKind,
+    filter.recipientId,
+    filter.referenceKind,
+    filter.referenceId,
+    filter.locale,
+  ])
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    onApply({ notificationType, channel, recipientKind, recipientId, locale })
+    setIsReferenceChecked(true)
+
+    if (isKindMissing || isIdMissing) {
+      return
+    }
+
+    onApply({ notificationType, channel, recipientKind, recipientId, referenceKind, referenceId, locale })
   }
 
   function reset() {
@@ -369,8 +444,19 @@ function MoreFiltersForm({
     setChannel('')
     setRecipientKind('')
     setRecipientId('')
+    setReferenceKind('')
+    setReferenceId('')
+    setIsReferenceChecked(false)
     setLocale('')
-    onApply({ notificationType: '', channel: '', recipientKind: '', recipientId: '', locale: '' })
+    onApply({
+      notificationType: '',
+      channel: '',
+      recipientKind: '',
+      recipientId: '',
+      referenceKind: '',
+      referenceId: '',
+      locale: '',
+    })
   }
 
   return (
@@ -401,6 +487,24 @@ function MoreFiltersForm({
           value={recipientId}
           onChange={setRecipientId}
         />
+        <TextInputField
+          label="Reference kind"
+          name="referenceKind"
+          width="medium"
+          code
+          value={referenceKind}
+          onChange={setReferenceKind}
+          error={isReferenceChecked && isKindMissing ? 'Enter the kind of the reference too.' : undefined}
+        />
+        <TextInputField
+          label="Reference id"
+          name="referenceId"
+          width="medium"
+          code
+          value={referenceId}
+          onChange={setReferenceId}
+          error={isReferenceChecked && isIdMissing ? 'Enter the id of the reference too.' : undefined}
+        />
         <TextInputField label="Locale" name="locale" width="medium" code value={locale} onChange={setLocale} />
         <Actions>
           <Button type="submit" variant="primary">
@@ -430,43 +534,15 @@ function ReadAt({ list }: { list: ReturnType<typeof useSendList> | undefined }) 
 }
 
 /** Keeps all non-status filters and links into one send status (or clears it for Total). */
-function statusLink(filter: NotificationFilter, status: NotificationSendStatus | undefined) {
+function statusLink(params: URLSearchParams, filter: NotificationFilter, status: NotificationSendStatus | undefined) {
   const next = new URLSearchParams()
 
-  if (filter.scope) {
-    next.set('scope', filter.scope)
-  }
+  for (const name of filterParamNames) {
+    const value = params.get(name)
 
-  if (filter.scope === 'tenant' && filter.tenant) {
-    next.set('tenant', filter.tenant)
-  }
-
-  if (filter.eventId) {
-    next.set('eventId', filter.eventId)
-  }
-
-  if (filter.notificationType) {
-    next.set('notificationType', filter.notificationType)
-  }
-
-  if (filter.channel) {
-    next.set('channel', filter.channel)
-  }
-
-  if (filter.recipientKind) {
-    next.set('recipientKind', filter.recipientKind)
-  }
-
-  if (filter.recipientId) {
-    next.set('recipientId', filter.recipientId)
-  }
-
-  if (filter.locale) {
-    next.set('locale', filter.locale)
-  }
-
-  if (filter.deliveryStatus) {
-    next.set('deliveryStatus', filter.deliveryStatus)
+    if (value && name !== 'sendStatus' && (name !== 'tenant' || filter.scope === 'tenant')) {
+      next.set(name, value)
+    }
   }
 
   if (status) {
@@ -479,6 +555,7 @@ function statusLink(filter: NotificationFilter, status: NotificationSendStatus |
 }
 
 function SummaryStats({ counts, filter }: { counts: NotificationCounts | undefined; filter: NotificationFilter }) {
+  const [params] = useSearchParams()
   const format = useFormat()
   const isLinkable = isReadable(filter)
 
@@ -491,38 +568,38 @@ function SummaryStats({ counts, filter }: { counts: NotificationCounts | undefin
       <StatCard
         label="Sends"
         value={formatCount(counts?.total)}
-        to={isLinkable && filter.sendStatus ? statusLink(filter, undefined) : undefined}
+        to={isLinkable && filter.sendStatus ? statusLink(params, filter, undefined) : undefined}
       />
       <StatCard
         label="Sent"
         tone="ok"
         value={formatCount(counts?.sent)}
-        to={isLinkable ? statusLink(filter, 'Sent') : undefined}
+        to={isLinkable ? statusLink(params, filter, 'Sent') : undefined}
       />
       <StatCard
         label="Pending"
         tone="enq"
         value={formatCount(counts?.pending)}
-        to={isLinkable ? statusLink(filter, 'Pending') : undefined}
+        to={isLinkable ? statusLink(params, filter, 'Pending') : undefined}
       />
       <StatCard
         label="Retrying"
         tone="proc"
         value={formatCount(counts?.retrying)}
-        to={isLinkable ? statusLink(filter, 'Retrying') : undefined}
+        to={isLinkable ? statusLink(params, filter, 'Retrying') : undefined}
       />
       <StatCard
         label="Failed"
         tone="fail"
         value={formatCount(counts?.failed)}
-        to={isLinkable ? statusLink(filter, 'Failed') : undefined}
+        to={isLinkable ? statusLink(params, filter, 'Failed') : undefined}
       />
       <StatCard
         label="Unknown"
         tone="fail"
         value={formatCount(counts?.unknown)}
         caption="Never retried automatically"
-        to={isLinkable ? statusLink(filter, 'Unknown') : undefined}
+        to={isLinkable ? statusLink(params, filter, 'Unknown') : undefined}
       />
     </StatStrip>
   )
@@ -533,11 +610,13 @@ function SendStatusChips({
   filter,
   onPickStatus,
   onClearParam,
+  onClearReference,
 }: {
   counts: NotificationCounts | undefined
   filter: NotificationFilter
   onPickStatus: (status: NotificationSendStatus | undefined) => void
   onClearParam: (param: (typeof filterParamNames)[number]) => void
+  onClearReference: () => void
 }) {
   const format = useFormat()
   const status = filter.sendStatus
@@ -577,6 +656,13 @@ function SendStatusChips({
 
         return value ? <FilterChip key={param} label={label} value={value} onClear={() => onClearParam(param)} /> : null
       })}
+      {filter.referenceId ? (
+        <FilterChip
+          label="Reference"
+          value={`${filter.referenceKind}:${filter.referenceId}`}
+          onClear={onClearReference}
+        />
+      ) : null}
     </FilterChips>
   )
 }
@@ -773,6 +859,16 @@ function SendDetail({ send, notice }: { send: NotificationSend; notice?: ReactNo
               <Mono>{send.failureKind}</Mono>
             </GridField>
           ) : null}
+          {send.failureCode ? (
+            <GridField label="Failure code">
+              <Mono>{send.failureCode}</Mono>
+            </GridField>
+          ) : null}
+          {send.deliveryFailureCode ? (
+            <GridField label="Delivery failure code">
+              <Mono>{send.deliveryFailureCode}</Mono>
+            </GridField>
+          ) : null}
         </FieldGrid>
         <FieldGrid label="Routing">
           <GridField label="Scope">
@@ -789,6 +885,13 @@ function SendDetail({ send, notice }: { send: NotificationSend; notice?: ReactNo
           </GridField>
           <GridField label="Recipient">
             <Mono>{`${send.recipientKind}:${send.recipientId}`}</Mono>
+          </GridField>
+          <GridField label="Reference">
+            {send.referenceKind && send.referenceId ? (
+              <Mono>{`${send.referenceKind}:${send.referenceId}`}</Mono>
+            ) : (
+              'None'
+            )}
           </GridField>
           <GridField label="Locale">{send.locale ? <Mono>{send.locale}</Mono> : 'None'}</GridField>
           <GridField label="Sender name">{send.senderName ? <Mono>{send.senderName}</Mono> : 'Default'}</GridField>

@@ -53,6 +53,7 @@ await unitOfWorkFactory.RunAsync(db, async (unit, ct) =>
             TemplateCode = "order_shipped",
             Channels = [NotificationChannels.Email],
             Recipients = [new NotificationRecipient { Kind = "user", Id = order.CustomerId.ToString() }],
+            Reference = new NotificationReference("order", order.Id.ToString()),
         },
         ct
     );
@@ -85,8 +86,7 @@ public sealed class AppNotificationRenderer(AppDbContext db) : INotificationRend
         CancellationToken cancellationToken
     )
     {
-        // EventId was "order-shipped:{order.Id}", so it leads back to the row the template describes.
-        var orderId = Guid.Parse(context.EventId.Split(':')[1]);
+        var orderId = Guid.Parse(context.Reference!.Id); // the record the request named
         var order = await db.Orders.SingleAsync(x => x.Id == orderId, cancellationToken);
 
         return RenderedNotification.ForEmail(
@@ -109,13 +109,15 @@ public sealed class AppNotificationRenderer(AppDbContext db) : INotificationRend
 - **Supply a stable business `EventId` on every `NotificationRequest`.** The ledger deduplicates on `(tenant_id, event_id, channel, recipient_kind, recipient_id)`. A fresh `Guid.NewGuid()` per retry defeats deduplication.
 - **Pick the receiver for atomicity.** Call `unit.Notifications.DispatchAsync(...)` inside a unit of work so ledger rows and queued deliveries commit or roll back with your business writes. Injected `INotificationDispatcher` commits autonomously and never joins a caller's unit.
 - **Never retry an `Unknown` send automatically.** A timeout, mid-flight cancellation, or worker crash after the provider call started transitions the row to `NotificationSendStatus.Unknown`. Because the request may have reached the provider, neither the consumer nor the sweep ever resends it automatically.
-- **Load template data in the renderer, never at dispatch.** The request has no parameters. Put the identifier of the row the template needs in `EventId`, and read that row inside `INotificationRenderer.RenderAsync`. `NotificationRequest.Metadata` and `NotificationRecipient.Metadata` reach only the dispatch-time policy, locale resolver, and observer. They are not stored.
-- **Send a secret by reference.** For an OTP or a reset link, save the encrypted value in your own table in the same unit, with its expiry, and decrypt it in the renderer by `EventId`. Do not generate the secret in the renderer: a retried attempt renders again and would make a second one. Never put a secret in `EventId`, `RecipientId`, or `Metadata`.
+- **Load template data in the renderer, never at dispatch.** The request has no parameters. Name the row the template needs in `NotificationRequest.Reference`, and read that row inside `INotificationRenderer.RenderAsync` from `NotificationRenderContext.Reference`. Do not parse it out of `EventId`, whose format exists for deduplication. `NotificationRequest.Metadata` and `NotificationRecipient.Metadata` reach only the dispatch-time policy, locale resolver, and observer. They are not stored.
+- **Send a secret by reference.** For an OTP or a reset link, save the encrypted value in your own table in the same unit, with its expiry, and decrypt it in the renderer by `Reference`. Do not generate the secret in the renderer: a retried attempt renders again and would make a second one. Never put a secret in `EventId`, `RecipientId`, `Reference`, or `Metadata`.
 - **Choose exactly one delivery.** Call `UseMessagingDelivery()` or `UseJobsDelivery()`. Calling neither or both throws `InvalidOperationException` at registration.
 - **Read the tenant from `ICurrentTenant` or the context in your policy, resolvers, and renderer.** At dispatch and at send time, both are the notification's tenant, also when `NotificationRequest.TenantId` names another tenant than the caller's.
 - **Keep the channel policy free of side effects.** It runs before the ledger refuses a duplicate, so a repeated dispatch evaluates it again, and `RecheckPolicyBeforeSend` runs it once more before each send attempt.
 - **Name the channels.** `DefaultNotificationChannelPolicy` throws when `NotificationRequest.Channels` is empty. Leave it empty only with a custom `INotificationChannelPolicy` that chooses the channels.
-- **Treat `FailureError` as personal data.** It holds the provider's own message, which can repeat an address. The ledger stores no other address.
+- **Branch on `FailureKind` and `FailureCode`, never on `FailureError`.** For a built-in channel, `FailureError` is a fixed sentence without the provider's own message. See [Failure codes and provider text](#failure-codes-and-provider-text).
+- **Turn on `StoreProviderErrorText` only when the ledger may hold personal data.** The text it stores can repeat the address the provider rejected, and observers and dashboard viewers see it too.
+- **Keep addresses out of what your own `INotificationChannelSender` returns.** The ledger stores the `FailureError` that your sender passes to `Fail`, `Retry`, or `Unknown`. Pass the provider's message as `providerErrorText` instead.
 - **Register one storage provider per host.** Call `AddHeadlessNotifications` once with exactly one of `UseInMemory`, `UsePostgreSql`, or `UseSqlServer`. Calling it twice or with zero or several providers throws `InvalidOperationException`.
 - **Keep channel policy, consent rules, and templates in your application.** Implement `INotificationPreferenceProvider` (for the built-in three-state merge + `IsCritical` bypass) or replace `INotificationChannelPolicy` for custom consent/matrix rules, and implement `INotificationRenderer` for send-time rendering.
 - **Verify every webhook signature.** Register an `INotificationWebhookVerifier` per `(provider, channel)` that validates the cryptographic signature over `NotificationCallbackRequest.RawBody`, `Headers`, and `RawQueryString` before returning events. Callbacks without a registered verifier return `UnknownProvider` (HTTP 404).
@@ -172,7 +174,41 @@ When the database is down, writing the outcome can fail too. The worker tries th
 | `Unknown` | Ambiguous failure after the send started (timeout, mid-flight cancellation, unclassified transport error, or expired active lease swept) | Never |
 | `Denied` | The policy denied the channel at dispatch or before the send, or the recipient or address no longer exists (`DenialReason` recorded) | No |
 
+### Failure codes and provider text
+
+A failed send has two codes, because a provider can accept a message and lose it later:
+
+| `NotificationSendRecord` | Set by | Meaning |
+| --- | --- | --- |
+| `FailureCode` | The send attempt | The provider's code for the last failed attempt, such as Twilio's `21211` or SMTP's `550`. `null` when the provider gave none, after a successful attempt, and when the sweep or the expiry ended the send. |
+| `DeliveryFailureCode` | A delivery-status callback | The `NotificationCallbackEvent.FailureCode` of the callback that last advanced `DeliveryStatus`, such as a bounce type. `null` when that callback had none, so a `Complained` without a code clears the code of an earlier `Bounced`. |
+
+- A code holds 1 to 128 ASCII letters, digits, `_`, `.`, `:`, or `-`. Anything else is stored as `null` without a log entry, because it can be a sentence or an address.
+- The code is the provider's own value without a prefix, so read it together with the channel and `SenderName`. The guides of [Email](emails.md), [SMS](sms.md), and [Push](push-notifications.md) list the source of `FailureCode` for each provider.
+- By default the ledger and `INotificationSendObserver` get no text from the provider and no exception message. The application log has the exception that a sender threw. Set `NotificationsOptions.StoreProviderErrorText` to `true` to store that text in `FailureError`. `NotificationChannelSendResult.ProviderErrorText` then holds it for observers, and is `null` otherwise.
+
 `NotificationFailureClassifier` maps `EmailFailureKind`, `SmsFailureKind`, and `PushFailureKind` onto these outcomes. Any unknown or future enum value degrades safely to `Unknown`.
+
+### References
+
+`NotificationRequest.Reference` names the one application record the notification is about: `new NotificationReference("receipt", receipt.Id.ToString())`. Every send of the request stores it, and the policy, the recipient resolver, the renderer, the observers, and the callback results receive it. Use it to answer "what was sent about this receipt?" without a table of your own:
+
+```csharp
+var sends = await inspector.ListAsync(
+    new NotificationLedgerQuery
+    {
+        Tenant = NotificationTenantFilter.Of(tenantId),
+        Reference = new NotificationReference("receipt", receiptId.ToString()),
+    },
+    cancellationToken: ct
+); // the original send and every resend, newest first
+```
+
+- **Resend with a new `EventId` and the same `Reference`.** The `EventId` decides what is a duplicate. The reference never does, so many sends can share it.
+- **A duplicate keeps the first reference.** A repeated dispatch with the same natural key writes nothing, also when it names another reference.
+- **Set the tenant filter yourself.** A query without `Tenant` reads every tenant.
+- `Kind` holds up to 64 characters and `Id` up to 256. Both are compared exactly, case included. Never put an address or a secret in them.
+- **Limit resends with the `EventId`, not with a count.** Two requests that count three sends at the same moment both send a fourth. To allow three resends of a receipt, use `receipt:{id}:resend:1` to `receipt:{id}:resend:3`, and treat `Duplicate` as "that number is taken".
 
 ### Channel policy, preference merge, and recipient locale
 
@@ -195,6 +231,8 @@ A failed sweep does not retry (`NoRetryFailurePolicy`): the next minute's occurr
 
 `INotificationCallbackProcessor.ProcessAsync` looks up the `INotificationWebhookVerifier` for `(provider, channel)`, verifies the signature, correlates each event by `CallbackToken` (preferred, globally unique) or `(tenant_id, channel, provider_message_id)`, binds `provider_message_id` idempotently when absent (never failing on repeated binds), and advances `NotificationDeliveryStatus` strictly forward (`None < Queued < Sent < Delivered < Opened < Clicked < Failed < Bounced < Complained`). Repeated or out-of-order callbacks return `AlreadyAtOrBeyond` (HTTP 200).
 
+Set `NotificationCallbackEvent.FailureCode` in your verifier to the provider's code for a failed delivery. For a send the processor found, `NotificationCallbackItemResult` has the send's `Key`, `Reference`, and stored `DeliveryFailureCode`, so an observer can react to a bounce without reading the ledger.
+
 `NotificationsOptions.CallbackTokenQueryParameter` names the query parameter for the sender and the receiver: the sender appends the token to `CallbackBaseUrl` under that name, and the default processor reads it back. The processor takes the first non-blank token in this order and sets it as `NotificationCallbackRequest.CallbackToken` before it calls the verifier:
 
 1. The `CallbackToken` already on the request. The HTTP endpoints set it from the `callbackToken` argument (MVC only), then from the route value that `NotificationCallbackEndpointOptions.TokenRouteParameter` names.
@@ -206,7 +244,7 @@ Links already sent keep the parameter name they were written with. After you cha
 
 ### Ledger inspection
 
-Inject `INotificationLedgerInspector` for operator views, admin endpoints, and tests: `GetByIdAsync`, `GetByKeyAsync`, keyset-paged `ListAsync` (newest first, up to 500 per page), and per-status `CountAsync`. Reads run lock-free (`READPAST` on SQL Server) and never block writers. To expose a ready-made operator screen under `Headless.Dashboard`, install `Headless.Notifications.Dashboard` and call `dashboard.AddNotifications()`; see [Headless.Notifications.Dashboard](#headlessnotificationsdashboard).
+Inject `INotificationLedgerInspector` for operator views, admin endpoints, and tests: `GetByIdAsync`, `GetByKeyAsync`, keyset-paged `ListAsync` (newest first, up to 500 per page), and per-status `CountAsync`. `NotificationLedgerQuery` also filters by `Reference` and by creation time: `CreatedFrom` is included, `CreatedBefore` is not, and `CreatedFrom` must be the earlier of the two. Reads run lock-free (`READPAST` on SQL Server) and never block writers. To expose a ready-made operator screen under `Headless.Dashboard`, install `Headless.Notifications.Dashboard` and call `dashboard.AddNotifications()`; see [Headless.Notifications.Dashboard](#headlessnotificationsdashboard).
 
 ---
 
@@ -270,6 +308,7 @@ Set `NotificationsOptions` with `setup.ConfigureOptions()` (binding `Headless:No
 | `CallbackBaseUrl` | `null` | Absolute HTTP/HTTPS URI with no userinfo or fragment |
 | `CallbackTokenQueryParameter` | `"token"` | Query parameter that carries the callback token, for the link and for the endpoint. Non-blank, max 64 chars, also without `CallbackBaseUrl` |
 | `RecheckPolicyBeforeSend` | `false` | Runs the channel policy again before each send attempt; see [Send-time steps](#send-time-steps) |
+| `StoreProviderErrorText` | `false` | Stores the provider's error text or the exception message in `FailureError` and passes it to observers; it can hold an address. See [Failure codes and provider text](#failure-codes-and-provider-text) |
 | `LeaseHolder` | `"{MachineName}/{ProcessId}"` | Optional, non-blank, max 200 chars |
 | `DefaultLocale` | `null` | Optional fallback BCP-47 culture code used when neither request, recipient, resolver, nor ambient culture specifies a locale |
 | `Retention.Window` | `null` | Opt-in retention window for terminal send-ledger rows (`Sent`, `Failed`, `Denied`, `Unknown`). `null` disables row deletion |
@@ -459,4 +498,4 @@ harness.WasDispatched("user", "u-1", NotificationChannels.Email, NotificationDis
 var record = await harness.WaitForSendStatusAsync(sendId, NotificationSendStatus.Sent, TimeSpan.FromSeconds(5), ct);
 ```
 
-**Verify:** `NotificationTestHarness.Dispatched` captures every `Enqueued`, `Denied`, and `Duplicate` outcome per recipient and channel, and `WaitForSendStatusAsync` wakes immediately on ledger transitions without polling delays.
+**Verify:** `NotificationTestHarness.Dispatched` captures every `Enqueued`, `Denied`, and `Duplicate` outcome per recipient and channel, and `WaitForSendStatusAsync` wakes immediately on ledger transitions without polling delays. `GetDispatchedFor(new NotificationReference("order", "42"))` returns every dispatch about one record, and `Attempts` records each completed attempt with its `NotificationType`, `AttemptCount`, `Result`, and `Reference`.

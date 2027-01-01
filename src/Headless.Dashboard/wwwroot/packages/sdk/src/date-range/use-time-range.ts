@@ -53,10 +53,17 @@ export function useTimeRangeSearch({
       setPick((count) => count + 1)
     }
 
+    const entries = Object.entries(timeRangeToSearch(next, defaultRange))
+
+    // Writing the same params would still add a history entry, and Back would then appear to do nothing.
+    if (entries.every(([key, text]) => params.get(key) === (text ?? null))) {
+      return
+    }
+
     setParams((current) => {
       const merged = new URLSearchParams(current)
 
-      for (const [key, text] of Object.entries(timeRangeToSearch(next, defaultRange))) {
+      for (const [key, text] of entries) {
         if (text === undefined) {
           merged.delete(key)
         } else {
@@ -64,7 +71,7 @@ export function useTimeRangeSearch({
         }
       }
 
-      return merged.toString() === current.toString() ? current : merged
+      return merged
     })
   }
 

@@ -193,6 +193,7 @@ public sealed class ResendEmailSenderTests : TestBase
         response.Success.Should().BeFalse();
         response.FailureKind.Should().Be(expectedKind);
         response.FailureError.Should().Be($"Resend failed: {errorName}");
+        response.FailureCode.Should().Be(errorName);
     }
 
     [Fact]
@@ -214,6 +215,7 @@ public sealed class ResendEmailSenderTests : TestBase
         response.Success.Should().BeFalse();
         response.FailureKind.Should().Be(EmailFailureKind.Transient);
         response.FailureError.Should().Contain("503");
+        response.FailureCode.Should().BeNull();
     }
 
     [Theory]

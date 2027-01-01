@@ -353,6 +353,7 @@ public sealed class AwsSesEmailSenderTests : TestBase
 
             result.Success.Should().BeFalse();
             result.FailureKind.Should().Be(expected, $"for {exception.GetType().Name} ({exception.Message})");
+            result.FailureCode.Should().Be((exception as AmazonSimpleEmailServiceV2Exception)?.ErrorCode);
         }
 
         // Non-2xx response status classification.

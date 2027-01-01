@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using Headless.PushNotifications;
@@ -233,6 +234,7 @@ public sealed class WebPushNotificationServiceTests : TestBase
 
         response.IsFailed().Should().BeTrue();
         response.FailureKind.Should().Be(expectedKind);
+        response.FailureCode.Should().Be(((int)statusCode).ToString(CultureInfo.InvariantCulture));
         handler.Requests.Should().ContainSingle();
     }
 
@@ -362,6 +364,7 @@ public sealed class WebPushNotificationServiceTests : TestBase
 
         response.IsUnregistered().Should().BeTrue();
         response.FailureKind.Should().Be(PushFailureKind.InvalidToken);
+        response.FailureCode.Should().Be(((int)statusCode).ToString(CultureInfo.InvariantCulture));
         response.IsSucceeded().Should().BeFalse();
         response.IsFailed().Should().BeFalse();
         response.ClientIdentifier.Should().Be(subscription.Json);

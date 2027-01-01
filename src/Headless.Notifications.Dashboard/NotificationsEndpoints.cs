@@ -52,6 +52,10 @@ internal sealed class NotificationsEndpoints(
         string? channel,
         string? recipientKind,
         string? recipientId,
+        string? referenceKind,
+        string? referenceId,
+        string? createdFrom,
+        string? createdBefore,
         string? locale,
         string? deliveryStatus,
         CancellationToken cancellationToken
@@ -68,6 +72,10 @@ internal sealed class NotificationsEndpoints(
                 channel,
                 recipientKind,
                 recipientId,
+                referenceKind,
+                referenceId,
+                createdFrom,
+                createdBefore,
                 locale,
                 sendStatus: null,
                 deliveryStatus,
@@ -102,6 +110,10 @@ internal sealed class NotificationsEndpoints(
         string? channel,
         string? recipientKind,
         string? recipientId,
+        string? referenceKind,
+        string? referenceId,
+        string? createdFrom,
+        string? createdBefore,
         string? locale,
         string? sendStatus,
         string? deliveryStatus,
@@ -119,6 +131,10 @@ internal sealed class NotificationsEndpoints(
                 channel,
                 recipientKind,
                 recipientId,
+                referenceKind,
+                referenceId,
+                createdFrom,
+                createdBefore,
                 locale,
                 sendStatus,
                 deliveryStatus,
@@ -217,6 +233,10 @@ internal sealed class NotificationsEndpoints(
         string? channel,
         string? recipientKind,
         string? recipientId,
+        string? referenceKind,
+        string? referenceId,
+        string? createdFrom,
+        string? createdBefore,
         string? locale,
         string? sendStatus,
         string? deliveryStatus,
@@ -268,6 +288,30 @@ internal sealed class NotificationsEndpoints(
             return recipientIdProblem;
         }
 
+        if (_ParseReference(referenceKind, referenceId, out var reference) is { } referenceProblem)
+        {
+            return referenceProblem;
+        }
+
+        if (_ParseInstant("createdFrom", createdFrom, out var from) is { } fromProblem)
+        {
+            return fromProblem;
+        }
+
+        if (_ParseInstant("createdBefore", createdBefore, out var before) is { } beforeProblem)
+        {
+            return beforeProblem;
+        }
+
+        if (from >= before)
+        {
+            return DashboardValidation.Problem(
+                "createdBefore",
+                DashboardValidation.InvalidRule,
+                "createdBefore must be later than createdFrom."
+            );
+        }
+
         if (_ValidateOptionalKey("locale", locale, NotificationFieldLimits.LocaleMaxLength) is { } localeProblem)
         {
             return localeProblem;
@@ -313,10 +357,80 @@ internal sealed class NotificationsEndpoints(
             Channel = string.IsNullOrEmpty(channel) ? null : channel,
             RecipientKind = string.IsNullOrEmpty(recipientKind) ? null : recipientKind,
             RecipientId = string.IsNullOrEmpty(recipientId) ? null : recipientId,
+            Reference = reference,
+            CreatedFrom = from,
+            CreatedBefore = before,
             Locale = string.IsNullOrEmpty(locale) ? null : locale,
             SendStatus = parsedSendStatus,
             DeliveryStatus = parsedDeliveryStatus,
         };
+
+        return null;
+    }
+
+    private static ValidationProblem? _ParseReference(string? kind, string? id, out NotificationReference? reference)
+    {
+        reference = null;
+
+        if (string.IsNullOrEmpty(kind) && string.IsNullOrEmpty(id))
+        {
+            return null;
+        }
+
+        if (string.IsNullOrEmpty(kind) || string.IsNullOrEmpty(id))
+        {
+            var missing = string.IsNullOrEmpty(kind) ? "referenceKind" : "referenceId";
+
+            return DashboardValidation.Problem(
+                missing,
+                DashboardValidation.RequiredRule,
+                $"{missing} is required, because referenceKind and referenceId name one record together."
+            );
+        }
+
+        if (
+            (
+                _ValidateKey("referenceKind", kind, NotificationFieldLimits.ReferenceKindMaxLength)
+                ?? _ValidateKey("referenceId", id, NotificationFieldLimits.ReferenceIdMaxLength)
+            ) is
+            { } problem
+        )
+        {
+            return problem;
+        }
+
+        reference = new NotificationReference(kind, id);
+
+        return null;
+    }
+
+    private static ValidationProblem? _ParseInstant(string field, string? value, out DateTimeOffset? instant)
+    {
+        instant = null;
+
+        if (string.IsNullOrEmpty(value))
+        {
+            return null;
+        }
+
+        if (
+            !DateTimeOffset.TryParseExact(
+                value,
+                "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal,
+                out var parsed
+            )
+        )
+        {
+            return DashboardValidation.Problem(
+                field,
+                DashboardValidation.FormatRule,
+                $"{field} must be an ISO 8601 time such as 2026-11-27T10:00:00Z."
+            );
+        }
+
+        instant = parsed;
 
         return null;
     }

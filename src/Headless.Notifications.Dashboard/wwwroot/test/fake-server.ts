@@ -29,6 +29,10 @@ export function send(overrides: Partial<NotificationSend> & Pick<NotificationSen
     hasCallbackToken: true,
     failureKind: null,
     failureError: null,
+    failureCode: null,
+    deliveryFailureCode: null,
+    referenceKind: null,
+    referenceId: null,
     attemptCount: 1,
     createdAt: '2026-11-27T09:45:00Z',
     updatedAt: '2026-11-27T09:46:00Z',
@@ -70,7 +74,10 @@ export const acmeFailedSms = send({
   deliveryStatus: 'None',
   providerMessageId: null,
   failureKind: 'InvalidRecipient',
-  failureError: 'The destination phone number is not reachable.',
+  failureError: 'The provider refused the recipient.',
+  failureCode: '21211',
+  referenceKind: 'receipt',
+  referenceId: '42',
   attemptCount: 1,
   sentAt: null,
   deliveredAt: null,
@@ -165,6 +172,9 @@ function scoped(rows: readonly NotificationSend[], query: Readonly<Record<string
       (!query.channel || row.channel === query.channel) &&
       (!query.recipientKind || row.recipientKind === query.recipientKind) &&
       (!query.recipientId || row.recipientId === query.recipientId) &&
+      (!query.referenceId || (row.referenceKind === query.referenceKind && row.referenceId === query.referenceId)) &&
+      (!query.createdFrom || row.createdAt >= query.createdFrom) &&
+      (!query.createdBefore || row.createdAt < query.createdBefore) &&
       (!query.locale || row.locale === query.locale) &&
       (!query.deliveryStatus || row.deliveryStatus === query.deliveryStatus),
   )

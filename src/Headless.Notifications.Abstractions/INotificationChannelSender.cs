@@ -65,8 +65,25 @@ public sealed record NotificationChannelSendResult
     /// <summary>Gets the classified failure kind tag when the attempt did not succeed.</summary>
     public string? FailureKind { get; init; }
 
-    /// <summary>Gets the failure summary when the attempt did not succeed.</summary>
+    /// <summary>
+    /// Gets the provider's error code when it reported one. It is stored when it has at most 128 characters and holds
+    /// only ASCII letters, digits, and <c>_ . : -</c>; any other value is dropped. Never put an address here.
+    /// </summary>
+    public string? FailureCode { get; init; }
+
+    /// <summary>
+    /// Gets the failure summary when the attempt did not succeed. It is stored in the ledger as it is, so it must not
+    /// hold an address, a phone number, or text copied from a provider. Put provider text in
+    /// <see cref="ProviderErrorText"/> instead.
+    /// </summary>
     public string? FailureError { get; init; }
+
+    /// <summary>
+    /// Gets the provider's own error text, which can repeat the address or phone number it rejected. It is discarded
+    /// before the ledger and <see cref="INotificationSendObserver"/> see the result, unless
+    /// <c>NotificationsOptions.StoreProviderErrorText</c> is set, which stores it as the <see cref="FailureError"/>.
+    /// </summary>
+    public string? ProviderErrorText { get; init; }
 
     /// <summary>Gets why the send was stopped on <see cref="NotificationChannelSendOutcome.Denied"/>.</summary>
     public string? DenialReason { get; init; }
@@ -87,7 +104,12 @@ public sealed record NotificationChannelSendResult
     }
 
     /// <summary>Creates a retryable send result (safe to re-attempt).</summary>
-    public static NotificationChannelSendResult Retry(string failureKind, string failureError)
+    public static NotificationChannelSendResult Retry(
+        string failureKind,
+        string failureError,
+        string? failureCode = null,
+        string? providerErrorText = null
+    )
     {
         Argument.IsNotNullOrWhiteSpace(failureKind);
         Argument.IsNotNullOrWhiteSpace(failureError);
@@ -97,6 +119,8 @@ public sealed record NotificationChannelSendResult
             Outcome = NotificationChannelSendOutcome.Retrying,
             FailureKind = failureKind,
             FailureError = failureError,
+            FailureCode = failureCode,
+            ProviderErrorText = providerErrorText,
         };
     }
 
@@ -104,7 +128,9 @@ public sealed record NotificationChannelSendResult
     public static NotificationChannelSendResult Fail(
         string failureKind,
         string failureError,
-        bool isUnregisteredToken = false
+        bool isUnregisteredToken = false,
+        string? failureCode = null,
+        string? providerErrorText = null
     )
     {
         Argument.IsNotNullOrWhiteSpace(failureKind);
@@ -115,6 +141,8 @@ public sealed record NotificationChannelSendResult
             Outcome = NotificationChannelSendOutcome.Failed,
             FailureKind = failureKind,
             FailureError = failureError,
+            FailureCode = failureCode,
+            ProviderErrorText = providerErrorText,
             IsUnregisteredToken = isUnregisteredToken,
         };
     }
@@ -132,7 +160,12 @@ public sealed record NotificationChannelSendResult
     }
 
     /// <summary>Creates an ambiguous unknown-outcome result that must never be auto-retried.</summary>
-    public static NotificationChannelSendResult Unknown(string failureKind, string failureError)
+    public static NotificationChannelSendResult Unknown(
+        string failureKind,
+        string failureError,
+        string? failureCode = null,
+        string? providerErrorText = null
+    )
     {
         Argument.IsNotNullOrWhiteSpace(failureKind);
         Argument.IsNotNullOrWhiteSpace(failureError);
@@ -142,6 +175,8 @@ public sealed record NotificationChannelSendResult
             Outcome = NotificationChannelSendOutcome.Unknown,
             FailureKind = failureKind,
             FailureError = failureError,
+            FailureCode = failureCode,
+            ProviderErrorText = providerErrorText,
         };
     }
 }

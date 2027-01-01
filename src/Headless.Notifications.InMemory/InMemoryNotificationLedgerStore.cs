@@ -82,6 +82,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 CreatedAt = now,
                 UpdatedAt = now,
                 ExpiresAt = entry.ExpiresAt,
+                Reference = entry.Reference,
                 Lease = new RowLeaseSnapshot(0, RowLeaseState.Idle, ExpiresAt: null, Holder: null, TakeoverCount: 0),
             };
 
@@ -198,6 +199,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 entry.SendStatus = NotificationSendStatus.Failed;
                 entry.FailureKind = _ExpiredBeforeSendKind;
                 entry.FailureError = _ExpiredBeforeSendError;
+                entry.FailureCode = null;
                 entry.UpdatedAt = now;
 
                 return ValueTask.FromResult(
@@ -205,8 +207,10 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                     {
                         Status = NotificationClaimStatus.ExpiredBeforeSend,
                         SendId = sendId,
+                        AttemptCount = entry.AttemptCount,
                         CurrentSendStatus = NotificationSendStatus.Failed,
                         Key = entry.Key,
+                        Send = entry.ToClaimedSend(),
                     }
                 );
             }
@@ -259,16 +263,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                     AttemptCount = entry.AttemptCount,
                     CurrentSendStatus = entry.SendStatus,
                     Key = entry.Key,
-                    Send = new NotificationClaimedSend
-                    {
-                        Key = entry.Key,
-                        NotificationType = entry.NotificationType,
-                        TemplateCode = entry.TemplateCode,
-                        Locale = entry.Locale,
-                        CallbackToken = entry.CallbackToken,
-                        SenderName = entry.SenderName,
-                        IsCritical = entry.IsCritical,
-                    },
+                    Send = entry.ToClaimedSend(),
                 }
             );
         }
@@ -365,6 +360,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                     entry.SentAt = now;
                     entry.FailureKind = null;
                     entry.FailureError = null;
+                    entry.FailureCode = null;
                 }
                 else
                 {
@@ -376,6 +372,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                         result.FailureError,
                         NotificationFieldLimits.FailureErrorMaxLength
                     );
+                    entry.FailureCode = result.FailureCode;
                     entry.DenialReason = NotificationRequestResolver.Truncate(
                         result.DenialReason,
                         NotificationFieldLimits.DenialReasonMaxLength
@@ -468,6 +465,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 if (canAdvance)
                 {
                     entry.DeliveryStatus = callbackEvent.DeliveryStatus;
+                    entry.DeliveryFailureCode = callbackEvent.FailureCode;
                 }
 
                 if (
@@ -492,6 +490,9 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                         : NotificationCallbackOutcome.AlreadyAtOrBeyond,
                     PreviousStatus = previousStatus,
                     CurrentStatus = entry.DeliveryStatus,
+                    Key = entry.Key,
+                    DeliveryFailureCode = entry.DeliveryFailureCode,
+                    Reference = entry.Reference,
                 }
             );
         }
@@ -534,6 +535,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                     entry.SendStatus = NotificationSendStatus.Unknown;
                     entry.FailureKind = _AbandonedLeaseKind;
                     entry.FailureError = _AbandonedLeaseError;
+                    entry.FailureCode = null;
                     entry.UpdatedAt = now;
                     expiredLeasesMarkedUnknown++;
                 }
@@ -571,6 +573,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
 
                 entry.FailureKind = _AbandonedPendingKind;
                 entry.FailureError = _AbandonedPendingError;
+                entry.FailureCode = null;
                 entry.UpdatedAt = now;
                 abandonedPendingMarkedFailed++;
             }
@@ -823,6 +826,16 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 continue;
             }
 
+            if (query.Reference is not null && entry.Reference != query.Reference)
+            {
+                continue;
+            }
+
+            if (entry.CreatedAt < query.CreatedFrom || entry.CreatedAt >= query.CreatedBefore)
+            {
+                continue;
+            }
+
             if (query.Locale is not null && !string.Equals(entry.Locale, query.Locale, StringComparison.Ordinal))
             {
                 continue;
@@ -858,6 +871,9 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
         public required bool IsCritical { get; init; }
         public string? FailureKind { get; set; }
         public string? FailureError { get; set; }
+        public string? FailureCode { get; set; }
+        public string? DeliveryFailureCode { get; set; }
+        public NotificationReference? Reference { get; init; }
         public int AttemptCount { get; set; }
         public required DateTimeOffset CreatedAt { get; init; }
         public required DateTimeOffset UpdatedAt { get; set; }
@@ -866,6 +882,19 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
         public DateTimeOffset? LastCallbackAt { get; set; }
         public DateTimeOffset? ExpiresAt { get; init; }
         public required RowLeaseSnapshot Lease { get; set; }
+
+        public NotificationClaimedSend ToClaimedSend() =>
+            new()
+            {
+                Key = Key,
+                NotificationType = NotificationType,
+                TemplateCode = TemplateCode,
+                Locale = Locale,
+                CallbackToken = CallbackToken,
+                SenderName = SenderName,
+                IsCritical = IsCritical,
+                Reference = Reference,
+            };
 
         public NotificationSendRecord ToRecord() =>
             new()
@@ -888,6 +917,9 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 IsCritical = IsCritical,
                 FailureKind = FailureKind,
                 FailureError = FailureError,
+                FailureCode = FailureCode,
+                DeliveryFailureCode = DeliveryFailureCode,
+                Reference = Reference,
                 AttemptCount = AttemptCount,
                 CreatedAt = CreatedAt,
                 UpdatedAt = UpdatedAt,

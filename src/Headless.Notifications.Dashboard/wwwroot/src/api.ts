@@ -74,6 +74,11 @@ export interface NotificationSend {
   hasCallbackToken: boolean
   failureKind: string | null
   failureError: string | null
+  failureCode: string | null
+  deliveryFailureCode: string | null
+  /** Set together with `referenceId`, or not at all. */
+  referenceKind: string | null
+  referenceId: string | null
   attemptCount: number
   createdAt: string
   updatedAt: string
@@ -88,7 +93,10 @@ export interface NotificationSend {
   leaseTakeoverCount: number
 }
 
-/** The list's filters as the URL holds them; `tenant` is only ever set with the tenant scope. */
+/**
+ * The list's filters. `tenant` is only ever set with the tenant scope, and `referenceKind` only with `referenceId`. The
+ * URL holds the creation times as a range of days or a preset, which the view resolves to these instants.
+ */
 export interface NotificationFilter {
   scope?: Scope
   tenant?: string
@@ -97,6 +105,10 @@ export interface NotificationFilter {
   channel?: string
   recipientKind?: string
   recipientId?: string
+  referenceKind?: string
+  referenceId?: string
+  createdFrom?: string
+  createdBefore?: string
   locale?: string
   sendStatus?: NotificationSendStatus
   deliveryStatus?: NotificationDeliveryStatus
@@ -148,6 +160,10 @@ export function readSend(value: unknown): NotificationSend {
     hasCallbackToken: flag(item.hasCallbackToken, 'callback token flag'),
     failureKind: optionalText(item.failureKind, 'failure kind'),
     failureError: optionalText(item.failureError, 'failure error'),
+    failureCode: optionalText(item.failureCode, 'failure code'),
+    deliveryFailureCode: optionalText(item.deliveryFailureCode, 'delivery failure code'),
+    referenceKind: optionalText(item.referenceKind, 'reference kind'),
+    referenceId: optionalText(item.referenceId, 'reference id'),
     attemptCount: count(item.attemptCount, 'attempt count'),
     createdAt: text(item.createdAt, 'created time'),
     updatedAt: text(item.updatedAt, 'updated time'),
@@ -205,6 +221,19 @@ function sharedQuery(filter: NotificationFilter): Record<string, string> {
     query.recipientId = filter.recipientId
   }
 
+  if (filter.referenceKind && filter.referenceId) {
+    query.referenceKind = filter.referenceKind
+    query.referenceId = filter.referenceId
+  }
+
+  if (filter.createdFrom) {
+    query.createdFrom = filter.createdFrom
+  }
+
+  if (filter.createdBefore) {
+    query.createdBefore = filter.createdBefore
+  }
+
   if (filter.locale) {
     query.locale = filter.locale
   }
@@ -230,6 +259,11 @@ export const queryKeys = {
 export function refreshNotifications(client: QueryClient) {
   void client.invalidateQueries({ queryKey: ['notifications'] })
   void client.invalidateQueries({ queryKey: listKey(sendsTopic) })
+}
+
+/** Reads any send loaded by id again, for a refresh that already moves the counts and the list to new queries. */
+export function refreshSends(client: QueryClient) {
+  void client.invalidateQueries({ queryKey: ['notifications', 'send'] })
 }
 
 /** Per-status counts matching all active filters except `sendStatus`, so the status chips keep their counts. */
@@ -285,6 +319,10 @@ export function parseFilter<const T extends readonly string[]>(values: T, value:
 /** The list's filter from the page URL: a value the view does not serve reads as no filter. */
 export function readFilter(params: URLSearchParams): NotificationFilter {
   const scope = parseFilter(scopes, params.get('scope'))
+  const referenceKind = params.get('referenceKind') || undefined
+  const referenceId = params.get('referenceId') || undefined
+  // The server refuses half a reference, so half of one in a hand-edited URL filters nothing.
+  const hasReference = referenceKind !== undefined && referenceId !== undefined
 
   return {
     scope,
@@ -294,6 +332,8 @@ export function readFilter(params: URLSearchParams): NotificationFilter {
     channel: params.get('channel') || undefined,
     recipientKind: params.get('recipientKind') || undefined,
     recipientId: params.get('recipientId') || undefined,
+    referenceKind: hasReference ? referenceKind : undefined,
+    referenceId: hasReference ? referenceId : undefined,
     locale: params.get('locale') || undefined,
     sendStatus: parseFilter(sendStatuses, params.get('sendStatus')),
     deliveryStatus: parseFilter(deliveryStatuses, params.get('deliveryStatus')),

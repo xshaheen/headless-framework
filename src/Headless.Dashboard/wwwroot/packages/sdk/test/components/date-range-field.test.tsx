@@ -227,7 +227,8 @@ describe('useTimeRangeSearch', () => {
   it('advances a rolling preset window to now when the operator picks the same preset again', async () => {
     vi.setSystemTime(new Date('2026-11-10T10:00:00Z'))
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
-    at('/?range=15m')
+    const router = at('/?range=15m')
+    const entry = router.state.location.key
 
     const initialEnd = Date.parse(shown('List range')!.split(' ')[1]!)
     expect(initialEnd).toBe(Date.parse('2026-11-10T10:00:00Z'))
@@ -241,6 +242,7 @@ describe('useTimeRangeSearch', () => {
 
     const nextEnd = Date.parse(shown('List range')!.split(' ')[1]!)
     expect(nextEnd).toBeGreaterThanOrEqual(initialEnd + 5 * 60_000)
+    expect(router.state.location.key, 'the same range adds no history entry').toBe(entry)
   })
 
   it('keeps an inline preset object stable across re-renders in useListRange', () => {

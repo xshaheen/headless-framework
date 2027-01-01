@@ -341,6 +341,7 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
         // then
         response.IsUnregistered().Should().BeTrue();
         response.ClientIdentifier.Should().Be(_DeviceToken);
+        response.FailureCode.Should().Be(reason);
     }
 
     [Fact]
@@ -357,6 +358,7 @@ public sealed class ApnsPushNotificationServiceTests : TestBase
         // then
         response.IsFailed().Should().BeTrue();
         response.FailureError.Should().Contain("BadDeviceToken").And.Contain("400");
+        response.FailureCode.Should().Be("BadDeviceToken");
     }
 
     [Fact]

@@ -277,7 +277,11 @@ internal sealed class MailkitEmailSender(
         {
             case SmtpCommandException ex:
                 logger.LogSmtpCommandFailed(ex.StatusCode, ex.ErrorCode);
-                return SendSingleEmailResponse.Failed($"SMTP error: {ex.Message}", _ClassifySmtpCommandException(ex));
+                return SendSingleEmailResponse.Failed(
+                    $"SMTP error: {ex.Message}",
+                    _ClassifySmtpCommandException(ex),
+                    failureCode: ((int)ex.StatusCode).ToString(CultureInfo.InvariantCulture)
+                );
 
             case SmtpProtocolException ex:
                 logger.LogSmtpProtocolError(ex);

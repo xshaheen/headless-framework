@@ -117,8 +117,13 @@ public sealed record NotificationCallbackEvent
     /// <summary>Gets the provider event timestamp, when reported.</summary>
     public DateTimeOffset? OccurredAt { get; init; }
 
-    /// <summary>Gets an optional non-PII error code or bounce detail reported by the provider.</summary>
-    public string? Detail { get; init; }
+    /// <summary>
+    /// Gets the provider's error or bounce code for <see cref="DeliveryStatus"/>, stored as
+    /// <see cref="NotificationSendRecord.DeliveryFailureCode"/>. Use a code such as <c>30003</c> or
+    /// <c>Permanent.General</c>, never a diagnostic sentence or an address: a value longer than 128 characters, or with
+    /// anything but ASCII letters, digits, and <c>_ . : -</c>, is dropped while the status still applies.
+    /// </summary>
+    public string? FailureCode { get; init; }
 }
 
 /// <summary>Verification status returned by an <see cref="INotificationWebhookVerifier"/>.</summary>
@@ -236,6 +241,15 @@ public sealed record NotificationCallbackItemResult
 
     /// <summary>Gets the delivery status stored after this callback, when matched.</summary>
     public NotificationDeliveryStatus? CurrentStatus { get; init; }
+
+    /// <summary>Gets the natural key of the matched send, or <see langword="null"/> when not found.</summary>
+    public NotificationLedgerKey? Key { get; init; }
+
+    /// <summary>Gets the provider code stored for <see cref="CurrentStatus"/>, when it has one.</summary>
+    public string? DeliveryFailureCode { get; init; }
+
+    /// <summary>Gets the application record the send is about, when the request named one.</summary>
+    public NotificationReference? Reference { get; init; }
 }
 
 /// <summary>Aggregate result of verifying and applying a delivery-status webhook request.</summary>

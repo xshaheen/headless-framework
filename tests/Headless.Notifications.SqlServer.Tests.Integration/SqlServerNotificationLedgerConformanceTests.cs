@@ -218,6 +218,58 @@ public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotific
         await RunConcurrentCallbacksAndPurgeAsync(provider);
     }
 
+    [Theory]
+    [InlineData(
+        "AND [ReferenceKind] = @kind AND [ReferenceId] = @id AND [ReferenceId] IS NOT NULL",
+        "IX_NotificationSends_Reference"
+    )]
+    [InlineData("", "IX_NotificationSends_TenantInspect")]
+    public async Task should_seek_an_index_and_not_sort_when_listing_sends(string referenceFilter, string index)
+    {
+        await using var provider = await BuildServicesAsync();
+
+        await using var connection = new SqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        await using (var xmlOn = new SqlCommand("SET STATISTICS XML ON;", connection))
+        {
+            await xmlOn.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        // FORCESEEK fails the query when no index can seek on the predicate, whatever the table size.
+#pragma warning disable CA2100 // The text is built from constants and the inline test data only.
+        await using var query = new SqlCommand(
+            $"""
+            SELECT TOP (51) [Id]
+            FROM [{HeadlessStorageDefaults.Schema}].[NotificationSends] WITH (FORCESEEK, INDEX({index}))
+            WHERE [TenantId] = @tenant {referenceFilter}
+            ORDER BY [CreatedAt] DESC, [Id] DESC;
+            """,
+            connection
+        );
+#pragma warning restore CA2100
+        query.Parameters.Add(new SqlParameter("tenant", SqlDbType.NVarChar, 128) { Value = "t-plan" });
+        query.Parameters.Add(new SqlParameter("kind", SqlDbType.NVarChar, 64) { Value = "receipt" });
+        query.Parameters.Add(new SqlParameter("id", SqlDbType.NVarChar, 256) { Value = "42" });
+
+        string? planXml = null;
+        await using (var reader = await query.ExecuteReaderAsync(AbortToken))
+        {
+            do
+            {
+                while (await reader.ReadAsync(AbortToken))
+                {
+                    if (reader.GetValue(0) is string xml && xml.Contains("ShowPlanXML", StringComparison.Ordinal))
+                    {
+                        planXml = xml;
+                    }
+                }
+            } while (await reader.NextResultAsync(AbortToken));
+        }
+
+        planXml.Should().Contain("Index Seek").And.NotContain("PhysicalOp=\"Sort\"");
+    }
+
     [Fact]
     public async Task should_not_report_locked_ledger_row_as_missing_on_get_by_id_or_key()
     {
