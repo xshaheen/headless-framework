@@ -11,7 +11,6 @@ using Headless.Checks;
 namespace Headless.Jobs;
 
 /// <summary>The kind of a run: a time job or one occurrence of a cron job.</summary>
-#pragma warning disable CA1008 // Every run is one of the two kinds, so a zero member would name none.
 public enum JobRunKind
 {
     /// <summary>A time job, a root or a chain member.</summary>
@@ -20,7 +19,6 @@ public enum JobRunKind
     /// <summary>One occurrence of a cron job.</summary>
     CronJobOccurrence = 2,
 }
-#pragma warning restore CA1008
 
 /// <summary>The value a run list sorts on; runs with one value list in identifier order.</summary>
 public enum JobRunSortKey

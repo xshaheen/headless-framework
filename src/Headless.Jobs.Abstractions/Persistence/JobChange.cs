@@ -27,7 +27,6 @@ public sealed record JobChange
 }
 
 /// <summary>The Jobs table a changed row lives in.</summary>
-#pragma warning disable CA1008 // Every changed row lives in a table, so a zero member would name none.
 public enum JobChangeKind
 {
     /// <summary>A time job, a root or a chain member.</summary>
@@ -42,7 +41,6 @@ public enum JobChangeKind
     /// <summary>A workflow instance row whose status, revision, or audit timeline changed.</summary>
     Workflow = 4,
 }
-#pragma warning restore CA1008
 
 /// <summary>The keyset position of one row in a change read: its change marker, then its identifier.</summary>
 /// <remarks>

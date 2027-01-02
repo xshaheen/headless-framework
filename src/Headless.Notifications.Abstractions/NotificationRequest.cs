@@ -110,9 +110,8 @@ public sealed record NotificationRecipient
 }
 
 /// <summary>Describes what dispatch did for one <c>(recipient, channel)</c> pair.</summary>
-#pragma warning disable CA1008 // Every dispatched pair yields one of these three outcomes; zero is intentionally invalid so default(T) cannot pass as Enqueued.
+// Zero stays invalid, so default(T) cannot pass as Enqueued.
 public enum NotificationDispatchOutcome
-#pragma warning restore CA1008
 {
     /// <summary>A new <see cref="NotificationSendStatus.Pending"/> ledger row was created and its delivery enqueued.</summary>
     Enqueued = 1,

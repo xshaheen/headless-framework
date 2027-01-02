@@ -5,7 +5,6 @@ using System.Runtime.InteropServices;
 namespace Headless.Jobs;
 
 /// <summary>A command an Operation applies to every run in its scope.</summary>
-#pragma warning disable CA1008 // Every Operation applies one command, so a zero member would name none.
 public enum JobOperationKind
 {
     /// <summary>Requeue failed runs.</summary>
@@ -17,7 +16,6 @@ public enum JobOperationKind
     /// <summary>Delete runs that are not running, with their attempts.</summary>
     Delete = 3,
 }
-#pragma warning restore CA1008
 
 /// <summary>
 /// The scope of an Operation, frozen when the operator confirmed it: the runs its query matches that the command may

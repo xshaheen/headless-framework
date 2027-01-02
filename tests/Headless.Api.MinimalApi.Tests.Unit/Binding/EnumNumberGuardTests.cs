@@ -400,7 +400,7 @@ public sealed class EnumNumberGuardTests : TestBase
     }
 }
 
-#pragma warning disable CA1008 // Deliberate: the case under test is an enum with no zero member, as many application enums start at 1.
+// The case under test is an enum with no zero member, as many application enums start at 1.
 public enum MemberStatus
 {
     Active = 1,
@@ -409,7 +409,6 @@ public enum MemberStatus
     [JsonStringEnumMemberName("on-hold")]
     OnHold = 3,
 }
-#pragma warning restore CA1008
 
 [Flags]
 public enum Access

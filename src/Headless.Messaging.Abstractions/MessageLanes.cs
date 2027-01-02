@@ -18,7 +18,7 @@ namespace Headless.Messaging;
 /// </para>
 /// </remarks>
 [Flags]
-#pragma warning disable CA1008, RCS1135 // Fix makes the code worse: zero must remain invalid so callers explicitly select at least one lane.
+#pragma warning disable RCS1135 // Fix makes the code worse: zero must remain invalid so callers explicitly select at least one lane.
 public enum MessageLanes
 {
     /// <summary>Broadcast lane only (publish/subscribe via <c>IBus</c>).</summary>
@@ -30,4 +30,4 @@ public enum MessageLanes
     /// <summary>Both broadcast (<see cref="Bus"/>) and point-to-point (<see cref="Queue"/>) lanes.</summary>
     Both = Bus | Queue,
 }
-#pragma warning restore CA1008, RCS1135
+#pragma warning restore RCS1135

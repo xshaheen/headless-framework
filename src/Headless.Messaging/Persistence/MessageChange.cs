@@ -33,7 +33,6 @@ public sealed record MessageChange
 }
 
 /// <summary>The messaging table a changed row lives in.</summary>
-#pragma warning disable CA1008 // Every changed row lives in a table, so a zero member would name none.
 public enum MessageChangeKind
 {
     /// <summary>A published (outbox) message.</summary>
@@ -42,7 +41,6 @@ public enum MessageChangeKind
     /// <summary>A received (inbox) message.</summary>
     Received = 2,
 }
-#pragma warning restore CA1008
 
 /// <summary>The keyset position of one row in a change read: its change marker, then its identifier.</summary>
 /// <remarks>

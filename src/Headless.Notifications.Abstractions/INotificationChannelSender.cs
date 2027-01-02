@@ -23,9 +23,8 @@ public interface INotificationChannelSender
 }
 
 /// <summary>The classified outcome of one provider send attempt.</summary>
-#pragma warning disable CA1008 // Every send attempt produces one of these outcomes; zero is intentionally invalid so default(T) cannot pass as Sent.
+// Zero stays invalid, so default(T) cannot pass as Sent.
 public enum NotificationChannelSendOutcome
-#pragma warning restore CA1008
 {
     /// <summary>The provider accepted the notification.</summary>
     Sent = 1,

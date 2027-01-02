@@ -7,7 +7,6 @@ namespace Headless.Messaging;
 #pragma warning disable MA0048 // A topic file: its types are peers with no main type, so the file is named for the topic.
 
 /// <summary>A command an Operation applies to every row in its scope.</summary>
-#pragma warning disable CA1008 // Every Operation applies one command, so a zero member would name none.
 public enum MessageOperationKind
 {
     /// <summary>
@@ -27,7 +26,6 @@ public enum MessageOperationKind
     /// </summary>
     Resend = 3,
 }
-#pragma warning restore CA1008
 
 /// <summary>
 /// The scope of an Operation over received inbox generations or published rows, frozen when the operator confirmed
