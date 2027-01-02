@@ -1,11 +1,15 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Globalization;
+using System.Reflection;
+using Headless;
 using Headless.Jobs.Testing;
 using Headless.Messaging;
 using Headless.Notifications;
 using Headless.Notifications.Testing;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Tests.Simulation;
 
@@ -69,6 +73,71 @@ public sealed class NotificationSchedulingDeliveryTests : TestBase
         var sendId = await _DispatchAsync(host.Services, postponedBeforeSend ? null : dueAt);
         await _WaitForQueuedAsync(host, messages: postponedBeforeSend ? 2 : 1);
 
+        await _AdvanceToAsync(host, dueAt);
+        await sender.FirstAttempt.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+
+        // then
+        sender.Attempts.Should().ContainSingle().Which.Should().BeOnOrAfter(dueAt - TimeSpan.FromSeconds(5));
+        var record = await inspector.GetByIdAsync(sendId, AbortToken);
+        record!.AttemptCount.Should().Be(1);
+    }
+
+    // A send without a tenant is queued on its own, inside a unit of work, or again after the recheck postpones it.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task should_deliver_a_host_send_in_its_culture_when_every_publish_requires_a_tenant(
+        bool enlisted,
+        bool postponedBeforeSend
+    )
+    {
+        // given
+        await using var host = await SimulationHost.StartAsync(
+            static messaging => messaging.Options.DelayedMessagePollInterval = _PollInterval,
+            services =>
+            {
+                _AddNotifications(services, static setup => setup.UseMessagingDelivery(), postponedBeforeSend);
+                _RequireTenantOnPublish(services);
+            },
+            cancellationToken: AbortToken
+        );
+        var sender = host.Services.GetRequiredService<RecordingSender>();
+        var dueAt = host.Clock.GetUtcNow() + _Wait;
+
+        // when
+        using (CultureHelper.Use("fr-FR", "ar-EG"))
+        {
+            if (enlisted)
+            {
+                await host
+                    .Services.GetRequiredService<IUnitOfWorkFactory>()
+                    .RunAsync(
+                        async (unit, token) => await unit.Notifications.DispatchAsync(_Request(sendAt: null), token),
+                        AbortToken
+                    );
+            }
+            else
+            {
+                await _DispatchAsync(host.Services, sendAt: null);
+            }
+        }
+
+        if (postponedBeforeSend)
+        {
+            await _WaitForQueuedAsync(host, messages: 2);
+            await _AdvanceToAsync(host, dueAt);
+        }
+
+        await sender.FirstAttempt.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+
+        // then
+        sender.Attempts.Should().ContainSingle();
+        sender.Cultures.Should().Equal(("fr-FR", "ar-EG"));
+    }
+
+    private async Task _AdvanceToAsync(SimulationHost host, DateTimeOffset dueAt)
+    {
         while (host.Clock.GetUtcNow() < dueAt)
         {
             // The poll claims the message shortly before it is due and a timer then holds it. Time moved before that
@@ -83,13 +152,20 @@ public sealed class NotificationSchedulingDeliveryTests : TestBase
                 .WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
             host.Advance(_PollInterval);
         }
+    }
 
-        await sender.FirstAttempt.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-
-        // then
-        sender.Attempts.Should().ContainSingle().Which.Should().BeOnOrAfter(dueAt - TimeSpan.FromSeconds(5));
-        var record = await inspector.GetByIdAsync(sendId, AbortToken);
-        record!.AttemptCount.Should().Be(1);
+    // RequireTenantOnPublish() is the public switch, but it hangs off the host-builder tenancy seam, and the option's
+    // setter is internal, so set it the way that seam's PostConfigure does.
+    private static void _RequireTenantOnPublish(IServiceCollection services)
+    {
+        services.PostConfigure<MessagingOptions>(static options =>
+            typeof(MessagingOptions)
+                .GetProperty(
+                    nameof(MessagingOptions.TenantContextRequired),
+                    BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly
+                )!
+                .SetValue(options, true)
+        );
     }
 
     /// <summary>Waits, without moving time, until the store holds that many messages of the send.</summary>
@@ -153,21 +229,21 @@ public sealed class NotificationSchedulingDeliveryTests : TestBase
         await using var scope = services.CreateAsyncScope();
         var result = await scope
             .ServiceProvider.GetRequiredService<INotificationDispatcher>()
-            .DispatchAsync(
-                new NotificationRequest
-                {
-                    EventId = "evt-planned",
-                    NotificationType = "orders.shipped",
-                    TemplateCode = "order_shipped",
-                    Channels = [NotificationChannels.Email],
-                    Recipients = [new NotificationRecipient { Kind = "user", Id = "u-1" }],
-                    SendAt = sendAt,
-                },
-                AbortToken
-            );
+            .DispatchAsync(_Request(sendAt), AbortToken);
 
         return result.Entries.Single().SendId!.Value;
     }
+
+    private static NotificationRequest _Request(DateTimeOffset? sendAt) =>
+        new()
+        {
+            EventId = "evt-planned",
+            NotificationType = "orders.shipped",
+            TemplateCode = "order_shipped",
+            Channels = [NotificationChannels.Email],
+            Recipients = [new NotificationRecipient { Kind = "user", Id = "u-1" }],
+            SendAt = sendAt,
+        };
 
     /// <summary>Lets dispatch through, then finds quiet hours that started before the send.</summary>
     private sealed class QuietAtSendTimePolicy(TimeProvider clock) : INotificationChannelPolicy
@@ -188,9 +264,12 @@ public sealed class NotificationSchedulingDeliveryTests : TestBase
     private sealed class RecordingSender(TimeProvider clock) : INotificationChannelSender
     {
         private readonly ConcurrentQueue<DateTimeOffset> _attempts = new();
+        private readonly ConcurrentQueue<(string Culture, string UICulture)> _cultures = new();
         private readonly TaskCompletionSource _first = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public IReadOnlyList<DateTimeOffset> Attempts => [.. _attempts];
+
+        public IReadOnlyList<(string Culture, string UICulture)> Cultures => [.. _cultures];
 
         public Task FirstAttempt => _first.Task;
 
@@ -203,6 +282,7 @@ public sealed class NotificationSchedulingDeliveryTests : TestBase
         )
         {
             _attempts.Enqueue(clock.GetUtcNow());
+            _cultures.Enqueue((CultureInfo.CurrentCulture.Name, CultureInfo.CurrentUICulture.Name));
             _first.TrySetResult();
 
             return ValueTask.FromResult(NotificationChannelSendResult.Sent("pm-1"));

@@ -49,6 +49,9 @@ internal sealed class MessagingNotificationDelivery(ICommittedQueue? autonomousQ
 {
     public void ValidateAutonomous() => _RequireQueue();
 
+    // A host-scope send has no tenant on purpose, which RequireTenantOnPublish refuses unless the message says so. A
+    // system message captures no ambient culture, and a send without a recorded locale renders in it, so each send asks
+    // to keep it.
     public async ValueTask EnqueueAsync(
         NotificationDispatchMessage message,
         string? correlationId,
@@ -66,6 +69,8 @@ internal sealed class MessagingNotificationDelivery(ICommittedQueue? autonomousQ
                 MessageId = messageId,
                 CorrelationId = correlationId,
                 TenantId = message.TenantId,
+                IsSystemMessage = message.TenantId is null,
+                KeepsAmbientCulture = true,
                 ScheduledAt = scheduledAt,
             };
 
@@ -85,6 +90,8 @@ internal sealed class MessagingNotificationDelivery(ICommittedQueue? autonomousQ
                     MessageId = messageId,
                     CorrelationId = correlationId,
                     TenantId = message.TenantId,
+                    IsSystemMessage = message.TenantId is null,
+                    KeepsAmbientCulture = true,
                     ScheduledAt = scheduledAt,
                 },
                 cancellationToken
@@ -108,6 +115,8 @@ internal sealed class MessagingNotificationDelivery(ICommittedQueue? autonomousQ
                 {
                     CorrelationId = correlationId,
                     TenantId = message.TenantId,
+                    IsSystemMessage = message.TenantId is null,
+                    KeepsAmbientCulture = true,
                     ScheduledAt = scheduledAt,
                 },
                 cancellationToken

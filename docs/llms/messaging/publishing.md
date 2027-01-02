@@ -330,7 +330,7 @@ A guarded publish resolves its tenant in this order:
 
 `MissingTenantContextException` derives from `ForbiddenException`, not `InvalidOperationException`, so an endpoint answers it with 403. Declare `FailOn<MissingTenantContextException>()` to stop retries. A raw `headless-tenant-id` header written without `TenantId` throws `InvalidOperationException` whether or not strict tenancy is on, so turning the setting on cannot bypass that check.
 
-**System messages.** `MessageOptions.IsSystemMessage = true` lets a publish with no explicit and no ambient tenant go out tenantless instead of throwing. It never removes a resolved tenant, and a system message that sets `SuppressAmbientBusinessContext` while an ambient tenant exists is still rejected. The framework sets it on its own messages (cache invalidations, lock release signals, and settings, features, and permissions change announcements). Leave it unset on application messages. It mirrors `JobOptions.IsSystemJob`.
+**System messages.** `MessageOptions.IsSystemMessage = true` lets a publish with no explicit and no ambient tenant go out tenantless instead of throwing. It never removes a resolved tenant, and a system message that sets `SuppressAmbientBusinessContext` while an ambient tenant exists is still rejected. The framework sets it on its own messages (cache invalidations, lock release signals, notification sends with no tenant, and settings, features, and permissions change announcements). Leave it unset on application messages. It mirrors `JobOptions.IsSystemJob`.
 
 **Background workers** have no ambient HTTP tenant. Pass the tenant explicitly, or scope it:
 

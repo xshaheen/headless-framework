@@ -101,6 +101,17 @@ public sealed class MessagePublishOptionsBaseEqualityTests
         (system with { }).GetHashCode().Should().Be(system.GetHashCode());
     }
 
+    [Fact]
+    public void should_include_the_kept_culture_flag_in_options_value_semantics()
+    {
+        var plain = new PublishOptions { IsSystemMessage = true };
+        var keeps = plain with { KeepsAmbientCulture = true };
+
+        keeps.Should().NotBe(plain);
+        keeps.GetHashCode().Should().NotBe(plain.GetHashCode());
+        (keeps with { }).Should().Be(keeps);
+    }
+
     [Theory]
     [InlineData("culture")]
     [InlineData("uiCulture")]
