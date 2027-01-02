@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 
 namespace Headless.Notifications.InMemory;
 
@@ -441,11 +442,9 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
             return;
         }
 
-        var hold = new UnitHold(unitOfWork);
         var before = held.ConvertAll(static e => (Entry: e, e.SendStatus, e.Lease, e.CancelRequested, e.UpdatedAt));
-
-        unitOfWork.OnCompleted(() => release(restore: false));
-        unitOfWork.OnFailed(_ => release(restore: true));
+        var hold = new UnitHold(unitOfWork, release);
+        unitOfWork.GetOrAdd(static _ => new UnitHolds()).Add(hold);
 
         foreach (var entry in held)
         {
@@ -454,7 +453,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
 
         return;
 
-        ValueTask release(bool restore)
+        void release(bool restore)
         {
             lock (_gate)
             {
@@ -471,10 +470,6 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                     }
                 }
             }
-
-            hold.End();
-
-            return ValueTask.CompletedTask;
         }
     }
 
@@ -1153,7 +1148,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
     }
 
     /// <summary>A unit of work that wrote an entry and has not ended.</summary>
-    private sealed class UnitHold(IUnitOfWork unitOfWork)
+    private sealed class UnitHold(IUnitOfWork unitOfWork, Action<bool> release)
     {
         private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1161,7 +1156,52 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
 
         public Task Ended => _ended.Task;
 
-        public void End() => _ended.TrySetResult();
+        public void End(bool restore)
+        {
+            release(restore);
+            _ended.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// One unit's holds. They end before any callback of the unit runs, as a transaction's locks do, so a callback that
+    /// claims or cancels one of the sends never waits for its own unit.
+    /// </summary>
+    private sealed class UnitHolds : IUnitOfWorkCommitApply, IUnitOfWorkFailureCleanup
+    {
+        private readonly Lock _gate = new();
+        private readonly List<UnitHold> _holds = [];
+        private bool _ended;
+
+        public void Add(UnitHold hold)
+        {
+            lock (_gate)
+            {
+                if (_ended)
+                {
+                    throw new InvalidOperationException("The unit of work ended before the sends were cancelled.");
+                }
+
+                _holds.Add(hold);
+            }
+        }
+
+        void IUnitOfWorkCommitApply.ApplyBeforeCompletionDrain() => _End(restore: false);
+
+        void IUnitOfWorkFailureCleanup.ReleaseBeforeFailureDrain() => _End(restore: true);
+
+        private void _End(bool restore)
+        {
+            lock (_gate)
+            {
+                _ended = true;
+            }
+
+            foreach (var hold in _holds)
+            {
+                hold.End(restore);
+            }
+        }
     }
 
     private sealed class Entry

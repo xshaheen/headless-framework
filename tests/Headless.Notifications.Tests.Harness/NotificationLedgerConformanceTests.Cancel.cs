@@ -197,6 +197,55 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>
             .Be(commit ? NotificationSendStatus.Cancelled : NotificationSendStatus.Pending);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_make_a_given_back_send_wait_for_the_unit_that_cancels_it(bool commit)
+    {
+        await using var provider = await BuildServicesAsync();
+        var store = provider.GetRequiredService<INotificationLedgerStore>();
+        var reference = _NewReference();
+        var retrying = await _InsertForAsync(store, reference);
+        var refused = await store.ClaimForSendAsync(retrying, _Lease, "worker-a", AbortToken);
+        await store.CompleteSendAsync(
+            retrying,
+            refused.LeaseGeneration,
+            NotificationChannelSendResult.Retry("Transient", "Connection refused"),
+            canRetry: true,
+            AbortToken
+        );
+        var held = await _InsertForAsync(store, reference);
+        var claim = await store.ClaimForSendAsync(held, _Lease, "worker-a", AbortToken);
+        var dueAt = (await _StoreNowAsync(store)).AddHours(8);
+        Task<NotificationOutcomeWriteResult>? givenBack = null;
+
+        await Fixture.RunEnlistableAsync(
+            provider.GetRequiredService<IUnitOfWorkFactory>(),
+            async unit =>
+            {
+                var result = await store.CancelAsync("t-cancel", reference, unit, AbortToken);
+                result.Should().Be(new NotificationCancelResult { CancelledCount = 1, InFlightCount = 1 });
+                givenBack = store.PostponeSendAsync(held, claim.LeaseGeneration, dueAt, AbortToken).AsTask();
+
+                if (!commit)
+                {
+                    await unit.RollbackAsync();
+                }
+            },
+            AbortToken
+        );
+
+        var write = await givenBack!;
+        write.Applied.Should().BeTrue();
+        write.Cancelled.Should().Be(commit);
+        (await store.GetByIdAsync(held, AbortToken))!
+            .SendStatus.Should()
+            .Be(commit ? NotificationSendStatus.Cancelled : NotificationSendStatus.Pending);
+        (await store.GetByIdAsync(retrying, AbortToken))!
+            .SendStatus.Should()
+            .Be(commit ? NotificationSendStatus.Cancelled : NotificationSendStatus.Retrying);
+    }
+
     [Fact]
     public async Task should_not_hold_the_finished_sends_of_a_reference_when_a_unit_cancels()
     {

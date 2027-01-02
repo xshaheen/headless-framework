@@ -57,8 +57,10 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
             (await inspector.GetByIdAsync(rolledBackPlanId, AbortToken)).Should().BeNull();
             (await _CountJobsAsync(host.Services)).Should().Be(jobs + 1);
 
+            var plannedJobs = await _CountJobsAsync(host.Services, plannedFor);
             var plannedId = await _DispatchAsync(host.Services, tenantId, commit: true, plannedFor);
             (await _CountJobsAsync(host.Services)).Should().Be(jobs + 2);
+            (await _CountJobsAsync(host.Services, plannedFor)).Should().Be(plannedJobs + 1, "the job has the time too");
             (await inspector.GetByIdAsync(plannedId, AbortToken))!.DueAt.Should().Be(plannedFor);
 
             // The background scheduler runs the job on its own loop, so observe the row until the send settles.
@@ -110,11 +112,14 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
         return builder.Build();
     }
 
-    private async Task<int> _CountJobsAsync(IServiceProvider services)
+    private async Task<int> _CountJobsAsync(IServiceProvider services, DateTimeOffset? scheduledFrom = null)
     {
         var count = await services
             .GetRequiredService<IJobInspector>()
-            .CountRunsAsync(new JobRunQuery { Kind = JobRunKind.TimeJob }, cancellationToken: AbortToken);
+            .CountRunsAsync(
+                new JobRunQuery { Kind = JobRunKind.TimeJob, ScheduledFrom = scheduledFrom },
+                cancellationToken: AbortToken
+            );
 
         return count.Count;
     }

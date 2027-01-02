@@ -6,6 +6,7 @@ using Headless.Messaging;
 using Headless.Notifications;
 using Headless.Notifications.Internal;
 using Headless.Notifications.Testing;
+using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -136,6 +137,20 @@ public sealed class NotificationSchedulingTests : TestBase
             recheckPolicy: true
         );
         var sendId = await host.InsertAsync(AbortToken, expiresAt: expiresAt);
+
+        await host.ExecuteAsync(sendId, AbortToken);
+
+        await _ShouldBeDeniedAsync(host, sendId);
+    }
+
+    [Fact]
+    public async Task should_deny_a_send_that_the_recheck_postpones_past_its_expiration_by_a_few_seconds()
+    {
+        await using var host = new Host(
+            _ => NotificationChannelDecision.Postpone(NotificationChannels.Email, _Start.AddSeconds(4)),
+            recheckPolicy: true
+        );
+        var sendId = await host.InsertAsync(AbortToken, expiresAt: _Start.AddSeconds(3));
 
         await host.ExecuteAsync(sendId, AbortToken);
 
@@ -275,6 +290,85 @@ public sealed class NotificationSchedulingTests : TestBase
     }
 
     [Theory]
+    [InlineData(false, 120)]
+    [InlineData(true, 120)]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    public async Task should_keep_a_postponed_send_queued_when_its_ledger_write_first_fails(
+        bool writeLands,
+        int leaseSeconds
+    )
+    {
+        // The shortest wait between two writes is one second, so the shorter lease leaves no room for a second one.
+        var hasSecondWrite = leaseSeconds > 1;
+        var quietUntil = _Start.AddHours(8);
+        await using var host = new Host(
+            context => NotificationChannelDecision.Postpone(context.CandidateChannels[0], quietUntil),
+            recheckPolicy: true,
+            leaseDuration: TimeSpan.FromSeconds(leaseSeconds)
+        );
+        var sendId = await host.InsertAsync(AbortToken);
+        host.Store.FailNext(nameof(INotificationLedgerStore.PostponeSendAsync), writeLands);
+
+        var act = async () => await host.ExecuteAsync(sendId, AbortToken);
+
+        if (hasSecondWrite)
+        {
+            await act.Should().NotThrowAsync();
+        }
+        else
+        {
+            await act.Should()
+                .ThrowAsync<NotificationSendNotStartedException>("only this makes the delivery try again");
+        }
+
+        if (!hasSecondWrite && writeLands)
+        {
+            await host.ExecuteAsync(sendId, AbortToken);
+        }
+
+        host.Sender.Calls.Should().Be(0);
+        host.Queued.Should().HaveCount(hasSecondWrite || writeLands ? 1 : 0);
+        host.Queued.Should().OnlyContain(x => x.ScheduledAt == quietUntil);
+    }
+
+    [Fact]
+    public async Task should_not_queue_a_postponed_send_again_when_the_ledger_refuses_the_write()
+    {
+        Host? running = null;
+        await using var host = new Host(
+            context =>
+            {
+                // The attempt outlives its lease, so another delivery may hold the send by now.
+                running!.Clock.Advance(TimeSpan.FromMinutes(3));
+
+                return NotificationChannelDecision.Postpone(context.CandidateChannels[0], _Start.AddHours(8));
+            },
+            recheckPolicy: true
+        );
+        running = host;
+        var sendId = await host.InsertAsync(AbortToken);
+
+        await host.ExecuteAsync(sendId, AbortToken);
+
+        host.Queued.Should().BeEmpty();
+        host.Sender.Calls.Should().Be(0);
+    }
+
+    [Fact]
+    public void should_try_a_delivery_again_only_when_its_send_did_not_start()
+    {
+        var policy = FailurePolicyDefinition.Create<NotificationDispatchFailurePolicy>();
+        var cause = new InvalidOperationException("ledger down");
+
+        policy
+            .ShouldFail(new NotificationSendNotStartedException(Guid.NewGuid(), "claiming it in the ledger", cause))
+            .Should()
+            .BeFalse();
+        policy.ShouldFail(cause).Should().BeTrue("the provider may already have the send");
+    }
+
+    [Theory]
     [InlineData("postponed")]
     [InlineData("refused")]
     [InlineData("shut down")]
@@ -366,6 +460,59 @@ public sealed class NotificationSchedulingTests : TestBase
         host.Sender.Calls.Should().Be(commit ? 0 : 1);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_let_an_earlier_callback_of_the_unit_reach_the_cancelled_send(bool commit)
+    {
+        await using var host = new Host();
+        var sendId = await host.InsertAsync(AbortToken, reference: _Order);
+        NotificationSendStatus? seen = null;
+
+        await host
+            .Services.GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                async (unit, _) =>
+                {
+                    // Registered before the cancellation, so it runs before anything the cancellation registers.
+                    unit.OnCompleted(deliverAsync);
+                    unit.OnFailed(_ => deliverAsync());
+                    await unit.Notifications.CancelAsync(_Order, AbortToken);
+
+                    if (!commit)
+                    {
+                        await unit.RollbackAsync();
+                    }
+                },
+                AbortToken
+            );
+
+        seen.Should().Be(commit ? NotificationSendStatus.Cancelled : NotificationSendStatus.Sent);
+
+        async ValueTask deliverAsync()
+        {
+            await host.ExecuteAsync(sendId, AbortToken);
+            seen = (await host.GetAsync(sendId, AbortToken)).SendStatus;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_prevent_a_retry_only_of_a_unit_it_does_not_own_when_cancelling(bool owned)
+    {
+        await using var host = new Host();
+        var resource = Substitute.For<IUnitOfWorkResource>();
+        resource.IsOwned.Returns(owned);
+        var unit = Substitute.For<IUnitOfWork>();
+        unit.State.Returns(UnitOfWorkState.Active);
+        unit.Resource.Returns(resource);
+
+        await host.Services.GetRequiredService<IUnitOfWorkNotifications>().CancelAsync(unit, _Order, AbortToken);
+
+        unit.Received(owned ? 0 : 1).PreventRetry(Arg.Any<string>());
+    }
+
     [Fact]
     public async Task should_refuse_to_cancel_without_a_valid_reference_or_an_active_unit()
     {
@@ -409,19 +556,22 @@ public sealed class NotificationSchedulingTests : TestBase
 
         public Host(
             Func<NotificationChannelPolicyContext, NotificationChannelDecision>? decide = null,
-            bool recheckPolicy = false
+            bool recheckPolicy = false,
+            TimeSpan? leaseDuration = null
         )
             : this(
                 context =>
                     Task.FromResult(
                         decide?.Invoke(context) ?? NotificationChannelDecision.Allow(NotificationChannels.Email)
                     ),
-                recheckPolicy
+                recheckPolicy,
+                leaseDuration
             ) { }
 
         public Host(
             Func<NotificationChannelPolicyContext, Task<NotificationChannelDecision>> decide,
-            bool recheckPolicy
+            bool recheckPolicy,
+            TimeSpan? leaseDuration = null
         )
         {
             _queue
@@ -453,7 +603,11 @@ public sealed class NotificationSchedulingTests : TestBase
             services.AddHeadlessNotifications(setup =>
             {
                 setup.UseInMemory().UseMessagingDelivery();
-                setup.ConfigureOptions(options => options.RecheckPolicyBeforeSend = recheckPolicy);
+                setup.ConfigureOptions(options =>
+                {
+                    options.RecheckPolicyBeforeSend = recheckPolicy;
+                    options.SendLeaseDuration = leaseDuration ?? options.SendLeaseDuration;
+                });
                 setup.Services.AddSingleton<INotificationChannelPolicy>(new DelegatePolicy(decide));
                 setup.Services.AddSingleton<INotificationRenderer>(
                     new DelegateNotificationRenderer(
@@ -613,16 +767,27 @@ public sealed class NotificationSchedulingTests : TestBase
 #pragma warning restore CA1852
     {
         private string? _failNext;
+        private bool _callLands;
 
         public INotificationLedgerStore Inner { get; set; } = null!;
 
-        public void FailNext(string method) => _failNext = method;
+        /// <summary>Fails the next call of a method, which reaches the ledger first when it lands.</summary>
+        public void FailNext(string method, bool callLands = false)
+        {
+            _failNext = method;
+            _callLands = callLands;
+        }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             if (string.Equals(targetMethod!.Name, _failNext, StringComparison.Ordinal))
             {
                 _failNext = null;
+
+                if (_callLands)
+                {
+                    targetMethod.Invoke(Inner, args);
+                }
 
                 throw new InvalidOperationException("ledger down");
             }

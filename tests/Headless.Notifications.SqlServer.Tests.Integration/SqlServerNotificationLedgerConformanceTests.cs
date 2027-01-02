@@ -97,6 +97,7 @@ public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotific
         stored!.SendStatus.Should().Be(NotificationSendStatus.Pending);
 
         (await _CountOutboxMessagesAsync(publishedTable, committedSendId)).Should().Be(1);
+        (await _GetOutboxDueAtAsync(publishedTable, committedSendId)).Should().Be(sendAt);
 
         // 2. Rolled-back unit leaves neither ledger row nor outbox row and never notifies observer.
         var rolledBackEventId = $"evt-rollback-{Guid.NewGuid():N}";
@@ -237,6 +238,18 @@ public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotific
         (await _ReadSeekColumnsAsync("%@AbandonmentTimeout%", "IX_NotificationSends_PendingAbandoned"))
             .Should()
             .Contain("DueAt");
+    }
+
+    [Fact]
+    public async Task should_not_deadlock_when_sweeps_read_the_due_times_that_workers_move()
+    {
+        await using var provider = await BuildServicesAsync();
+        var before = await _CountDeadlocksAsync();
+
+        await RunConcurrentSweepsAndPostponesAsync(provider);
+
+        // The store tries a deadlock victim again, so only the server's own count shows that one happened.
+        (await _CountDeadlocksAsync()).Should().Be(before);
     }
 
     [Fact]
@@ -568,6 +581,37 @@ public sealed class SqlServerNotificationLedgerConformanceTests(SqlServerNotific
         }
 
         return columns;
+    }
+
+    private async Task<long> _CountDeadlocksAsync()
+    {
+        await using var connection = new SqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var command = new SqlCommand(
+            "SELECT cntr_value FROM sys.dm_os_performance_counters WHERE counter_name = 'Number of Deadlocks/sec' AND instance_name = '_Total';",
+            connection
+        );
+
+        return Convert.ToInt64(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture);
+    }
+
+    private async Task<DateTimeOffset?> _GetOutboxDueAtAsync(string publishedTable, Guid sendId)
+    {
+        await using var connection = new SqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+#pragma warning disable CA2100 // Table name comes from Messaging's IStorageTableNames, not user input.
+        await using var command = new SqlCommand(
+            $"SELECT [ExpiresAt] FROM {publishedTable} WHERE [MessageId] = @messageId;",
+            connection
+        );
+#pragma warning restore CA2100
+        command.Parameters.Add(new SqlParameter("messageId", SqlDbType.NVarChar, 200) { Value = sendId.ToString("N") });
+        await using var reader = await command.ExecuteReaderAsync(AbortToken);
+        (await reader.ReadAsync(AbortToken)).Should().BeTrue();
+
+        return await reader.IsDBNullAsync(0, AbortToken)
+            ? null
+            : await reader.GetFieldValueAsync<DateTimeOffset>(0, AbortToken);
     }
 
     private async Task<long> _CountOutboxMessagesAsync(string publishedTable, Guid sendId)

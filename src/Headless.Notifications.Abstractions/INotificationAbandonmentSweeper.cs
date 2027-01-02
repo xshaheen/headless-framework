@@ -52,7 +52,12 @@ public sealed record NotificationAttemptContext
     /// </summary>
     public required int AttemptCount { get; init; }
 
-    /// <summary>Gets the outcome as the ledger recorded it.</summary>
+    /// <summary>Gets the outcome of the attempt.</summary>
+    /// <remarks>
+    /// An attempt that gives back a send whose cancellation was asked for reports
+    /// <see cref="NotificationChannelSendOutcome.Retrying"/>, while the ledger records the send as
+    /// <see cref="NotificationSendStatus.Cancelled"/> and nothing tries it again.
+    /// </remarks>
     public required NotificationChannelSendResult Result { get; init; }
 
     /// <summary>Gets the application record the send is about, when the request named one.</summary>
@@ -72,7 +77,10 @@ public interface INotificationSendObserver
         CancellationToken cancellationToken
     ) => ValueTask.CompletedTask;
 
-    /// <summary>Called after a send attempt finishes and its outcome has been recorded in the ledger.</summary>
+    /// <summary>
+    /// Called after a send attempt finishes and its outcome has been recorded in the ledger. An attempt that only
+    /// postpones the send is not reported.
+    /// </summary>
     ValueTask OnAttemptCompletedAsync(NotificationAttemptContext context, CancellationToken cancellationToken) =>
         ValueTask.CompletedTask;
 

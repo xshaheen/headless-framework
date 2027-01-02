@@ -96,6 +96,7 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
         stored!.SendStatus.Should().Be(NotificationSendStatus.Pending);
 
         (await _CountOutboxMessagesAsync(publishedTable, committedSendId)).Should().Be(1);
+        (await _GetOutboxDueAtAsync(publishedTable, committedSendId)).Should().Be(sendAt);
 
         // 2. Rolled-back unit leaves neither ledger row nor outbox row and never notifies observer.
         var rolledBackEventId = $"evt-rollback-{Guid.NewGuid():N}";
@@ -327,6 +328,25 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
 
         onlyFailed.Total.Should().Be(counts.Failed);
         oneStatusProbe.CommandText.Should().Contain("@CountLimit").And.NotContain("@QuerySendStatus");
+    }
+
+    private async Task<DateTimeOffset?> _GetOutboxDueAtAsync(string publishedTable, Guid sendId)
+    {
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+#pragma warning disable CA2100 // Table name comes from Messaging's IStorageTableNames, not user input.
+        await using var command = new NpgsqlCommand(
+            $"SELECT expires_at FROM {publishedTable} WHERE message_id = @messageId;",
+            connection
+        );
+#pragma warning restore CA2100
+        command.Parameters.AddWithValue("messageId", sendId.ToString("N"));
+        await using var reader = await command.ExecuteReaderAsync(AbortToken);
+        (await reader.ReadAsync(AbortToken)).Should().BeTrue();
+
+        return await reader.IsDBNullAsync(0, AbortToken)
+            ? null
+            : await reader.GetFieldValueAsync<DateTimeOffset>(0, AbortToken);
     }
 
     private async Task<long> _CountOutboxMessagesAsync(string publishedTable, Guid sendId)

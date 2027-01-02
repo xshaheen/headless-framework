@@ -292,15 +292,27 @@ internal sealed class NotificationSendExecutor(
     {
         using var settlement = new CancellationTokenSource();
         await using var budget = _StartSettlement(settlement, cancellationToken).ConfigureAwait(false);
-        var (written, retried) = await _WriteWhileLeasedAsync(
-                message.SendId,
-                send.Key.Channel,
-                lease,
-                ct => store.PostponeSendAsync(message.SendId, claim.LeaseGeneration, dueAt, ct),
-                settlement,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        NotificationOutcomeWriteResult written;
+
+        try
+        {
+            (written, _) = await _WriteWhileLeasedAsync(
+                    message.SendId,
+                    send.Key.Channel,
+                    lease,
+                    ct => store.PostponeSendAsync(message.SendId, claim.LeaseGeneration, dueAt, ct),
+                    settlement,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // The write may have landed without its answer, and then only another delivery queues the send.
+            throw new NotificationSendNotStartedException(message.SendId, "postponing it in the ledger", ex);
+        }
 
         if (written.Cancelled)
         {
@@ -311,12 +323,7 @@ internal sealed class NotificationSendExecutor(
         if (!written.Applied)
         {
             logger.LogOutcomeWriteRefused(message.SendId, send.Key.Channel, written.RefusalReason ?? _StaleLeaseReason);
-
-            // A refusal after a failed write may mean that write landed, and then nothing else would queue the send.
-            if (!retried)
-            {
-                return;
-            }
+            return;
         }
 
         await _RequeueAsync(message, correlationId, dueAt, settlement.Token).ConfigureAwait(false);
@@ -393,16 +400,21 @@ internal sealed class NotificationSendExecutor(
                 );
             }
 
-            if (
-                decision.PostponedUntil is { } until
-                && NotificationSendSchedule.IsTooEarly(until - timeProvider.GetUtcNow())
-            )
+            var now = timeProvider.GetUtcNow();
+
+            if (decision.PostponedUntil is { } until && until > now)
             {
-                return until >= send.ExpiresAt
-                    ? PreparedSend.Stop(
+                if (until >= send.ExpiresAt)
+                {
+                    return PreparedSend.Stop(
                         NotificationChannelSendResult.Deny(NotificationSendSchedule.PostponedPastExpiryReason)
-                    )
-                    : PreparedSend.Postpone(until);
+                    );
+                }
+
+                if (NotificationSendSchedule.IsTooEarly(until - now))
+                {
+                    return PreparedSend.Postpone(until);
+                }
             }
         }
 

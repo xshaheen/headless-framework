@@ -66,7 +66,9 @@ public sealed record NotificationRequest
     public DateTimeOffset? SendAt { get; init; }
 
     /// <summary>
-    /// Gets an optional expiration instant after which unsent deliveries are marked failed instead of being sent.
+    /// Gets an optional expiration instant after which unsent deliveries are marked failed instead of being sent. A send
+    /// that the channel policy postpones to this instant or past it is <see cref="NotificationSendStatus.Denied"/> with
+    /// the reason <c>postponed_past_expiry</c>.
     /// </summary>
     public DateTimeOffset? ExpiresAt { get; init; }
 

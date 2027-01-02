@@ -39,8 +39,10 @@ public interface INotificationDispatcher
     /// <returns>How many sends were cancelled, and how many a worker was already sending.</returns>
     /// <remarks>
     /// A waiting send ends as <see cref="NotificationSendStatus.Cancelled"/>. A send a worker holds may already have
-    /// reached the provider, so it is never stopped: it keeps the provider's outcome, and ends as
-    /// <see cref="NotificationSendStatus.Cancelled"/> only when the worker gives it back unsent. A send dispatched
+    /// reached the provider, so it is never stopped: it keeps the outcome of its attempt, and ends as
+    /// <see cref="NotificationSendStatus.Cancelled"/> only when the worker gives it back for a later attempt. An attempt
+    /// that ends the send before the provider call, as <see cref="NotificationSendStatus.Denied"/> or
+    /// <see cref="NotificationSendStatus.Failed"/>, keeps that status. A send dispatched
     /// after the call is not affected, and dispatching a cancelled event again reports
     /// <see cref="NotificationDispatchOutcome.Duplicate"/>.
     /// </remarks>
@@ -60,8 +62,8 @@ public sealed record NotificationCancelResult
     public required int CancelledCount { get; init; }
 
     /// <summary>
-    /// Gets how many sends a worker was already sending. Each keeps the provider's outcome, unless the worker gives it
-    /// back unsent; it then ends as <see cref="NotificationSendStatus.Cancelled"/>.
+    /// Gets how many sends a worker was already sending. Each keeps the outcome of its attempt, unless the worker gives
+    /// it back for a later attempt; it then ends as <see cref="NotificationSendStatus.Cancelled"/>.
     /// </summary>
     public required int InFlightCount { get; init; }
 }
@@ -145,8 +147,10 @@ public sealed class UnitOfWorkNotifications
     /// <param name="cancellationToken">Token used to cancel the operation.</param>
     /// <returns>How many sends were cancelled, and how many a worker was already sending.</returns>
     /// <remarks>
-    /// The rules are those of <see cref="INotificationDispatcher.CancelAsync"/>. The cancelled rows stay locked until
-    /// the unit ends, and a worker that picks one of them up waits, so cancel late in a short unit.
+    /// The rules are those of <see cref="INotificationDispatcher.CancelAsync"/>. Every send it counts stays locked until
+    /// the unit ends, those a worker is sending included, and the worker waits to record its outcome. Cancel late, and
+    /// keep the unit much shorter than the send lease: a worker that waits past its lease cannot record a send the
+    /// provider accepted, and the send ends as <see cref="NotificationSendStatus.Unknown"/>.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="reference"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The kind or identifier of <paramref name="reference"/> is

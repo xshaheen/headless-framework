@@ -234,7 +234,7 @@ var sends = await inspector.ListAsync(
 
 ### Schedule, postpone, and cancel
 
-`NotificationRequest.SendAt` is the earliest time a request's sends go out. `null`, or a time that has passed, means now. A `SendAt` at or after `ExpiresAt` throws `ArgumentException`. The ledger row and the delayed message or job are written at dispatch, so with `unit.Notifications` both roll back with your unit.
+`NotificationRequest.SendAt` is the earliest time a request's sends go out. `null`, or a time that has passed, means now. A `SendAt` at or after `ExpiresAt` throws `ArgumentException`. The ledger row and the delayed message or job are written at dispatch, so with `unit.Notifications` both roll back with your unit. Dispatch planned sends that way. `INotificationDispatcher` writes the row first and the message second, so a crash in between leaves a send that nothing delivers, and the sweep fails it only `AbandonmentTimeout` after its due time.
 
 Plan a reminder when the order is placed, and cancel it when the order is paid:
 
@@ -259,10 +259,10 @@ var cancelled = await unit.Notifications.CancelAsync(new NotificationReference("
 
 - **A send leaves at its due time or a little later.** `NotificationSendRecord.DueAt` is the later of the dispatch, `SendAt`, and the time the policy postponed it to. A send can also leave up to 5 seconds early, because clocks differ.
 - **A cancel reaches every waiting send of the reference in the current tenant,** on all channels, for all recipients and notification types. Use a separate `Kind` or `Id` for sends that you cancel separately. To cancel for another tenant, change `ICurrentTenant` first.
-- **`CancelledCount` sends ended as `Cancelled`. `InFlightCount` sends were already being sent,** and each keeps the provider's outcome. When such an attempt ends before the send left, by a retry or a postponement, the send ends as `Cancelled` too.
-- **Inside a unit, cancel late.** The cancelled rows stay locked until the unit ends, and a worker that picks one of them up waits.
+- **`CancelledCount` sends ended as `Cancelled`. `InFlightCount` sends were already being sent,** and each keeps the outcome of its attempt. When the attempt gives the send back for later, by a retry or a postponement, the send ends as `Cancelled` too. An attempt that denies or fails the send before the provider call keeps `Denied` or `Failed`.
+- **Inside a unit, cancel late and commit soon.** Every send of both counts stays locked until the unit ends, and a worker that is sending one waits to record its outcome. Keep the unit much shorter than `SendLeaseDuration`, and shorter than the 5 seconds a stopping host allows. A worker that waits longer cannot record a send the provider accepted, and the sweep ends it as `Unknown`.
 - **The queued message or job stays** until the send's due time and then finishes without sending. Messaging and Jobs still list it as waiting.
-- **Observers are not called for a cancel.** `CancelAsync` returns the counts.
+- **Observers are not called for a cancel.** `CancelAsync` returns the counts. When an attempt gives back a send that ends as `Cancelled`, `OnAttemptCompletedAsync` and the attempt metric report the attempt as `Retrying`. Read the ledger for the send's status.
 
 To respect quiet hours, return `NotificationChannelDecision.Postpone(channel, until)` from your channel policy. This policy judges the planned time in the recipient's time zone, and lets critical notifications through:
 

@@ -166,6 +166,116 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>
         next.AttemptCount.Should().Be(refusedOnce ? 2 : 1);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task should_report_the_first_write_again_when_a_send_is_given_back_twice(bool postpone, bool cancelled)
+    {
+        await using var provider = await BuildServicesAsync();
+        var store = provider.GetRequiredService<INotificationLedgerStore>();
+        var reference = _NewReference();
+        var sendId = await _InsertForAsync(store, reference);
+        var claim = await store.ClaimForSendAsync(sendId, _Lease, "worker-a", AbortToken);
+        var dueAt = (await _StoreNowAsync(store)).AddHours(8);
+
+        if (cancelled)
+        {
+            await store.CancelAsync("t-cancel", reference, null, AbortToken);
+        }
+
+        var first = await giveBackAsync(dueAt);
+        var stored = await store.GetByIdAsync(sendId, AbortToken);
+        // A worker writes again when the answer to its first write was lost.
+        var again = await giveBackAsync(dueAt.AddHours(1));
+
+        first.Applied.Should().BeTrue();
+        first.Cancelled.Should().Be(cancelled);
+        again.Should().Be(first);
+        (await store.GetByIdAsync(sendId, AbortToken)).Should().Be(stored, "the second write changes nothing");
+
+        ValueTask<NotificationOutcomeWriteResult> giveBackAsync(DateTimeOffset until) =>
+            postpone
+                ? store.PostponeSendAsync(sendId, claim.LeaseGeneration, until, AbortToken)
+                : store.CompleteSendAsync(
+                    sendId,
+                    claim.LeaseGeneration,
+                    NotificationChannelSendResult.Retry("Transient", "Connection refused"),
+                    canRetry: true,
+                    AbortToken
+                );
+    }
+
+    [Fact]
+    public async Task should_sweep_overdue_sends_while_workers_move_the_due_times_of_others()
+    {
+        await using var provider = await BuildServicesAsync();
+
+        await RunConcurrentSweepsAndPostponesAsync(provider);
+    }
+
+    /// <summary>Races sweeps against writers that move other rows through the index the sweep reads.</summary>
+    protected async Task RunConcurrentSweepsAndPostponesAsync(ServiceProvider provider)
+    {
+        const int workers = 8;
+        const int sendsPerWorker = 15;
+        var store = provider.GetRequiredService<INotificationLedgerStore>();
+        var now = await _StoreNowAsync(store);
+        var overdue = new List<Guid>();
+        for (var i = 0; i < 30; i++)
+        {
+            var id = await _InsertDueAsync(store, dueAt: null);
+            await Fixture.ShiftDueAtIntoPastAsync(id, TimeSpan.FromHours(3), AbortToken);
+            overdue.Add(id);
+        }
+
+        var writers = Enumerable
+            .Range(0, workers)
+            .Select(_ =>
+                Task.Run(
+                    async () =>
+                    {
+                        for (var i = 0; i < sendsPerWorker; i++)
+                        {
+                            var id = await _InsertDueAsync(store, dueAt: null);
+                            var refused = await store.ClaimForSendAsync(id, _Lease, "worker-a", AbortToken);
+                            await store.CompleteSendAsync(
+                                id,
+                                refused.LeaseGeneration,
+                                NotificationChannelSendResult.Retry("Transient", "Connection refused"),
+                                canRetry: true,
+                                AbortToken
+                            );
+                            var claim = await store.ClaimForSendAsync(id, _Lease, "worker-a", AbortToken);
+                            var write = await store.PostponeSendAsync(
+                                id,
+                                claim.LeaseGeneration,
+                                now.AddHours(8),
+                                AbortToken
+                            );
+                            write.Applied.Should().BeTrue();
+                        }
+                    },
+                    AbortToken
+                )
+            )
+            .ToList();
+        var writing = Task.WhenAll(writers);
+
+        while (!writing.IsCompleted)
+        {
+            await store.SweepAbandonedAsync(_AbandonAfter, 5, AbortToken);
+        }
+
+        await writing;
+        await store.SweepAbandonedAsync(_AbandonAfter, _WholeTable, AbortToken);
+        foreach (var id in overdue)
+        {
+            (await store.GetByIdAsync(id, AbortToken))!.SendStatus.Should().Be(NotificationSendStatus.Failed);
+        }
+    }
+
     /// <summary>The time by the clock the store judges rows with: the database's, or the in-memory fake.</summary>
     private async Task<DateTimeOffset> _StoreNowAsync(INotificationLedgerStore store)
     {

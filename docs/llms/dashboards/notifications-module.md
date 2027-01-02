@@ -96,6 +96,6 @@ Query parameters:
 
 ## The screen
 
-Notifications displays six stat cards (`Sends`, `Sent`, `Pending`, `Retrying`, `Failed`, `Unknown`), status filter chips for all six `NotificationSendStatus` values, exact-match filters for scope/tenant, event id, delivery status, notification type, channel, recipient kind, recipient id, reference, and locale, a creation-time range, and a keyset-paginated send table. Opening a row (or deep-linking with `?open=<id>`) opens the send's detail panel with its outcome, failure summary, the provider's failure code and delivery failure code, its reference and routing metadata, timestamps, and fenced lease state.
+Notifications displays six stat cards (`Sends`, `Sent`, `Pending`, `Retrying`, `Failed`, `Unknown`), status filter chips for all seven `NotificationSendStatus` values, exact-match filters for scope/tenant, event id, delivery status, notification type, channel, recipient kind, recipient id, reference, and locale, a creation-time range, and a keyset-paginated send table. Opening a row (or deep-linking with `?open=<id>`) opens the send's detail panel with its outcome, failure summary, the provider's failure code and delivery failure code, its reference and routing metadata, timestamps, and fenced lease state.
 
 Because `INotificationLedgerInspector` serves no live stream, the screen refreshes on **Refresh** and when the browser window regains focus, and shows when it last read.

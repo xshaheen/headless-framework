@@ -47,6 +47,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
     private readonly string _selectAllColumns;
     private readonly string _readTable;
     private readonly string _getByIdSql;
+    private readonly string _getSendStatusSql;
     private readonly string _getByKeySql;
 
     public RelationalNotificationLedgerStore(RelationalNotificationsStorage storage)
@@ -270,6 +271,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
         // Point lookups by ID or natural key must not skip locked rows (READPAST would report an existing row as missing).
         var pointReadTable = _dialect.ReadWithoutHoldingLock(t.Table);
         _getByIdSql = $"SELECT {_selectAllColumns} FROM {pointReadTable} WHERE {t.Id} = @SendId;";
+        _getSendStatusSql = $"SELECT {t.SendStatus} FROM {pointReadTable} WHERE {t.Id} = @SendId;";
         _getByKeySql =
             $"SELECT {_selectAllColumns} FROM {pointReadTable} WHERE {t.TenantId} = @TenantId AND {t.EventId} = @EventId AND {t.Channel} = @Channel AND {t.RecipientKind} = @RecipientKind AND {t.RecipientId} = @RecipientId;";
     }
@@ -715,7 +717,11 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
         {
             var (connection, transaction) = _RequireLive(unitOfWork);
 
-            return await _CancelOnceAsync(connection, transaction, tenantId, reference, cancellationToken)
+            return await SqlCancellation
+                .ObserveAsync(
+                    _CancelOnceAsync(connection, transaction, tenantId, reference, cancellationToken),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
@@ -1411,17 +1417,36 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             )
             .ConfigureAwait(false);
 
-        return released.Match(
-            static (status, _) =>
-                new NotificationOutcomeWriteResult(
-                    Applied: true,
-                    Cancelled: status == NotificationSendStatus.Cancelled
-                ),
-            static before => new NotificationOutcomeWriteResult(
-                Applied: false,
-                RefusalReason: before?.Status.ToString() ?? nameof(LeaseFenceStatus.Stale)
-            )
-        );
+        var refused = released.Before?.Status ?? LeaseFenceStatus.Stale;
+
+        if (!released.IsAccepted && refused != LeaseFenceStatus.Released)
+        {
+            return new NotificationOutcomeWriteResult(Applied: false, RefusalReason: refused.ToString());
+        }
+
+        // A repeat of a release that landed without its answer is that release, so it reports what the first one wrote.
+        // The refused write still holds the row's lock.
+        var status = released.Match(static (written, _) => (NotificationSendStatus?)written, static _ => null)
+            ?? await _ReadSendStatusAsync(connection, transaction, row.Key, cancellationToken).ConfigureAwait(false);
+
+        return new NotificationOutcomeWriteResult(Applied: true, Cancelled: status == NotificationSendStatus.Cancelled);
+    }
+
+    private async Task<NotificationSendStatus> _ReadSendStatusAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        Guid sendId,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var command = _CreateCommand(connection, transaction, _getSendStatusSql);
+        _dialect.AddParameter(command, "SendId", SqlColumnType.Guid, sendId);
+
+        return (NotificationSendStatus)
+            Convert.ToInt16(
+                await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
+                CultureInfo.InvariantCulture
+            );
     }
 
     private async Task<NotificationCancelResult> _CancelOnceAsync(
