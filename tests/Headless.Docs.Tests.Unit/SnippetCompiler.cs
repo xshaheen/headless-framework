@@ -346,6 +346,7 @@ internal static partial class SnippetCompiler
                     () => new HiddenBlockFailureAnalyzer(),
                     () => new KeyDeclarationAnalyzer(),
                     () => new LoneValidationRuleAnalyzer(),
+                    () => new UndeclaredErrorParamAnalyzer(),
                     () => new ErrorCodeLiteralAnalyzer(),
                 ],
                 SeesRootNamespace: true

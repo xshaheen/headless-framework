@@ -276,6 +276,7 @@ The package adds analyzers to every C# project that reaches it, through any numb
 - [HF3003](diagnostics.md#hf3003): a unit-of-work block returns a type that hides its error.
 - [HF3005](diagnostics.md#hf3005): a typed key or message topic that its constructor always refuses.
 - [HF3007](diagnostics.md#hf3007): a validation rule returned or thrown without the field it belongs to.
+- [HF3008](diagnostics.md#hf3008): a value added to a catalog error with `WithParam` or `WithParams` that the catalog does not declare.
 
 **Verify:** in a project that references `Headless.Primitives`, write `Result.Failure(Error.Conflict("app:probe", "Probe"));` as a statement. The build warns with HF3001.
 

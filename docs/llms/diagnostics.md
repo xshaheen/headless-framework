@@ -16,7 +16,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 | `HF001`–`HF027` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
 | `HF1000`–`HF1016` | `Headless.Primitives.Generator` | `Headless.Primitives.Generator`, `Headless.Primitives` |
 | `HF2001`–`HF2010` | `Headless.Checks`, the unit-of-work analyzers | `Headless.UnitOfWork`, `Headless.Messaging`, `Headless.Jobs`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Fencing`, `Headless.Idempotency`, `Headless.Permissions`, `Headless.Settings`, `Headless.Features`, `Microsoft.EntityFrameworkCore` |
-| `HF3001`–`HF3007` | `Headless.Checks`, the analyzers | `Headless.Primitives`, `Headless.Api`, `Headless.Caching`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Permissions`, `Headless.UnitOfWork`, `Microsoft.AspNetCore.Http`, `Microsoft.AspNetCore.Http.HttpResults`, `Microsoft.EntityFrameworkCore`, and the project's root namespace, where a catalog's classes are generated |
+| `HF3001`–`HF3008` | `Headless.Checks`, the analyzers | `Headless.Primitives`, `Headless.Api`, `Headless.Caching`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Permissions`, `Headless.UnitOfWork`, `Microsoft.AspNetCore.Http`, `Microsoft.AspNetCore.Http.HttpResults`, `Microsoft.EntityFrameworkCore`, and the project's root namespace, where a catalog's classes are generated |
 | `HM001`–`HM015` | `Headless.Checks`, the module generator | `Headless.Messaging`, `Headless.Reliability` |
 | `HRESX001`–`HRESX101` | `Headless.Resources.Generator` | `Headless.Mediator`, `Headless.Primitives`, `FluentValidation`, and the project's root namespace, where a catalog's classes are generated |
 
@@ -2984,6 +2984,58 @@ public sealed class PlaceOrder
 The rule does not see a validation rule held in a variable or returned by your own helper method, so check those yourself.
 
 **Suppress:** never. The client gets a 422 that names no field.
+
+## HF3008
+
+**Warning.** `WithParam` or `WithParams` adds a value under a literal key, and the catalog entry of the error does not declare that key under `params`. The client still receives the value, but the OpenAPI document publishes the code without it, so a typed client cannot read it. The key is compared without case.
+
+The rule knows the entry also when the catalog is in another project, and when a method you wrote in the partial class wraps the generated one. It checks each arm of a conditional, a `??`, or a switch expression, and reports an entry that several arms create once.
+
+**Wrong**
+
+```json
+// Funds.en.res.json
+{ "name": "Fund", "prefix": "fund", "errors": { "conflict": { "insufficient_balance": "The fund cannot cover this amount." } } }
+```
+
+```csharp
+public static class Withdrawals
+{
+    public static Error Refuse(decimal available) =>
+        FundErrors.InsufficientBalance().WithParam("available", available);
+}
+```
+
+**Right**
+
+Declare the value in the entry. The generated method then takes it as a typed argument.
+
+```json
+// Funds.en.res.json
+{
+  "name": "Fund",
+  "prefix": "fund",
+  "errors": {
+    "conflict": {
+      "insufficient_balance": "The fund cannot cover this amount.",
+      "@insufficient_balance": { "params": { "@available": "decimal" } }
+    }
+  }
+}
+```
+
+```csharp
+public static class Withdrawals
+{
+    public static Error Refuse(decimal available) => FundErrors.InsufficientBalance(available);
+}
+```
+
+When the message already shows the value as a plain `{available}`, write `{@available}` in every language file as well: a plain placeholder fills the text and is not sent as a param. When the text shows a formatted form of the value and the client needs the raw one, give the placeholder another name in every language file, such as `{windowText}`, and declare the raw value: `"@window": "TimeSpan"`. For the count of a plural, write `"$plural": "@count"` and declare nothing. The entry declares a name in camelCase, so `"@order_id"` declares `orderId`, and `WithParam("order_id", value)` adds a second name.
+
+The rule takes a method you wrote over an entry to return that entry. It does not check a key that is a constant, `nameof`, or a variable, an error held in a variable, or an error you build from a code yourself. It also says nothing about a catalog in a package that was built before this rule existed. Check those by hand.
+
+**Suppress:** fair when the value is for your own logs and tests and no client should rely on it. The client still receives it, so it can hold no secret. Also fair when a method you wrote over an entry returns another error, whose params the rule cannot know. Give that reason in the pragma.
 
 ## HM001
 

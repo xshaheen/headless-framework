@@ -17,9 +17,11 @@ public static partial class BillingErrors
     public static partial class Codes
     {
         /// <summary>Wire code <c>billing:card_expired</c>: Card is expired.</summary>
+        [global::Headless.Primitives.ResourceCatalogParamsAttribute()]
         public const string CardExpired = "billing:card_expired";
 
         /// <summary>Wire code <c>billing:limit_exceeded</c>: Limit {@limit} exceeded.</summary>
+        [global::Headless.Primitives.ResourceCatalogParamsAttribute("limit")]
         public const string LimitExceeded = "billing:limit_exceeded";
     }
 
