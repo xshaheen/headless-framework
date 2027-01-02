@@ -136,7 +136,7 @@ internal sealed class RouteBoundMembersTransformer : IOpenApiOperationTransforme
     }
 
     // Every endpoint that reads the type shares its schema, so a member leaves it only when all of them take it from the
-    // route.
+    // route or If-Match.
     private static HashSet<string> _NamesNoBodyReads(Type type, EndpointDataSource endpoints)
     {
         HashSet<string>? names = null;
@@ -148,8 +148,13 @@ internal sealed class RouteBoundMembersTransformer : IOpenApiOperationTransforme
                 continue;
             }
 
-            var bound = endpoint.Metadata.GetMetadata<RouteBoundMembers>()?.Members.Select(static x => x.Property.Name)
-                ?? [];
+            var members = endpoint.Metadata.GetMetadata<RouteBoundMembers>();
+            var bound = members?.Members.Select(static x => x.Property.Name) ?? [];
+
+            if (members?.Version is { } version)
+            {
+                bound = bound.Append(version.Name);
+            }
 
             if (names is null)
             {

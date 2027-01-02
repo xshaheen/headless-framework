@@ -11,7 +11,13 @@ namespace Headless.Api;
 /// <param name="RequestType">The request the endpoint binds.</param>
 /// <param name="ReadsBody">Whether a member is left for the JSON body.</param>
 /// <param name="Members">The members the route names, or none.</param>
-internal sealed record RouteBoundMembers(Type RequestType, bool ReadsBody, IReadOnlyList<RouteBoundMember> Members);
+/// <param name="Version">The member the <c>If-Match</c> header fills, in the JSON contract of the request.</param>
+internal sealed record RouteBoundMembers(
+    Type RequestType,
+    bool ReadsBody,
+    IReadOnlyList<RouteBoundMember> Members,
+    JsonPropertyInfo? Version = null
+);
 
 /// <summary>A member of a request that takes its value from the route.</summary>
 /// <param name="RouteName">The name of the route parameter.</param>

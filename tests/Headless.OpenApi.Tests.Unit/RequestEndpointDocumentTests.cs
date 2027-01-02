@@ -34,6 +34,9 @@ public sealed class RequestEndpointDocumentTests : TestBase
                 builder.Services.AddUnusedHandler<RenameMarkedItem, Result<ItemView>>();
                 builder.Services.AddUnusedHandler<CloseItem, Result>();
                 builder.Services.AddUnusedHandler<PlaceItem, Result>();
+                builder.Services.AddUnusedHandler<RenameTaggedItem, Result>();
+                builder.Services.AddUnusedHandler<CloseTaggedItem, Result>();
+                builder.Services.AddUnusedHandler<DeleteTaggedItem, Result>();
                 builder.Services.AddSingleton<IValidator<RenameItem>, RenameItemValidator>();
             },
             app =>
@@ -50,6 +53,10 @@ public sealed class RequestEndpointDocumentTests : TestBase
                 items.MapPost<CloseItem>("/{id}/close");
                 items.MapPost<PlaceItem>("/placed");
                 items.MapPut<PlaceItem>("/placed/{shelf:int}");
+                var tagged = app.MapGroup("/tagged").AllowAnonymous();
+                tagged.MapPut<RenameTaggedItem>("/{id}").RequireIfMatch((RenameTaggedItem x) => x.Version);
+                tagged.MapPost<CloseTaggedItem>("/{id}/close").RequireIfMatch((CloseTaggedItem x) => x.Version);
+                tagged.MapDelete<DeleteTaggedItem>("/{id}").RequireIfMatch((DeleteTaggedItem x) => x.Version);
                 items.MapGroup("/wrapped").WithDataEnvelope().MapGet<FindWrappedItem>("/{id}");
                 items.MapPost("/import", ([FromForm] string name) => TypedResults.Ok(name)).WithName("ImportItem");
             },
@@ -231,6 +238,39 @@ public sealed class RequestEndpointDocumentTests : TestBase
     }
 
     [Theory]
+    [InlineData("/tagged/{id}", "put")]
+    [InlineData("/tagged/{id}/close", "post")]
+    [InlineData("/tagged/{id}", "delete")]
+    public async Task should_document_the_header_in_place_of_the_member_it_fills(string path, string method)
+    {
+        var document = await _GetDocumentAsync();
+
+        var operation = document.Operation(path, method);
+        var parameters = operation["parameters"]!.AsArray();
+
+        parameters
+            .Select(static x => $"{(string?)x!["in"]} {(string?)x["name"]}")
+            .Should()
+            .BeEquivalentTo("path id", "header If-Match");
+        operation["responses"]!.ExactStatusCodes().Should().Contain(["400", "412", "428"]);
+        document.ShouldBeValidOpenApi(path);
+    }
+
+    [Fact]
+    public async Task should_leave_the_member_the_header_fills_out_of_the_body()
+    {
+        var document = await _GetDocumentAsync();
+
+        var schemas = document["components"]!["schemas"]!;
+        var body = schemas["RenameTaggedItem"]!;
+
+        body["properties"]!.AsObject().Select(static x => x.Key).Should().Equal("name");
+        body["required"]!.AsArray().Select(static x => (string?)x).Should().Equal("name");
+        document.Operation("/tagged/{id}/close", "post")["requestBody"].Should().BeNull();
+        schemas.AsObject().Should().NotContainKey("CloseTaggedItem");
+    }
+
+    [Theory]
     [InlineData("/items/body", "application/json")]
     [InlineData("/items/import", "multipart/form-data")]
     public async Task should_keep_the_content_type_a_request_body_accepts(string path, string contentType)
@@ -254,6 +294,12 @@ public sealed record FindWrappedItem(string Id) : IRequest<Result<ItemView>>;
 public sealed record CreateItem(string Name) : IRequest<Result<ItemView>>;
 
 public sealed record DeleteItem(string Id) : IRequest;
+
+public sealed record RenameTaggedItem(string Id, string Name, uint Version) : IRequest;
+
+public sealed record CloseTaggedItem(string Id, uint Version) : IRequest;
+
+public sealed record DeleteTaggedItem(string Id, uint Version) : IRequest;
 
 public sealed record ItemName(string Name);
 

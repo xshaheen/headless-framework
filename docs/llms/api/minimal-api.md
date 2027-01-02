@@ -253,14 +253,29 @@ builder.Services.AddHeadlessMinimalApiEntityTagConcurrency(options =>
 - An empty body on a write that reads one, or a JSON `null`, answers a 400 problem before the mediator runs. A body that is not valid JSON gets ASP.NET Core's bare 400, which `UseStatusCodesRewriter()` turns into a problem.
 - `ValidateArguments()` runs every validator of every validated argument in turn, each with its own validation context, and returns all failures as one 422. An optional argument the request omitted is skipped.
 - The entity-tag filters write an `ETag` for a successful `IHasEntityTag` result, or for a `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` whose value implements `IHasEntityTag`. They reject a missing or invalid `If-Match` before the handler runs, with the responses listed under [ETag concurrency](#etag-concurrency).
-- On an endpoint that carries `RequireIfMatchAttribute` only as metadata, the `If-Match` check runs after the authorization middleware and before the handler's arguments bind, so a request that also has a malformed body answers 428 rather than 400. `.RequireIfMatch()` checks after binding, as endpoint filters do.
+- On an endpoint that carries `RequireIfMatchAttribute` only as metadata, the `If-Match` check runs after the authorization middleware and before the handler's arguments bind, so a request that also has a malformed body answers 428 rather than 400. So does `.RequireIfMatch((RenameOrder x) => x.Version)`. `.RequireIfMatch()` checks after binding, as endpoint filters do.
 
 ## ETag concurrency
 
 Register `AddHeadlessMinimalApiEntityTagConcurrency()`, then mark each endpoint:
 
 - `.WithEntityTag()` writes an `ETag` for a successful result whose value implements `IHasEntityTag`. A `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` sends the `ETag` of the value it wraps, and sends none when that value is not tagged.
-- `.RequireIfMatch()` makes a write conditional. It accepts exactly one strong tag and exposes it through the scoped `IIfMatchContext`. Read it with `ifMatch.GetRequiredEntityTag()`.
+- `.RequireIfMatch((RenameOrder x) => x.Version)` makes a route mapped for a mediator request conditional, and gives the member the version the tag names.
+- `.RequireIfMatch()` makes any other write conditional. It accepts exactly one strong tag and exposes it through the scoped `IIfMatchContext`. Read it with `ifMatch.GetRequiredEntityTag()`.
+
+A mapped request needs no handler of its own to read the version:
+
+```csharp
+orders.MapPut<RenameOrder>("/{id:guid}").RequireIfMatch((RenameOrder x) => x.Version);
+orders.MapDelete<DeleteOrder>("/{id:guid}").RequireIfMatch((DeleteOrder x) => x.Version);
+
+public sealed record RenameOrder(Guid Id, string Name, uint Version) : IRequest;   // body: { "name": "..." }
+public sealed record DeleteOrder(Guid Id, uint Version) : IRequest;                // no body
+```
+
+- **Only the header fills the member.** A `version` the client also sends in the body or the query string is ignored, and the OpenAPI document publishes the `If-Match` header in its place.
+- **Declare the member as `uint` or `string`.** A `uint` takes the version `EntityTag.FromUInt32(...)` wrote, such as PostgreSQL's `xmin`, and a tag that does not decode answers 400 `g:if_match_invalid`. A `string` takes the text of the tag. Any other type throws where you map the route. For those, and for a create-only write, write a handler that reads `IIfMatchContext`.
+- **The check runs before the request binds**, so a missing tag answers 428 even when the body is malformed.
 
 `RequireIfMatchAttribute` carried as metadata (`.WithMetadata(new RequireIfMatchAttribute())`, a route group's metadata, or `[RequireIfMatch]` on the handler) enforces the same check. So does `[RequireIfMatch]` on a controller or action, or a `MapControllers().WithMetadata(new RequireIfMatchAttribute())` convention. Nothing writes an `ETag` for a controller action: the action sets the header itself.
 
