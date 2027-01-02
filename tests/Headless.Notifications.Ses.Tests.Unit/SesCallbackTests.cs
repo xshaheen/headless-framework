@@ -96,6 +96,33 @@ public sealed class SesCallbackTests : TestBase
         (await _GetAsync(app, send)).DeliveryStatus.Should().Be(NotificationDeliveryStatus.None);
     }
 
+    [Theory]
+    [InlineData("Bounce", """ "bounce":{"bounceType":"Permanent","bounceSubType":"General"} """, 1)]
+    [InlineData("Bounce", """ "bounce":{"bounceType":"Transient","bounceSubType":"MailboxFull"} """, 0)]
+    [InlineData("Bounce", """ "bounce":{"bounceType":"Undetermined","bounceSubType":"Undetermined"} """, 0)]
+    [InlineData("Complaint", """ "complaint":{"complaintFeedbackType":"abuse"} """, 1)]
+    [InlineData("Reject", """ "reject":{} """, 0)]
+    public async Task should_queue_a_failure_only_when_the_address_is_dead_or_the_recipient_complained(
+        string eventType,
+        string details,
+        int failures
+    )
+    {
+        await using var app = await _StartAppAsync();
+        var send = await _DispatchAsync(app);
+
+        var response = await _PostEventAsync(app, eventType, details, send.CallbackToken);
+
+        response.Should().Be(HttpStatusCode.OK);
+        var queued = await app
+            .Services.GetRequiredService<IJobInspector>()
+            .CountRunsAsync(
+                new JobRunQuery { Functions = [NotificationFailureMessage.MessageName] },
+                cancellationToken: AbortToken
+            );
+        queued.Count.Should().Be(failures);
+    }
+
     [Fact]
     public async Task should_keep_the_bounce_of_one_recipient_when_another_one_gets_the_email()
     {
@@ -192,7 +219,11 @@ public sealed class SesCallbackTests : TestBase
         builder.Services.AddLogging();
         builder.Services.AddHeadlessJobs(static jobs => jobs.DisableBackgroundServices());
         builder.Services.AddHeadlessNotifications(setup =>
-            setup.UseInMemory().UseJobsDelivery().UseSesCallbacks(options => options.TopicArns.Add(_TopicArn))
+            setup
+                .UseInMemory()
+                .UseJobsDelivery()
+                .UseDeliveryFailureHandler<IdleHandler>()
+                .UseSesCallbacks(options => options.TopicArns.Add(_TopicArn))
         );
         builder
             .Services.AddHttpClient(SesWebhookVerifier.HttpClientName)
@@ -268,5 +299,11 @@ public sealed class SesCallbackTests : TestBase
                 ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError))
                 : base.SendAsync(request, cancellationToken);
         }
+    }
+
+    private sealed class IdleHandler : INotificationDeliveryFailureHandler
+    {
+        public ValueTask HandleAsync(NotificationDeliveryFailure failure, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
     }
 }

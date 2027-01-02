@@ -98,6 +98,33 @@ public sealed class ResendCallbackTests : TestBase
         (await _GetAsync(provider, send)).DeliveryStatus.Should().Be(NotificationDeliveryStatus.None);
     }
 
+    [Theory]
+    [InlineData("email.bounced", ""","bounce":{"message":"m","type":"Permanent","subType":"General"}""", 1)]
+    [InlineData("email.bounced", ""","bounce":{"message":"m","type":"Transient","subType":"MailboxFull"}""", 0)]
+    [InlineData("email.bounced", ""","bounce":{"message":"m","type":"Undetermined"}""", 0)]
+    [InlineData("email.complained", "", 1)]
+    [InlineData("email.failed", ""","failed":{"reason":"reached_daily_quota"}""", 0)]
+    public async Task should_queue_a_failure_only_when_the_address_is_dead_or_the_recipient_complained(
+        string eventType,
+        string details,
+        int failures
+    )
+    {
+        await using var provider = _CreateProvider();
+        var send = await _DispatchAsync(provider);
+
+        var result = await _PostAsync(provider, _Event(eventType, details, send.CallbackToken));
+
+        result.Outcome.Should().Be(NotificationCallbackOutcome.Applied);
+        var queued = await provider
+            .GetRequiredService<IJobInspector>()
+            .CountRunsAsync(
+                new JobRunQuery { Functions = [NotificationFailureMessage.MessageName] },
+                cancellationToken: AbortToken
+            );
+        queued.Count.Should().Be(failures);
+    }
+
     [Fact]
     public async Task should_accept_an_event_without_the_tag_and_not_find_an_unknown_token()
     {
@@ -178,7 +205,7 @@ public sealed class ResendCallbackTests : TestBase
         services.AddHeadlessJobs(static jobs => jobs.DisableBackgroundServices());
         services.AddHeadlessNotifications(setup =>
         {
-            setup.UseInMemory().UseJobsDelivery();
+            setup.UseInMemory().UseJobsDelivery().UseDeliveryFailureHandler<IdleHandler>();
             (configure ?? (static s => s.UseResendCallbacks(options => options.SigningSecret = _Secret)))(setup);
         });
 
@@ -253,5 +280,11 @@ public sealed class ResendCallbackTests : TestBase
                 },
                 AbortToken
             );
+    }
+
+    private sealed class IdleHandler : INotificationDeliveryFailureHandler
+    {
+        public ValueTask HandleAsync(NotificationDeliveryFailure failure, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
     }
 }

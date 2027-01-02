@@ -146,4 +146,24 @@ internal static partial class NotificationsLoggerExtensions
         Guid sendId,
         string channel
     );
+
+    [LoggerMessage(
+        EventId = 15,
+        Level = LogLevel.Warning,
+        Message = "Queueing the {FailureKind} failure of notification send {SendId} on channel {Channel} for the delivery-failure handler failed; the sweep tries again."
+    )]
+    public static partial void LogFailureEnqueueFailed(
+        this ILogger logger,
+        Exception exception,
+        NotificationDeliveryFailureKind failureKind,
+        Guid sendId,
+        string channel
+    );
+
+    [LoggerMessage(
+        EventId = 16,
+        Level = LogLevel.Information,
+        Message = "The notification sweep queued {Count} delivery failure(s) that an earlier process had recorded but not queued."
+    )]
+    public static partial void LogPendingFailuresQueued(this ILogger logger, int count);
 }

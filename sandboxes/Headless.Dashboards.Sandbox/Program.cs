@@ -159,6 +159,8 @@ builder.Services.AddHeadlessNotifications(setup =>
     setup.UseRecipientResolver<SandboxNotificationRecipientResolver>();
     setup.UseRenderer<SandboxNotificationRenderer>();
     setup.UsePreferenceProvider<SandboxNotificationPreferenceProvider>();
+    setup.UseDeliveryFailureHandler<SandboxDeliveryFailureHandler>();
+    setup.AddWebhookVerifier<SandboxBounceVerifier>();
 });
 
 // Counters live in SQLite for every store, since no in-memory sequences provider exists. Gap-free and reported

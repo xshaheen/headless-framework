@@ -55,6 +55,11 @@ internal sealed class SesNotificationWebhookVerifier(SesWebhookVerifier verifier
                     DeliveryStatus = status,
                     FailureCode = failureCode,
                     OccurredAt = occurredAt == default ? message.PublishedAt : occurredAt,
+                    // SES calls a bounce it cannot classify Undetermined, which is no reason to drop an address.
+                    IsPermanent =
+                        status == NotificationDeliveryStatus.Bounced
+                            ? notification.Bounce?.BounceType is BounceTypes.Permanent
+                            : null,
                 }
             )
             : NotificationWebhookVerificationResult.Verified();

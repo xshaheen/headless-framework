@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.InteropServices;
 using Headless.UnitOfWork;
 
 namespace Headless.Notifications;
@@ -39,24 +40,44 @@ internal interface INotificationLedgerStore
 
     /// <summary>
     /// Records a fenced send outcome (<c>Sent</c>, <c>Retrying</c>, <c>Failed</c>, <c>Unknown</c>, or <c>Denied</c>) for
-    /// <paramref name="leaseGeneration"/>.
+    /// <paramref name="leaseGeneration"/>, and raises <paramref name="failure"/> in the same write.
     /// </summary>
     ValueTask<NotificationOutcomeWriteResult> CompleteSendAsync(
         Guid sendId,
         long leaseGeneration,
         NotificationChannelSendResult result,
         bool canRetry,
+        NotificationFailureMark? failure,
         CancellationToken cancellationToken
     );
 
     /// <summary>
     /// Correlates a verified callback event by callback token or <c>(tenant, channel, provider_message_id)</c>,
     /// binds <c>provider_message_id</c> idempotently when absent, and moves <c>delivery_status</c> strictly forward.
-    /// <c>delivery_failure_code</c> describes that status, so it changes only with it.
+    /// <c>delivery_failure_code</c> describes that status, so it changes only with it, or when a hard bounce follows a
+    /// soft one. Raises <paramref name="failure"/> in the same write, also when the status does not move.
     /// </summary>
-    ValueTask<NotificationCallbackItemResult> ApplyCallbackEventAsync(
+    ValueTask<NotificationCallbackWriteResult> ApplyCallbackEventAsync(
         string channel,
         NotificationCallbackEvent callbackEvent,
+        NotificationFailureMark? failure,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Lists up to <paramref name="batchSize"/> sends, oldest first, with a raised failure that is still to be queued
+    /// and that no write touched for <paramref name="olderThan"/>.
+    /// </summary>
+    ValueTask<IReadOnlyList<NotificationPendingFailures>> ListPendingFailuresAsync(
+        TimeSpan olderThan,
+        int batchSize,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>Records that the failure was queued. Other kinds that still wait stay as they are.</summary>
+    ValueTask ClearPendingFailureAsync(
+        Guid sendId,
+        NotificationDeliveryFailureKind kind,
         CancellationToken cancellationToken
     );
 
@@ -188,3 +209,44 @@ internal sealed record NotificationClaimedSend
 
 /// <summary>Outcome of writing a fenced send completion back to the ledger.</summary>
 internal readonly record struct NotificationOutcomeWriteResult(bool Applied, string? RefusalReason = null);
+
+/// <summary>Outcome of applying one callback event.</summary>
+/// <param name="Item">What the caller and the observers see.</param>
+/// <param name="FailureRaised">
+/// <see langword="true"/> when the event's failure kind was new for the send, so it is still to be queued.
+/// </param>
+internal readonly record struct NotificationCallbackWriteResult(
+    NotificationCallbackItemResult Item,
+    bool FailureRaised = false
+);
+
+/// <summary>
+/// A failure to raise on a ledger row for the application's handler. A kind the row already raised is ignored.
+/// </summary>
+[StructLayout(LayoutKind.Auto)]
+internal readonly record struct NotificationFailureMark(
+    NotificationDeliveryFailureKind Kind,
+    DateTimeOffset OccurredAt
+);
+
+/// <summary>A send whose raised failures were not all queued.</summary>
+internal sealed record NotificationPendingFailures
+{
+    public required Guid SendId { get; init; }
+
+    public required NotificationLedgerKey Key { get; init; }
+
+    public NotificationReference? Reference { get; init; }
+
+    /// <summary>The bits of every <see cref="NotificationDeliveryFailureKind"/> still to be queued.</summary>
+    public required int Kinds { get; init; }
+
+    /// <summary>When the earliest of the waiting kinds occurred.</summary>
+    public required DateTimeOffset OccurredAt { get; init; }
+
+    public required NotificationDeliveryStatus DeliveryStatus { get; init; }
+
+    public string? FailureCode { get; init; }
+
+    public string? DeliveryFailureCode { get; init; }
+}

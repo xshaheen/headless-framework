@@ -20,9 +20,11 @@ namespace Headless.Notifications;
 internal sealed class NotificationSendExecutor(
     INotificationLedgerStore store,
     IServiceScopeFactory scopeFactory,
+    NotificationFailureQueue failures,
     NotificationRequestResolver resolver,
     ICurrentTenant currentTenant,
     IGuidGenerator guidGenerator,
+    TimeProvider timeProvider,
     IEnumerable<INotificationSendObserver> observers,
     NotificationsMetrics metrics,
     ILogger<NotificationSendExecutor> logger
@@ -46,7 +48,7 @@ internal sealed class NotificationSendExecutor(
         var leaseDuration = resolver.ResolveLeaseDuration();
         var holder = resolver.ResolveAttemptLeaseHolder(guidGenerator);
 
-        var lease = new LeaseWindow(Stopwatch.GetTimestamp(), leaseDuration);
+        var lease = new LeaseWindow(Stopwatch.GetTimestamp(), timeProvider.GetUtcNow(), leaseDuration);
         var claim = await store
             .ClaimForSendAsync(message.SendId, leaseDuration, holder, cancellationToken)
             .ConfigureAwait(false);
@@ -459,6 +461,7 @@ internal sealed class NotificationSendExecutor(
             .ConfigureAwait(false);
         var backoff = new ReconnectBackoff();
         var retried = false;
+        var failure = failures.Detect(result, lease.StartedAt);
         NotificationOutcomeWriteResult writeResult;
 
         while (true)
@@ -466,7 +469,7 @@ internal sealed class NotificationSendExecutor(
             try
             {
                 writeResult = await store
-                    .CompleteSendAsync(sendId, claim.LeaseGeneration, result, canRetry, settlement.Token)
+                    .CompleteSendAsync(sendId, claim.LeaseGeneration, result, canRetry, failure, settlement.Token)
                     .ConfigureAwait(false);
                 break;
             }
@@ -499,6 +502,24 @@ internal sealed class NotificationSendExecutor(
         if (sinceDispatch is { } delay)
         {
             metrics.Sent(send.Key.Channel, delay);
+        }
+
+        if (failure is { } mark)
+        {
+            await failures
+                .EnqueueAsync(
+                    new NotificationDeliveryFailure
+                    {
+                        SendId = sendId,
+                        Key = send.Key,
+                        Kind = mark.Kind,
+                        OccurredAt = mark.OccurredAt,
+                        FailureCode = result.FailureCode,
+                        Reference = send.Reference,
+                    },
+                    settlement.Token
+                )
+                .ConfigureAwait(false);
         }
 
         await _NotifyAttemptCompletedAsync(sendId, send, claim.AttemptCount, effectiveResult, settlement.Token)
@@ -571,9 +592,9 @@ internal sealed class NotificationSendExecutor(
 
     /// <summary>The claimed lease, measured from before the claim, so it never outlives the one on the ledger.</summary>
     [StructLayout(LayoutKind.Auto)]
-    private readonly record struct LeaseWindow(long StartedAt, TimeSpan Duration)
+    private readonly record struct LeaseWindow(long StartTimestamp, DateTimeOffset StartedAt, TimeSpan Duration)
     {
-        public bool Outlasts(TimeSpan delay) => Stopwatch.GetElapsedTime(StartedAt) + delay < Duration;
+        public bool Outlasts(TimeSpan delay) => Stopwatch.GetElapsedTime(StartTimestamp) + delay < Duration;
     }
 
     /// <summary>What to send, or the result that ends the attempt when <paramref name="Stopped"/> is set.</summary>

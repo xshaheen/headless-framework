@@ -124,6 +124,14 @@ public sealed record NotificationCallbackEvent
     /// anything but ASCII letters, digits, and <c>_ . : -</c>, is dropped while the status still applies.
     /// </summary>
     public string? FailureCode { get; init; }
+
+    /// <summary>
+    /// Gets whether a <see cref="NotificationDeliveryStatus.Bounced"/> event is permanent. Set it to
+    /// <see langword="false"/> for a bounce that can succeed later, such as a full mailbox:
+    /// <see cref="INotificationDeliveryFailureHandler"/> is then not called. <see langword="null"/> counts as permanent.
+    /// Other statuses ignore it.
+    /// </summary>
+    public bool? IsPermanent { get; init; }
 }
 
 /// <summary>Verification status returned by an <see cref="INotificationWebhookVerifier"/>.</summary>

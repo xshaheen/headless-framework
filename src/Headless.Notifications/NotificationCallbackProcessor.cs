@@ -17,6 +17,7 @@ internal sealed class NotificationCallbackProcessor(
     NotificationRequestResolver resolver,
     IServiceScopeFactory scopeFactory,
     IEnumerable<INotificationSendObserver> observers,
+    NotificationFailureQueue failures,
     NotificationsMetrics metrics,
     ILogger<NotificationCallbackProcessor> logger
 ) : INotificationCallbackProcessor
@@ -210,9 +211,29 @@ internal sealed class NotificationCallbackProcessor(
 
         foreach (var callbackEvent in validatedEvents)
         {
-            var itemResult = await store
-                .ApplyCallbackEventAsync(verifier.Channel, callbackEvent, cancellationToken)
+            var failure = failures.Detect(callbackEvent);
+            var write = await store
+                .ApplyCallbackEventAsync(verifier.Channel, callbackEvent, failure, cancellationToken)
                 .ConfigureAwait(false);
+            var itemResult = write.Item;
+
+            if (write.FailureRaised && failure is { } mark)
+            {
+                await failures
+                    .EnqueueAsync(
+                        new NotificationDeliveryFailure
+                        {
+                            SendId = itemResult.SendId!.Value,
+                            Key = itemResult.Key!,
+                            Kind = mark.Kind,
+                            OccurredAt = mark.OccurredAt,
+                            FailureCode = callbackEvent.FailureCode,
+                            Reference = itemResult.Reference,
+                        },
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
 
             itemResults.Add(itemResult);
 

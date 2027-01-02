@@ -15,6 +15,7 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
     private readonly List<INotificationsProviderOptionsExtension> _extensions = [];
     private readonly List<Action<IServiceCollection>> _registrations = [];
     private readonly List<Action<IServiceCollection>> _deliveries = [];
+    private readonly List<Type> _failureHandlers = [];
 
     /// <summary>Gets the target service collection.</summary>
     public IServiceCollection Services { get; } = Argument.IsNotNull(services);
@@ -24,6 +25,8 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
     internal IReadOnlyList<Action<IServiceCollection>> Registrations => _registrations;
 
     internal IReadOnlyList<Action<IServiceCollection>> Deliveries => _deliveries;
+
+    internal IReadOnlyList<Type> FailureHandlers => _failureHandlers;
 
     internal Action<NotificationsStorageOptions>? StorageConfigurator { get; private set; }
 
@@ -41,7 +44,7 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
     /// </summary>
     public HeadlessNotificationsSetupBuilder UseMessagingDelivery()
     {
-        _deliveries.Add(static s =>
+        _deliveries.Add(s =>
         {
             s.TryAddSingleton<INotificationDelivery, MessagingNotificationDelivery>();
             s.ConfigureMessaging(static messaging =>
@@ -49,6 +52,16 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
                 messaging.Message(NotificationTopics.Dispatch, MessageLanes.Queue, "1");
             });
             GeneratedConsumers.Record<NotificationsModule>(s);
+
+            // Runs after every builder call, so the order of the calls does not matter.
+            if (_failureHandlers.Count > 0)
+            {
+                s.ConfigureMessaging(static messaging =>
+                {
+                    messaging.Message(NotificationTopics.DeliveryFailure, MessageLanes.Queue, "1");
+                });
+                GeneratedConsumers.Record<NotificationFailureModule>(s);
+            }
         });
 
         return this;
@@ -201,6 +214,25 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
         _registrations.Add(static s =>
             s.TryAddEnumerable(ServiceDescriptor.Scoped<INotificationWebhookVerifier, TVerifier>())
         );
+
+        return this;
+    }
+
+    /// <summary>
+    /// Registers the application's one <see cref="INotificationDeliveryFailureHandler"/> (scoped). It is called for a
+    /// hard bounce, a complaint, and an unregistered push token, after the ledger recorded the failure. Register it in
+    /// every host that runs sends or receives callbacks. Without one, the ledger raises no failure and nothing is queued.
+    /// </summary>
+    /// <remarks>A second call makes <c>AddHeadlessNotifications</c> throw.</remarks>
+    public HeadlessNotificationsSetupBuilder UseDeliveryFailureHandler<THandler>()
+        where THandler : class, INotificationDeliveryFailureHandler
+    {
+        _failureHandlers.Add(typeof(THandler));
+        _registrations.Add(static s =>
+        {
+            s.AddSingleton(new NotificationFailureHandlerRegistration(typeof(THandler)));
+            s.Replace(ServiceDescriptor.Scoped<INotificationDeliveryFailureHandler, THandler>());
+        });
 
         return this;
     }

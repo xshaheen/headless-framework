@@ -27,8 +27,8 @@ public static class SetupNotifications
         /// <returns>The service collection, to allow chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
         /// <exception cref="InvalidOperationException">
-        /// Not exactly one storage provider or not exactly one delivery was chosen, or notifications were already
-        /// registered.
+        /// Not exactly one storage provider or not exactly one delivery was chosen, more than one delivery-failure
+        /// handler was chosen, or notifications were already registered.
         /// </exception>
         public IServiceCollection AddHeadlessNotifications(Action<HeadlessNotificationsSetupBuilder> configure)
         {
@@ -50,6 +50,15 @@ public static class SetupNotifications
                 throw new InvalidOperationException(
                     "AddHeadlessNotifications requires exactly one delivery. Call setup.UseMessagingDelivery() or "
                         + $"setup.UseJobsDelivery() once ({setup.Deliveries.Count} were chosen)."
+                );
+            }
+
+            if (setup.FailureHandlers.Count > 1)
+            {
+                throw new InvalidOperationException(
+                    "AddHeadlessNotifications accepts one delivery-failure handler. setup.UseDeliveryFailureHandler was "
+                        + $"called for {string.Join(" and ", setup.FailureHandlers.Select(static x => x.FullName))}. Keep "
+                        + "one call, and let that handler do the work of both."
                 );
             }
 
@@ -75,6 +84,8 @@ public static class SetupNotifications
             services.TryAddSingleton<NotificationDispatchCore>();
             services.TryAddSingleton<INotificationDispatcher, NotificationDispatcher>();
             services.TryAddSingleton<IUnitOfWorkNotifications, UnitOfWorkNotificationsFeature>();
+            services.TryAddSingleton<NotificationFailureQueue>();
+            services.TryAddSingleton<NotificationFailureHandlerInvoker>();
             services.TryAddSingleton<NotificationSendExecutor>();
             services.TryAddSingleton<INotificationCallbackProcessor, NotificationCallbackProcessor>();
             services.TryAddSingleton<INotificationAbandonmentSweeper, NotificationAbandonmentSweeper>();

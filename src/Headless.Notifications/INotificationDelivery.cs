@@ -22,6 +22,9 @@ internal interface INotificationDelivery
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     );
+
+    /// <summary>Enqueues one delivery failure durably on its own, for the application's handler.</summary>
+    ValueTask EnqueueFailureAsync(NotificationFailureMessage message, CancellationToken cancellationToken);
 }
 
 /// <summary>Delivers through the Messaging queue lane; chosen by <c>UseMessagingDelivery()</c>.</summary>
@@ -63,6 +66,27 @@ internal sealed class MessagingNotificationDelivery(ICommittedQueue? autonomousQ
                     MessageId = messageId,
                     CorrelationId = correlationId,
                     TenantId = message.TenantId,
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    // No message id of its own: a failure queued again after a crash must not be dropped as a duplicate of a message
+    // that may never have been stored.
+    public async ValueTask EnqueueFailureAsync(NotificationFailureMessage message, CancellationToken cancellationToken)
+    {
+        var tenantId = NotificationFailureTenant.Of(message.Failure);
+
+        await _RequireQueue()
+            .EnqueueAsync(
+                NotificationTopics.DeliveryFailure,
+                message,
+                new QueueOptions
+                {
+                    TenantId = tenantId,
+                    // A host-scope failure has no tenant on purpose, which RequireTenantOnPublish refuses otherwise.
+                    IsSystemMessage = tenantId is null,
                 },
                 cancellationToken
             )
@@ -131,6 +155,26 @@ internal sealed class JobsNotificationDelivery(
         }
 
         await _RequireScheduler().EnqueueAsync(message, options, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async ValueTask EnqueueFailureAsync(NotificationFailureMessage message, CancellationToken cancellationToken)
+    {
+        var tenantId = NotificationFailureTenant.Of(message.Failure);
+
+        await _RequireScheduler()
+            .EnqueueAsync(
+                message,
+                new JobOptions
+                {
+                    TenantId = tenantId,
+                    // A host-scope failure has no tenant on purpose, which RequireTenantOnEnqueue refuses otherwise.
+                    IsSystemJob = tenantId is null,
+                    // The ledger forgets the failure once it is queued, so lateness must not drop it.
+                    DisableMaxLateness = true,
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     private IJobScheduler _RequireScheduler() =>
