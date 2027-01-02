@@ -20,8 +20,21 @@ internal static class SqlServerNotificationsSchemaContribution
     public const string ListIndexesStepVersion = "5";
     public const string DeliveryFailuresStepVersion = "6";
     public const string PendingFailuresIndexStepVersion = "7";
+    public const string DueTimeAndCancelStepVersion = "8";
+    public const string DueTimeIndexesStepVersion = "9";
 
     private const string _KeyCollation = "Latin1_General_100_BIN2";
+
+    /// <summary>
+    /// The ledger read through its reference index. On a small or freshly filled ledger the optimizer may scan instead,
+    /// and a write to the sends of one reference would then wait for every send another worker is claiming.
+    /// </summary>
+    public static string ReferenceSeekSource(NotificationLedgerTable table)
+    {
+        var index = SqlServerDialect.Instance.Quote($"IX_{table.TableName}_Reference");
+
+        return $"{table.Table} WITH (INDEX({index}), FORCESEEK)";
+    }
 
     public static SchemaContribution Create(
         RelationalNotificationsOptions options,
@@ -40,6 +53,7 @@ internal static class SqlServerNotificationsSchemaContribution
         var failed = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Failed);
         var unknown = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Unknown);
         var denied = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Denied);
+        var cancelled = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Cancelled);
         var tableName = $"{schema}.{t.TableName}";
         var sequenceName = $"{schema}.{t.SequenceName}";
         const string collation = _KeyCollation;
@@ -209,6 +223,33 @@ internal static class SqlServerNotificationsSchemaContribution
                     WHERE {t.PendingFailures} > 0;
             """;
 
+        // The default also gives a send written before this step a full abandonment window from now.
+        var dueTimeAndCancelSql = $"""
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("DueAt")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.DueAt} datetimeoffset(7) NOT NULL DEFAULT SYSDATETIMEOFFSET();
+
+            IF COL_LENGTH(N'{tableName}', N'{dialect.Name("CancelRequested")}') IS NULL
+                ALTER TABLE {t.Table} ADD {t.CancelRequested} bit NOT NULL DEFAULT 0;
+
+            ALTER TABLE {t.Table} DROP CONSTRAINT IF EXISTS {name("CK_NotificationSends_SendStatus")};
+            ALTER TABLE {t.Table} ADD CONSTRAINT {name(
+                "CK_NotificationSends_SendStatus"
+            )} CHECK ({t.SendStatus} BETWEEN {pending} AND {cancelled});
+            """;
+
+        // A send planned for later sits behind the sweep's due-time bound, so the sweep never reads it.
+        var dueTimeIndexesSql = $"""
+            DROP INDEX IF EXISTS {dialect.Quote(ixPendingAbandoned)} ON {t.Table};
+            CREATE NONCLUSTERED INDEX {dialect.Quote(ixPendingAbandoned)}
+                ON {t.Table} ({t.DueAt}, {t.Id})
+                WHERE {t.SendStatus} IN ({pending}, {retrying}) AND {t.LeaseState} <> {active};
+
+            DROP INDEX IF EXISTS {dialect.Quote(ixRetention)} ON {t.Table};
+            CREATE NONCLUSTERED INDEX {dialect.Quote(ixRetention)}
+                ON {t.Table} ({t.UpdatedAt}, {t.Id})
+                WHERE {t.SendStatus} IN ({sent}, {failed}, {unknown}, {denied}, {cancelled}) AND {t.LeaseState} <> {active};
+            """;
+
         return new SchemaContribution(
             feature: "Notifications",
             dialect: SqlServerSchemaDialect.Instance,
@@ -250,6 +291,16 @@ internal static class SqlServerNotificationsSchemaContribution
                     PendingFailuresIndexStepVersion,
                     "Create the index that finds raised failures still to be queued.",
                     pendingFailuresIndexSql
+                ),
+                new SchemaStep(
+                    DueTimeAndCancelStepVersion,
+                    "Add when a send may go out and whether it was cancelled while held, and allow the cancelled status.",
+                    dueTimeAndCancelSql
+                ),
+                new SchemaStep(
+                    DueTimeIndexesStepVersion,
+                    "Order the sweep index by due time and let the retention index find cancelled sends.",
+                    dueTimeIndexesSql
                 ),
             ],
             objects: [SchemaObject.Sequence(t.SequenceName), SchemaObject.Table(t.TableName)]

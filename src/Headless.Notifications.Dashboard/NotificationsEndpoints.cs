@@ -326,7 +326,7 @@ internal sealed class NotificationsEndpoints(
                 return DashboardValidation.Problem(
                     "sendStatus",
                     DashboardValidation.EnumRule,
-                    "sendStatus must be Pending, Sent, Retrying, Failed, Unknown, or Denied."
+                    "sendStatus must be Pending, Sent, Retrying, Failed, Unknown, Denied, or Cancelled."
                 );
             }
 

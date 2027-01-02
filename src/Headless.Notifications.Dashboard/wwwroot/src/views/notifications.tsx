@@ -627,6 +627,7 @@ function SendStatusChips({
     Failed: counts.failed,
     Unknown: counts.unknown,
     Denied: counts.denied,
+    Cancelled: counts.cancelled,
   }
 
   function shown(entry: NotificationCount | undefined) {
@@ -905,6 +906,9 @@ function SendDetail({ send, notice }: { send: NotificationSend; notice?: ReactNo
           </GridField>
           <GridField label="Updated">
             <Timestamp value={send.updatedAt} />
+          </GridField>
+          <GridField label="Due">
+            <Timestamp value={send.dueAt} scheduled />
           </GridField>
           <GridField label="Sent">
             <Timestamp value={send.sentAt} missing="Not sent" />

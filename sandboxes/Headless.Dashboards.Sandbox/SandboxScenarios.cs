@@ -130,6 +130,8 @@ public static class SandboxScenarios
             "Notification dispatches in the host scope and the tenants acme and globex across email, SMS, and push channels, including localized sends, a missing-destination denial, and a preference opt-out denial.",
         ["notification-bounce"] =
             "One email of the tenant acme that bounces for good: the ledger records it, and the delivery-failure handler gets it from the queue and logs it.",
+        ["notification-schedule"] =
+            "Payment reminders of the tenant acme for two orders, planned three days ahead by email and SMS, with one order's reminders cancelled: two Cancelled sends, and two Pending ones with a later Due time.",
         ["health-healthy"] = "The sandbox-dependency health check reports Healthy from its next probe on.",
         ["health-degraded"] = "The sandbox-dependency health check reports Degraded from its next probe on.",
         ["health-unhealthy"] = "The sandbox-dependency health check reports Unhealthy from its next probe on.",
@@ -253,6 +255,7 @@ public static class SandboxScenarios
             "sequences" => await SandboxSequences.SeedAsync(provider, cancellationToken),
             "notifications" => await SandboxNotifications.SeedAsync(provider, cancellationToken),
             "notification-bounce" => await SandboxNotifications.BounceAsync(provider, cancellationToken),
+            "notification-schedule" => await SandboxNotifications.ScheduleThenCancelAsync(provider, cancellationToken),
             "health-healthy" => _SetHealth(provider, HealthStatus.Healthy),
             "health-degraded" => _SetHealth(provider, HealthStatus.Degraded),
             "health-unhealthy" => _SetHealth(provider, HealthStatus.Unhealthy),

@@ -52,6 +52,15 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
             var committedId = await _DispatchAsync(host.Services, tenantId, commit: true);
             (await _CountJobsAsync(host.Services)).Should().Be(jobs + 1);
 
+            var plannedFor = new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            var rolledBackPlanId = await _DispatchAsync(host.Services, tenantId, commit: false, plannedFor);
+            (await inspector.GetByIdAsync(rolledBackPlanId, AbortToken)).Should().BeNull();
+            (await _CountJobsAsync(host.Services)).Should().Be(jobs + 1);
+
+            var plannedId = await _DispatchAsync(host.Services, tenantId, commit: true, plannedFor);
+            (await _CountJobsAsync(host.Services)).Should().Be(jobs + 2);
+            (await inspector.GetByIdAsync(plannedId, AbortToken))!.DueAt.Should().Be(plannedFor);
+
             // The background scheduler runs the job on its own loop, so observe the row until the send settles.
             var record = await Eventually.UntilAsync(
                 async ct => await inspector.GetByIdAsync(committedId, ct),
@@ -64,6 +73,9 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
             record!.TenantId.Should().Be(tenantId ?? string.Empty);
             record.AttemptCount.Should().Be(2);
             record.ProviderMessageId.Should().Be("resolved:ada@example.com");
+            (await inspector.GetByIdAsync(plannedId, AbortToken))!
+                .SendStatus.Should()
+                .Be(NotificationSendStatus.Pending, "its job waits for the planned time");
         }
         finally
         {
@@ -107,7 +119,12 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
         return count.Count;
     }
 
-    private async Task<Guid> _DispatchAsync(IServiceProvider services, string? tenantId, bool commit)
+    private async Task<Guid> _DispatchAsync(
+        IServiceProvider services,
+        string? tenantId,
+        bool commit,
+        DateTimeOffset? sendAt = null
+    )
     {
         var sendId = Guid.Empty;
         await Fixture.RunEnlistableAsync(
@@ -121,6 +138,7 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
                         NotificationType = "orders.shipped",
                         TemplateCode = "order_shipped",
                         TenantId = tenantId,
+                        SendAt = sendAt,
                         Channels = [NotificationChannels.Email],
                         Recipients = [new NotificationRecipient { Kind = "user", Id = "ada" }],
                     },

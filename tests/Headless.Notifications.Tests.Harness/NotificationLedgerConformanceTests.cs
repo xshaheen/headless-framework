@@ -294,7 +294,7 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>(TFixt
         var key = _Key("", $"evt-{Guid.NewGuid():N}", NotificationChannels.Push, "user", "u-idle");
         var sendId = (await store.TryInsertAsync(_PendingInsert(key), null, AbortToken)).SendId!.Value;
 
-        await Fixture.ShiftUpdatedAtIntoPastAsync(sendId, TimeSpan.FromHours(2), AbortToken);
+        await Fixture.ShiftDueAtIntoPastAsync(sendId, TimeSpan.FromHours(2), AbortToken);
 
         var swept = await store.SweepAbandonedAsync(TimeSpan.FromHours(1), batchSize: 50, AbortToken);
         swept.AbandonedPendingMarkedFailed.Should().BeGreaterThanOrEqualTo(1);
@@ -620,13 +620,13 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>(TFixt
     }
 
     [Fact]
-    public async Task should_report_how_long_ago_a_claimed_send_was_dispatched()
+    public async Task should_report_how_long_ago_a_claimed_send_was_due()
     {
         await using var provider = await BuildServicesAsync();
         var store = provider.GetRequiredService<INotificationLedgerStore>();
         var key = _Key("t-age", $"evt-{Guid.NewGuid():N}", NotificationChannels.Email, "user", "u-age");
         var inserted = await store.TryInsertAsync(_PendingInsert(key), null, AbortToken);
-        await Fixture.ShiftCreatedAtIntoPastAsync(inserted.SendId!.Value, TimeSpan.FromHours(3), AbortToken);
+        await Fixture.ShiftDueAtIntoPastAsync(inserted.SendId!.Value, TimeSpan.FromHours(3), AbortToken);
 
         var claim = await store.ClaimForSendAsync(
             inserted.SendId.Value,
@@ -636,7 +636,7 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>(TFixt
         );
 
         claim.Status.Should().Be(NotificationClaimStatus.Claimed);
-        claim.SinceDispatch.Should().BeCloseTo(TimeSpan.FromHours(3), TimeSpan.FromMinutes(5));
+        claim.SinceDue.Should().BeCloseTo(TimeSpan.FromHours(3), TimeSpan.FromMinutes(5));
         claim.ExpiresIn.Should().BeNull();
     }
 
@@ -677,11 +677,12 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>(TFixt
                 ("u-1", NotificationSendStatus.Pending),
                 ("u-2", NotificationSendStatus.Denied),
                 ("u-3", NotificationSendStatus.Denied),
+                ("u-4", NotificationSendStatus.Cancelled),
             }
         )
         {
             var key = _Key("t-count", eventId, NotificationChannels.Email, "user", recipientId);
-            await store.TryInsertAsync(_PendingInsert(key) with { SendStatus = status }, null, AbortToken);
+            await _InsertWithStatusAsync(store, key, status, token: null);
         }
 
         var query = new NotificationLedgerQuery { Tenant = NotificationTenantFilter.Of("t-count"), EventId = eventId };
@@ -690,9 +691,17 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>(TFixt
 
         every.Pending.Should().Be(new NotificationLedgerCount(1, Capped: false));
         every.Denied.Should().Be(new NotificationLedgerCount(2, Capped: false));
-        every.Total.Should().Be(new NotificationLedgerCount(3, Capped: false));
+        every.Cancelled.Should().Be(new NotificationLedgerCount(1, Capped: false));
+        every.Total.Should().Be(new NotificationLedgerCount(4, Capped: false));
         denied.Denied.Should().Be(new NotificationLedgerCount(2, Capped: false));
         denied.Total.Should().Be(new NotificationLedgerCount(2, Capped: false));
+
+        var cancelledOnly = query with { SendStatus = NotificationSendStatus.Cancelled };
+        (await inspector.CountAsync(cancelledOnly, AbortToken))
+            .Total.Should()
+            .Be(new NotificationLedgerCount(1, Capped: false));
+        var listed = await inspector.ListAsync(cancelledOnly, after: null, pageSize: 10, AbortToken);
+        listed.Items.Should().ContainSingle().Which.RecipientId.Should().Be("u-4");
     }
 
     [Fact]

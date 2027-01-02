@@ -1,7 +1,16 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { restoreRealTimers } from '@headless/dashboard-sdk/testing/timers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { acmeFailedSms, acmeSentEmail, globexDeniedEmail, hostUnknownPush, now, open, user } from './fake-server.ts'
+import {
+  acmeCancelledEmail,
+  acmeFailedSms,
+  acmeSentEmail,
+  globexDeniedEmail,
+  hostUnknownPush,
+  now,
+  open,
+  user,
+} from './fake-server.ts'
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -67,6 +76,28 @@ describe('notifications view', () => {
     expect(queryRow(/security\.login/)).toBeNull()
     expect(within(chips).getByRole('button', { name: /Unknown/ }).textContent).toContain('1')
     expect(mounted.location().search).toContain('sendStatus=Failed')
+  })
+
+  it('filters to cancelled sends and shows when the cancelled send was due', async () => {
+    const actor = user()
+    const mounted = open({ sends: [...allSends, acmeCancelledEmail] })
+
+    await screen.findByRole('grid')
+    const chip = within(screen.getByRole('group', { name: 'Filter by send status' })).getByRole('button', {
+      name: /Cancelled/,
+    })
+    await waitFor(() => expect(chip.textContent).toContain('1'))
+    await actor.click(chip)
+
+    const row = await findRow(/cart\.reminder/)
+    await waitFor(() => expect(queryRow(/digest\.weekly/)).toBeNull())
+    expect(mounted.location().search).toContain('sendStatus=Cancelled')
+
+    await actor.click(row)
+
+    const panel = await screen.findByRole('region', { name: /Notification send cart\.reminder/ })
+    const due = within(panel).getByText('Due').parentElement
+    expect(due?.querySelector('time')?.getAttribute('datetime')).toBe('2026-11-30T09:00:00Z')
   })
 
   it('waits for an exact tenant id before reading under the tenant scope', async () => {

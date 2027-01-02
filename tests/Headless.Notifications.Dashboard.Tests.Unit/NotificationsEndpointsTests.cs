@@ -164,6 +164,40 @@ public sealed class NotificationsEndpointsTests : TestBase
     }
 
     [Fact]
+    public async Task should_count_list_and_show_the_due_time_of_cancelled_sends()
+    {
+        // given
+        var dueAt = NotificationsHost.Now.AddDays(3);
+        await using var host = await NotificationsHost.StartAsync(AbortToken);
+        host.FakeInspector!.Records.AddRange([
+            NotificationsHost.Record(_Id1, sendStatus: NotificationSendStatus.Denied),
+            NotificationsHost.Record(
+                _Id2,
+                sendStatus: NotificationSendStatus.Cancelled,
+                deliveryStatus: NotificationDeliveryStatus.None,
+                dueAt: dueAt
+            ),
+        ]);
+
+        // when
+        var (_, counts) = await host.GetAsync("/counts", AbortToken);
+        var (listStatus, list) = await host.GetAsync("/sends?sendStatus=cancelled", AbortToken);
+        var (_, detail) = await host.GetAsync($"/sends/{_Id2:D}", AbortToken);
+        var (badStatus, bad) = await host.GetAsync("/sends?sendStatus=Bogus", AbortToken);
+
+        // then
+        counts.GetProperty("cancelled").GetProperty("count").GetInt32().Should().Be(1);
+        counts.GetProperty("denied").GetProperty("count").GetInt32().Should().Be(1);
+        listStatus.Should().Be(HttpStatusCode.OK);
+        list.GetProperty("items").GetArrayLength().Should().Be(1);
+        list.GetProperty("items")[0].GetProperty("id").GetString().Should().Be(_Id2.ToString("D"));
+        detail.GetProperty("sendStatus").GetString().Should().Be("Cancelled");
+        detail.GetProperty("dueAt").GetDateTimeOffset().Should().Be(dueAt);
+        badStatus.Should().Be(HttpStatusCode.BadRequest);
+        bad.GetProperty("errors").GetProperty("sendStatus")[0].GetString().Should().Contain("Cancelled");
+    }
+
+    [Fact]
     public async Task should_filter_sends_and_counts_by_reference_and_creation_time()
     {
         // given

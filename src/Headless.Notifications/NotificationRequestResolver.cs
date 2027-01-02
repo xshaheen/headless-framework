@@ -52,6 +52,11 @@ internal sealed class NotificationRequestResolver(
         ValidateOptionalReference(request.Reference, nameof(request.Reference));
         Argument.IsNotNullOrEmpty(request.Recipients, paramName: nameof(request.Recipients));
 
+        if (request.SendAt is { } sendAt && request.ExpiresAt is { } expiresAt)
+        {
+            Argument.IsTrue(sendAt < expiresAt, "SendAt must be earlier than ExpiresAt.", nameof(request.SendAt));
+        }
+
         if (request.Locale is not null)
         {
             ValidateLocale(request.Locale, nameof(request.Locale));

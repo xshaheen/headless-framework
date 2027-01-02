@@ -166,4 +166,30 @@ internal static partial class NotificationsLoggerExtensions
         Message = "The notification sweep queued {Count} delivery failure(s) that an earlier process had recorded but not queued."
     )]
     public static partial void LogPendingFailuresQueued(this ILogger logger, int count);
+
+    [LoggerMessage(
+        EventId = 17,
+        Level = LogLevel.Debug,
+        Message = "Notification send {SendId} on channel {Channel} is not due; it was queued again for {DueAt}."
+    )]
+    public static partial void LogSendQueuedForDueTime(
+        this ILogger logger,
+        Guid sendId,
+        string channel,
+        DateTimeOffset dueAt
+    );
+
+    [LoggerMessage(
+        EventId = 18,
+        Level = LogLevel.Information,
+        Message = "The channel policy postponed notification send {SendId} on channel {Channel} until {DueAt}."
+    )]
+    public static partial void LogSendPostponed(this ILogger logger, Guid sendId, string channel, DateTimeOffset dueAt);
+
+    [LoggerMessage(
+        EventId = 19,
+        Level = LogLevel.Information,
+        Message = "Notification send {SendId} on channel {Channel} ended as cancelled: the attempt that held it gave it back unsent."
+    )]
+    public static partial void LogHeldSendCancelled(this ILogger logger, Guid sendId, string channel);
 }

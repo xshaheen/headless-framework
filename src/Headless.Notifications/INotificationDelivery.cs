@@ -14,12 +14,29 @@ internal interface INotificationDelivery
 
     /// <summary>
     /// Enqueues the send inside <paramref name="unitOfWork"/>, or durably on its own when it is
+    /// <see langword="null"/>, to arrive at <paramref name="scheduledAt"/>, or at once when that is
     /// <see langword="null"/>.
     /// </summary>
     ValueTask EnqueueAsync(
         NotificationDispatchMessage message,
         string? correlationId,
+        DateTimeOffset? scheduledAt,
         IUnitOfWork? unitOfWork,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Enqueues a send whose earlier delivery came too soon, durably on its own, to arrive at
+    /// <paramref name="scheduledAt"/>. A second delivery of the same send is harmless: the ledger lets one attempt
+    /// through.
+    /// </summary>
+    /// <param name="correlationId">
+    /// The correlation identifier of the delivery being handled, when the lane does not carry it over by itself.
+    /// </param>
+    ValueTask RequeueAsync(
+        NotificationDispatchMessage message,
+        string? correlationId,
+        DateTimeOffset scheduledAt,
         CancellationToken cancellationToken
     );
 
@@ -35,6 +52,7 @@ internal sealed class MessagingNotificationDelivery(ICommittedQueue? autonomousQ
     public async ValueTask EnqueueAsync(
         NotificationDispatchMessage message,
         string? correlationId,
+        DateTimeOffset? scheduledAt,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     )
@@ -48,6 +66,7 @@ internal sealed class MessagingNotificationDelivery(ICommittedQueue? autonomousQ
                 MessageId = messageId,
                 CorrelationId = correlationId,
                 TenantId = message.TenantId,
+                ScheduledAt = scheduledAt,
             };
 
             await unitOfWork
@@ -66,6 +85,30 @@ internal sealed class MessagingNotificationDelivery(ICommittedQueue? autonomousQ
                     MessageId = messageId,
                     CorrelationId = correlationId,
                     TenantId = message.TenantId,
+                    ScheduledAt = scheduledAt,
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    // No message id of its own: the inbox drops a second message under the id the first delivery used.
+    public async ValueTask RequeueAsync(
+        NotificationDispatchMessage message,
+        string? correlationId,
+        DateTimeOffset scheduledAt,
+        CancellationToken cancellationToken
+    )
+    {
+        await _RequireQueue()
+            .EnqueueAsync(
+                NotificationTopics.Dispatch,
+                message,
+                new QueueOptions
+                {
+                    CorrelationId = correlationId,
+                    TenantId = message.TenantId,
+                    ScheduledAt = scheduledAt,
                 },
                 cancellationToken
             )
@@ -112,9 +155,51 @@ internal sealed class JobsNotificationDelivery(
     public async ValueTask EnqueueAsync(
         NotificationDispatchMessage message,
         string? correlationId,
+        DateTimeOffset? scheduledAt,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     )
+    {
+        var options = _CreateOptions(message, correlationId);
+
+        if (unitOfWork is not null)
+        {
+            var jobs = unitOfWork.Jobs;
+
+            if (scheduledAt is { } enlistedAt)
+            {
+                await jobs.ScheduleAsync(message, enlistedAt, options, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await jobs.EnqueueAsync(message, options, cancellationToken).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        if (scheduledAt is { } autonomousAt)
+        {
+            await _RequireScheduler()
+                .ScheduleAsync(message, autonomousAt, options, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        await _RequireScheduler().EnqueueAsync(message, options, cancellationToken).ConfigureAwait(false);
+    }
+
+    public ValueTask RequeueAsync(
+        NotificationDispatchMessage message,
+        string? correlationId,
+        DateTimeOffset scheduledAt,
+        CancellationToken cancellationToken
+    )
+    {
+        return EnqueueAsync(message, correlationId, scheduledAt, unitOfWork: null, cancellationToken);
+    }
+
+    private JobOptions _CreateOptions(NotificationDispatchMessage message, string? correlationId)
     {
         var options = new JobOptions
         {
@@ -148,13 +233,7 @@ internal sealed class JobsNotificationDelivery(
             };
         }
 
-        if (unitOfWork is not null)
-        {
-            await unitOfWork.Jobs.EnqueueAsync(message, options, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        await _RequireScheduler().EnqueueAsync(message, options, cancellationToken).ConfigureAwait(false);
+        return options;
     }
 
     public async ValueTask EnqueueFailureAsync(NotificationFailureMessage message, CancellationToken cancellationToken)

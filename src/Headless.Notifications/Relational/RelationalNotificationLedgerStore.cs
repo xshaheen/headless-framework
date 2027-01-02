@@ -37,6 +37,8 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
     private readonly string _lockByCallbackTokenSql;
     private readonly string _lockByProviderMessageIdSql;
     private readonly string _applyCallbackSql;
+    private readonly string _cancelSql;
+    private readonly string _countCancelRequestedSql;
     private readonly string _sweepIdlePendingSql;
     private readonly string _purgeTerminalSql;
     private readonly string _raiseFailureSet;
@@ -65,6 +67,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
         var failed = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Failed);
         var unknown = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Unknown);
         var denied = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Denied);
+        var cancelled = NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Cancelled);
 
         _insertIfAbsentSql = _dialect.Render(
             new SqlInsertIfAbsent(
@@ -90,6 +93,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     t.IsCritical,
                     t.ReferenceKind,
                     t.ReferenceId,
+                    t.DueAt,
                 ],
                 [
                     "@SendId",
@@ -111,6 +115,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     "@IsCritical",
                     "@ReferenceKind",
                     "@ReferenceId",
+                    $"CASE WHEN @DueAt > {now} THEN @DueAt ELSE {now} END",
                 ],
                 [t.Id]
             )
@@ -143,7 +148,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                         t.IsCritical,
                         t.ReferenceKind,
                         t.ReferenceId,
-                        t.CreatedAt,
+                        t.DueAt,
                     ]
                 )
             ) + _dialect.Render(new SqlClockedStatement($"SELECT {now};"));
@@ -209,17 +214,37 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
         _clearPendingFailureSql =
             $"UPDATE {t.Table} SET {t.PendingFailures} = ({t.PendingFailures} & (~@QueuedFailure)) WHERE {t.Id} = @SendId;";
 
-        // Sweeps unclaimed Pending/Retrying rows whose updated_at passed AbandonmentTimeout or whose expires_at passed.
+        // One update decides both outcomes, so a claim cannot slip in between reading the lease and writing the status.
+        // It takes no update-lock hint: SQL Server would keep the locks of the reference's finished sends too.
+        // IS NOT NULL repeats the filter of the reference index, which SQL Server needs to see to use it.
+        var ofReference =
+            $"{t.ReferenceKind} = @ReferenceKind AND {t.ReferenceId} = @ReferenceId AND {t.ReferenceId} IS NOT NULL AND {t.TenantId} = @TenantId AND {t.SendStatus} IN ({pending}, {retrying})";
+        // SQL Server takes a hint for an update's target only in a FROM clause; PostgreSQL would read one as a
+        // self-join.
+        var updateSource = storage.ReferenceSeekSource is { } source ? $" FROM {source}" : string.Empty;
+        _cancelSql = _dialect.Render(
+            new SqlClockedStatement(
+                $"UPDATE {t.Table} SET {t.SendStatus} = CASE WHEN {t.LeaseState} = {active} THEN {t.SendStatus} ELSE {cancelled} END, {t.CancelRequested} = CASE WHEN {t.LeaseState} = {active} THEN {_dialect.BooleanLiteral(value: true)} ELSE {t.CancelRequested} END, {t.LeaseState} = CASE WHEN {t.LeaseState} <> {active} AND {t.LeaseGeneration} > 0 THEN {settled} ELSE {t.LeaseState} END, {t.UpdatedAt} = {now}{updateSource} WHERE {ofReference};"
+            )
+        );
+
+        // The update above wrote every row this reads, so the same transaction sees each of them settled.
+        _countCancelRequestedSql =
+            $"SELECT COUNT(*) FROM {storage.ReferenceSeekSource ?? t.Table} WHERE {ofReference} AND {t.CancelRequested} = {_dialect.BooleanLiteral(value: true)};";
+
+        // Sweeps unclaimed Pending/Retrying rows that stayed due for AbandonmentTimeout or expired. The first condition
+        // is implied by both others; it bounds the index seek, so sends planned for later are never read.
         // Rows with an active lease belong to Phase A (FencedRows.AbandonExpiredAsync -> Unknown).
         _sweepIdlePendingSql = _dialect.Render(
             new SqlClaimNext(
                 t.Table,
                 [t.Id],
-                $"({t.SendStatus} IN ({pending}, {retrying}) AND {t.LeaseState} <> {active} AND ({t.UpdatedAt} <= {_dialect.ShiftByDuration(now, "AbandonmentTimeout", subtract: true)} OR ({t.ExpiresAt} IS NOT NULL AND {t.ExpiresAt} <= {now})))",
-                [t.UpdatedAt, t.Id],
+                $"({t.SendStatus} IN ({pending}, {retrying}) AND {t.LeaseState} <> {active} AND {t.DueAt} <= {now} AND ({t.DueAt} <= {_dialect.ShiftByDuration(now, "AbandonmentTimeout", subtract: true)} OR ({t.ExpiresAt} IS NOT NULL AND {t.ExpiresAt} <= {now})))",
+                [t.DueAt, t.Id],
                 $"{t.SendStatus} = {failed}, {t.LeaseState} = CASE WHEN {t.LeaseGeneration} > 0 THEN {settled} ELSE {t.LeaseState} END, {t.FailureKind} = @AbandonedKind, {t.FailureError} = @AbandonedError, {t.FailureCode} = NULL, {t.UpdatedAt} = {now}",
                 [t.Id],
-                "BatchSize"
+                "BatchSize",
+                Seek: true
             )
         );
 
@@ -227,7 +252,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             new SqlDeleteBatch(
                 t.Table,
                 [t.Id],
-                $"{t.SendStatus} IN ({sent}, {failed}, {unknown}, {denied}) AND {t.LeaseState} <> {active} AND {t.UpdatedAt} <= {_dialect.ShiftByDuration(now, "Retention", subtract: true)}",
+                $"{t.SendStatus} IN ({sent}, {failed}, {unknown}, {denied}, {cancelled}) AND {t.LeaseState} <> {active} AND {t.UpdatedAt} <= {_dialect.ShiftByDuration(now, "Retention", subtract: true)}",
                 "BatchSize"
             )
             {
@@ -330,7 +355,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                 int attemptCount;
                 RowLeaseState leaseState;
                 DateTimeOffset? leaseExpiresAt;
-                DateTimeOffset createdAt;
+                DateTimeOffset dueAt;
                 DateTimeOffset now;
 
                 await using (var lockCommand = _CreateCommand(connection, transaction, _lockByIdForClaimSql))
@@ -375,9 +400,10 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                             ? null
                             : reader.GetString(14),
                         IsCritical = reader.GetBoolean(15),
+                        ExpiresAt = expiresAt,
                         Reference = _ReadReference(reader, 16),
                     };
-                    createdAt = await reader.GetFieldValueAsync<DateTimeOffset>(18, ct).ConfigureAwait(false);
+                    dueAt = await reader.GetFieldValueAsync<DateTimeOffset>(18, ct).ConfigureAwait(false);
 
                     await reader.NextResultAsync(ct).ConfigureAwait(false);
                     await reader.ReadAsync(ct).ConfigureAwait(false);
@@ -440,6 +466,19 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     };
                 }
 
+                // A Retrying send is due since its last attempt, and its delivery waited out the back-off already.
+                if (status == NotificationSendStatus.Pending && NotificationSendSchedule.IsTooEarly(dueAt - now))
+                {
+                    return new NotificationClaimResult
+                    {
+                        Status = NotificationClaimStatus.NotDue,
+                        SendId = sendId,
+                        CurrentSendStatus = status,
+                        DueIn = dueAt - now,
+                        Key = key,
+                    };
+                }
+
                 // LeaseTakeover.AfterSweep guarantees an expired Active lease is NEVER taken over by a second worker.
                 var grant = await FencedRows
                     .GrantAsync(
@@ -494,7 +533,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     LeaseGeneration = grant.Row!.Generation,
                     AttemptCount = attemptCount + 1,
                     CurrentSendStatus = status,
-                    SinceDispatch = now - createdAt,
+                    SinceDue = now - dueAt,
                     ExpiresIn = expiresAt - now,
                     Key = key,
                     Send = send,
@@ -568,7 +607,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                             }
                         )
                         : new FencedRowWrite(
-                            Set: $"{_t.SendStatus} = @OutcomeStatus, {_t.FailureKind} = @OutcomeFailureKind, {_t.FailureError} = @OutcomeFailureError, {_t.FailureCode} = @OutcomeFailureCode, {_t.DenialReason} = @OutcomeDenialReason, {_t.UpdatedAt} = {now}",
+                            Set: $"{(isRelease ? $"{_ReleasedStatusSet("@OutcomeStatus")}, {_t.DueAt} = {now}" : $"{_t.SendStatus} = @OutcomeStatus")}, {_t.FailureKind} = @OutcomeFailureKind, {_t.FailureError} = @OutcomeFailureError, {_t.FailureCode} = @OutcomeFailureCode, {_t.DenialReason} = @OutcomeDenialReason, {_t.UpdatedAt} = {now}",
                             Bind: cmd =>
                             {
                                 _dialect.AddParameter(cmd, "OutcomeStatus", SqlColumnType.Int16, (short)targetStatus);
@@ -613,23 +652,82 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     };
                 }
 
-                var settlement = isRelease
-                    ? await FencedRows
-                        .ReleaseAsync(_leases, connection, transaction, row, write, ct)
-                        .ConfigureAwait(false)
-                    : await FencedRows
-                        .SettleAsync(_leases, connection, transaction, row, write, ct)
-                        .ConfigureAwait(false);
+                if (isRelease)
+                {
+                    return await _ReleaseAsync(connection, transaction, row, write, ct).ConfigureAwait(false);
+                }
 
-                var expected = isRelease ? LeaseSettlementStatus.Released : LeaseSettlementStatus.Settled;
+                var settlement = await FencedRows
+                    .SettleAsync(_leases, connection, transaction, row, write, ct)
+                    .ConfigureAwait(false);
 
-                return settlement == expected
+                return settlement == LeaseSettlementStatus.Settled
                     ? new NotificationOutcomeWriteResult(Applied: true)
                     : new NotificationOutcomeWriteResult(Applied: false, RefusalReason: settlement.ToString());
             },
             TimeProvider.System,
             cancellationToken
         );
+    }
+
+    public ValueTask<NotificationOutcomeWriteResult> PostponeSendAsync(
+        Guid sendId,
+        long leaseGeneration,
+        DateTimeOffset dueAt,
+        CancellationToken cancellationToken
+    )
+    {
+        var row = new FencedRow<Guid>(_leases.Name, sendId, leaseGeneration);
+        var write = new FencedRowWrite(
+            Set: $"{_ReleasedStatusSet("@PostponedStatus")}, {_t.DueAt} = @PostponedDueAt, {_t.AttemptCount} = {_t.AttemptCount} - 1, {_t.UpdatedAt} = {SqlDialectTokens.Now}",
+            Bind: cmd =>
+            {
+                _dialect.AddParameter(
+                    cmd,
+                    "PostponedStatus",
+                    SqlColumnType.Int16,
+                    (short)NotificationSendStatus.Pending
+                );
+                _dialect.AddParameter(cmd, "PostponedDueAt", SqlColumnType.Timestamp, dueAt);
+            }
+        );
+
+        return SqlAutonomousTransaction.RunAsync(
+            "notifications.postpone",
+            _storage.CreateConnection,
+            (connection, transaction, ct) => _ReleaseAsync(connection, transaction, row, write, ct),
+            TimeProvider.System,
+            cancellationToken
+        );
+    }
+
+    public async ValueTask<NotificationCancelResult> CancelAsync(
+        string tenantId,
+        NotificationReference reference,
+        IUnitOfWork? unitOfWork,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(tenantId);
+        Argument.IsNotNull(reference);
+
+        if (unitOfWork is not null)
+        {
+            var (connection, transaction) = _RequireLive(unitOfWork);
+
+            return await _CancelOnceAsync(connection, transaction, tenantId, reference, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return await SqlAutonomousTransaction
+            .RunAsync(
+                "notifications.cancel",
+                _storage.CreateConnection,
+                (connection, transaction, ct) => _CancelOnceAsync(connection, transaction, tenantId, reference, ct),
+                TimeProvider.System,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     public ValueTask<NotificationCallbackWriteResult> ApplyCallbackEventAsync(
@@ -1194,6 +1292,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     Failed = countFor(byStatus, NotificationSendStatus.Failed),
                     Unknown = countFor(byStatus, NotificationSendStatus.Unknown),
                     Denied = countFor(byStatus, NotificationSendStatus.Denied),
+                    Cancelled = countFor(byStatus, NotificationSendStatus.Cancelled),
                 };
             },
             TimeProvider.System,
@@ -1247,6 +1346,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             SqlColumnType.KeyText(NotificationFieldLimits.CallbackTokenMaxLength),
             entry.CallbackToken
         );
+        _dialect.AddParameter(command, "DueAt", SqlColumnType.Timestamp, entry.DueAt);
         _dialect.AddParameter(command, "ExpiresAt", SqlColumnType.Timestamp, entry.ExpiresAt);
         _dialect.AddParameter(
             command,
@@ -1279,6 +1379,102 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
         }
 
         return new NotificationLedgerInsertResult(Inserted: false, SendId: null);
+    }
+
+    /// <summary>
+    /// The status a release writes: the parameter's, unless the send's cancellation was asked for
+    /// meanwhile.
+    /// </summary>
+    private string _ReleasedStatusSet(string statusParameter) =>
+        $"{_t.SendStatus} = CASE WHEN {_t.CancelRequested} = {_dialect.BooleanLiteral(value: true)} THEN {NotificationLedgerTable.SendStatusLiteral(NotificationSendStatus.Cancelled)} ELSE {statusParameter} END";
+
+    private async Task<NotificationOutcomeWriteResult> _ReleaseAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        FencedRow<Guid> row,
+        FencedRowWrite write,
+        CancellationToken cancellationToken
+    )
+    {
+        var released = await FencedRows
+            .ReleaseAsync(
+                _leases,
+                connection,
+                transaction,
+                row,
+                write with
+                {
+                    Returning = [_dialect.Name("SendStatus")],
+                },
+                static (reader, _) => ValueTask.FromResult((NotificationSendStatus)reader.GetInt16(1)),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return released.Match(
+            static (status, _) =>
+                new NotificationOutcomeWriteResult(
+                    Applied: true,
+                    Cancelled: status == NotificationSendStatus.Cancelled
+                ),
+            static before => new NotificationOutcomeWriteResult(
+                Applied: false,
+                RefusalReason: before?.Status.ToString() ?? nameof(LeaseFenceStatus.Stale)
+            )
+        );
+    }
+
+    private async Task<NotificationCancelResult> _CancelOnceAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string tenantId,
+        NotificationReference reference,
+        CancellationToken cancellationToken
+    )
+    {
+        int written;
+
+        await using (var command = _CreateCommand(connection, transaction, _cancelSql))
+        {
+            _BindTenantReference(command, tenantId, reference);
+            written = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (written == 0)
+        {
+            return new NotificationCancelResult { CancelledCount = 0, InFlightCount = 0 };
+        }
+
+        await using var countCommand = _CreateCommand(connection, transaction, _countCancelRequestedSql);
+        _BindTenantReference(countCommand, tenantId, reference);
+        var inFlight = Convert.ToInt32(
+            await countCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
+            CultureInfo.InvariantCulture
+        );
+
+        return new NotificationCancelResult { CancelledCount = written - inFlight, InFlightCount = inFlight };
+    }
+
+    private void _BindTenantReference(DbCommand command, string tenantId, NotificationReference reference)
+    {
+        _dialect.AddParameter(
+            command,
+            "TenantId",
+            SqlColumnType.KeyText(NotificationFieldLimits.TenantIdMaxLength),
+            tenantId
+        );
+        _dialect.AddParameter(
+            command,
+            "ReferenceKind",
+            SqlColumnType.KeyText(NotificationFieldLimits.ReferenceKindMaxLength),
+            reference.Kind
+        );
+        _dialect.AddParameter(
+            command,
+            "ReferenceId",
+            SqlColumnType.KeyText(NotificationFieldLimits.ReferenceIdMaxLength),
+            reference.Id
+        );
     }
 
     private (DbConnection Connection, DbTransaction Transaction) _RequireLive(IUnitOfWork unitOfWork)
@@ -1557,6 +1753,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             FailureCode = reader.IsDBNull(30) ? null : reader.GetString(30),
             DeliveryFailureCode = reader.IsDBNull(31) ? null : reader.GetString(31),
             Reference = _ReadReference(reader, 32),
+            DueAt = reader.GetFieldValue<DateTimeOffset>(34),
         };
     }
 

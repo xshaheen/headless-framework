@@ -26,9 +26,10 @@ public sealed class NotificationsOptions
 
     /// <summary>
     /// Gets or sets how long an unclaimed <see cref="NotificationSendStatus.Pending"/> or
-    /// <see cref="NotificationSendStatus.Retrying"/> row may remain idle before the sweep marks it
-    /// <see cref="NotificationSendStatus.Failed"/>. Defaults to 1 hour. It must exceed the longest delay before a retry
-    /// that <see cref="MaxAttempts"/> allows, and a wait a provider asks for counts for at most half of it.
+    /// <see cref="NotificationSendStatus.Retrying"/> row may stay due before the sweep marks it
+    /// <see cref="NotificationSendStatus.Failed"/>, measured from <see cref="NotificationSendRecord.DueAt"/>, so a send
+    /// planned for a later day is not touched before then. Defaults to 1 hour. It must exceed the longest delay before
+    /// a retry that <see cref="MaxAttempts"/> allows, and a wait a provider asks for counts for at most half of it.
     /// </summary>
     public TimeSpan AbandonmentTimeout { get; set; } = TimeSpan.FromHours(1);
 
@@ -40,8 +41,9 @@ public sealed class NotificationsOptions
 
     /// <summary>
     /// Gets or sets whether <see cref="INotificationChannelPolicy"/> runs again before each send attempt, so a send
-    /// whose reason has gone since dispatch ends as <see cref="NotificationSendStatus.Denied"/>. The policy then sees
-    /// one candidate channel and no metadata. Defaults to <see langword="false"/>.
+    /// whose reason has gone since dispatch ends as <see cref="NotificationSendStatus.Denied"/>, and one that became
+    /// untimely is postponed. The policy then sees one candidate channel and no metadata. Defaults to
+    /// <see langword="false"/>.
     /// </summary>
     public bool RecheckPolicyBeforeSend { get; set; }
 
@@ -93,11 +95,11 @@ public sealed class NotificationsOptions
 
     /// <summary>
     /// Gets the opt-in retention policy for terminal send-ledger rows (<see cref="NotificationSendStatus.Sent"/>,
-    /// <see cref="NotificationSendStatus.Failed"/>, <see cref="NotificationSendStatus.Unknown"/>, and
-    /// <see cref="NotificationSendStatus.Denied"/>). Defaults to <see cref="RetentionPolicyOptions.Window"/> =
-    /// <see langword="null"/> (disabled; ledger rows are kept indefinitely). Once terminal rows are purged, their
-    /// natural keys can be dispatched again and late provider webhooks return
-    /// <see cref="NotificationCallbackOutcome.NotFound"/>.
+    /// <see cref="NotificationSendStatus.Failed"/>, <see cref="NotificationSendStatus.Unknown"/>,
+    /// <see cref="NotificationSendStatus.Denied"/>, and <see cref="NotificationSendStatus.Cancelled"/>). Defaults to
+    /// <see cref="RetentionPolicyOptions.Window"/> = <see langword="null"/> (disabled; ledger rows are kept
+    /// indefinitely). Once terminal rows are purged, their natural keys can be dispatched again and late provider
+    /// webhooks return <see cref="NotificationCallbackOutcome.NotFound"/>.
     /// </summary>
     public RetentionPolicyOptions Retention { get; } = new();
 }

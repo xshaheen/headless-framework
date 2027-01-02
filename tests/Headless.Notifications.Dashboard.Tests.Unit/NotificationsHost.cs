@@ -206,6 +206,7 @@ internal sealed class NotificationsHost : IAsyncDisposable
         NotificationReference? reference = null,
         int attemptCount = 1,
         DateTimeOffset? createdAt = null,
+        DateTimeOffset? dueAt = null,
         RowLeaseState leaseState = RowLeaseState.Settled
     )
     {
@@ -237,6 +238,7 @@ internal sealed class NotificationsHost : IAsyncDisposable
             AttemptCount = attemptCount,
             CreatedAt = created,
             UpdatedAt = created.AddSeconds(5),
+            DueAt = dueAt ?? created,
             SentAt = sendStatus == NotificationSendStatus.Sent ? created.AddSeconds(2) : null,
             DeliveredAt = deliveryStatus >= NotificationDeliveryStatus.Delivered ? created.AddSeconds(5) : null,
             LastCallbackAt = deliveryStatus > NotificationDeliveryStatus.None ? created.AddSeconds(5) : null,
@@ -398,6 +400,7 @@ internal sealed class FakeNotificationLedgerInspector : INotificationLedgerInspe
                 Failed = CountStatus(NotificationSendStatus.Failed),
                 Unknown = CountStatus(NotificationSendStatus.Unknown),
                 Denied = CountStatus(NotificationSendStatus.Denied),
+                Cancelled = CountStatus(NotificationSendStatus.Cancelled),
             }
         );
     }

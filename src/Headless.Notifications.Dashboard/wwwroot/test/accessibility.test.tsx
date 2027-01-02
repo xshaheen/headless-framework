@@ -2,7 +2,15 @@ import { screen } from '@testing-library/react'
 import { axeViolations } from '@headless/dashboard-sdk/testing/axe'
 import { restoreRealTimers } from '@headless/dashboard-sdk/testing/timers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { acmeFailedSms, acmeSentEmail, globexDeniedEmail, hostUnknownPush, now, open } from './fake-server.ts'
+import {
+  acmeCancelledEmail,
+  acmeFailedSms,
+  acmeSentEmail,
+  globexDeniedEmail,
+  hostUnknownPush,
+  now,
+  open,
+} from './fake-server.ts'
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -15,9 +23,9 @@ afterEach(async () => {
 })
 
 describe('notifications accessibility', () => {
-  const fake = { sends: [acmeSentEmail, acmeFailedSms, hostUnknownPush, globexDeniedEmail] }
+  const fake = { sends: [acmeSentEmail, acmeFailedSms, hostUnknownPush, globexDeniedEmail, acmeCancelledEmail] }
 
-  it.each(['', `?open=${encodeURIComponent(acmeFailedSms.id)}`])(
+  it.each(['', `?open=${encodeURIComponent(acmeFailedSms.id)}`, `?open=${encodeURIComponent(acmeCancelledEmail.id)}`])(
     'the list at "%s" breaks no WCAG A or AA rule axe checks',
     async (path) => {
       open(fake, { path })

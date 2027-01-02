@@ -13,7 +13,7 @@ import {
 } from '@headless/dashboard-sdk/data'
 import { useQuery, type QueryClient } from '@headless/dashboard-sdk/query'
 
-export const sendStatuses = ['Pending', 'Sent', 'Retrying', 'Failed', 'Unknown', 'Denied'] as const
+export const sendStatuses = ['Pending', 'Sent', 'Retrying', 'Failed', 'Unknown', 'Denied', 'Cancelled'] as const
 export type NotificationSendStatus = (typeof sendStatuses)[number]
 
 export const deliveryStatuses = [
@@ -50,6 +50,7 @@ export interface NotificationCounts {
   failed: NotificationCount
   unknown: NotificationCount
   denied: NotificationCount
+  cancelled: NotificationCount
   total: NotificationCount
 }
 
@@ -82,6 +83,8 @@ export interface NotificationSend {
   attemptCount: number
   createdAt: string
   updatedAt: string
+  /** When the send may go out; a retried send is due since its last attempt. */
+  dueAt: string
   sentAt: string | null
   deliveredAt: string | null
   lastCallbackAt: string | null
@@ -133,6 +136,7 @@ export function readCounts(value: unknown): NotificationCounts {
     failed: readCount(item.failed, 'failed'),
     unknown: readCount(item.unknown, 'unknown'),
     denied: readCount(item.denied, 'denied'),
+    cancelled: readCount(item.cancelled, 'cancelled'),
     total: readCount(item.total, 'total'),
   }
 }
@@ -167,6 +171,7 @@ export function readSend(value: unknown): NotificationSend {
     attemptCount: count(item.attemptCount, 'attempt count'),
     createdAt: text(item.createdAt, 'created time'),
     updatedAt: text(item.updatedAt, 'updated time'),
+    dueAt: text(item.dueAt, 'due time'),
     sentAt: optionalText(item.sentAt, 'sent time'),
     deliveredAt: optionalText(item.deliveredAt, 'delivered time'),
     lastCallbackAt: optionalText(item.lastCallbackAt, 'last callback time'),
@@ -347,6 +352,7 @@ export const sendStatusMarks: Readonly<Record<NotificationSendStatus, { tone: Da
   Failed: { tone: 'fail', label: 'Failed' },
   Unknown: { tone: 'fail', label: 'Unknown' },
   Denied: { tone: 'off', label: 'Denied' },
+  Cancelled: { tone: 'off', label: 'Cancelled' },
 }
 
 export const deliveryStatusMarks: Readonly<

@@ -60,6 +60,12 @@ public sealed record NotificationRequest
     public string? CorrelationId { get; init; }
 
     /// <summary>
+    /// Gets the earliest time the sends may go out. <see langword="null"/>, or a time that has passed, means as soon as
+    /// possible. It must be before <see cref="ExpiresAt"/>. The channel policy can move a send later, never earlier.
+    /// </summary>
+    public DateTimeOffset? SendAt { get; init; }
+
+    /// <summary>
     /// Gets an optional expiration instant after which unsent deliveries are marked failed instead of being sent.
     /// </summary>
     public DateTimeOffset? ExpiresAt { get; init; }

@@ -76,6 +76,7 @@ public sealed class NotificationJobPolicyTests : TestBase
         await delivery.EnqueueAsync(
             new NotificationDispatchMessage { SendId = Guid.NewGuid(), TenantId = tenantId },
             correlationId: null,
+            scheduledAt: null,
             unitOfWork: null,
             AbortToken
         );

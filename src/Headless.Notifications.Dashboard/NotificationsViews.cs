@@ -21,6 +21,7 @@ internal sealed record NotificationCountsView(
     NotificationCountView Failed,
     NotificationCountView Unknown,
     NotificationCountView Denied,
+    NotificationCountView Cancelled,
     NotificationCountView Total
 )
 {
@@ -32,6 +33,7 @@ internal sealed record NotificationCountsView(
             NotificationCountView.From(counts.Failed),
             NotificationCountView.From(counts.Unknown),
             NotificationCountView.From(counts.Denied),
+            NotificationCountView.From(counts.Cancelled),
             NotificationCountView.From(counts.Total)
         );
 }
@@ -67,6 +69,7 @@ internal sealed record NotificationSendView(
     int AttemptCount,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
+    DateTimeOffset DueAt,
     DateTimeOffset? SentAt,
     DateTimeOffset? DeliveredAt,
     DateTimeOffset? LastCallbackAt,
@@ -106,6 +109,7 @@ internal sealed record NotificationSendView(
             record.AttemptCount,
             record.CreatedAt,
             record.UpdatedAt,
+            record.DueAt,
             record.SentAt,
             record.DeliveredAt,
             record.LastCallbackAt,
