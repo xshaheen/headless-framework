@@ -355,7 +355,7 @@ Their error responses come from the transformers like any other operation's, so 
 | `NotNull`, `NotEmpty` | Adds the property to `required` and removes nullability (a nullable reference collapses from `oneOf: [null, $ref]` to the reference) |
 | `NotEmpty` | Also sets `minLength: 1` on strings, `minItems: 1` on arrays, or `minProperties: 1` on objects (keeping the tightest bound when combined with `Length` or `MinimumLength`) |
 | `Length`, `MinimumLength`, `MaximumLength`, `ExactLength` | `minLength`, `maxLength` |
-| `Matches` | `pattern` |
+| `Matches` | `pattern`, with the .NET anchors `\A`, `\z`, and `\Z` written as JavaScript reads them (`^`, `$`, and `(?=\n?$)`) |
 | Comparisons, `InclusiveBetween` | `minimum`, `maximum` |
 | `GreaterThan`, `LessThan`, `ExclusiveBetween` | The numeric `exclusiveMinimum`, `exclusiveMaximum`, with no `minimum` or `maximum` |
 | `EmailAddress` (ASP.NET Core-compatible mode) | `pattern: ^[^@]+@[^@]+$` |
