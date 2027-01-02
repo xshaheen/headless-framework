@@ -2989,7 +2989,7 @@ The rule does not see a validation rule held in a variable or returned by your o
 
 **Warning.** `WithParam` or `WithParams` adds a value under a literal key, and the catalog entry of the error does not declare that key under `params`. The client still receives the value, but the OpenAPI document publishes the code without it, so a typed client cannot read it. The key is compared without case.
 
-The rule knows the entry also when the catalog is in another project, and when a method you wrote in the partial class wraps the generated one. Each arm of a conditional, a `??`, or a switch expression counts on its own.
+The rule knows the entry also when the catalog is in another project, and when a method you wrote in the partial class wraps the generated one. It checks each arm of a conditional, a `??`, or a switch expression, and reports an entry that several arms create once.
 
 **Wrong**
 

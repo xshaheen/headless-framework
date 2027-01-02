@@ -110,6 +110,32 @@ public sealed class UndeclaredErrorParamAnalyzerTests : TestBase
         "order:limit_reached",
         "at"
     )]
+    [InlineData("""(late ? OrderErrors.Locked() : null)?.WithParam("at", 1)""", "order:locked", "at")]
+    [InlineData(
+        """(late switch { true => OrderErrors.Locked(), _ => null })?.WithParam("at", 1)""",
+        "order:locked",
+        "at"
+    )]
+    [InlineData(
+        """(late ? OrderErrors.LimitReached(1, "x") : null)?.WithParam("limit", 2)?.WithParam("at", 1)""",
+        "order:limit_reached",
+        "at"
+    )]
+    [InlineData(
+        """((late ? OrderErrors.LimitReached(1, "x") : null)?.WithParam("limit", 2))?.WithParam("at", 1)""",
+        "order:limit_reached",
+        "at"
+    )]
+    [InlineData(
+        """(late ? OrderErrors.LimitReached(1, "x") : OrderErrors.LimitReached(2, "y")).WithParam("at", 1)""",
+        "order:limit_reached",
+        "at"
+    )]
+    [InlineData(
+        """(late switch { true => OrderErrors.Locked(), _ => held ?? OrderErrors.Locked() }).WithParam("at", 1)""",
+        "order:locked",
+        "at"
+    )]
     public async Task should_report_a_literal_key_the_entry_does_not_declare(string expression, string code, string key)
     {
         var diagnostic = (await _AnalyzeAsync(expression)).Should().ContainSingle().Subject;
@@ -135,6 +161,21 @@ public sealed class UndeclaredErrorParamAnalyzerTests : TestBase
         );
 
         diagnostics.Should().HaveCount(2).And.OnlyContain(diagnostic => diagnostic.Id == "HF3008");
+    }
+
+    [Fact]
+    public async Task should_report_each_entry_when_the_arms_create_different_errors()
+    {
+        var diagnostics = await _AnalyzeAsync(
+            """(late ? OrderErrors.Locked() : OrderErrors.LimitReached(1, "x")).WithParam("at", 1)"""
+        );
+
+        diagnostics
+            .Select(diagnostic => diagnostic.GetMessage(CultureInfo.InvariantCulture))
+            .Should()
+            .HaveCount(2)
+            .And.ContainSingle(message => message.Contains("'order:locked'", StringComparison.Ordinal))
+            .And.ContainSingle(message => message.Contains("'order:limit_reached'", StringComparison.Ordinal));
     }
 
     [Fact]

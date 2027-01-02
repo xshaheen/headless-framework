@@ -57,9 +57,29 @@ public sealed class UndeclaredErrorParamAnalyzer : DiagnosticAnalyzer
             return;
         }
 
+        // Two arms can create the same entry, which is still one mistake.
+        var codes = _FindCodes(error, extensions).Distinct<IFieldSymbol>(SymbolEqualityComparer.Default).ToArray();
+
         foreach (var key in _FindLiteralKeys(call))
         {
-            _Report(context, error, key, extensions, declaredParams);
+            foreach (var code in codes)
+            {
+                if (
+                    key.ConstantValue.Value is string name
+                    && _FindDeclaredNames(code, declaredParams) is { } names
+                    && !names.Contains(name, StringComparer.OrdinalIgnoreCase)
+                )
+                {
+                    context.ReportDiagnostic(
+                        Diagnostic.Create(
+                            DiagnosticDescriptors.UndeclaredErrorParam,
+                            key.Syntax.GetLocation(),
+                            code.ConstantValue,
+                            name
+                        )
+                    );
+                }
+            }
         }
     }
 
@@ -113,15 +133,9 @@ public sealed class UndeclaredErrorParamAnalyzer : DiagnosticAnalyzer
     /// Walks from the error to the catalog method that created it, once per arm of a conditional, a <c>??</c>, or a
     /// switch expression.
     /// </summary>
-    private static void _Report(
-        OperationAnalysisContext context,
-        IOperation error,
-        ILiteralOperation key,
-        INamedTypeSymbol extensions,
-        INamedTypeSymbol declaredParams
-    )
+    private static IEnumerable<IFieldSymbol> _FindCodes(IOperation? error, INamedTypeSymbol extensions)
     {
-        while (true)
+        while (error is not null)
         {
             switch (_Unwrap(error))
             {
@@ -129,53 +143,72 @@ public sealed class UndeclaredErrorParamAnalyzer : DiagnosticAnalyzer
                     error = copy.Operand;
                     continue;
 
-                case IConditionalOperation { WhenFalse: { } whenFalse } conditional:
-                    _Report(context, conditional.WhenTrue, key, extensions, declaredParams);
-                    error = whenFalse;
+                case IConditionalAccessOperation access:
+                    error = access.WhenNotNull;
+                    continue;
+
+                case IConditionalAccessInstanceOperation instance:
+                    error = _FindReceiver(instance);
+                    continue;
+
+                case IConditionalOperation conditional:
+                    foreach (var code in _FindCodes(conditional.WhenTrue, extensions))
+                    {
+                        yield return code;
+                    }
+
+                    error = conditional.WhenFalse;
                     continue;
 
                 case ICoalesceOperation coalesce:
-                    _Report(context, coalesce.Value, key, extensions, declaredParams);
+                    foreach (var code in _FindCodes(coalesce.Value, extensions))
+                    {
+                        yield return code;
+                    }
+
                     error = coalesce.WhenNull;
                     continue;
 
                 case ISwitchExpressionOperation choice:
-                    foreach (var arm in choice.Arms)
+                    foreach (var code in choice.Arms.SelectMany(arm => _FindCodes(arm.Value, extensions)))
                     {
-                        _Report(context, arm.Value, key, extensions, declaredParams);
+                        yield return code;
                     }
 
-                    return;
+                    yield break;
 
                 case IInvocationOperation chained
                     when _AddsParams(chained, extensions) && _FindArgument(chained, "error") is { } inner:
                     error = inner;
                     continue;
 
-                case IInvocationOperation created:
-                    if (
-                        key.ConstantValue.Value is string name
-                        && _FindCode(created.TargetMethod) is { } code
-                        && _FindDeclaredNames(code, declaredParams) is { } names
-                        && !names.Contains(name, StringComparer.OrdinalIgnoreCase)
-                    )
-                    {
-                        context.ReportDiagnostic(
-                            Diagnostic.Create(
-                                DiagnosticDescriptors.UndeclaredErrorParam,
-                                key.Syntax.GetLocation(),
-                                code.ConstantValue,
-                                name
-                            )
-                        );
-                    }
-
-                    return;
+                case IInvocationOperation created when _FindCode(created.TargetMethod) is { } code:
+                    yield return code;
+                    yield break;
 
                 default:
-                    return;
+                    yield break;
             }
         }
+    }
+
+    /// <summary>The value before the <c>?.</c> that <paramref name="instance"/> stands for.</summary>
+    private static IOperation? _FindReceiver(IConditionalAccessInstanceOperation instance)
+    {
+        IOperation child = instance;
+
+        while (child.Parent is { } parent)
+        {
+            // In a?.B()?.C(), the a of B() sits in the receiver of the inner access, so that access is not its own.
+            if (parent is IConditionalAccessOperation access && ReferenceEquals(access.WhenNotNull, child))
+            {
+                return access.Operation;
+            }
+
+            child = parent;
+        }
+
+        return null;
     }
 
     /// <summary>The code of the catalog entry that <paramref name="method"/> creates.</summary>
