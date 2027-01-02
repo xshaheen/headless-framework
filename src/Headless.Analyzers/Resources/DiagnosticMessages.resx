@@ -48,6 +48,15 @@
   <data name="LoneValidationRuleDescription" xml:space="preserve">
     <value>An error the catalog files under validation is a rule. A validator attaches it to the property it checks. Code that returns or throws the rule itself answers 422 with nothing that tells the client which field to correct. Name the field with Error.Validation, or attach the rule to a validator with WithError.</value>
   </data>
+  <data name="UndeclaredErrorParamTitle" xml:space="preserve">
+    <value>Error param not declared in the catalog</value>
+  </data>
+  <data name="UndeclaredErrorParamMessage" xml:space="preserve">
+    <value>The catalog entry of '{0}' does not declare the param '{1}', so the OpenAPI document leaves it out and a typed client cannot read it; add "@{1}": "&lt;type&gt;" to the "params" of that entry, and pass the value to the generated method</value>
+  </data>
+  <data name="UndeclaredErrorParamDescription" xml:space="preserve">
+    <value>Every value in the Params of a catalog error is part of the contract with its clients, so the catalog declares its name and type. WithParam and WithParams accept any name. Declare the value in the entry and the generated method takes it as a typed argument.</value>
+  </data>
   <data name="RawResultEndpointTitle" xml:space="preserve">
     <value>Endpoint returns a raw Result</value>
   </data>

@@ -17,6 +17,51 @@ public sealed class WireOnlyErrorParamsTests : TestBase
     private const string _ArPath = "/proj/Orders.ar.res.json";
     private const string _ArEgPath = "/proj/Orders.ar-EG.res.json";
 
+    [Theory]
+    [InlineData("OrderErrors+Codes", "Captured", "limit,owner,note,extra")]
+    [InlineData("OrderErrors+Codes", "TooMany", "count")]
+    [InlineData("OrderErrors+Codes", "Plain", "")]
+    [InlineData("OrderErrors+Codes", "Bare", "")]
+    [InlineData("OrderErrors+Codes+Payment", "Declined", "reason")]
+    [InlineData("OrderMessages+Codes", "Shipped", null)]
+    public void should_name_the_declared_params_on_each_error_code(string type, string name, string? expected)
+    {
+        const string json = """
+            {
+              "name": "Order",
+              "prefix": "order",
+              "namespace": "DeclaredDemo",
+              "errors": {
+                "conflict": {
+                  "captured": "The limit is {@limit}.",
+                  "@captured": {
+                    "params": { "@limit": "int", "@owner": "string", "@note": "string?", "@extra": "any" }
+                  },
+                  "too_many": { "$plural": "@count", "one": "One order.", "other": "{count} orders." },
+                  "plain": "The total is {amount}.",
+                  "bare": "The order is closed."
+                },
+                "payment": {
+                  "conflict": {
+                    "declined": "Declined.",
+                    "@declined": { "params": { "@Reason": "string" } }
+                  }
+                }
+              },
+              "messages": { "shipped": "The order is on its way." }
+            }
+            """;
+
+        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad(additionalFiles: [(_EnPath, json)]);
+
+        var declared = loaded
+            .Assembly.GetType($"DeclaredDemo.{type}", throwOnError: true)!
+            .GetField(name)!
+            .GetCustomAttribute<ResourceCatalogParamsAttribute>();
+
+        (declared is null ? null : string.Join(',', declared.Names)).Should().Be(expected);
+    }
+
     [Fact]
     public void should_generate_typed_wire_only_params_without_interpolating_them_into_message()
     {

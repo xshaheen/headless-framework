@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using Headless.Checks;
 
@@ -172,6 +173,30 @@ public sealed class ResourceCatalogAttribute(
 
         return catalogType;
     }
+}
+
+/// <summary>
+/// Names the parameters that the catalog entry of an error code declares. <c>Headless.Resources.Generator</c> writes it
+/// on every generated error code, and with no name when the entry declares none.
+/// </summary>
+/// <remarks>
+/// The build rule HF3008 reads it, also from a compiled reference, which has no catalog file to look at. A code without
+/// it has unknown parameters, so the rule says nothing about that code.
+/// </remarks>
+[AttributeUsage(AttributeTargets.Field, AllowMultiple = false, Inherited = false)]
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed class ResourceCatalogParamsAttribute : Attribute
+{
+    /// <summary>Names the declared parameters of an error code.</summary>
+    /// <param name="names">The camelCase keys in <see cref="Error.Params"/>, or none.</param>
+    public ResourceCatalogParamsAttribute(params string[] names)
+    {
+        Argument.IsNotNull(names);
+        Names = names;
+    }
+
+    /// <summary>The camelCase keys in <see cref="Error.Params"/>, or empty when the entry declares none.</summary>
+    public IReadOnlyList<string> Names { get; }
 }
 
 /// <summary>

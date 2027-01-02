@@ -433,7 +433,7 @@ internal static class CatalogEmitter
             sb.AppendSummary($"Machine-readable wire codes for <see cref=\"{section.ClassName}\"/>.");
             sb.AppendLine("public static partial class Codes");
             sb.OpenBracket();
-            _EmitCodesNode(sb, section.Root);
+            _EmitCodesNode(sb, section.Kind, section.Root);
             sb.CloseBracket();
             sb.NewLine();
         }
@@ -451,7 +451,7 @@ internal static class CatalogEmitter
         sb.CloseBracket();
     }
 
-    private static void _EmitCodesNode(SourceCodeBuilder sb, CatalogNodeModel node)
+    private static void _EmitCodesNode(SourceCodeBuilder sb, CatalogSectionKind kind, CatalogNodeModel node)
     {
         var first = true;
 
@@ -476,6 +476,17 @@ internal static class CatalogEmitter
             {
                 sb.AppendSummary($"Wire code <c>{_EscapeXml(entry.WireCode)}</c>: {_EscapeXml(entry.NeutralSummary)}");
             }
+
+            if (kind is CatalogSectionKind.Errors)
+            {
+                var names = entry
+                    .Parameters.Where(static parameter => parameter.IsParam)
+                    .Select(static parameter => SymbolDisplay.FormatLiteral(parameter.Name, quote: true));
+                sb.AppendLine(
+                    $"[global::Headless.Primitives.ResourceCatalogParamsAttribute({string.Join(", ", names)})]"
+                );
+            }
+
             var constNew = _SystemObjectMembers.Contains(entry.MemberName) ? "new " : string.Empty;
             sb.AppendLine(
                 $"public {constNew}const string {entry.MemberName} = {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)};"
@@ -493,7 +504,7 @@ internal static class CatalogEmitter
             var classNew = _SystemObjectMembers.Contains(child.Name) ? "new " : string.Empty;
             sb.AppendLine($"public {classNew}static partial class {child.Name}");
             sb.OpenBracket();
-            _EmitCodesNode(sb, child);
+            _EmitCodesNode(sb, kind, child);
             sb.CloseBracket();
             first = false;
         }

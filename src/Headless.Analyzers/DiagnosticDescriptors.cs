@@ -73,6 +73,18 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor UndeclaredErrorParam = new(
+        "HF3008",
+        _Resource("UndeclaredErrorParamTitle"),
+        _Resource("UndeclaredErrorParamMessage"),
+        _Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: _Resource("UndeclaredErrorParamDescription"),
+        helpLinkUri: _HelpLinkBase + "hf3008",
+        customTags: _CustomTags
+    );
+
     public static readonly DiagnosticDescriptor RawResultEndpoint = new(
         "HE004",
         _Resource("RawResultEndpointTitle"),

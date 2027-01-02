@@ -18,8 +18,6 @@ namespace Headless.Analyzers;
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class LoneValidationRuleAnalyzer : DiagnosticAnalyzer
 {
-    private const string _CatalogGenerator = "Headless.Resources.Generator";
-
     // What a Result, a Result<T>, or a throw takes an error through.
     private static readonly string[] _AnswerNames =
     [
@@ -169,41 +167,7 @@ public sealed class LoneValidationRuleAnalyzer : DiagnosticAnalyzer
     {
         return method.IsStatic
             && SymbolEqualityComparer.Default.Equals(method.ReturnType, rule)
-            && _FindCodes(method.ContainingType) is { } codes
+            && ErrorCatalogCodes.Find(method.ContainingType) is { } codes
             && !codes.GetMembers(method.Name).IsEmpty;
-    }
-
-    /// <summary>
-    /// The class that declares the codes of <paramref name="section"/>: <c>Catalog.Codes</c>, or
-    /// <c>Catalog.Codes.Section</c>. Every entry has a code there under its own name. A method added by hand to the
-    /// partial class has none, and it can return a set that names its fields.
-    /// </summary>
-    private static INamedTypeSymbol? _FindCodes(INamedTypeSymbol? section)
-    {
-        if (section is null)
-        {
-            return null;
-        }
-
-        // The generator marks the outermost class of a catalog.
-        foreach (var attribute in section.GetAttributes())
-        {
-            if (
-                attribute is { AttributeClass.Name: "GeneratedCodeAttribute", ConstructorArguments.Length: > 0 }
-                && attribute.ConstructorArguments[0].Value is _CatalogGenerator
-            )
-            {
-                return _FindNested(section, "Codes");
-            }
-        }
-
-        return _FindCodes(section.ContainingType) is { } parent ? _FindNested(parent, section.Name) : null;
-    }
-
-    private static INamedTypeSymbol? _FindNested(INamedTypeSymbol type, string name)
-    {
-        var nested = type.GetTypeMembers(name);
-
-        return nested.IsEmpty ? null : nested[0];
     }
 }

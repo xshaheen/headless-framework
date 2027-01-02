@@ -17,11 +17,13 @@ public static partial class OrderErrors
     public static partial class Codes
     {
         /// <summary>Wire code <c>order:already_cancelled</c>: Order is already cancelled.</summary>
+        [global::Headless.Primitives.ResourceCatalogParamsAttribute()]
         public const string AlreadyCancelled = "order:already_cancelled";
 
         public static partial class Payment
         {
             /// <summary>Wire code <c>order:payment:retry_limit_exceeded</c>: Too many attempts ({@maxAttempts}). Try again in {wait}.</summary>
+            [global::Headless.Primitives.ResourceCatalogParamsAttribute("maxAttempts")]
             public const string RetryLimitExceeded = "order:payment:retry_limit_exceeded";
         }
     }

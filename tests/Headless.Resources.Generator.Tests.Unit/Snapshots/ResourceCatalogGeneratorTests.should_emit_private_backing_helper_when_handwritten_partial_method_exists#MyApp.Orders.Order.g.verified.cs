@@ -19,6 +19,7 @@ public static partial class OrderErrors
         public static partial class Payment
         {
             /// <summary>Wire code <c>order:payment:retry_limit_exceeded</c>: Too many attempts ({@maxAttempts}). Try again in {wait}.</summary>
+            [global::Headless.Primitives.ResourceCatalogParamsAttribute("maxAttempts")]
             public const string RetryLimitExceeded = "order:payment:retry_limit_exceeded";
         }
     }
