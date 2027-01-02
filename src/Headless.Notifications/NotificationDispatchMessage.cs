@@ -45,10 +45,22 @@ internal sealed class NotificationRetryableSendException(
 }
 
 /// <summary>
+/// Internal signal thrown by <see cref="NotificationSendExecutor"/> when the ledger could not be asked for the send, or
+/// the send could not be queued for its due time. No provider call was made, and ending the delivery here would strand
+/// the send until the abandonment sweep fails it.
+/// </summary>
+internal sealed class NotificationSendNotStartedException(Guid sendId, string step, Exception innerException)
+    : InvalidOperationException(
+        $"Notification send '{sendId}' did not start: {step} failed. The delivery tries again.",
+        innerException
+    );
+
+/// <summary>
 /// Failure policy shared by the Messaging consumer and the job that deliver a send: retries only explicit pre-send
-/// retryable outcomes or pre-send cancellations (<see cref="OperationCanceledException"/>) and never blindly retries
-/// unknown or terminal errors. The delayed retry budget covers the maximum validated
-/// <see cref="NotificationsOptions.MaxAttempts"/> (20) so the executor's attempt cap is always the binding limit.
+/// retryable outcomes, attempts that never started, or pre-send cancellations
+/// (<see cref="OperationCanceledException"/>) and never blindly retries unknown or terminal errors. The delayed retry
+/// budget covers the maximum validated <see cref="NotificationsOptions.MaxAttempts"/> (20) so the executor's attempt
+/// cap is always the binding limit.
 /// </summary>
 public sealed class NotificationDispatchFailurePolicy : FailurePolicy
 {
@@ -56,7 +68,14 @@ public sealed class NotificationDispatchFailurePolicy : FailurePolicy
         policy
             .Immediate(retries: 1)
             .Delayed(retries: 19, initialDelay: TimeSpan.FromSeconds(30), maxDelay: TimeSpan.FromMinutes(15))
-            .FailWhen(static ex => ex is not (NotificationRetryableSendException or OperationCanceledException));
+            .FailWhen(static ex =>
+                ex
+                    is not (
+                        NotificationRetryableSendException
+                        or NotificationSendNotStartedException
+                        or OperationCanceledException
+                    )
+            );
 }
 
 /// <summary>Executes each send delivered through the Messaging queue lane.</summary>
@@ -98,7 +117,7 @@ internal sealed class NotificationDispatchJob(NotificationSendExecutor executor)
     {
         Argument.IsNotNull(context);
 
-        await executor.ExecuteAsync(context.Request, cancellationToken).ConfigureAwait(false);
+        await executor.ExecuteAsync(context.Request, context.CorrelationId, cancellationToken).ConfigureAwait(false);
 
         return Result.Success;
     }

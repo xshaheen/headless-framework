@@ -132,6 +132,12 @@ public sealed record NotificationSendRecord
     /// <summary>Gets when the most recent delivery-status callback was recorded.</summary>
     public DateTimeOffset? LastCallbackAt { get; init; }
 
+    /// <summary>
+    /// Gets when a waiting send may go out at the earliest: the later of its dispatch, the time the request asked for,
+    /// and the time the channel policy postponed it to. A refused attempt moves it to the time of the refusal.
+    /// </summary>
+    public required DateTimeOffset DueAt { get; init; }
+
     /// <summary>Gets the optional send expiration instant.</summary>
     public DateTimeOffset? ExpiresAt { get; init; }
 
@@ -276,10 +282,19 @@ public sealed record NotificationLedgerCounts
     /// <summary>Gets the count of <see cref="NotificationSendStatus.Denied"/> rows.</summary>
     public required NotificationLedgerCount Denied { get; init; }
 
+    /// <summary>Gets the count of <see cref="NotificationSendStatus.Cancelled"/> rows.</summary>
+    public required NotificationLedgerCount Cancelled { get; init; }
+
     /// <summary>Gets the total across all statuses, capped when any component is capped.</summary>
     public NotificationLedgerCount Total =>
         new(
-            Pending.Count + Sent.Count + Retrying.Count + Failed.Count + Unknown.Count + Denied.Count,
-            Pending.Capped || Sent.Capped || Retrying.Capped || Failed.Capped || Unknown.Capped || Denied.Capped
+            Pending.Count + Sent.Count + Retrying.Count + Failed.Count + Unknown.Count + Denied.Count + Cancelled.Count,
+            Pending.Capped
+                || Sent.Capped
+                || Retrying.Capped
+                || Failed.Capped
+                || Unknown.Capped
+                || Denied.Capped
+                || Cancelled.Capped
         );
 }

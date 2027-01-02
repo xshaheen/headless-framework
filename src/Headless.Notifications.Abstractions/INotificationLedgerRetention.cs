@@ -6,9 +6,9 @@ namespace Headless.Notifications;
 
 /// <summary>
 /// Purges expired terminal notification send-ledger rows (<see cref="NotificationSendStatus.Sent"/>,
-/// <see cref="NotificationSendStatus.Failed"/>, <see cref="NotificationSendStatus.Unknown"/>, and
-/// <see cref="NotificationSendStatus.Denied"/>) in bounded batches while leaving pending, retrying, and actively
-/// leased rows untouched.
+/// <see cref="NotificationSendStatus.Failed"/>, <see cref="NotificationSendStatus.Unknown"/>,
+/// <see cref="NotificationSendStatus.Denied"/>, and <see cref="NotificationSendStatus.Cancelled"/>) in bounded batches
+/// while leaving pending, retrying, and actively leased rows untouched.
 /// </summary>
 /// <remarks>
 /// Purging terminal rows removes their natural-key deduplication entries and callback correlation tokens, so

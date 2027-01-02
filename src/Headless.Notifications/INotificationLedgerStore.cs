@@ -29,7 +29,8 @@ internal interface INotificationLedgerStore
 
     /// <summary>
     /// Claims a <c>Pending</c> or <c>Retrying</c> row with a <c>FencedRows</c> (<c>LeaseTakeover.AfterSweep</c>)
-    /// lease and increments <c>AttemptCount</c> before the provider call begins.
+    /// lease and increments <c>AttemptCount</c> before the provider call begins. A <c>Pending</c> row that is not due
+    /// is left as it is (<see cref="NotificationClaimStatus.NotDue"/>).
     /// </summary>
     ValueTask<NotificationClaimResult> ClaimForSendAsync(
         Guid sendId,
@@ -40,7 +41,8 @@ internal interface INotificationLedgerStore
 
     /// <summary>
     /// Records a fenced send outcome (<c>Sent</c>, <c>Retrying</c>, <c>Failed</c>, <c>Unknown</c>, or <c>Denied</c>) for
-    /// <paramref name="leaseGeneration"/>, and raises <paramref name="failure"/> in the same write.
+    /// <paramref name="leaseGeneration"/>, and raises <paramref name="failure"/> in the same write. A release for a
+    /// retry ends as <c>Cancelled</c> when the send's cancellation was asked for while it was held.
     /// </summary>
     ValueTask<NotificationOutcomeWriteResult> CompleteSendAsync(
         Guid sendId,
@@ -48,6 +50,30 @@ internal interface INotificationLedgerStore
         NotificationChannelSendResult result,
         bool canRetry,
         NotificationFailureMark? failure,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Gives the lease of <paramref name="leaseGeneration"/> back before the provider call and lets the send go out at
+    /// <paramref name="dueAt"/>: the row becomes <c>Pending</c> and the attempt does not count. A send whose
+    /// cancellation was asked for while it was held becomes <c>Cancelled</c> instead.
+    /// </summary>
+    ValueTask<NotificationOutcomeWriteResult> PostponeSendAsync(
+        Guid sendId,
+        long leaseGeneration,
+        DateTimeOffset dueAt,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Cancels every waiting send of <paramref name="reference"/> in <paramref name="tenantId"/>. A send that an
+    /// attempt holds keeps its status and records the request, which the attempt reads when it gives the send back
+    /// unsent. Runs inside <paramref name="unitOfWork"/> when non-null, or in its own transaction when null.
+    /// </summary>
+    ValueTask<NotificationCancelResult> CancelAsync(
+        string tenantId,
+        NotificationReference reference,
+        IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     );
 
@@ -82,8 +108,9 @@ internal interface INotificationLedgerStore
     );
 
     /// <summary>
-    /// Runs one bounded sweep pass: abandons expired active leases as <c>Unknown</c>, and marks abandoned unclaimed
-    /// or expired <c>Pending</c>/<c>Retrying</c> rows as <c>Failed</c>.
+    /// Runs one bounded sweep pass: abandons expired active leases as <c>Unknown</c>, and marks unclaimed
+    /// <c>Pending</c>/<c>Retrying</c> rows as <c>Failed</c> once they expired or stayed due for
+    /// <paramref name="abandonmentTimeout"/>. A row that is not due yet is never touched.
     /// </summary>
     ValueTask<NotificationSweepResult> SweepAbandonedAsync(
         TimeSpan abandonmentTimeout,
@@ -92,8 +119,9 @@ internal interface INotificationLedgerStore
     );
 
     /// <summary>
-    /// Deletes up to <paramref name="batchSize"/> terminal (<c>Sent</c>, <c>Failed</c>, <c>Unknown</c>, <c>Denied</c>),
-    /// non-leased rows whose <c>UpdatedAt</c> is older than <paramref name="retentionWindow"/> on the store clock.
+    /// Deletes up to <paramref name="batchSize"/> terminal (<c>Sent</c>, <c>Failed</c>, <c>Unknown</c>, <c>Denied</c>,
+    /// <c>Cancelled</c>), non-leased rows whose <c>UpdatedAt</c> is older than <paramref name="retentionWindow"/> on
+    /// the store clock.
     /// </summary>
     ValueTask<int> PurgeTerminalAsync(TimeSpan retentionWindow, int batchSize, CancellationToken cancellationToken);
 
@@ -134,6 +162,9 @@ internal sealed record NotificationLedgerInsertRequest
 
     public string? CallbackToken { get; init; }
 
+    /// <summary>When the send may go out, or <see langword="null"/> for now by the store's own clock.</summary>
+    public DateTimeOffset? DueAt { get; init; }
+
     public DateTimeOffset? ExpiresAt { get; init; }
 
     public NotificationReference? Reference { get; init; }
@@ -151,6 +182,7 @@ internal enum NotificationClaimStatus
     ExpiredLease = 4,
     ExpiredBeforeSend = 5,
     NotFound = 6,
+    NotDue = 7,
 }
 
 /// <summary>Outcome of attempting to claim a ledger row for a provider send.</summary>
@@ -167,10 +199,16 @@ internal sealed record NotificationClaimResult
     public NotificationSendStatus CurrentSendStatus { get; init; }
 
     /// <summary>
-    /// How long ago the send was dispatched, by the store's own clock; set when <see cref="Status"/> is
+    /// How long ago the send became due, by the store's own clock; set when <see cref="Status"/> is
     /// <see cref="NotificationClaimStatus.Claimed"/>.
     /// </summary>
-    public TimeSpan SinceDispatch { get; init; }
+    public TimeSpan SinceDue { get; init; }
+
+    /// <summary>
+    /// How long until the send is due, by the store's own clock; set when <see cref="Status"/> is
+    /// <see cref="NotificationClaimStatus.NotDue"/>.
+    /// </summary>
+    public TimeSpan DueIn { get; init; }
 
     /// <summary>
     /// How long the send has left before it expires, by the store's own clock, or <see langword="null"/> when it never
@@ -204,11 +242,22 @@ internal sealed record NotificationClaimedSend
 
     public required bool IsCritical { get; init; }
 
+    public DateTimeOffset? ExpiresAt { get; init; }
+
     public NotificationReference? Reference { get; init; }
 }
 
 /// <summary>Outcome of writing a fenced send completion back to the ledger.</summary>
-internal readonly record struct NotificationOutcomeWriteResult(bool Applied, string? RefusalReason = null);
+/// <param name="Applied">Whether the lease still held, so the write landed.</param>
+/// <param name="RefusalReason">Why the write was refused.</param>
+/// <param name="Cancelled">
+/// <see langword="true"/> when the attempt gave the send back unsent and a cancellation asked for meanwhile ended it.
+/// </param>
+internal readonly record struct NotificationOutcomeWriteResult(
+    bool Applied,
+    string? RefusalReason = null,
+    bool Cancelled = false
+);
 
 /// <summary>Outcome of applying one callback event.</summary>
 /// <param name="Item">What the caller and the observers see.</param>

@@ -13,12 +13,13 @@ namespace Headless.Notifications;
 
 /// <summary>
 /// Executes one claimed notification send: acquires a <c>FencedRows</c> (<c>LeaseTakeover.AfterSweep</c>) lease,
-/// rechecks the policy when asked, resolves the destination, renders the payload, invokes the matching
-/// <see cref="INotificationChannelSender"/> without holding a database connection, and commits the
-/// generation-fenced outcome back to the ledger.
+/// queues a send that is not due for its time, rechecks the policy when asked, resolves the destination, renders the
+/// payload, invokes the matching <see cref="INotificationChannelSender"/> without holding a database connection, and
+/// commits the generation-fenced outcome back to the ledger.
 /// </summary>
 internal sealed class NotificationSendExecutor(
     INotificationLedgerStore store,
+    INotificationDelivery delivery,
     IServiceScopeFactory scopeFactory,
     NotificationFailureQueue failures,
     NotificationRequestResolver resolver,
@@ -33,12 +34,27 @@ internal sealed class NotificationSendExecutor(
     private const string _ChannelNotSelectedReason = "channel_not_selected";
     private const string _RecipientNotFoundReason = "recipient_not_found";
     private const string _MissingDestinationReason = "missing_destination";
+    private const string _StaleLeaseReason = "stale_lease";
 
     // Bounded budget for settling Unknown/Retrying when the caller's token was already cancelled mid-flight, so the
     // ledger records the outcome immediately instead of waiting for the abandonment sweep.
     private static readonly TimeSpan _SettlementShutdownBudget = TimeSpan.FromSeconds(5);
 
-    public async ValueTask ExecuteAsync(NotificationDispatchMessage message, CancellationToken cancellationToken)
+    public ValueTask ExecuteAsync(NotificationDispatchMessage message, CancellationToken cancellationToken)
+    {
+        return ExecuteAsync(message, correlationId: null, cancellationToken);
+    }
+
+    /// <param name="message">The delivery.</param>
+    /// <param name="correlationId">
+    /// The delivery's correlation identifier, for a lane that does not carry it over when the send is queued again.
+    /// </param>
+    /// <param name="cancellationToken">Token used to cancel the operation.</param>
+    public async ValueTask ExecuteAsync(
+        NotificationDispatchMessage message,
+        string? correlationId,
+        CancellationToken cancellationToken
+    )
     {
         Argument.IsNotNull(message);
 
@@ -49,9 +65,7 @@ internal sealed class NotificationSendExecutor(
         var holder = resolver.ResolveAttemptLeaseHolder(guidGenerator);
 
         var lease = new LeaseWindow(Stopwatch.GetTimestamp(), timeProvider.GetUtcNow(), leaseDuration);
-        var claim = await store
-            .ClaimForSendAsync(message.SendId, leaseDuration, holder, cancellationToken)
-            .ConfigureAwait(false);
+        var claim = await _ClaimAsync(message.SendId, leaseDuration, holder, cancellationToken).ConfigureAwait(false);
 
         var claimedAt = Stopwatch.GetTimestamp();
         var channel = claim.Key?.Channel ?? string.Empty;
@@ -92,6 +106,15 @@ internal sealed class NotificationSendExecutor(
 
             case NotificationClaimStatus.NotFound:
                 logger.LogSendRowNotFound(message.SendId);
+                return;
+
+            case NotificationClaimStatus.NotDue:
+                // The store's clock judged the delivery early, so the wait counts from now: under a host clock that
+                // runs ahead, the due time itself may already have passed here and the delivery would come straight
+                // back.
+                var arriveAt = timeProvider.GetUtcNow() + claim.DueIn;
+                await _RequeueAsync(message, correlationId, arriveAt, cancellationToken).ConfigureAwait(false);
+                logger.LogSendQueuedForDueTime(message.SendId, channel, arriveAt);
                 return;
 
             case NotificationClaimStatus.Claimed:
@@ -159,9 +182,16 @@ internal sealed class NotificationSendExecutor(
             );
         }
 
+        if (prepared.PostponedUntil is { } postponedUntil)
+        {
+            await _PostponeAsync(message, correlationId, claim, lease, send, postponedUntil, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
         if (prepared.Stopped is { } stopped)
         {
-            await _SettleAsync(message.SendId, claim, lease, send, stopped, sinceDispatch: null, cancellationToken)
+            await _SettleAsync(message.SendId, claim, lease, send, stopped, sinceDue: null, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -196,13 +226,108 @@ internal sealed class NotificationSendExecutor(
         }
 
         // Taken before the ledger write, which can wait out a database outage long after the provider answered.
-        TimeSpan? sinceDispatch =
+        TimeSpan? sinceDue =
             sendResult.Outcome == NotificationChannelSendOutcome.Sent
-                ? claim.SinceDispatch + Stopwatch.GetElapsedTime(claimedAt)
+                ? claim.SinceDue + Stopwatch.GetElapsedTime(claimedAt)
                 : null;
 
-        await _SettleAsync(message.SendId, claim, lease, send, sendResult, sinceDispatch, cancellationToken)
+        await _SettleAsync(message.SendId, claim, lease, send, sendResult, sinceDue, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private async ValueTask<NotificationClaimResult> _ClaimAsync(
+        Guid sendId,
+        TimeSpan leaseDuration,
+        string holder,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await store
+                .ClaimForSendAsync(sendId, leaseDuration, holder, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Drivers often report a cancelled call as their own exception.
+            cancellationToken.ThrowIfCancellationRequested();
+
+            throw new NotificationSendNotStartedException(sendId, "claiming it in the ledger", ex);
+        }
+    }
+
+    private async ValueTask _RequeueAsync(
+        NotificationDispatchMessage message,
+        string? correlationId,
+        DateTimeOffset scheduledAt,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await delivery.RequeueAsync(message, correlationId, scheduledAt, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            throw new NotificationSendNotStartedException(message.SendId, "queueing it for its due time", ex);
+        }
+    }
+
+    /// <summary>
+    /// Gives the send back before the provider call and queues it for <paramref name="dueAt"/>. The ledger comes first:
+    /// if the process dies in between, this delivery comes back, finds the send not due, and queues it then.
+    /// </summary>
+    private async ValueTask _PostponeAsync(
+        NotificationDispatchMessage message,
+        string? correlationId,
+        NotificationClaimResult claim,
+        LeaseWindow lease,
+        NotificationClaimedSend send,
+        DateTimeOffset dueAt,
+        CancellationToken cancellationToken
+    )
+    {
+        using var settlement = new CancellationTokenSource();
+        await using var budget = _StartSettlement(settlement, cancellationToken).ConfigureAwait(false);
+        NotificationOutcomeWriteResult written;
+
+        try
+        {
+            (written, _) = await _WriteWhileLeasedAsync(
+                    message.SendId,
+                    send.Key.Channel,
+                    lease,
+                    ct => store.PostponeSendAsync(message.SendId, claim.LeaseGeneration, dueAt, ct),
+                    settlement,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // The write may have landed without its answer, and then only another delivery queues the send.
+            throw new NotificationSendNotStartedException(message.SendId, "postponing it in the ledger", ex);
+        }
+
+        if (written.Cancelled)
+        {
+            logger.LogHeldSendCancelled(message.SendId, send.Key.Channel);
+            return;
+        }
+
+        if (!written.Applied)
+        {
+            logger.LogOutcomeWriteRefused(message.SendId, send.Key.Channel, written.RefusalReason ?? _StaleLeaseReason);
+            return;
+        }
+
+        await _RequeueAsync(message, correlationId, dueAt, settlement.Token).ConfigureAwait(false);
+        logger.LogSendPostponed(message.SendId, send.Key.Channel, dueAt);
     }
 
     /// <summary>
@@ -273,6 +398,23 @@ internal sealed class NotificationSendExecutor(
                 return PreparedSend.Stop(
                     NotificationChannelSendResult.Deny(decision?.DenialReason ?? _ChannelNotSelectedReason)
                 );
+            }
+
+            var now = timeProvider.GetUtcNow();
+
+            if (decision.PostponedUntil is { } until && until > now)
+            {
+                if (until >= send.ExpiresAt)
+                {
+                    return PreparedSend.Stop(
+                        NotificationChannelSendResult.Deny(NotificationSendSchedule.PostponedPastExpiryReason)
+                    );
+                }
+
+                if (NotificationSendSchedule.IsTooEarly(until - now))
+                {
+                    return PreparedSend.Postpone(until);
+                }
             }
         }
 
@@ -345,7 +487,7 @@ internal sealed class NotificationSendExecutor(
             return PreparedSend.Stop(NotificationChannelSendResult.Deny(_MissingDestinationReason));
         }
 
-        return new PreparedSend(sender, renderContext, rendered, Stopped: null);
+        return new PreparedSend(sender, renderContext, rendered);
     }
 
     private static bool _HasBuiltInDestination(string channel, NotificationDestination destination)
@@ -365,26 +507,26 @@ internal sealed class NotificationSendExecutor(
         LeaseWindow lease,
         NotificationClaimedSend send,
         NotificationChannelSendResult result,
-        TimeSpan? sinceDispatch,
+        TimeSpan? sinceDue,
         CancellationToken cancellationToken
     )
     {
         var canRetry =
             result.Outcome == NotificationChannelSendOutcome.Retrying
             && claim.AttemptCount < resolver.CurrentOptions.MaxAttempts;
-        var recorded = await _FinishAsync(
+        var isWaiting = await _FinishAsync(
                 sendId,
                 claim,
                 lease,
                 send,
                 _ToStorable(result, resolver.CurrentOptions.StoreProviderErrorText),
                 canRetry,
-                sinceDispatch,
+                sinceDue,
                 cancellationToken
             )
             .ConfigureAwait(false);
 
-        if (canRetry && recorded)
+        if (canRetry && isWaiting)
         {
             throw new NotificationRetryableSendException(
                 sendId,
@@ -438,10 +580,11 @@ internal sealed class NotificationSendExecutor(
     /// Writes the outcome, trying again while the lease lasts: an outage that also fails this write would otherwise
     /// leave the lease active, and the sweep would call a send that never happened Unknown.
     /// </summary>
-    /// <param name="sinceDispatch">How long the send took to reach the provider, for a sent outcome only.</param>
+    /// <param name="sinceDue">How long the send took to reach the provider, for a sent outcome only.</param>
     /// <returns>
-    /// <see langword="false"/> only when the ledger refused the first write. A refusal after a failed write may mean
-    /// that write landed, so it counts as recorded: asking for a redelivery is safe, because the claim decides again.
+    /// Whether a released send may still wait for another delivery: <see langword="false"/> when the ledger refused the
+    /// first write, or ended the send because its cancellation was asked for. A refusal after a failed write may mean
+    /// that write landed, so it counts as waiting: asking for a redelivery is safe, because the claim decides again.
     /// </returns>
     private async ValueTask<bool> _FinishAsync(
         Guid sendId,
@@ -450,44 +593,26 @@ internal sealed class NotificationSendExecutor(
         NotificationClaimedSend send,
         NotificationChannelSendResult result,
         bool canRetry,
-        TimeSpan? sinceDispatch,
+        TimeSpan? sinceDue,
         CancellationToken cancellationToken
     )
     {
-        // A cancelled attempt still has an outcome, so settling outlives the caller's token by a bounded budget.
         using var settlement = new CancellationTokenSource();
-        await using var budget = cancellationToken
-            .Register(() => settlement.CancelAfter(_SettlementShutdownBudget))
-            .ConfigureAwait(false);
-        var backoff = new ReconnectBackoff();
-        var retried = false;
+        await using var budget = _StartSettlement(settlement, cancellationToken).ConfigureAwait(false);
         var failure = failures.Detect(result, lease.StartedAt);
-        NotificationOutcomeWriteResult writeResult;
-
-        while (true)
-        {
-            try
-            {
-                writeResult = await store
-                    .CompleteSendAsync(sendId, claim.LeaseGeneration, result, canRetry, failure, settlement.Token)
-                    .ConfigureAwait(false);
-                break;
-            }
-            catch (Exception ex) when (!settlement.IsCancellationRequested && lease.Outlasts(backoff.Delay))
-            {
-                logger.LogOutcomeWriteRetrying(ex, sendId, send.Key.Channel, backoff.Delay);
-                retried = true;
-            }
-
-            // A host that stops during the wait gets its next try at once, while the budget lasts.
-            await backoff
-                .WaitAsync(cancellationToken.IsCancellationRequested ? settlement.Token : cancellationToken)
-                .ConfigureAwait(false);
-        }
+        var (writeResult, retried) = await _WriteWhileLeasedAsync(
+                sendId,
+                send.Key.Channel,
+                lease,
+                ct => store.CompleteSendAsync(sendId, claim.LeaseGeneration, result, canRetry, failure, ct),
+                settlement,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         if (!writeResult.Applied)
         {
-            logger.LogOutcomeWriteRefused(sendId, send.Key.Channel, writeResult.RefusalReason ?? "stale_lease");
+            logger.LogOutcomeWriteRefused(sendId, send.Key.Channel, writeResult.RefusalReason ?? _StaleLeaseReason);
             return retried;
         }
 
@@ -499,7 +624,7 @@ internal sealed class NotificationSendExecutor(
                 }
                 : result;
 
-        if (sinceDispatch is { } delay)
+        if (sinceDue is { } delay)
         {
             metrics.Sent(send.Key.Channel, delay);
         }
@@ -525,7 +650,57 @@ internal sealed class NotificationSendExecutor(
         await _NotifyAttemptCompletedAsync(sendId, send, claim.AttemptCount, effectiveResult, settlement.Token)
             .ConfigureAwait(false);
 
-        return true;
+        if (writeResult.Cancelled)
+        {
+            logger.LogHeldSendCancelled(sendId, send.Key.Channel);
+        }
+
+        return !writeResult.Cancelled;
+    }
+
+    /// <summary>
+    /// Gives <paramref name="settlement"/> a bounded budget once the caller's token is cancelled: a cancelled attempt
+    /// still has an outcome, so writing it outlives that token.
+    /// </summary>
+    private static CancellationTokenRegistration _StartSettlement(
+        CancellationTokenSource settlement,
+        CancellationToken cancellationToken
+    )
+    {
+        return cancellationToken.Register(() => settlement.CancelAfter(_SettlementShutdownBudget));
+    }
+
+    /// <summary>Runs a fenced write, trying again while the lease lasts.</summary>
+    /// <returns>What the last write reported, and whether an earlier one failed and may have landed.</returns>
+    private async ValueTask<(NotificationOutcomeWriteResult Result, bool Retried)> _WriteWhileLeasedAsync(
+        Guid sendId,
+        string channel,
+        LeaseWindow lease,
+        Func<CancellationToken, ValueTask<NotificationOutcomeWriteResult>> write,
+        CancellationTokenSource settlement,
+        CancellationToken cancellationToken
+    )
+    {
+        var backoff = new ReconnectBackoff();
+        var retried = false;
+
+        while (true)
+        {
+            try
+            {
+                return (await write(settlement.Token).ConfigureAwait(false), retried);
+            }
+            catch (Exception ex) when (!settlement.IsCancellationRequested && lease.Outlasts(backoff.Delay))
+            {
+                logger.LogOutcomeWriteRetrying(ex, sendId, channel, backoff.Delay);
+                retried = true;
+            }
+
+            // A host that stops during the wait gets its next try at once, while the budget lasts.
+            await backoff
+                .WaitAsync(cancellationToken.IsCancellationRequested ? settlement.Token : cancellationToken)
+                .ConfigureAwait(false);
+        }
     }
 
     private async ValueTask _NotifyAttemptCompletedAsync(
@@ -584,7 +759,7 @@ internal sealed class NotificationSendExecutor(
                 send,
                 cancelledBeforeSend,
                 canRetry: true,
-                sinceDispatch: null,
+                sinceDue: null,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -597,16 +772,23 @@ internal sealed class NotificationSendExecutor(
         public bool Outlasts(TimeSpan delay) => Stopwatch.GetElapsedTime(StartTimestamp) + delay < Duration;
     }
 
-    /// <summary>What to send, or the result that ends the attempt when <paramref name="Stopped"/> is set.</summary>
+    /// <summary>
+    /// What to send, the result that ends the attempt when <paramref name="Stopped"/> is set, or the time to try again
+    /// at when <paramref name="PostponedUntil"/> is.
+    /// </summary>
     private readonly record struct PreparedSend(
         INotificationChannelSender? Sender,
         NotificationRenderContext? Context,
         RenderedNotification? Rendered,
-        NotificationChannelSendResult? Stopped
+        NotificationChannelSendResult? Stopped = null,
+        DateTimeOffset? PostponedUntil = null
     )
     {
         public static PreparedSend Stop(NotificationChannelSendResult result) =>
             new(Sender: null, Context: null, Rendered: null, Stopped: result);
+
+        public static PreparedSend Postpone(DateTimeOffset until) =>
+            new(Sender: null, Context: null, Rendered: null, PostponedUntil: until);
     }
 
     private static bool _IsBuiltIn(INotificationChannelSender sender) =>

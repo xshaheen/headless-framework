@@ -20,6 +20,14 @@ internal sealed class NotificationDispatcher(NotificationDispatchCore core) : IN
     {
         return core.DispatchAsync(request, unitOfWork: null, cancellationToken);
     }
+
+    public ValueTask<NotificationCancelResult> CancelAsync(
+        NotificationReference reference,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return core.CancelAsync(reference, unitOfWork: null, cancellationToken);
+    }
 }
 
 /// <summary>Enlisted <see cref="IUnitOfWorkNotifications"/> implementation backing <c>unit.Notifications</c>.</summary>
@@ -27,15 +35,33 @@ internal sealed class UnitOfWorkNotificationsFeature(INotificationLedgerStore st
     : IUnitOfWorkNotifications
 {
     internal const string ReplayPreventedReason =
-        "A notification dispatch joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Dispatch from code that owns its unit (a RunAsync block) to keep the save replayable.";
+        "A notification dispatch or cancellation joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Call it from code that owns its unit (a RunAsync block) to keep the save replayable.";
 
-    internal const string Operation = "notification dispatch";
+    internal const string Operation = "notification ledger write";
 
     public ValueTask<NotificationDispatchResult> DispatchAsync(
         IUnitOfWork unitOfWork,
         NotificationRequest request,
         CancellationToken cancellationToken = default
     )
+    {
+        _RequireEnlistable(unitOfWork);
+
+        return core.DispatchAsync(request, unitOfWork, cancellationToken);
+    }
+
+    public ValueTask<NotificationCancelResult> CancelAsync(
+        IUnitOfWork unitOfWork,
+        NotificationReference reference,
+        CancellationToken cancellationToken = default
+    )
+    {
+        _RequireEnlistable(unitOfWork);
+
+        return core.CancelAsync(reference, unitOfWork, cancellationToken);
+    }
+
+    private void _RequireEnlistable(IUnitOfWork unitOfWork)
     {
         Argument.IsNotNull(unitOfWork);
 
@@ -47,13 +73,11 @@ internal sealed class UnitOfWorkNotificationsFeature(INotificationLedgerStore st
         }
 
         store.ValidateEnlistment(unitOfWork);
-
-        return core.DispatchAsync(request, unitOfWork, cancellationToken);
     }
 }
 
 /// <summary>
-/// Shared dispatch logic backing both autonomous <see cref="INotificationDispatcher"/> and enlisted
+/// Shared dispatch and cancellation logic backing both autonomous <see cref="INotificationDispatcher"/> and enlisted
 /// <see cref="IUnitOfWorkNotifications"/> (<c>unit.Notifications</c>).
 /// </summary>
 internal sealed class NotificationDispatchCore(
@@ -63,11 +87,30 @@ internal sealed class NotificationDispatchCore(
     NotificationRequestResolver resolver,
     ICurrentTenant currentTenant,
     IGuidGenerator guidGenerator,
+    TimeProvider timeProvider,
     IEnumerable<INotificationSendObserver> observers,
     ILogger<NotificationDispatchCore> logger
 )
 {
     private static readonly TimeSpan _CompensationTimeout = TimeSpan.FromSeconds(5);
+
+    public ValueTask<NotificationCancelResult> CancelAsync(
+        NotificationReference reference,
+        IUnitOfWork? unitOfWork,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(reference);
+        NotificationRequestResolver.ValidateOptionalReference(reference, nameof(reference));
+        var tenantId = resolver.ResolveTenantId(explicitTenantId: null);
+
+        if (unitOfWork is { Resource.IsOwned: false })
+        {
+            unitOfWork.PreventRetry(UnitOfWorkNotificationsFeature.ReplayPreventedReason);
+        }
+
+        return store.CancelAsync(tenantId, reference, unitOfWork, cancellationToken);
+    }
 
     public async ValueTask<NotificationDispatchResult> DispatchAsync(
         NotificationRequest request,
@@ -98,6 +141,8 @@ internal sealed class NotificationDispatchCore(
             : null;
         var entries = new List<NotificationDispatchEntry>();
         var retryPrevented = false;
+        var now = timeProvider.GetUtcNow();
+        var plannedAt = request.SendAt > now ? request.SendAt : null;
 
         foreach (var recipient in request.Recipients)
         {
@@ -122,6 +167,7 @@ internal sealed class NotificationDispatchCore(
                 Recipient = recipient,
                 CandidateChannels = candidateChannels,
                 IsCritical = request.IsCritical,
+                SendAt = plannedAt,
                 Reference = request.Reference,
                 Metadata = request.Metadata,
             };
@@ -152,9 +198,14 @@ internal sealed class NotificationDispatchCore(
                 }
 
                 var sendId = guidGenerator.Create();
-                var callbackToken = decision.IsAllowed ? resolver.CreateCallbackToken() : null;
-                var denialReason = decision.IsAllowed
-                    ? null
+                var postponedUntil = decision.PostponedUntil > now ? decision.PostponedUntil : null;
+                var dueAt = plannedAt is null || postponedUntil > plannedAt ? postponedUntil : plannedAt;
+                var isPostponedPastExpiry = decision.IsAllowed && postponedUntil >= request.ExpiresAt;
+                var isAllowed = decision.IsAllowed && !isPostponedPastExpiry;
+                var callbackToken = isAllowed ? resolver.CreateCallbackToken() : null;
+                var denialReason =
+                    isAllowed ? null
+                    : isPostponedPastExpiry ? NotificationSendSchedule.PostponedPastExpiryReason
                     : NotificationRequestResolver.Truncate(
                         decision.DenialReason ?? "denied",
                         NotificationFieldLimits.DenialReasonMaxLength
@@ -176,9 +227,10 @@ internal sealed class NotificationDispatchCore(
                     Locale = resolvedLocale,
                     SenderName = senderName,
                     IsCritical = request.IsCritical,
-                    SendStatus = decision.IsAllowed ? NotificationSendStatus.Pending : NotificationSendStatus.Denied,
+                    SendStatus = isAllowed ? NotificationSendStatus.Pending : NotificationSendStatus.Denied,
                     DenialReason = denialReason,
                     CallbackToken = callbackToken,
+                    DueAt = isAllowed ? dueAt : null,
                     ExpiresAt = request.ExpiresAt,
                     Reference = request.Reference,
                 };
@@ -211,7 +263,7 @@ internal sealed class NotificationDispatchCore(
                     continue;
                 }
 
-                if (!decision.IsAllowed)
+                if (!isAllowed)
                 {
                     entries.Add(
                         new NotificationDispatchEntry
@@ -233,7 +285,7 @@ internal sealed class NotificationDispatchCore(
                 try
                 {
                     await delivery
-                        .EnqueueAsync(message, correlationId, unitOfWork, cancellationToken)
+                        .EnqueueAsync(message, correlationId, dueAt, unitOfWork, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 catch when (unitOfWork is null)

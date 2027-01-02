@@ -20,6 +20,7 @@
     <InternalsVisibleTo Include="Headless.Messaging.Testing" />
     <InternalsVisibleTo Include="Headless.Messaging.Testing.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Messaging.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Notifications.InMemory" />
     <InternalsVisibleTo Include="Headless.Permissions" />
     <InternalsVisibleTo Include="Headless.Settings" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.EntityFramework" />

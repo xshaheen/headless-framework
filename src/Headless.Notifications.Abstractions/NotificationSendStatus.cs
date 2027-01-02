@@ -38,6 +38,12 @@ public enum NotificationSendStatus
     /// its destination was gone; see <c>DenialReason</c>.
     /// </summary>
     Denied = 5,
+
+    /// <summary>
+    /// The application cancelled the send before the provider call, through
+    /// <see cref="INotificationDispatcher.CancelAsync"/> or <c>unit.Notifications.CancelAsync</c>.
+    /// </summary>
+    Cancelled = 6,
 }
 
 /// <summary>The monotonic delivery status reported by provider callbacks.</summary>
@@ -95,6 +101,7 @@ public static class NotificationDeliveryStatusRules
             is NotificationSendStatus.Sent
                 or NotificationSendStatus.Failed
                 or NotificationSendStatus.Unknown
-                or NotificationSendStatus.Denied;
+                or NotificationSendStatus.Denied
+                or NotificationSendStatus.Cancelled;
     }
 }

@@ -914,7 +914,7 @@ internal sealed class MessagePublishRequestFactory(
         var captureAmbient =
             _options.PropagateCulture
             && options?.SuppressAmbientBusinessContext != true
-            && options?.IsSystemMessage != true;
+            && (options?.IsSystemMessage != true || options.KeepsAmbientCulture);
 
         if (
             !CultureHelper.TryResolveTags(

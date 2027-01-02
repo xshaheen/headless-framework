@@ -33,7 +33,7 @@ internal sealed class NotificationsMetrics
     /// <summary>Replaces a failure kind that does not have the shape of a name.</summary>
     internal const string OtherFailureKind = "other";
 
-    // From one fast hop to a send that waited out a long outage: a delay includes every retry and its back-off.
+    // From one fast hop to a send that waited out a long queue outage.
     private static readonly double[] _DelayBoundaries =
     [
         0.05,
@@ -72,7 +72,7 @@ internal sealed class NotificationsMetrics
         _sendDelay = meter.CreateHistogram(
             SendDelayName,
             unit: "s",
-            description: "Time from dispatch until the provider accepted the send, retries included, by channel.",
+            description: "Time from when the send was due until the provider accepted it, by channel. A refused attempt makes the send due again at the time of the refusal.",
             tags: null,
             advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = _DelayBoundaries }
         );
@@ -106,14 +106,14 @@ internal sealed class NotificationsMetrics
         _sendAttempts.Add(1, tags);
     }
 
-    /// <summary>Records how long after its dispatch a send reached the provider.</summary>
-    public void Sent(string channel, TimeSpan sinceDispatch)
+    /// <summary>Records how long after its due time a send reached the provider.</summary>
+    public void Sent(string channel, TimeSpan sinceDue)
     {
         if (_sendDelay.Enabled)
         {
-            // The database clock can step back between the dispatch and the claim.
+            // A delivery may arrive a few seconds before the due time, and the database clock can step back.
             _sendDelay.Record(
-                Math.Max(0, sinceDispatch.TotalSeconds),
+                Math.Max(0, sinceDue.TotalSeconds),
                 new KeyValuePair<string, object?>(TagChannel, channel)
             );
         }

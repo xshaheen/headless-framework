@@ -78,12 +78,15 @@ internal sealed class RelationalNotificationsProviderExtension<TOptions, TOption
             var options = sp.GetRequiredService<IOptions<TOptions>>().Value;
             var schema = sp.GetRequiredService<IOptions<NotificationsStorageOptions>>().Value.Schema;
 
+            var table = new NotificationLedgerTable(provider.Dialect, schema);
+
             return new RelationalNotificationsStorage(
                 provider.Dialect,
                 provider.PackageName,
                 () => options.CreateConnection(provider.Dialect),
                 options.CommandTimeoutSeconds,
-                new NotificationLedgerTable(provider.Dialect, schema)
+                table,
+                provider.ReferenceSeekSource?.Invoke(table)
             );
         });
 
@@ -104,5 +107,6 @@ internal sealed record RelationalNotificationsProvider(
     ISqlDialect Dialect,
     string PackageName,
     Action<IServiceCollection> AddUnitOfWork,
-    Func<RelationalNotificationsOptions, NotificationsStorageOptions, SchemaContribution> SchemaContribution
+    Func<RelationalNotificationsOptions, NotificationsStorageOptions, SchemaContribution> SchemaContribution,
+    Func<NotificationLedgerTable, string>? ReferenceSeekSource = null
 );

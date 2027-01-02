@@ -31,9 +31,12 @@ public interface INotificationLedgerFixture
     /// <summary>Ages a row's <c>lease_expires_at</c> into the past so tests verify expiry without wall-clock waits.</summary>
     Task ShiftLeaseIntoPastAsync(Guid sendId, TimeSpan by, CancellationToken cancellationToken);
 
-    /// <summary>Ages a row's <c>updated_at</c> into the past so tests verify idle abandonment sweep without waits.</summary>
+    /// <summary>Ages a row's <c>updated_at</c> into the past so tests verify retention without waits.</summary>
     Task ShiftUpdatedAtIntoPastAsync(Guid sendId, TimeSpan by, CancellationToken cancellationToken);
 
-    /// <summary>Ages a row's <c>created_at</c> into the past, as if it had been dispatched that long ago.</summary>
-    Task ShiftCreatedAtIntoPastAsync(Guid sendId, TimeSpan by, CancellationToken cancellationToken);
+    /// <summary>
+    /// Moves a row's <c>due_at</c> back, as if that much time had passed since the send was
+    /// scheduled.
+    /// </summary>
+    Task ShiftDueAtIntoPastAsync(Guid sendId, TimeSpan by, CancellationToken cancellationToken);
 }

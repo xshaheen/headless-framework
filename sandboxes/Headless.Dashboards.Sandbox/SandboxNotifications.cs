@@ -11,9 +11,9 @@ using Headless.Sms;
 namespace Headless.Dashboards.Sandbox;
 
 /// <summary>
-/// Notification dispatch scenarios for the sandbox: sends across host and tenant scopes across email, SMS, and push
-/// channels, including localized sends, a missing-destination denial, and a preference opt-out denial, and an email that
-/// bounces for good and reaches the delivery-failure handler.
+/// Notification dispatch scenarios for the sandbox: sends across host and tenant scopes and across email, SMS, and push
+/// channels, including localized sends, a missing-destination denial, and a preference opt-out denial; an email that
+/// bounces for good and reaches the delivery-failure handler; and planned reminders that are cancelled or left waiting.
 /// </summary>
 public static class SandboxNotifications
 {
@@ -156,6 +156,56 @@ public static class SandboxNotifications
             .ConfigureAwait(false);
 
         return [.. _Summarize("acme", result), $"hard bounce -> {callback.Outcome}"];
+    }
+
+    /// <summary>Plans a reminder for two orders three days ahead and cancels one, as paying that order would.</summary>
+    public static async Task<IReadOnlyList<string>> ScheduleThenCancelAsync(
+        IServiceProvider provider,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(provider);
+
+        var dispatcher = provider.GetRequiredService<INotificationDispatcher>();
+        var now = provider.GetRequiredService<TimeProvider>().GetUtcNow();
+        var stamp = now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
+        List<string> created = [];
+
+        // A cancel reaches the sends of the current tenant only.
+        using (provider.GetRequiredService<ICurrentTenant>().Change("acme"))
+        {
+            foreach (var order in new[] { $"{stamp}-paid", $"{stamp}-unpaid" })
+            {
+                var result = await dispatcher
+                    .DispatchAsync(
+                        new NotificationRequest
+                        {
+                            EventId = $"payment-reminder:{order}",
+                            NotificationType = "orders.payment_reminder",
+                            TemplateCode = "payment_reminder",
+                            Reference = new NotificationReference("order", order),
+                            SendAt = now.AddDays(3),
+                            Channels = [NotificationChannels.Email, NotificationChannels.Sms],
+                            Recipients = [new NotificationRecipient { Kind = "user", Id = "u-ada" }],
+                        },
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                created.AddRange(_Summarize("acme", result));
+            }
+
+            var cancelled = await dispatcher
+                .CancelAsync(new NotificationReference("order", $"{stamp}-paid"), cancellationToken)
+                .ConfigureAwait(false);
+            created.Add(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"cancel order {stamp}-paid -> {cancelled.CancelledCount} cancelled, {cancelled.InFlightCount} in flight"
+                )
+            );
+        }
+
+        return created;
     }
 
     private static IEnumerable<string> _Summarize(string scope, NotificationDispatchResult result) =>

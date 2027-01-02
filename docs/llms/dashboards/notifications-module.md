@@ -68,7 +68,7 @@ Every route is a `GET` under the module's view policy.
 
 | Route | Answers |
 | --- | --- |
-| `{base}/api/notifications/counts` | `{ pending, sent, retrying, failed, unknown, denied, total }`, each `{ count, capped }`, for the active filters. Ignores `sendStatus` so the stat cards and status chips retain every status count while one status is filtered. |
+| `{base}/api/notifications/counts` | `{ pending, sent, retrying, failed, unknown, denied, cancelled, total }`, each `{ count, capped }`, for the active filters. Ignores `sendStatus` so the stat cards and status chips retain every status count while one status is filtered. |
 | `{base}/api/notifications/sends` | `{ items, nextCursor }`: one keyset page of sends in `(CreatedAt DESC, Id DESC)` order. Pass `nextCursor` back as `after` for the next page; it is `null` on the last page. |
 | `{base}/api/notifications/sends/{id}` | One send record, or `404` when absent. |
 
@@ -86,7 +86,7 @@ Query parameters:
 | `referenceKind`, `referenceId` | `counts`, `sends` | The application record the sends are about, matched exactly. Pass both or neither; one alone answers `400` naming the missing one. |
 | `createdFrom`, `createdBefore` | `counts`, `sends` | ISO 8601 times such as `2026-11-27T10:00:00Z`. `createdFrom` is included, `createdBefore` is not, and `createdBefore` must be later. A time without an offset is UTC. |
 | `locale` | `counts`, `sends` | Exact persisted BCP-47 locale tag (`en-US`, `ar-EG`). |
-| `sendStatus` | `sends` | `Pending`, `Sent`, `Retrying`, `Failed`, `Unknown`, or `Denied`, in any case. Numbers are refused. |
+| `sendStatus` | `sends` | `Pending`, `Sent`, `Retrying`, `Failed`, `Unknown`, `Denied`, or `Cancelled`, in any case. Numbers are refused. |
 | `deliveryStatus` | `counts`, `sends` | `None`, `Queued`, `Sent`, `Delivered`, `Opened`, `Clicked`, `Failed`, `Bounced`, or `Complained`, in any case. Numbers are refused. |
 | `after` | `sends` | Opaque `nextCursor` returned by an earlier page. |
 | `limit` | `sends` | 1 to 200, default 50; values outside the range are clamped. |
@@ -96,6 +96,6 @@ Query parameters:
 
 ## The screen
 
-Notifications displays six stat cards (`Sends`, `Sent`, `Pending`, `Retrying`, `Failed`, `Unknown`), status filter chips for all six `NotificationSendStatus` values, exact-match filters for scope/tenant, event id, delivery status, notification type, channel, recipient kind, recipient id, reference, and locale, a creation-time range, and a keyset-paginated send table. Opening a row (or deep-linking with `?open=<id>`) opens the send's detail panel with its outcome, failure summary, the provider's failure code and delivery failure code, its reference and routing metadata, timestamps, and fenced lease state.
+Notifications displays six stat cards (`Sends`, `Sent`, `Pending`, `Retrying`, `Failed`, `Unknown`), status filter chips for all seven `NotificationSendStatus` values, exact-match filters for scope/tenant, event id, delivery status, notification type, channel, recipient kind, recipient id, reference, and locale, a creation-time range, and a keyset-paginated send table. Opening a row (or deep-linking with `?open=<id>`) opens the send's detail panel with its outcome, failure summary, the provider's failure code and delivery failure code, its reference and routing metadata, timestamps, and fenced lease state.
 
 Because `INotificationLedgerInspector` serves no live stream, the screen refreshes on **Refresh** and when the browser window regains focus, and shows when it last read.

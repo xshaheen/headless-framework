@@ -154,8 +154,8 @@ public abstract record MessageOptions
     /// Defaults to <see langword="false"/>. With required tenancy (<c>RequireTenantOnPublish()</c>), a publish that resolves
     /// no explicit or ambient tenant is rejected with <c>MissingTenantContextException</c>; a system message publishes
     /// with no tenant header instead. The framework sets this on its own host-level messages so they keep working from
-    /// host scope: hybrid cache invalidations, distributed lock release signals, and the feature, setting, permission,
-    /// and permission-definition change announcements.
+    /// host scope: hybrid cache invalidations, distributed lock release signals, notification sends with no tenant, and
+    /// the feature, setting, permission, and permission-definition change announcements.
     /// </para>
     /// <para>
     /// The flag only waives the missing-tenant rejection. It never removes a tenant: an explicit <see cref="TenantId"/>
@@ -166,6 +166,10 @@ public abstract record MessageOptions
     /// </para>
     /// </remarks>
     public bool IsSystemMessage { get; init; }
+
+    // A host-level message that still does work for a person, such as a notification send, needs the publisher's culture.
+    // The publish pipeline decides the capture, so MessagingOptions.PropagateCulture still turns it off.
+    internal bool KeepsAmbientCulture { get; init; }
 
     /// <summary>
     /// Gets the explicit correlation sequence override.
@@ -263,6 +267,7 @@ public abstract record MessageOptions
             && string.Equals(CausationId, other.CausationId, StringComparison.Ordinal)
             && SuppressAmbientBusinessContext == other.SuppressAmbientBusinessContext
             && IsSystemMessage == other.IsSystemMessage
+            && KeepsAmbientCulture == other.KeepsAmbientCulture
             && IsRetainedForTransactionReplay == other.IsRetainedForTransactionReplay
             && CorrelationSequence == other.CorrelationSequence
             // MessageType is internal-init and participates in equality so internally-produced options carrying a
@@ -290,6 +295,7 @@ public abstract record MessageOptions
         hash.Add(CausationId, StringComparer.Ordinal);
         hash.Add(SuppressAmbientBusinessContext);
         hash.Add(IsSystemMessage);
+        hash.Add(KeepsAmbientCulture);
         hash.Add(IsRetainedForTransactionReplay);
         hash.Add(CorrelationSequence);
         // MessageType is internal-init and participates in equality so internally-produced options carrying a

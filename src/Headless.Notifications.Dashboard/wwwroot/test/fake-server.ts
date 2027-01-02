@@ -36,6 +36,7 @@ export function send(overrides: Partial<NotificationSend> & Pick<NotificationSen
     attemptCount: 1,
     createdAt: '2026-11-27T09:45:00Z',
     updatedAt: '2026-11-27T09:46:00Z',
+    dueAt: '2026-11-27T09:45:00Z',
     sentAt: '2026-11-27T09:45:05Z',
     deliveredAt: '2026-11-27T09:46:00Z',
     lastCallbackAt: '2026-11-27T09:46:00Z',
@@ -133,6 +134,29 @@ export const globexDeniedEmail = send({
   leaseHolder: null,
 })
 
+export const acmeCancelledEmail = send({
+  id: '01950000-0000-7000-8000-000000000005',
+  tenantId: 'acme',
+  eventId: 'cart-reminder:77',
+  notificationType: 'cart.reminder',
+  templateCode: 'cart_reminder',
+  channel: 'email',
+  recipientId: 'u-3',
+  sendStatus: 'Cancelled',
+  deliveryStatus: 'None',
+  providerMessageId: null,
+  referenceKind: 'cart',
+  referenceId: '77',
+  attemptCount: 0,
+  dueAt: '2026-11-30T09:00:00Z',
+  sentAt: null,
+  deliveredAt: null,
+  lastCallbackAt: null,
+  leaseGeneration: 0,
+  leaseState: 'Idle',
+  leaseHolder: null,
+})
+
 export function countsOf(
   rows: readonly NotificationSend[],
   overrides: Partial<NotificationCounts> = {},
@@ -149,6 +173,7 @@ export function countsOf(
     failed: by('Failed'),
     unknown: by('Unknown'),
     denied: by('Denied'),
+    cancelled: by('Cancelled'),
     total: { count: rows.length, capped: false },
     ...overrides,
   }

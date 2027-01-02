@@ -154,6 +154,28 @@ public sealed class MessagingCulturePropagationTests : TestBase
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void should_capture_ambient_culture_for_a_system_message_that_keeps_it_only_when_propagation_is_on(
+        bool propagate
+    )
+    {
+        // given
+        var factory = _CreateFactory(new MessagingOptions { PropagateCulture = propagate });
+        var options = new PublishOptions { IsSystemMessage = true, KeepsAmbientCulture = true };
+
+        // when
+        using var _ = CultureHelper.Use("fr-FR", "ar-EG");
+        var headers = factory.Create(SampleEvent.Topic, new SampleEvent("a"), options).Message.Headers;
+
+        // then
+        headers.TryGetValue(Headers.Culture, out var culture);
+        headers.TryGetValue(Headers.UICulture, out var uiCulture);
+        culture.Should().Be(propagate ? "fr-FR" : null);
+        uiCulture.Should().Be(propagate ? "ar-EG" : null);
+    }
+
+    [Theory]
     [InlineData("headless-culture")]
     [InlineData("headless-ui-culture")]
     public void should_reject_raw_custom_culture_headers(string header)

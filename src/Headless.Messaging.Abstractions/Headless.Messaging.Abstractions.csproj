@@ -7,6 +7,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Messaging" />
     <InternalsVisibleTo Include="Headless.Features" />
+    <InternalsVisibleTo Include="Headless.Notifications" />
     <InternalsVisibleTo Include="Headless.Permissions" />
     <InternalsVisibleTo Include="Headless.Settings" />
     <InternalsVisibleTo Include="Headless.EntityFramework.Messaging" />

@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 
 namespace Headless.Notifications.InMemory;
 
@@ -19,6 +20,9 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
         "Notification remained unsent past its abandonment deadline or expiration.";
     private const string _ExpiredBeforeSendKind = "Expired";
     private const string _ExpiredBeforeSendError = "Notification expired before delivery was attempted.";
+
+    // As long as a relational provider waits for a row lock by default, in real time as it does.
+    private static readonly TimeSpan _HoldTimeout = TimeSpan.FromSeconds(30);
 
     private readonly Lock _gate = new();
     private readonly Dictionary<Guid, Entry> _byId = [];
@@ -81,6 +85,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 IsCritical = entry.IsCritical,
                 CreatedAt = now,
                 UpdatedAt = now,
+                DueAt = entry.DueAt > now ? entry.DueAt.Value : now,
                 ExpiresAt = entry.ExpiresAt,
                 Reference = entry.Reference,
                 Lease = new RowLeaseSnapshot(0, RowLeaseState.Idle, ExpiresAt: null, Holder: null, TakeoverCount: 0),
@@ -155,120 +160,150 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
         Argument.IsPortableKey(holder);
         cancellationToken.ThrowIfCancellationRequested();
 
-        lock (_gate)
+        return _WhenFreeAsync(sendId, () => _Claim(sendId, leaseDuration, holder), cancellationToken);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="action"/> under the gate once no unit of work holds the send, as a relational provider
+    /// waits for the row's lock.
+    /// </summary>
+    private async ValueTask<T> _WhenFreeAsync<T>(Guid sendId, Func<T> action, CancellationToken cancellationToken)
+    {
+        while (true)
         {
-            if (!_byId.TryGetValue(sendId, out var entry))
+            UnitHold hold;
+
+            lock (_gate)
             {
-                return ValueTask.FromResult(new NotificationClaimResult { Status = NotificationClaimStatus.NotFound });
+                if (_byId.GetValueOrDefault(sendId)?.Hold is not { } current)
+                {
+                    return action();
+                }
+
+                hold = current;
             }
 
-            if (NotificationDeliveryStatusRules.IsTerminalSendStatus(entry.SendStatus))
+            await hold.Ended.WaitAsync(_HoldTimeout, TimeProvider.System, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private NotificationClaimResult _Claim(Guid sendId, TimeSpan leaseDuration, string holder)
+    {
+        if (!_byId.TryGetValue(sendId, out var entry))
+        {
+            return new NotificationClaimResult { Status = NotificationClaimStatus.NotFound };
+        }
+
+        if (NotificationDeliveryStatusRules.IsTerminalSendStatus(entry.SendStatus))
+        {
+            return new NotificationClaimResult
             {
-                return ValueTask.FromResult(
-                    new NotificationClaimResult
-                    {
-                        Status = NotificationClaimStatus.AlreadyTerminal,
-                        SendId = sendId,
-                        CurrentSendStatus = entry.SendStatus,
-                        Key = entry.Key,
-                    }
-                );
-            }
+                Status = NotificationClaimStatus.AlreadyTerminal,
+                SendId = sendId,
+                CurrentSendStatus = entry.SendStatus,
+                Key = entry.Key,
+            };
+        }
 
-            var now = timeProvider.GetUtcNow();
+        var now = timeProvider.GetUtcNow();
 
-            // Refuse any already-active lease even when the same holder retries concurrently so two workers in the
-            // same process never run the same send at once.
-            if (entry.Lease.State == RowLeaseState.Active)
+        // Refuse any already-active lease even when the same holder retries concurrently so two workers in the
+        // same process never run the same send at once.
+        if (entry.Lease.State == RowLeaseState.Active)
+        {
+            var isLive = entry.Lease.ExpiresAt is { } leaseExpiry && leaseExpiry > now;
+
+            return new NotificationClaimResult
             {
-                var isLive = entry.Lease.ExpiresAt is { } leaseExpiry && leaseExpiry > now;
+                Status = isLive ? NotificationClaimStatus.Held : NotificationClaimStatus.ExpiredLease,
+                SendId = sendId,
+                CurrentSendStatus = entry.SendStatus,
+                Key = entry.Key,
+            };
+        }
 
-                return ValueTask.FromResult(
-                    new NotificationClaimResult
-                    {
-                        Status = isLive ? NotificationClaimStatus.Held : NotificationClaimStatus.ExpiredLease,
-                        SendId = sendId,
-                        CurrentSendStatus = entry.SendStatus,
-                        Key = entry.Key,
-                    }
-                );
-            }
-
-            if (entry.ExpiresAt is { } expiry && expiry <= now && entry.Lease.State != RowLeaseState.Active)
-            {
-                entry.SendStatus = NotificationSendStatus.Failed;
-                entry.FailureKind = _ExpiredBeforeSendKind;
-                entry.FailureError = _ExpiredBeforeSendError;
-                entry.FailureCode = null;
-                entry.UpdatedAt = now;
-
-                return ValueTask.FromResult(
-                    new NotificationClaimResult
-                    {
-                        Status = NotificationClaimStatus.ExpiredBeforeSend,
-                        SendId = sendId,
-                        AttemptCount = entry.AttemptCount,
-                        CurrentSendStatus = NotificationSendStatus.Failed,
-                        Key = entry.Key,
-                        Send = entry.ToClaimedSend(),
-                    }
-                );
-            }
-
-            var nextGeneration = ++_nextGeneration;
-            var transition = RowLeaseRules.Grant(
-                entry.Lease,
-                now,
-                leaseDuration,
-                new LeaseGrantOptions { Holder = holder, Takeover = LeaseTakeover.AfterSweep },
-                nextGeneration
-            );
-
-            if (transition.Status == LeaseGrantStatus.Held)
-            {
-                return ValueTask.FromResult(
-                    new NotificationClaimResult
-                    {
-                        Status = NotificationClaimStatus.Held,
-                        SendId = sendId,
-                        CurrentSendStatus = entry.SendStatus,
-                        Key = entry.Key,
-                    }
-                );
-            }
-
-            if (transition.Status == LeaseGrantStatus.Expired)
-            {
-                return ValueTask.FromResult(
-                    new NotificationClaimResult
-                    {
-                        Status = NotificationClaimStatus.ExpiredLease,
-                        SendId = sendId,
-                        CurrentSendStatus = entry.SendStatus,
-                        Key = entry.Key,
-                    }
-                );
-            }
-
-            entry.Lease = transition.Next;
-            entry.AttemptCount++;
+        if (entry.ExpiresAt is { } expiry && expiry <= now && entry.Lease.State != RowLeaseState.Active)
+        {
+            entry.SendStatus = NotificationSendStatus.Failed;
+            entry.FailureKind = _ExpiredBeforeSendKind;
+            entry.FailureError = _ExpiredBeforeSendError;
+            entry.FailureCode = null;
             entry.UpdatedAt = now;
 
-            return ValueTask.FromResult(
-                new NotificationClaimResult
-                {
-                    Status = NotificationClaimStatus.Claimed,
-                    SendId = sendId,
-                    LeaseGeneration = entry.Lease.Generation,
-                    AttemptCount = entry.AttemptCount,
-                    CurrentSendStatus = entry.SendStatus,
-                    SinceDispatch = now - entry.CreatedAt,
-                    ExpiresIn = entry.ExpiresAt - now,
-                    Key = entry.Key,
-                    Send = entry.ToClaimedSend(),
-                }
-            );
+            return new NotificationClaimResult
+            {
+                Status = NotificationClaimStatus.ExpiredBeforeSend,
+                SendId = sendId,
+                AttemptCount = entry.AttemptCount,
+                CurrentSendStatus = NotificationSendStatus.Failed,
+                Key = entry.Key,
+                Send = entry.ToClaimedSend(),
+            };
         }
+
+        // A Retrying send is due since its last attempt, and its delivery waited out the back-off already.
+        if (
+            entry.SendStatus == NotificationSendStatus.Pending
+            && NotificationSendSchedule.IsTooEarly(entry.DueAt - now)
+        )
+        {
+            return new NotificationClaimResult
+            {
+                Status = NotificationClaimStatus.NotDue,
+                SendId = sendId,
+                CurrentSendStatus = entry.SendStatus,
+                DueIn = entry.DueAt - now,
+                Key = entry.Key,
+            };
+        }
+
+        var nextGeneration = ++_nextGeneration;
+        var transition = RowLeaseRules.Grant(
+            entry.Lease,
+            now,
+            leaseDuration,
+            new LeaseGrantOptions { Holder = holder, Takeover = LeaseTakeover.AfterSweep },
+            nextGeneration
+        );
+
+        if (transition.Status == LeaseGrantStatus.Held)
+        {
+            return new NotificationClaimResult
+            {
+                Status = NotificationClaimStatus.Held,
+                SendId = sendId,
+                CurrentSendStatus = entry.SendStatus,
+                Key = entry.Key,
+            };
+        }
+
+        if (transition.Status == LeaseGrantStatus.Expired)
+        {
+            return new NotificationClaimResult
+            {
+                Status = NotificationClaimStatus.ExpiredLease,
+                SendId = sendId,
+                CurrentSendStatus = entry.SendStatus,
+                Key = entry.Key,
+            };
+        }
+
+        entry.Lease = transition.Next;
+        entry.AttemptCount++;
+        entry.UpdatedAt = now;
+
+        return new NotificationClaimResult
+        {
+            Status = NotificationClaimStatus.Claimed,
+            SendId = sendId,
+            LeaseGeneration = entry.Lease.Generation,
+            AttemptCount = entry.AttemptCount,
+            CurrentSendStatus = entry.SendStatus,
+            SinceDue = now - entry.DueAt,
+            ExpiresIn = entry.ExpiresAt - now,
+            Key = entry.Key,
+            Send = entry.ToClaimedSend(),
+        };
     }
 
     public ValueTask<NotificationOutcomeWriteResult> CompleteSendAsync(
@@ -283,6 +318,201 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
         Argument.IsNotNull(result);
         cancellationToken.ThrowIfCancellationRequested();
 
+        return _WhenFreeAsync(
+            sendId,
+            () => _Complete(sendId, leaseGeneration, result, canRetry, failure),
+            cancellationToken
+        );
+    }
+
+    public ValueTask<NotificationOutcomeWriteResult> PostponeSendAsync(
+        Guid sendId,
+        long leaseGeneration,
+        DateTimeOffset dueAt,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return _WhenFreeAsync(sendId, () => _Postpone(sendId, leaseGeneration, dueAt), cancellationToken);
+    }
+
+    public async ValueTask<NotificationCancelResult> CancelAsync(
+        string tenantId,
+        NotificationReference reference,
+        IUnitOfWork? unitOfWork,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(tenantId);
+        Argument.IsNotNull(reference);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (unitOfWork is not null)
+        {
+            ValidateEnlistment(unitOfWork);
+        }
+
+        while (true)
+        {
+            UnitHold hold;
+
+            lock (_gate)
+            {
+                List<Entry> waiting =
+                [
+                    .. _byId.Values.Where(e =>
+                        e.SendStatus is NotificationSendStatus.Pending or NotificationSendStatus.Retrying
+                        && e.Reference == reference
+                        && string.Equals(e.Key.TenantId, tenantId, StringComparison.Ordinal)
+                    ),
+                ];
+                // Another unit's uncommitted cancellation shows as a final status, so look at every held send of the
+                // reference: that unit may still roll back.
+                var other = _byId
+                    .Values.Where(e =>
+                        e.Hold is { } h
+                        && !ReferenceEquals(h.UnitOfWork, unitOfWork)
+                        && e.Reference == reference
+                        && string.Equals(e.Key.TenantId, tenantId, StringComparison.Ordinal)
+                    )
+                    .Select(static e => e.Hold)
+                    .FirstOrDefault();
+
+                if (other is null)
+                {
+                    return _Cancel(waiting, unitOfWork);
+                }
+
+                hold = other;
+            }
+
+            await hold.Ended.WaitAsync(_HoldTimeout, TimeProvider.System, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private NotificationCancelResult _Cancel(List<Entry> waiting, IUnitOfWork? unitOfWork)
+    {
+        if (waiting.Count == 0)
+        {
+            return new NotificationCancelResult { CancelledCount = 0, InFlightCount = 0 };
+        }
+
+        if (unitOfWork is not null)
+        {
+            _HoldUntilUnitEnds(waiting, unitOfWork);
+        }
+
+        var now = timeProvider.GetUtcNow();
+        var inFlight = 0;
+
+        foreach (var entry in waiting)
+        {
+            entry.UpdatedAt = now;
+
+            if (entry.Lease.State == RowLeaseState.Active)
+            {
+                entry.CancelRequested = true;
+                inFlight++;
+                continue;
+            }
+
+            entry.SendStatus = NotificationSendStatus.Cancelled;
+
+            if (entry.Lease.Generation > 0)
+            {
+                entry.Lease = entry.Lease with { State = RowLeaseState.Settled, TakeoverCount = 0 };
+            }
+        }
+
+        return new NotificationCancelResult { CancelledCount = waiting.Count - inFlight, InFlightCount = inFlight };
+    }
+
+    /// <summary>
+    /// Keeps the entries from every other caller until the unit ends, as a transaction's row locks do, and puts them
+    /// back as they were when it fails.
+    /// </summary>
+    private void _HoldUntilUnitEnds(List<Entry> entries, IUnitOfWork unitOfWork)
+    {
+        // An entry this unit already holds goes back to what it was before the unit's first cancellation.
+        var held = entries.Where(static e => e.Hold is null).ToList();
+
+        if (held.Count == 0)
+        {
+            return;
+        }
+
+        var before = held.ConvertAll(static e => (Entry: e, e.SendStatus, e.Lease, e.CancelRequested, e.UpdatedAt));
+        var hold = new UnitHold(unitOfWork, release);
+        unitOfWork.GetOrAdd(static _ => new UnitHolds()).Add(hold);
+
+        foreach (var entry in held)
+        {
+            entry.Hold = hold;
+        }
+
+        return;
+
+        void release(bool restore)
+        {
+            lock (_gate)
+            {
+                foreach (var (entry, sendStatus, lease, cancelRequested, updatedAt) in before)
+                {
+                    entry.Hold = null;
+
+                    if (restore)
+                    {
+                        entry.SendStatus = sendStatus;
+                        entry.Lease = lease;
+                        entry.CancelRequested = cancelRequested;
+                        entry.UpdatedAt = updatedAt;
+                    }
+                }
+            }
+        }
+    }
+
+    private NotificationOutcomeWriteResult _Postpone(Guid sendId, long leaseGeneration, DateTimeOffset dueAt)
+    {
+        if (!_byId.TryGetValue(sendId, out var entry))
+        {
+            return new NotificationOutcomeWriteResult(Applied: false, RefusalReason: "NotFound");
+        }
+
+        var now = timeProvider.GetUtcNow();
+        var transition = RowLeaseRules.Release(entry.Lease, leaseGeneration, now);
+
+        if (transition.Status != LeaseSettlementStatus.Released)
+        {
+            return new NotificationOutcomeWriteResult(Applied: false, RefusalReason: transition.Status.ToString());
+        }
+
+        if (transition.Wrote)
+        {
+            entry.Lease = transition.Next;
+            entry.SendStatus = entry.CancelRequested
+                ? NotificationSendStatus.Cancelled
+                : NotificationSendStatus.Pending;
+            entry.DueAt = dueAt;
+            entry.AttemptCount--;
+            entry.UpdatedAt = now;
+        }
+
+        return new NotificationOutcomeWriteResult(
+            Applied: true,
+            Cancelled: entry.SendStatus == NotificationSendStatus.Cancelled
+        );
+    }
+
+    private NotificationOutcomeWriteResult _Complete(
+        Guid sendId,
+        long leaseGeneration,
+        NotificationChannelSendResult result,
+        bool canRetry,
+        NotificationFailureMark? failure
+    )
+    {
         var targetStatus = result.Outcome switch
         {
             NotificationChannelSendOutcome.Sent => NotificationSendStatus.Sent,
@@ -295,98 +525,99 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
 
         var isRelease = targetStatus == NotificationSendStatus.Retrying;
 
-        lock (_gate)
+        if (!_byId.TryGetValue(sendId, out var entry))
         {
-            if (!_byId.TryGetValue(sendId, out var entry))
-            {
-                return ValueTask.FromResult(
-                    new NotificationOutcomeWriteResult(Applied: false, RefusalReason: "NotFound")
-                );
-            }
-
-            var now = timeProvider.GetUtcNow();
-            var transition = isRelease
-                ? RowLeaseRules.Release(entry.Lease, leaseGeneration, now)
-                : RowLeaseRules.Settle(entry.Lease, leaseGeneration, now);
-
-            var expected = isRelease ? LeaseSettlementStatus.Released : LeaseSettlementStatus.Settled;
-
-            if (transition.Status != expected)
-            {
-                return ValueTask.FromResult(
-                    new NotificationOutcomeWriteResult(Applied: false, RefusalReason: transition.Status.ToString())
-                );
-            }
-
-            if (transition.Wrote)
-            {
-                string? truncatedProviderId = null;
-                var shouldBindProviderId = false;
-
-                if (targetStatus == NotificationSendStatus.Sent)
-                {
-                    truncatedProviderId = NotificationRequestResolver.Truncate(
-                        result.ProviderMessageId,
-                        NotificationFieldLimits.ProviderMessageIdMaxLength
-                    );
-
-                    if (entry.ProviderMessageId is null && truncatedProviderId is not null)
-                    {
-                        var providerKey = (entry.Key.TenantId, entry.Key.Channel, truncatedProviderId);
-
-                        if (
-                            _byProviderMessageId.TryGetValue(providerKey, out var existingSendId)
-                            && existingSendId != entry.Id
-                        )
-                        {
-                            throw new InvalidOperationException(
-                                $"ProviderMessageId '{truncatedProviderId}' on channel '{entry.Key.Channel}' is already bound to another notification send."
-                            );
-                        }
-
-                        shouldBindProviderId = true;
-                    }
-                }
-
-                entry.Lease = transition.Next;
-                entry.SendStatus = targetStatus;
-                entry.UpdatedAt = now;
-
-                if (targetStatus == NotificationSendStatus.Sent)
-                {
-                    if (shouldBindProviderId)
-                    {
-                        entry.ProviderMessageId = truncatedProviderId;
-                        _byProviderMessageId[(entry.Key.TenantId, entry.Key.Channel, truncatedProviderId!)] = entry.Id;
-                    }
-
-                    entry.SentAt = now;
-                    entry.FailureKind = null;
-                    entry.FailureError = null;
-                    entry.FailureCode = null;
-                }
-                else
-                {
-                    entry.FailureKind = NotificationRequestResolver.Truncate(
-                        result.FailureKind,
-                        NotificationFieldLimits.FailureKindMaxLength
-                    );
-                    entry.FailureError = NotificationRequestResolver.Truncate(
-                        result.FailureError,
-                        NotificationFieldLimits.FailureErrorMaxLength
-                    );
-                    entry.FailureCode = result.FailureCode;
-                    entry.DenialReason = NotificationRequestResolver.Truncate(
-                        result.DenialReason,
-                        NotificationFieldLimits.DenialReasonMaxLength
-                    );
-                }
-
-                _ = entry.TryRaise(failure);
-            }
-
-            return ValueTask.FromResult(new NotificationOutcomeWriteResult(Applied: true));
+            return new NotificationOutcomeWriteResult(Applied: false, RefusalReason: "NotFound");
         }
+
+        var now = timeProvider.GetUtcNow();
+        var transition = isRelease
+            ? RowLeaseRules.Release(entry.Lease, leaseGeneration, now)
+            : RowLeaseRules.Settle(entry.Lease, leaseGeneration, now);
+
+        var expected = isRelease ? LeaseSettlementStatus.Released : LeaseSettlementStatus.Settled;
+
+        if (transition.Status != expected)
+        {
+            return new NotificationOutcomeWriteResult(Applied: false, RefusalReason: transition.Status.ToString());
+        }
+
+        if (transition.Wrote)
+        {
+            string? truncatedProviderId = null;
+            var shouldBindProviderId = false;
+
+            if (targetStatus == NotificationSendStatus.Sent)
+            {
+                truncatedProviderId = NotificationRequestResolver.Truncate(
+                    result.ProviderMessageId,
+                    NotificationFieldLimits.ProviderMessageIdMaxLength
+                );
+
+                if (entry.ProviderMessageId is null && truncatedProviderId is not null)
+                {
+                    var providerKey = (entry.Key.TenantId, entry.Key.Channel, truncatedProviderId);
+
+                    if (
+                        _byProviderMessageId.TryGetValue(providerKey, out var existingSendId)
+                        && existingSendId != entry.Id
+                    )
+                    {
+                        throw new InvalidOperationException(
+                            $"ProviderMessageId '{truncatedProviderId}' on channel '{entry.Key.Channel}' is already bound to another notification send."
+                        );
+                    }
+
+                    shouldBindProviderId = true;
+                }
+            }
+
+            entry.Lease = transition.Next;
+            entry.SendStatus = isRelease && entry.CancelRequested ? NotificationSendStatus.Cancelled : targetStatus;
+            entry.UpdatedAt = now;
+
+            if (isRelease)
+            {
+                entry.DueAt = now;
+            }
+
+            if (targetStatus == NotificationSendStatus.Sent)
+            {
+                if (shouldBindProviderId)
+                {
+                    entry.ProviderMessageId = truncatedProviderId;
+                    _byProviderMessageId[(entry.Key.TenantId, entry.Key.Channel, truncatedProviderId!)] = entry.Id;
+                }
+
+                entry.SentAt = now;
+                entry.FailureKind = null;
+                entry.FailureError = null;
+                entry.FailureCode = null;
+            }
+            else
+            {
+                entry.FailureKind = NotificationRequestResolver.Truncate(
+                    result.FailureKind,
+                    NotificationFieldLimits.FailureKindMaxLength
+                );
+                entry.FailureError = NotificationRequestResolver.Truncate(
+                    result.FailureError,
+                    NotificationFieldLimits.FailureErrorMaxLength
+                );
+                entry.FailureCode = result.FailureCode;
+                entry.DenialReason = NotificationRequestResolver.Truncate(
+                    result.DenialReason,
+                    NotificationFieldLimits.DenialReasonMaxLength
+                );
+            }
+
+            _ = entry.TryRaise(failure);
+        }
+
+        return new NotificationOutcomeWriteResult(
+            Applied: true,
+            Cancelled: isRelease && entry.SendStatus == NotificationSendStatus.Cancelled
+        );
     }
 
     public ValueTask<NotificationCallbackWriteResult> ApplyCallbackEventAsync(
@@ -576,7 +807,10 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                     break;
                 }
 
-                if (entry.SendStatus is not (NotificationSendStatus.Pending or NotificationSendStatus.Retrying))
+                if (
+                    entry.SendStatus is not (NotificationSendStatus.Pending or NotificationSendStatus.Retrying)
+                    || entry.Hold is not null
+                )
                 {
                     continue;
                 }
@@ -595,7 +829,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 }
             }
 
-            foreach (var entry in _byId.Values.OrderBy(static e => e.UpdatedAt).ThenBy(static e => e.Id))
+            foreach (var entry in _byId.Values.OrderBy(static e => e.DueAt).ThenBy(static e => e.Id))
             {
                 if (abandonedPendingMarkedFailed >= batchSize)
                 {
@@ -605,12 +839,14 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 if (
                     entry.SendStatus is not (NotificationSendStatus.Pending or NotificationSendStatus.Retrying)
                     || entry.Lease.State == RowLeaseState.Active
+                    || entry.Hold is not null
+                    || entry.DueAt > now
                 )
                 {
                     continue;
                 }
 
-                var pastAbandonment = entry.UpdatedAt <= cutoff;
+                var pastAbandonment = entry.DueAt <= cutoff;
                 var pastExpiry = entry.ExpiresAt is { } expiry && expiry <= now;
 
                 if (!pastAbandonment && !pastExpiry)
@@ -659,6 +895,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 .Values.Where(e =>
                     NotificationDeliveryStatusRules.IsTerminalSendStatus(e.SendStatus)
                     && e.Lease.State != RowLeaseState.Active
+                    && e.Hold is null
                     && e.UpdatedAt <= cutoff
                 )
                 .OrderBy(static e => e.UpdatedAt)
@@ -794,6 +1031,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                     Failed = countFor(counts, NotificationSendStatus.Failed),
                     Unknown = countFor(counts, NotificationSendStatus.Unknown),
                     Denied = countFor(counts, NotificationSendStatus.Denied),
+                    Cancelled = countFor(counts, NotificationSendStatus.Cancelled),
                 }
             );
         }
@@ -909,6 +1147,63 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
         }
     }
 
+    /// <summary>A unit of work that wrote an entry and has not ended.</summary>
+    private sealed class UnitHold(IUnitOfWork unitOfWork, Action<bool> release)
+    {
+        private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IUnitOfWork UnitOfWork { get; } = unitOfWork;
+
+        public Task Ended => _ended.Task;
+
+        public void End(bool restore)
+        {
+            release(restore);
+            _ended.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// One unit's holds. They end before any callback of the unit runs, as a transaction's locks do, so a callback that
+    /// claims or cancels one of the sends never waits for its own unit.
+    /// </summary>
+    private sealed class UnitHolds : IUnitOfWorkCommitApply, IUnitOfWorkFailureCleanup
+    {
+        private readonly Lock _gate = new();
+        private readonly List<UnitHold> _holds = [];
+        private bool _ended;
+
+        public void Add(UnitHold hold)
+        {
+            lock (_gate)
+            {
+                if (_ended)
+                {
+                    throw new InvalidOperationException("The unit of work ended before the sends were cancelled.");
+                }
+
+                _holds.Add(hold);
+            }
+        }
+
+        void IUnitOfWorkCommitApply.ApplyBeforeCompletionDrain() => _End(restore: false);
+
+        void IUnitOfWorkFailureCleanup.ReleaseBeforeFailureDrain() => _End(restore: true);
+
+        private void _End(bool restore)
+        {
+            lock (_gate)
+            {
+                _ended = true;
+            }
+
+            foreach (var hold in _holds)
+            {
+                hold.End(restore);
+            }
+        }
+    }
+
     private sealed class Entry
     {
         public required Guid Id { get; init; }
@@ -934,7 +1229,12 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
         public DateTimeOffset? SentAt { get; set; }
         public DateTimeOffset? DeliveredAt { get; set; }
         public DateTimeOffset? LastCallbackAt { get; set; }
+        public required DateTimeOffset DueAt { get; set; }
         public DateTimeOffset? ExpiresAt { get; init; }
+        public bool CancelRequested { get; set; }
+
+        /// <summary>The unit whose cancellation of this entry is not committed yet.</summary>
+        public UnitHold? Hold { get; set; }
         public required RowLeaseSnapshot Lease { get; set; }
         public int RaisedFailures { get; set; }
         public int PendingFailures { get; set; }
@@ -982,6 +1282,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 CallbackToken = CallbackToken,
                 SenderName = SenderName,
                 IsCritical = IsCritical,
+                ExpiresAt = ExpiresAt,
                 Reference = Reference,
             };
 
@@ -1015,6 +1316,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 SentAt = SentAt,
                 DeliveredAt = DeliveredAt,
                 LastCallbackAt = LastCallbackAt,
+                DueAt = DueAt,
                 ExpiresAt = ExpiresAt,
                 LeaseGeneration = Lease.Generation,
                 LeaseState = Lease.State,

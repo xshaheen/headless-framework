@@ -5,7 +5,7 @@ packages: Notifications.Abstractions, Notifications, Notifications.InMemory, Not
 
 # Notifications
 
-> At-most-once notification dispatch layer over Email, SMS, and Push: a fenced send ledger (`notification_sends`), atomic fan-out through `unit.Notifications` over Messaging or Jobs, channel-choice policy with three-state preference merge, send-time address lookup and template rendering, recurring abandonment sweep, monotonic delivery-status callbacks, and ledger inspection.
+> At-most-once notification dispatch layer over Email, SMS, and Push: a fenced send ledger (`notification_sends`), atomic fan-out through `unit.Notifications` over Messaging or Jobs, channel-choice policy with three-state preference merge, send-time address lookup and template rendering, planned and cancelled sends, recurring abandonment sweep, monotonic delivery-status callbacks, and ledger inspection.
 
 ## Orientation
 
@@ -63,7 +63,7 @@ await unitOfWorkFactory.RunAsync(db, async (unit, ct) =>
 }, ct);
 ```
 
-For standalone dispatch outside a business transaction, inject `INotificationDispatcher` and call `DispatchAsync`.
+For standalone dispatch outside a business transaction, inject `INotificationDispatcher` and call `DispatchAsync`. To send later or to stop a waiting send, see [Schedule, postpone, and cancel](#schedule-postpone-and-cancel).
 
 A request carries identifiers only. At send time your application looks up the address and the template data:
 
@@ -117,6 +117,9 @@ public sealed class AppNotificationRenderer(AppDbContext db) : INotificationRend
 - **Choose exactly one delivery.** Call `UseMessagingDelivery()` or `UseJobsDelivery()`. Calling neither or both throws `InvalidOperationException` at registration.
 - **Read the tenant from `ICurrentTenant` or the context in your policy, resolvers, and renderer.** At dispatch and at send time, both are the notification's tenant, also when `NotificationRequest.TenantId` names another tenant than the caller's.
 - **Keep the channel policy free of side effects.** It runs before the ledger refuses a duplicate, so a repeated dispatch evaluates it again, and `RecheckPolicyBeforeSend` runs it once more before each send attempt.
+- **Plan a later send with `NotificationRequest.SendAt`,** not with a job of your own that dispatches later. The send is then visible in the ledger, and `CancelAsync` can stop it.
+- **Cancel by `Reference`, and check `InFlightCount`.** A cancel never stops a send that a worker holds. Do not tell a user that nothing was sent while `InFlightCount` is above zero.
+- **Use a new `EventId` to send again after a cancel.** The cancelled send keeps its key, so the same `EventId` returns `Duplicate`.
 - **Name the channels.** `DefaultNotificationChannelPolicy` throws when `NotificationRequest.Channels` is empty. Leave it empty only with a custom `INotificationChannelPolicy` that chooses the channels.
 - **Branch on `FailureKind` and `FailureCode`, never on `FailureError`.** For a built-in channel, `FailureError` is a fixed sentence without the provider's own message. See [Failure codes and provider text](#failure-codes-and-provider-text).
 - **Turn on `StoreProviderErrorText` only when the ledger may hold personal data.** The text it stores can repeat the address the provider rejected, and observers and dashboard viewers see it too.
@@ -159,7 +162,7 @@ The recurring sweep runs through Jobs under either delivery, so keep `AddHeadles
 
 Each attempt runs these steps with `ICurrentTenant` set to the tenant on the ledger row:
 
-1. With `NotificationsOptions.RecheckPolicyBeforeSend`, evaluate the policy again. Turn it on when a reason to send can end between dispatch and send, such as an appointment that was cancelled. The context has `SendId` set, `UnitOfWork` null, no `Metadata`, and the one channel being sent. A denial, or no decision for that channel, ends the send as `Denied`. An allowed answer changes nothing: the sender name recorded at dispatch stays.
+1. With `NotificationsOptions.RecheckPolicyBeforeSend`, evaluate the policy again. Turn it on when a reason to send can end between dispatch and send, such as an appointment that was cancelled. The context has `SendId` set, `UnitOfWork` null, no `Metadata`, and the one channel being sent. A denial, or no decision for that channel, ends the send as `Denied`. A `Postpone` to a later time puts the send back to `Pending` until then, without counting the attempt. An allowed answer changes nothing: the sender name recorded at dispatch stays.
 2. Call `INotificationRecipientResolver` when one is registered. `null` ends the send as `Denied` with `recipient_not_found`. When a built-in sender serves the channel, a destination without the address it needs (`Email`, `Phone`) ends it as `Denied` with `missing_destination`. For push, that check runs after step 3 and only when `RenderedNotification.PushClientIdentifier` is blank too, so the renderer can get a destination without a `PushToken`. Your own `INotificationChannelSender` gets the destination unchecked. Without a resolver, `NotificationRenderContext.Destination` is null and the renderer supplies the address in its payload.
 3. Render inside the recipient's culture.
 4. Call the channel sender.
@@ -172,12 +175,13 @@ When the database is down, writing the outcome can fail too. The worker tries th
 
 | `NotificationSendStatus` | Meaning | Retried automatically? |
 | --- | --- | --- |
-| `Pending` | Committed before the provider call; awaiting execution | Claimed by the delivery; swept if abandoned |
+| `Pending` | Committed before the provider call; awaiting execution at `DueAt` or later | Claimed by the delivery; swept if abandoned |
 | `Sent` | Provider accepted the message (`ProviderMessageId` recorded when returned) | No |
 | `Retrying` | Explicit pre-send transient or rate-limited failure, or an exception before the provider call, within `MaxAttempts` | Yes |
-| `Failed` | Permanent rejection (`InvalidRecipient`, `InvalidToken`/`Unregistered`, `AuthFailure`, `Configuration`, `MessageRejected`, `InvalidPayload`), exhausted retries, expired before send, or unclaimed row swept past `AbandonmentTimeout` | No |
+| `Failed` | Permanent rejection (`InvalidRecipient`, `InvalidToken`/`Unregistered`, `AuthFailure`, `Configuration`, `MessageRejected`, `InvalidPayload`), exhausted retries, expired before send, or unclaimed row swept after it was due for `AbandonmentTimeout` | No |
 | `Unknown` | Ambiguous failure after the send started (timeout, mid-flight cancellation, unclassified transport error, or expired active lease swept) | Never |
-| `Denied` | The policy denied the channel at dispatch or before the send, or the recipient or address no longer exists (`DenialReason` recorded) | No |
+| `Denied` | The policy denied the channel at dispatch or before the send, or the recipient or address no longer exists, or the send was postponed to or past its `ExpiresAt` (`DenialReason` recorded) | No |
+| `Cancelled` | Your application cancelled the send before the provider call | No |
 
 ### A wait the provider asks for
 
@@ -228,9 +232,108 @@ var sends = await inspector.ListAsync(
 - `Kind` holds up to 64 characters and `Id` up to 256. Both are compared exactly, case included. Never put an address or a secret in them.
 - **Limit resends with the `EventId`, not with a count.** Two requests that count three sends at the same moment both send a fourth. To allow three resends of a receipt, use `receipt:{id}:resend:1` to `receipt:{id}:resend:3`, and treat `Duplicate` as "that number is taken".
 
+### Schedule, postpone, and cancel
+
+`NotificationRequest.SendAt` is the earliest time a request's sends go out. `null`, or a time that has passed, means now. A `SendAt` at or after `ExpiresAt` throws `ArgumentException`. The ledger row and the delayed message or job are written at dispatch, so with `unit.Notifications` both roll back with your unit. Dispatch planned sends that way. `INotificationDispatcher` writes the row first and the message second, so a crash in between leaves a send that nothing delivers, and the sweep fails it only `AbandonmentTimeout` after its due time.
+
+Plan a reminder when the order is placed, and cancel it when the order is paid:
+
+```csharp
+await unit.Notifications.DispatchAsync(
+    new NotificationRequest
+    {
+        EventId = $"payment-reminder:{order.Id}",
+        NotificationType = "orders.payment_reminder",
+        TemplateCode = "payment_reminder",
+        Channels = [NotificationChannels.Email],
+        Recipients = [new NotificationRecipient { Kind = "user", Id = order.CustomerId.ToString() }],
+        Reference = new NotificationReference("order", order.Id.ToString()),
+        SendAt = order.PlacedAt.AddDays(3),
+    },
+    ct
+);
+
+// later, in the unit that records the payment
+var cancelled = await unit.Notifications.CancelAsync(new NotificationReference("order", order.Id.ToString()), ct);
+```
+
+- **A send leaves at its due time or a little later.** `NotificationSendRecord.DueAt` is the later of the dispatch, `SendAt`, and the time the policy postponed it to. A send can also leave up to 5 seconds early, because clocks differ.
+- **A cancel reaches every waiting send of the reference in the current tenant,** on all channels, for all recipients and notification types. Use a separate `Kind` or `Id` for sends that you cancel separately. To cancel for another tenant, change `ICurrentTenant` first.
+- **`CancelledCount` sends ended as `Cancelled`. `InFlightCount` sends were already being sent,** and each keeps the outcome of its attempt. When the attempt gives the send back for later, by a retry or a postponement, the send ends as `Cancelled` too. An attempt that denies or fails the send before the provider call keeps `Denied` or `Failed`.
+- **Inside a unit, cancel late and commit soon.** Every send of both counts stays locked until the unit ends, and a worker that is sending one waits to record its outcome. Keep the unit much shorter than `SendLeaseDuration`, and shorter than the 5 seconds a stopping host allows. A worker that waits longer cannot record a send the provider accepted, and the sweep ends it as `Unknown`.
+- **The queued message or job stays** until the send's due time and then finishes without sending. Messaging and Jobs still list it as waiting.
+- **Observers are not called for a cancel.** `CancelAsync` returns the counts. When an attempt gives back a send that ends as `Cancelled`, `OnAttemptCompletedAsync` and the attempt metric report the attempt as `Retrying`. Read the ledger for the send's status.
+
+To respect quiet hours, return `NotificationChannelDecision.Postpone(channel, until)` from your channel policy. This policy judges the planned time in the recipient's time zone, and lets critical notifications through:
+
+```csharp
+public sealed class QuietHoursPolicy(AppDbContext db, TimeProvider clock) : INotificationChannelPolicy
+{
+    private static readonly TimeSpan _Start = TimeSpan.FromHours(22);
+    private static readonly TimeSpan _End = TimeSpan.FromHours(8);
+
+    public async ValueTask<IReadOnlyList<NotificationChannelDecision>> EvaluateAsync(
+        NotificationChannelPolicyContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        if (context.IsCritical)
+        {
+            return [.. context.CandidateChannels.Select(channel => NotificationChannelDecision.Allow(channel))];
+        }
+
+        var userId = Guid.Parse(context.Recipient.Id);
+        var zoneId = await db.Users.Where(x => x.Id == userId).Select(x => x.TimeZoneId).SingleAsync(cancellationToken);
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(zoneId);
+
+        // SendAt is the planned time. It is null when the send goes out now.
+        var until = _GetQuietEnd(context.SendAt ?? clock.GetUtcNow(), zone);
+
+        return
+        [
+            .. context.CandidateChannels.Select(channel =>
+                until is { } end
+                    ? NotificationChannelDecision.Postpone(channel, end)
+                    : NotificationChannelDecision.Allow(channel)
+            ),
+        ];
+    }
+
+    private static DateTimeOffset? _GetQuietEnd(DateTimeOffset at, TimeZoneInfo zone)
+    {
+        var local = TimeZoneInfo.ConvertTime(at, zone).DateTime;
+
+        if (local.TimeOfDay >= _End && local.TimeOfDay < _Start)
+        {
+            return null;
+        }
+
+        // Add days and hours to the local time, not to the instant: a night with a clock change is not 24 hours away.
+        var end = (local.TimeOfDay < _End ? local.Date : local.Date.AddDays(1)) + _End;
+
+        while (zone.IsInvalidTime(end))
+        {
+            end = end.AddMinutes(15); // the clocks jump over this time
+        }
+
+        return new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(end, zone));
+    }
+}
+
+setup.UseChannelPolicy<QuietHoursPolicy>();
+setup.ConfigureOptions(options => options.RecheckPolicyBeforeSend = true);
+```
+
+- **Turn on `RecheckPolicyBeforeSend` to catch a send that runs late.** Without it, the policy runs at dispatch only. A retry or a queue delay can then move a send into quiet hours.
+- **A policy can move a send later, never earlier.** The later of `SendAt` and `until` applies, and an `until` that has passed postpones nothing.
+- **A send postponed to or past its `ExpiresAt` is never sent.** It ends as `Denied` with the reason `postponed_past_expiry`, at dispatch or at the check before the send.
+- **The package stores no quiet hours and no time zones.** Keep them with your users.
+
+**Verify:** dispatch with a `SendAt` a day ahead, read the send with `INotificationLedgerInspector.GetByIdAsync`, and see `Pending` with that `DueAt`. Call `CancelAsync` with its reference and see `CancelledCount` of 1 and the status `Cancelled`.
+
 ### Channel policy, preference merge, and recipient locale
 
-Channel policy runs at dispatch time: denied channels write a `Denied` row with their `DenialReason` and enqueue nothing; allowed channels write a `Pending` row and enqueue one delivery. `NotificationChannelPolicyContext.UnitOfWork` is the unit the dispatch joined, so a custom policy can read rows the caller wrote but has not committed. It is null for `INotificationDispatcher`.
+Channel policy runs at dispatch time: denied channels write a `Denied` row with their `DenialReason` and enqueue nothing; allowed and postponed channels write a `Pending` row and enqueue one delivery. `NotificationChannelPolicyContext.UnitOfWork` is the unit the dispatch joined, so a custom policy can read rows the caller wrote but has not committed. It is null for `INotificationDispatcher`.
 
 The default policy merges three-state preferences (`NotificationPreferenceState.Unset`, `On`, `Off`) via `NotificationPreferenceMerger.IsChannelEnabled` in precedence order: `UserNotificationType` -> `UserGlobal` -> `SystemDefault` -> `DefaultEnabled`. When `NotificationRequest.IsCritical` is `true`, both user preference layers are skipped.
 
@@ -241,7 +344,7 @@ Recipient locale resolves at dispatch time through the shared `IRecipientLocaleR
 `NotificationAbandonmentSweepJob` (`headless.notifications.sweep`, default cron `0 * * * * *`, `OnOverlap = CronOverlapPolicy.Skip`) calls `INotificationAbandonmentSweeper.SweepAsync` in two guarded phases:
 
 1. **Expired active leases:** `FencedRows.AbandonExpiredAsync` transitions expired `Active` leases to `Abandoned` and sets `send_status = Unknown` (the worker died while a provider call may have been in flight).
-2. **Abandoned idle rows:** unclaimed `Pending` or `Retrying` rows past `AbandonmentTimeout` or `ExpiresAt` transition to `Failed`.
+2. **Abandoned idle rows:** unclaimed `Pending` or `Retrying` rows that were due for `AbandonmentTimeout`, or that are due and past `ExpiresAt`, transition to `Failed`. The time counts from `NotificationSendRecord.DueAt`, so a send planned for next week is not touched before then.
 
 With a [failure handler](#delivery-failures), the sweep then queues the failures that an earlier attempt recorded but could not queue.
 
@@ -379,17 +482,17 @@ Set `NotificationsOptions` with `setup.ConfigureOptions()` (binding `Headless:No
 | `NotificationsOptions` | Default | Range / Rules |
 | --- | --- | --- |
 | `SendLeaseDuration` | 2 minutes | `(0, 1 hour]` |
-| `AbandonmentTimeout` | 1 hour | `<= 30 days`; must exceed both `SendLeaseDuration` and the longest retry delay that `MaxAttempts` allows: 36 seconds at 2 attempts, 4 minutes 48 seconds at 5, and 15 minutes at 7 or more, jitter included. A wait a provider asks for counts for at most half of it |
+| `AbandonmentTimeout` | 1 hour | How long a send may stay due before the sweep fails it. `<= 30 days`; must exceed both `SendLeaseDuration` and the longest retry delay that `MaxAttempts` allows: 36 seconds at 2 attempts, 4 minutes 48 seconds at 5, and 15 minutes at 7 or more, jitter included. A wait a provider asks for counts for at most half of it |
 | `MaxAttempts` | `5` | `1..20` |
 | `SweepBatchSize` | `100` | `1..1000` |
 | `GenerateCallbackTokens` | `true` | Generates 192-bit URL-safe random token per enqueued send |
 | `CallbackBaseUrl` | `null` | Absolute HTTP/HTTPS URI with no userinfo or fragment |
 | `CallbackTokenQueryParameter` | `"token"` | Query parameter that carries the callback token, for the link and for the endpoint. Non-blank, max 64 chars, also without `CallbackBaseUrl` |
-| `RecheckPolicyBeforeSend` | `false` | Runs the channel policy again before each send attempt; see [Send-time steps](#send-time-steps) |
+| `RecheckPolicyBeforeSend` | `false` | Runs the channel policy again before each send attempt, which can deny or postpone the send; see [Send-time steps](#send-time-steps) |
 | `StoreProviderErrorText` | `false` | Stores the provider's error text or the exception message in `FailureError` and passes it to observers; it can hold an address. See [Failure codes and provider text](#failure-codes-and-provider-text) |
 | `LeaseHolder` | `"{MachineName}/{ProcessId}"` | Optional, non-blank, max 200 chars |
 | `DefaultLocale` | `null` | Optional fallback BCP-47 culture code used when neither request, recipient, resolver, nor ambient culture specifies a locale |
-| `Retention.Window` | `null` | Opt-in retention window for terminal send-ledger rows (`Sent`, `Failed`, `Denied`, `Unknown`). `null` disables row deletion |
+| `Retention.Window` | `null` | Opt-in retention window for terminal send-ledger rows (`Sent`, `Failed`, `Denied`, `Unknown`, `Cancelled`). `null` disables row deletion |
 | `Retention.BatchSize` | `500` | Maximum rows deleted per retention batch (`1..4_000`) |
 | `Retention.MaxBatchesPerRun` | `20` | Maximum batches executed per retention pass (`1..1_000`) |
 | `Retention.MaxRunDuration` | 30 seconds | Soft monotonic time budget per retention pass (`(0, 10m]`) |
@@ -401,14 +504,15 @@ The runtime records under the `Headless.Notifications` meter (`NotificationsDiag
 | Instrument | Kind | Unit | Attributes | Meaning |
 | --- | --- | --- | --- | --- |
 | `headless.notifications.send.attempts` | Counter | `{attempt}` | `headless.notifications.channel`, `headless.notifications.outcome` (`sent`, `retrying`, `failed`, `unknown`, `denied`), `headless.notifications.failure_kind` when the attempt has one | Attempts whose outcome the ledger holds. |
-| `headless.notifications.send.delay` | Histogram | `s` | `headless.notifications.channel` | Time from dispatch until the provider accepted the send. |
+| `headless.notifications.send.delay` | Histogram | `s` | `headless.notifications.channel` | Time from when the send was due until the provider accepted it. |
 | `headless.notifications.delivery.updates` | Counter | `{update}` | `headless.notifications.channel`, `headless.notifications.delivery_status` (`queued`, `sent`, `delivered`, `opened`, `clicked`, `failed`, `bounced`, `complained`) | Callbacks that moved a send's delivery status. |
 | `headless.notifications.sweep.ended` | Counter | `{send}` | `headless.notifications.outcome` (`unknown`, `failed`) | Sends the [abandonment sweep](#abandonment-sweep) ended because no attempt finished them. |
 
 - **To count finished sends, leave out `retrying`.** A send that is retried twice and then sent adds two `retrying` attempts and one `sent`. Add `sweep.ended` for the sends no attempt finished.
 - **A send denied at dispatch is not an attempt.** `denied` counts only a send that was stopped at send time. To count the denials at dispatch, query the ledger.
 - **A send that expires before its attempt counts as `failed` with the kind `Expired`,** although the ledger's `AttemptCount` stays the same.
-- **`send.delay` includes every retry and its back-off,** and only a `sent` attempt records it. The start is the ledger row's creation time, so a dispatch inside a long unit of work also counts the time until the commit.
+- **`send.delay` starts at the send's `DueAt`,** and only a `sent` attempt records it. A planned send does not count the time before it is due. A refused attempt moves `DueAt` to the time of the refusal, so after a retry the delay covers only the last wait. A dispatch inside a long unit of work also counts the time until the commit.
+- **Cancelling a waiting send and postponing a send add no attempt.** To count cancelled sends, query the ledger.
 - **One send can add several `delivery.updates`,** one for each status it moves through. A repeated or late callback adds nothing.
 - **`failure_kind` is the ledger's `FailureKind`,** so you can look a spike up with `INotificationLedgerInspector`. Your own channel sender must take it from a small fixed set. A value that is not a name, such as an address or a phone number, is recorded as `other`.
 
@@ -420,7 +524,7 @@ The runtime never tags a tenant, a recipient, an event id, or a reference. The c
 
 Send-ledger retention is opt-in: set `NotificationsOptions.Retention.Window` (for example `TimeSpan.FromDays(90)`). `AddHeadlessNotifications` registers `INotificationLedgerRetention` and the `IRetentionTarget` named `notifications.sends` (run automatically by `headless.retention` when `Headless.Jobs` is installed, or via `retention run --target notifications.sends`).
 
-- **Eligible rows:** only terminal rows (`Sent`, `Failed`, `Denied`, `Unknown`) whose lease is not `Active` and whose `UpdatedAt` is older than `Retention.Window` on the store clock are deleted in bounded, index-backed batches. `Pending` and `Retrying` rows are never deleted by retention; `NotificationAbandonmentSweepJob` handles stuck active/idle rows first. A [delivery failure](#delivery-failures) still waiting to be queued does not hold its row back, so keep the window much longer than any outage of your Messaging or Jobs storage.
+- **Eligible rows:** only terminal rows (`Sent`, `Failed`, `Denied`, `Unknown`, `Cancelled`) whose lease is not `Active` and whose `UpdatedAt` is older than `Retention.Window` on the store clock are deleted in bounded, index-backed batches. `Pending` and `Retrying` rows are never deleted by retention; `NotificationAbandonmentSweepJob` handles stuck active/idle rows first. A [delivery failure](#delivery-failures) still waiting to be queued does not hold its row back, so keep the window much longer than any outage of your Messaging or Jobs storage.
 - **Natural-key dedup and late webhooks:** `NotificationRequest.Key` deduplication and delivery-status webhook correlation only match existing ledger rows. Once a terminal row is deleted past `Retention.Window`, reusing the same natural key creates a new send, and late provider callbacks for that send return `NotFound`.
 
 **Verify:** configure `options.Retention.Window`, run `dotnet MyApp.dll retention list` to confirm `notifications.sends` is `Enabled`, and invoke `INotificationLedgerRetention.PurgeAsync` or `retention run --target notifications.sends`.

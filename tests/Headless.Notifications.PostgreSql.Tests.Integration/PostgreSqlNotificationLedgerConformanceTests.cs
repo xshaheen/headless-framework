@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json;
 using Headless.Fencing;
 using Headless.Hosting;
 using Headless.Hosting.Schema;
@@ -16,9 +17,14 @@ namespace Tests;
 public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotificationLedgerFixture fixture)
     : NotificationLedgerConformanceTests<PostgreSqlNotificationLedgerFixture>(fixture)
 {
-    [Fact]
-    public async Task should_commit_and_rollback_ledger_and_messaging_outbox_atomically_via_unit_notifications()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_commit_and_rollback_ledger_and_messaging_outbox_atomically_via_unit_notifications(
+        bool planned
+    )
     {
+        DateTimeOffset? sendAt = planned ? new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero) : null;
         var observer = new RecordingObserver();
         var services = new ServiceCollection();
         services.AddLogging();
@@ -60,6 +66,7 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
                             TemplateCode = "order_shipped",
                             Channels = [NotificationChannels.Email],
                             Recipients = [new NotificationRecipient { Kind = "user", Id = "u-pg" }],
+                            SendAt = sendAt,
                         },
                         AbortToken
                     );
@@ -89,6 +96,7 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
         stored!.SendStatus.Should().Be(NotificationSendStatus.Pending);
 
         (await _CountOutboxMessagesAsync(publishedTable, committedSendId)).Should().Be(1);
+        (await _GetOutboxDueAtAsync(publishedTable, committedSendId)).Should().Be(sendAt);
 
         // 2. Rolled-back unit leaves neither ledger row nor outbox row and never notifies observer.
         var rolledBackEventId = $"evt-rollback-{Guid.NewGuid():N}";
@@ -109,6 +117,7 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
                             TemplateCode = "order_shipped",
                             Channels = [NotificationChannels.Email],
                             Recipients = [new NotificationRecipient { Kind = "user", Id = "u-pg-rb" }],
+                            SendAt = sendAt,
                         },
                         AbortToken
                     );
@@ -141,6 +150,7 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
         var failed = (short)NotificationSendStatus.Failed;
         var unknown = (short)NotificationSendStatus.Unknown;
         var denied = (short)NotificationSendStatus.Denied;
+        var cancelled = (short)NotificationSendStatus.Cancelled;
         var active = (short)RowLeaseState.Active;
 
         await using var explain = new NpgsqlCommand(
@@ -148,7 +158,7 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
             EXPLAIN (FORMAT JSON)
             SELECT id
             FROM {table}
-            WHERE send_status IN ({sent}, {failed}, {unknown}, {denied})
+            WHERE send_status IN ({sent}, {failed}, {unknown}, {denied}, {cancelled})
               AND lease_state <> {active}
               AND updated_at <= clock_timestamp() - interval '7 days'
             LIMIT 500
@@ -159,6 +169,45 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
 
         var planJson = (string)(await explain.ExecuteScalarAsync(AbortToken))!;
         planJson.Should().Contain("ix_notification_sends_retention");
+    }
+
+    [Theory]
+    [InlineData(
+        "send_status IN (0, 2) AND lease_state <> {0} AND due_at <= now() AND (due_at <= now() - interval '1 hour' OR (expires_at IS NOT NULL AND expires_at <= now())) ORDER BY due_at, id",
+        "ix_notification_sends_pending_abandoned",
+        "due_at"
+    )]
+    [InlineData(
+        "reference_kind = 'order' AND reference_id = '42' AND reference_id IS NOT NULL AND tenant_id = 't-plan' AND send_status IN (0, 2)",
+        "ix_notification_sends_reference",
+        "reference_id"
+    )]
+    public async Task should_bound_the_index_by_the_due_time_or_the_reference(string filter, string index, string bound)
+    {
+        await using var provider = await BuildServicesAsync();
+
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        // For a few rows, scanning the table or sorting a bitmap is cheaper than reading the index in order.
+        await using var preferOrderedIndex = new NpgsqlCommand(
+            "SET enable_seqscan = off; SET enable_bitmapscan = off; SET enable_sort = off;",
+            connection
+        );
+        await preferOrderedIndex.ExecuteNonQueryAsync(AbortToken);
+
+        var condition = string.Format(CultureInfo.InvariantCulture, filter, (short)RowLeaseState.Active);
+#pragma warning disable CA2100 // The text is built from constants and the inline test data only.
+        await using var explain = new NpgsqlCommand(
+            $"EXPLAIN (FORMAT JSON) SELECT id FROM \"{HeadlessStorageDefaults.Schema}\".notification_sends WHERE {condition};",
+            connection
+        );
+#pragma warning restore CA2100
+
+        using var plan = JsonDocument.Parse((string)(await explain.ExecuteScalarAsync(AbortToken))!);
+        var scan = plan.RootElement[0].GetProperty("Plan");
+        scan.GetProperty("Index Name").GetString().Should().Be(index);
+        scan.GetProperty("Index Cond").GetString().Should().Contain(bound);
     }
 
     [Theory]
@@ -279,6 +328,25 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
 
         onlyFailed.Total.Should().Be(counts.Failed);
         oneStatusProbe.CommandText.Should().Contain("@CountLimit").And.NotContain("@QuerySendStatus");
+    }
+
+    private async Task<DateTimeOffset?> _GetOutboxDueAtAsync(string publishedTable, Guid sendId)
+    {
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+#pragma warning disable CA2100 // Table name comes from Messaging's IStorageTableNames, not user input.
+        await using var command = new NpgsqlCommand(
+            $"SELECT expires_at FROM {publishedTable} WHERE message_id = @messageId;",
+            connection
+        );
+#pragma warning restore CA2100
+        command.Parameters.AddWithValue("messageId", sendId.ToString("N"));
+        await using var reader = await command.ExecuteReaderAsync(AbortToken);
+        (await reader.ReadAsync(AbortToken)).Should().BeTrue();
+
+        return await reader.IsDBNullAsync(0, AbortToken)
+            ? null
+            : await reader.GetFieldValueAsync<DateTimeOffset>(0, AbortToken);
     }
 
     private async Task<long> _CountOutboxMessagesAsync(string publishedTable, Guid sendId)

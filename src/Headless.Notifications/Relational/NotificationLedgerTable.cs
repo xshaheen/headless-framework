@@ -63,6 +63,8 @@ internal sealed class NotificationLedgerTable
         RaisedFailures = column("RaisedFailures");
         PendingFailures = column("PendingFailures");
         FailureOccurredAt = column("FailureOccurredAt");
+        DueAt = column("DueAt");
+        CancelRequested = column("CancelRequested");
         LeaseGeneration = dialect.Quote(LeaseColumns.Generation);
         LeaseState = dialect.Quote(LeaseColumns.State);
         LeaseExpiresAt = dialect.Quote(LeaseColumns.ExpiresAt);
@@ -116,6 +118,7 @@ internal sealed class NotificationLedgerTable
             DeliveryFailureCode,
             ReferenceKind,
             ReferenceId,
+            DueAt,
         ];
     }
 
@@ -195,6 +198,12 @@ internal sealed class NotificationLedgerTable
 
     /// <summary>When the earliest waiting kind occurred.</summary>
     public string FailureOccurredAt { get; }
+
+    /// <summary>When a waiting send may go out; a release for a retry moves it to the time of the release.</summary>
+    public string DueAt { get; }
+
+    /// <summary>Whether the send's cancellation was asked for while an attempt held it.</summary>
+    public string CancelRequested { get; }
 
     public string LeaseGeneration { get; }
 

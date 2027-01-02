@@ -78,6 +78,7 @@ public static class SetupNotificationsSqlServer
         SqlServerDialect.Instance,
         "Headless.Notifications.SqlServer",
         static services => services.AddUnitOfWork(),
-        SqlServerNotificationsSchemaContribution.Create
+        SqlServerNotificationsSchemaContribution.Create,
+        SqlServerNotificationsSchemaContribution.ReferenceSeekSource
     );
 }

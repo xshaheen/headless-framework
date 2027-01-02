@@ -69,12 +69,12 @@ public sealed class PostgreSqlNotificationLedgerFixture
         (await command.ExecuteNonQueryAsync(cancellationToken)).Should().Be(1);
     }
 
-    public async Task ShiftCreatedAtIntoPastAsync(Guid sendId, TimeSpan by, CancellationToken cancellationToken)
+    public async Task ShiftDueAtIntoPastAsync(Guid sendId, TimeSpan by, CancellationToken cancellationToken)
     {
         await using var connection = new NpgsqlConnection(ConnectionString);
         await connection.OpenAsync(cancellationToken);
         await using var command = new NpgsqlCommand(
-            $"UPDATE {_Table} SET created_at = created_at - @age WHERE id = @id;",
+            $"UPDATE {_Table} SET due_at = due_at - @age WHERE id = @id;",
             connection
         );
         command.Parameters.AddWithValue("id", sendId);

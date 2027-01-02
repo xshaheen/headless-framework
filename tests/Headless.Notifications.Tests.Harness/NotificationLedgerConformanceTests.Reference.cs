@@ -185,7 +185,7 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>
         }
         else
         {
-            await Fixture.ShiftUpdatedAtIntoPastAsync(sendId, TimeSpan.FromHours(2), AbortToken);
+            await Fixture.ShiftDueAtIntoPastAsync(sendId, TimeSpan.FromHours(2), AbortToken);
         }
 
         await store.SweepAbandonedAsync(TimeSpan.FromHours(1), batchSize: 50, AbortToken);

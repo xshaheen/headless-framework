@@ -76,7 +76,7 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>
         var tenantId = $"t-ret-{Guid.NewGuid():N}";
         var eventId = $"evt-ret-{Guid.NewGuid():N}";
 
-        // Create 5 old terminal sends across Sent, Failed, Unknown, Denied.
+        // Create 5 old terminal sends across every final status.
         var oldIds = new List<(Guid Id, NotificationLedgerKey Key, string Token)>();
         var statuses = new[]
         {
@@ -84,7 +84,7 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>
             NotificationSendStatus.Failed,
             NotificationSendStatus.Unknown,
             NotificationSendStatus.Denied,
-            NotificationSendStatus.Sent,
+            NotificationSendStatus.Cancelled,
         };
 
         for (var i = 0; i < statuses.Length; i++)
@@ -258,11 +258,26 @@ public abstract partial class NotificationLedgerConformanceTests<TFixture>
             return denied.SendId!.Value;
         }
 
-        var inserted = await store.TryInsertAsync(_PendingInsert(key, token), null, AbortToken);
+        var reference = _NewReference();
+        var inserted = await store.TryInsertAsync(
+            _PendingInsert(key, token) with
+            {
+                Reference = reference,
+            },
+            null,
+            AbortToken
+        );
         var id = inserted.SendId!.Value;
 
         if (status == NotificationSendStatus.Pending)
         {
+            return id;
+        }
+
+        if (status == NotificationSendStatus.Cancelled)
+        {
+            (await store.CancelAsync(key.TenantId, reference, null, AbortToken)).CancelledCount.Should().Be(1);
+
             return id;
         }
 

@@ -6,13 +6,14 @@ using Headless.UnitOfWork;
 namespace Headless.Notifications;
 
 /// <summary>
-/// Decides which channels are allowed or denied for one recipient at dispatch time. Denied channels are written to the
-/// send ledger as <see cref="NotificationSendStatus.Denied"/> with their denial reason.
+/// Decides which channels are allowed, postponed, or denied for one recipient at dispatch time. Denied channels are
+/// written to the send ledger as <see cref="NotificationSendStatus.Denied"/> with their denial reason.
 /// </summary>
 /// <remarks>
 /// The policy runs before the ledger refuses a duplicate, so a repeated dispatch evaluates it again: it must have no
 /// side effect that a repeat would double. With <c>NotificationsOptions.RecheckPolicyBeforeSend</c> it also runs
-/// before each send attempt, to stop a send whose reason has gone; see <see cref="NotificationChannelPolicyContext.SendId"/>.
+/// before each send attempt, to stop a send whose reason has gone or move it to a later time; see
+/// <see cref="NotificationChannelPolicyContext.SendId"/>.
 /// </remarks>
 public interface INotificationChannelPolicy
 {
@@ -43,6 +44,11 @@ public sealed record NotificationChannelDecision
     /// <summary>Gets an optional named sender override (for example a named Email, SMS, or Push sender).</summary>
     public string? SenderName { get; init; }
 
+    /// <summary>
+    /// Gets the earliest time the policy lets the send go out, or <see langword="null"/> when it does not postpone it.
+    /// </summary>
+    public DateTimeOffset? PostponedUntil { get; init; }
+
     /// <summary>Allows delivery on <paramref name="channel"/>.</summary>
     public static NotificationChannelDecision Allow(string channel, string? senderName = null)
     {
@@ -53,6 +59,28 @@ public sealed record NotificationChannelDecision
             Channel = channel,
             IsAllowed = true,
             SenderName = senderName,
+        };
+    }
+
+    /// <summary>
+    /// Allows delivery on <paramref name="channel"/>, but not before <paramref name="until"/>, such as the end of the
+    /// recipient's quiet hours.
+    /// </summary>
+    /// <remarks>
+    /// The later of <paramref name="until"/> and <see cref="NotificationRequest.SendAt"/> applies, and a time that has
+    /// passed postpones nothing. A send postponed to or past its expiration is recorded as
+    /// <see cref="NotificationSendStatus.Denied"/> with the reason <c>postponed_past_expiry</c> and is never sent.
+    /// </remarks>
+    public static NotificationChannelDecision Postpone(string channel, DateTimeOffset until, string? senderName = null)
+    {
+        Argument.IsNotNullOrWhiteSpace(channel);
+
+        return new NotificationChannelDecision
+        {
+            Channel = channel,
+            IsAllowed = true,
+            SenderName = senderName,
+            PostponedUntil = until,
         };
     }
 
@@ -83,9 +111,17 @@ public sealed record NotificationChannelPolicyContext
     /// <summary>
     /// Gets the send-ledger row identifier when the policy runs again before a send, or <see langword="null"/> at
     /// dispatch. At send time <see cref="CandidateChannels"/> holds the one channel being sent,
-    /// <see cref="Metadata"/> is absent, and only a denial (or no decision for that channel) changes the outcome.
+    /// <see cref="Metadata"/> is absent, and only a denial (or no decision for that channel) or a postponement changes
+    /// the outcome.
     /// </summary>
     public Guid? SendId { get; init; }
+
+    /// <summary>
+    /// Gets when the send is planned to go out, or <see langword="null"/> when that is now. It is set only at dispatch
+    /// for a request with a <see cref="NotificationRequest.SendAt"/> that has not passed, so a policy judges a time
+    /// of day with this value, or with the current time when it is <see langword="null"/>.
+    /// </summary>
+    public DateTimeOffset? SendAt { get; init; }
 
     /// <summary>Gets the tenant identifier, or <see langword="null"/> for host scope.</summary>
     public string? TenantId { get; init; }

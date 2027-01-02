@@ -11,7 +11,8 @@ internal sealed class RelationalNotificationsStorage(
     string packageName,
     Func<DbConnection> createConnection,
     int commandTimeoutSeconds,
-    NotificationLedgerTable table
+    NotificationLedgerTable table,
+    string? referenceSeekSource = null
 )
 {
     public ISqlDialect Dialect { get; } = dialect;
@@ -21,6 +22,12 @@ internal sealed class RelationalNotificationsStorage(
     public int CommandTimeoutSeconds { get; } = commandTimeoutSeconds;
 
     public NotificationLedgerTable Table { get; } = table;
+
+    /// <summary>
+    /// The ledger as a <c>FROM</c> source that makes the engine find the rows through the reference index, or
+    /// <see langword="null"/> when its planner needs no hint.
+    /// </summary>
+    public string? ReferenceSeekSource { get; } = referenceSeekSource;
 
     public DbConnection CreateConnection() => createConnection();
 }

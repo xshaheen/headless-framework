@@ -12,7 +12,7 @@
             "AbandonmentTimeout": {
               "type": "string",
               "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-              "description": "Gets or sets how long an unclaimed NotificationSendStatus.Pending or NotificationSendStatus.Retrying row may remain idle before the sweep marks it NotificationSendStatus.Failed. Defaults to 1 hour. It must exceed the longest delay before a retry that MaxAttempts allows, and a wait a provider asks for counts for at most half of it.",
+              "description": "Gets or sets how long an unclaimed NotificationSendStatus.Pending or NotificationSendStatus.Retrying row may stay due before the sweep marks it NotificationSendStatus.Failed, measured from DueAt, so a send planned for a later day is not touched before then. Defaults to 1 hour. It must exceed the longest delay before a retry that MaxAttempts allows, and a wait a provider asks for counts for at most half of it.",
               "default": "01:00:00"
             },
             "CallbackBaseUrl": {
@@ -53,12 +53,12 @@
             },
             "RecheckPolicyBeforeSend": {
               "type": "boolean",
-              "description": "Gets or sets whether INotificationChannelPolicy runs again before each send attempt, so a send whose reason has gone since dispatch ends as NotificationSendStatus.Denied. The policy then sees one candidate channel and no metadata. Defaults to false.",
+              "description": "Gets or sets whether INotificationChannelPolicy runs again before each send attempt, so a send whose reason has gone since dispatch ends as NotificationSendStatus.Denied, and one that became untimely is postponed. The policy then sees one candidate channel and no metadata. Defaults to false.",
               "default": false
             },
             "Retention": {
               "type": "object",
-              "description": "Gets the opt-in retention policy for terminal send-ledger rows (NotificationSendStatus.Sent, NotificationSendStatus.Failed, NotificationSendStatus.Unknown, and NotificationSendStatus.Denied). Defaults to Window = null (disabled; ledger rows are kept indefinitely). Once terminal rows are purged, their natural keys can be dispatched again and late provider webhooks return NotificationCallbackOutcome.NotFound.",
+              "description": "Gets the opt-in retention policy for terminal send-ledger rows (NotificationSendStatus.Sent, NotificationSendStatus.Failed, NotificationSendStatus.Unknown, NotificationSendStatus.Denied, and NotificationSendStatus.Cancelled). Defaults to Window = null (disabled; ledger rows are kept indefinitely). Once terminal rows are purged, their natural keys can be dispatched again and late provider webhooks return NotificationCallbackOutcome.NotFound.",
               "properties": {
                 "BatchSize": {
                   "type": "integer",
