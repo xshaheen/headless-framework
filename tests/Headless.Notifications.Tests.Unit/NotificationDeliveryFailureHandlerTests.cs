@@ -151,6 +151,32 @@ public sealed class NotificationDeliveryFailureHandlerTests : TestBase
     }
 
     [Fact]
+    public async Task should_give_the_code_only_to_the_complaint_when_a_bounce_waited_with_it()
+    {
+        // given a bounce and then a complaint, neither of which could be queued
+        var clock = new FakeTimeProvider(_BouncedAt + TimeSpan.FromHours(1));
+        var queue = new StubScheduler { Fails = true };
+        await using var provider = _BuildProvider(queue.Scheduler, clock);
+        var send = await _DispatchAsync(provider);
+        await _PostAsync(provider, send, NotificationDeliveryStatus.Bounced, failureCode: "bounce-code");
+        await _PostAsync(provider, send, NotificationDeliveryStatus.Complained, failureCode: "complaint-code");
+
+        // when
+        queue.Fails = false;
+        clock.Advance(TimeSpan.FromMinutes(2));
+        await provider.GetRequiredService<INotificationAbandonmentSweeper>().SweepAsync(AbortToken);
+
+        // then the bounce has no code, because the ledger keeps only the one of the latest status
+        queue
+            .Failures.Select(static x => (x.Message.Failure.Kind, x.Message.Failure.FailureCode))
+            .Should()
+            .BeEquivalentTo([
+                (NotificationDeliveryFailureKind.HardBounce, (string?)null),
+                (NotificationDeliveryFailureKind.Complaint, "complaint-code"),
+            ]);
+    }
+
+    [Fact]
     public async Task should_end_the_pass_and_keep_the_rest_waiting_when_each_try_to_queue_times_out()
     {
         // given five waiting failures, and a queue whose every try lasts a connection timeout
