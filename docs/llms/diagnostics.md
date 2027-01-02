@@ -3031,11 +3031,11 @@ public static class Withdrawals
 }
 ```
 
-When the message already shows the value as a plain `{available}`, write `{@available}` in every language file as well: a plain placeholder fills the text and is not sent as a param. For the count of a plural, write `"$plural": "@count"` and declare nothing.
+When the message already shows the value as a plain `{available}`, write `{@available}` in every language file as well: a plain placeholder fills the text and is not sent as a param. When the text shows a formatted form of the value and the client needs the raw one, give the placeholder another name in every language file, such as `{windowText}`, and declare the raw value: `"@window": "TimeSpan"`. For the count of a plural, write `"$plural": "@count"` and declare nothing. The entry declares a name in camelCase, so `"@order_id"` declares `orderId`, and `WithParam("order_id", value)` adds a second name.
 
-The rule does not check a key that is a constant, `nameof`, or a variable, an error held in a variable, or an error you build from a code yourself. It also says nothing about a catalog in a package that was built before this rule existed. Check those by hand.
+The rule takes a method you wrote over an entry to return that entry. It does not check a key that is a constant, `nameof`, or a variable, an error held in a variable, or an error you build from a code yourself. It also says nothing about a catalog in a package that was built before this rule existed. Check those by hand.
 
-**Suppress:** fair when the value is for your own logs and tests and no client should rely on it. The client still receives it, so it can hold no secret. Give that reason in the pragma.
+**Suppress:** fair when the value is for your own logs and tests and no client should rely on it. The client still receives it, so it can hold no secret. Also fair when a method you wrote over an entry returns another error, whose params the rule cannot know. Give that reason in the pragma.
 
 ## HM001
 

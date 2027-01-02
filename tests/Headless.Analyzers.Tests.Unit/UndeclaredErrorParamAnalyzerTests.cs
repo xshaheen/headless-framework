@@ -156,6 +156,24 @@ public sealed class UndeclaredErrorParamAnalyzerTests : TestBase
         diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("'order:closed'");
     }
 
+    [Fact]
+    public async Task should_take_a_wrapper_to_return_the_entry_it_is_named_after()
+    {
+        // A compiled wrapper has no body to read, so its name is all the rule has. The guide says when to suppress.
+        var diagnostics = await _AnalyzeAsync(
+            """OrderErrors.Closed().WithParam("limit", 1)""",
+            """
+            public static partial class OrderErrors
+            {
+                public static ConflictError Closed() => LimitReached(1, "x");
+            }
+
+            """
+        );
+
+        diagnostics.Should().ContainSingle().Which.Id.Should().Be("HF3008");
+    }
+
     [Theory]
     [InlineData("""OrderErrors.LimitReached(1, "x").WithParam("limit", 2)""")]
     [InlineData("""OrderErrors.LimitReached(1, "x").WithParam("Owner", "y")""")]
