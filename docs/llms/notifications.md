@@ -279,19 +279,20 @@ public sealed class AppDeliveryFailureHandler(AppDbContext db) : INotificationDe
 {
     public async ValueTask HandleAsync(NotificationDeliveryFailure failure, CancellationToken cancellationToken)
     {
-        var userId = Guid.Parse(failure.Key.RecipientId);
+        var recipientId = Guid.Parse(failure.Key.RecipientId);
 
         if (failure.Kind == NotificationDeliveryFailureKind.UnregisteredToken)
         {
+            // Push goes to one recipient for each device, so RecipientId names the device and not the user.
             // A token stored after the failed attempt started is a new one.
-            await db.DeviceTokens
-                .Where(x => x.UserId == userId && x.CreatedAt <= failure.OccurredAt)
+            await db.Devices
+                .Where(x => x.Id == recipientId && x.TokenStoredAt <= failure.OccurredAt)
                 .ExecuteDeleteAsync(cancellationToken);
         }
         else
         {
             await db.Users
-                .Where(x => x.Id == userId)
+                .Where(x => x.Id == recipientId)
                 .ExecuteUpdateAsync(x => x.SetProperty(u => u.EmailBlockedAt, failure.OccurredAt), cancellationToken);
         }
     }
@@ -309,8 +310,9 @@ setup.UseDeliveryFailureHandler<AppDeliveryFailureHandler>();
 - **It is called at least once for each kind of a send,** in the send's tenant and in a scope of its own. The ledger records the failure first. When the process stops before it is queued, the next sweep that finds it a minute old queues it. So make the handler safe to repeat.
 - **A repeated or late callback does not call it again.** A hard bounce that follows a soft one does, although `DeliveryStatus` stays `Bounced`. A send that bounces and then gets a complaint calls it once for each.
 - **An exception runs it again:** once at once, and then ten times over about four hours. After that it ends as a failed message in Messaging or a failed job in Jobs, where you can run it again.
-- **The failure holds no address and no push token.** Look them up by `Key.RecipientKind` and `Key.RecipientId`. `FailureCode` is the provider's code, and is `null` when the provider gave none or a later status replaced it before the sweep queued the failure.
-- **Register it in every host that runs sends or receives callbacks.** A host without it records no failure, and nothing queues that failure later. A failure that reaches a host without a handler ends as a failed message or job, whose error names the missing call.
+- **The failure holds no address and no push token.** Look them up by `Key.RecipientKind` and `Key.RecipientId`. `FailureCode` is the provider's code, and is `null` when the provider gave none or a later status replaced it before the sweep queued the failure. When a bounce and a complaint of one send both waited for the sweep, both carry the earlier `OccurredAt`.
+- **Address a push to a device, not to a user.** The failure names only the recipient. When one user recipient has several devices, the handler cannot tell which token is dead, and must not delete them all. Dispatch one recipient for each device, such as `Kind = "device"` with the ID of your device row.
+- **Register it in every host that runs sends, receives callbacks, or runs the sweep job.** A host without it records no failure, and nothing queues that failure later. Its sweep skips the failures that other hosts recorded. A failure that reaches a host without a handler ends as a failed message or job, whose error names the missing call.
 - **One handler for each application.** A second `UseDeliveryFailureHandler` call throws `InvalidOperationException`.
 - **Twilio reports no bounce or complaint,** so an SMS never calls it.
 - **With `UseMessagingDelivery()`, `Development` and `Test` run it twice** for each failure on a database storage, because Messaging [rehearses consumers](messaging/storage.md#rehearsal-of-a-consumer). To stop that, call `setup.Tune("headless.notifications.delivery_failure", c => c.Rehearse(false))` inside `AddHeadlessMessaging`.
@@ -418,7 +420,7 @@ The runtime never tags a tenant, a recipient, an event id, or a reference. The c
 
 Send-ledger retention is opt-in: set `NotificationsOptions.Retention.Window` (for example `TimeSpan.FromDays(90)`). `AddHeadlessNotifications` registers `INotificationLedgerRetention` and the `IRetentionTarget` named `notifications.sends` (run automatically by `headless.retention` when `Headless.Jobs` is installed, or via `retention run --target notifications.sends`).
 
-- **Eligible rows:** only terminal rows (`Sent`, `Failed`, `Denied`, `Unknown`) whose lease is not `Active` and whose `UpdatedAt` is older than `Retention.Window` on the store clock are deleted in bounded, index-backed batches. `Pending` and `Retrying` rows are never deleted by retention; `NotificationAbandonmentSweepJob` handles stuck active/idle rows first.
+- **Eligible rows:** only terminal rows (`Sent`, `Failed`, `Denied`, `Unknown`) whose lease is not `Active` and whose `UpdatedAt` is older than `Retention.Window` on the store clock are deleted in bounded, index-backed batches. `Pending` and `Retrying` rows are never deleted by retention; `NotificationAbandonmentSweepJob` handles stuck active/idle rows first. A [delivery failure](#delivery-failures) still waiting to be queued does not hold its row back, so keep the window much longer than any outage of your Messaging or Jobs storage.
 - **Natural-key dedup and late webhooks:** `NotificationRequest.Key` deduplication and delivery-status webhook correlation only match existing ledger rows. Once a terminal row is deleted past `Retention.Window`, reusing the same natural key creates a new send, and late provider callbacks for that send return `NotFound`.
 
 **Verify:** configure `options.Retention.Window`, run `dotnet MyApp.dll retention list` to confirm `notifications.sends` is `Enabled`, and invoke `INotificationLedgerRetention.PurgeAsync` or `retention run --target notifications.sends`.

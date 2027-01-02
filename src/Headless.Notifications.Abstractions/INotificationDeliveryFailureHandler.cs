@@ -40,6 +40,7 @@ public sealed record NotificationDeliveryFailure
     /// Gets when it failed. For a bounce or a complaint it is the provider's time, or when the callback arrived if the
     /// provider gave none. For <see cref="NotificationDeliveryFailureKind.UnregisteredToken"/> it is when the attempt
     /// started, before the token was looked up, so a token stored later than this is a new one and must be kept.
+    /// When a bounce and a complaint of one send both waited for the sweep, both carry the earlier time.
     /// </summary>
     public required DateTimeOffset OccurredAt { get; init; }
 

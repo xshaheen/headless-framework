@@ -23,6 +23,10 @@ internal sealed class NotificationFailureQueue(
     // queue what another worker is queueing right now.
     private static readonly TimeSpan _SweepDelay = TimeSpan.FromMinutes(1);
 
+    // While the queue's store is down, each try can last a full connection timeout. Without a limit, a full batch would
+    // hold the sweep for many minutes, and its next runs, which end abandoned sends, would be skipped.
+    private static readonly TimeSpan _MaxPassDuration = TimeSpan.FromSeconds(30);
+
     /// <summary>The failure a callback event reports, or <see langword="null"/> when the handler has no use for it.</summary>
     public NotificationFailureMark? Detect(NotificationCallbackEvent callbackEvent)
     {
@@ -86,10 +90,16 @@ internal sealed class NotificationFailureQueue(
         var sends = await store
             .ListPendingFailuresAsync(_SweepDelay, batchSize, cancellationToken)
             .ConfigureAwait(false);
+        var startedAt = timeProvider.GetTimestamp();
         var queued = 0;
 
         foreach (var send in sends)
         {
+            if (timeProvider.GetElapsedTime(startedAt) >= _MaxPassDuration)
+            {
+                break;
+            }
+
             foreach (var kind in Enum.GetValues<NotificationDeliveryFailureKind>())
             {
                 if ((send.Kinds & (int)kind) == 0)

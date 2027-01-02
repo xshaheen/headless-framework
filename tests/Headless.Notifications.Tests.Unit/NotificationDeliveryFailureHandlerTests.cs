@@ -151,6 +151,59 @@ public sealed class NotificationDeliveryFailureHandlerTests : TestBase
     }
 
     [Fact]
+    public async Task should_end_the_pass_and_keep_the_rest_waiting_when_each_try_to_queue_times_out()
+    {
+        // given five waiting failures, and a queue whose every try lasts a connection timeout
+        var clock = new FakeTimeProvider(_BouncedAt + TimeSpan.FromHours(1));
+        var queue = new StubScheduler { Fails = true };
+        await using var provider = _BuildProvider(queue.Scheduler, clock);
+        var sweeper = provider.GetRequiredService<INotificationAbandonmentSweeper>();
+
+        for (var i = 1; i <= 5; i++)
+        {
+            var send = await _DispatchAsync(provider, eventId: $"evt-{i}");
+            await _PostAsync(provider, send, NotificationDeliveryStatus.Bounced);
+        }
+
+        clock.Advance(TimeSpan.FromMinutes(2));
+        queue.Tries = 0;
+        queue.OnFailure = () => clock.Advance(TimeSpan.FromSeconds(15));
+
+        // when
+        await sweeper.SweepAsync(AbortToken);
+
+        // then
+        queue.Tries.Should().Be(2);
+
+        queue.Fails = false;
+        await sweeper.SweepAsync(AbortToken);
+        queue.Failures.Should().HaveCount(5);
+    }
+
+    [Theory]
+    [InlineData("acme", false)]
+    [InlineData("", true)]
+    public async Task should_mark_a_failure_without_a_tenant_as_a_system_message(string keyTenantId, bool isSystem)
+    {
+        // given
+        var queue = Substitute.For<ICommittedQueue>();
+        var delivery = new MessagingNotificationDelivery(queue);
+
+        // when
+        await delivery.EnqueueFailureAsync(new() { Failure = _CreateFailure(keyTenantId) }, AbortToken);
+
+        // then an app that requires a tenant on every publish accepts both
+        await queue
+            .Received(1)
+            .EnqueueAsync(
+                NotificationTopics.DeliveryFailure,
+                Arg.Any<NotificationFailureMessage>(),
+                Arg.Is<QueueOptions?>(x => x!.IsSystemMessage == isSystem && x.TenantId == (isSystem ? null : "acme")),
+                AbortToken
+            );
+    }
+
+    [Fact]
     public async Task should_queue_a_repeated_bounce_once()
     {
         // given
@@ -216,20 +269,7 @@ public sealed class NotificationDeliveryFailureHandlerTests : TestBase
     public async Task should_fail_the_run_when_the_host_that_gets_the_failure_has_no_handler()
     {
         await using var provider = _BuildProvider(new StubScheduler().Scheduler, withHandler: false);
-        var failure = new NotificationDeliveryFailure
-        {
-            SendId = Guid.NewGuid(),
-            Key = new NotificationLedgerKey
-            {
-                TenantId = "",
-                EventId = "evt-1",
-                Channel = NotificationChannels.Email,
-                RecipientKind = "user",
-                RecipientId = "u-1",
-            },
-            Kind = NotificationDeliveryFailureKind.HardBounce,
-            OccurredAt = _BouncedAt,
-        };
+        var failure = _CreateFailure(tenantId: "");
 
         var act = async () =>
             await provider.GetRequiredService<NotificationFailureHandlerInvoker>().InvokeAsync(failure, AbortToken);
@@ -271,6 +311,22 @@ public sealed class NotificationDeliveryFailureHandlerTests : TestBase
         payload.Should().Contain("u-1").And.NotContain(_Address).And.NotContain(send.CallbackToken!);
     }
 
+    private static NotificationDeliveryFailure _CreateFailure(string tenantId) =>
+        new()
+        {
+            SendId = Guid.NewGuid(),
+            Key = new NotificationLedgerKey
+            {
+                TenantId = tenantId,
+                EventId = "evt-1",
+                Channel = NotificationChannels.Email,
+                RecipientKind = "user",
+                RecipientId = "u-1",
+            },
+            Kind = NotificationDeliveryFailureKind.HardBounce,
+            OccurredAt = _BouncedAt,
+        };
+
     private static NotificationDeliveryFailure _ExpectedBounce(NotificationDispatchEntry send, string? tenantId) =>
         new()
         {
@@ -292,7 +348,8 @@ public sealed class NotificationDeliveryFailureHandlerTests : TestBase
     private async Task<NotificationDispatchEntry> _DispatchAsync(
         IServiceProvider services,
         string? tenantId = null,
-        string channel = NotificationChannels.Email
+        string channel = NotificationChannels.Email,
+        string eventId = "evt-1"
     )
     {
         var result = await services
@@ -300,7 +357,7 @@ public sealed class NotificationDeliveryFailureHandlerTests : TestBase
             .DispatchAsync(
                 new NotificationRequest
                 {
-                    EventId = "evt-1",
+                    EventId = eventId,
                     NotificationType = "orders.shipped",
                     TemplateCode = "order_shipped",
                     TenantId = tenantId,
@@ -481,8 +538,12 @@ public sealed class NotificationDeliveryFailureHandlerTests : TestBase
                 )
                 .Returns(call =>
                 {
+                    Tries++;
+
                     if (Fails)
                     {
+                        OnFailure?.Invoke();
+
                         throw new InvalidOperationException("the job store is down");
                     }
 
@@ -495,6 +556,10 @@ public sealed class NotificationDeliveryFailureHandlerTests : TestBase
         public IJobScheduler Scheduler { get; }
 
         public bool Fails { get; set; }
+
+        public int Tries { get; set; }
+
+        public Action? OnFailure { get; set; }
 
         public List<(NotificationFailureMessage Message, JobOptions? Options)> Failures { get; } = [];
     }

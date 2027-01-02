@@ -74,16 +74,24 @@ internal sealed class MessagingNotificationDelivery(ICommittedQueue? autonomousQ
 
     // No message id of its own: a failure queued again after a crash must not be dropped as a duplicate of a message
     // that may never have been stored.
-    public ValueTask EnqueueFailureAsync(NotificationFailureMessage message, CancellationToken cancellationToken) =>
-        new(
-            _RequireQueue()
-                .EnqueueAsync(
-                    NotificationTopics.DeliveryFailure,
-                    message,
-                    new QueueOptions { TenantId = NotificationFailureTenant.Of(message.Failure) },
-                    cancellationToken
-                )
-        );
+    public async ValueTask EnqueueFailureAsync(NotificationFailureMessage message, CancellationToken cancellationToken)
+    {
+        var tenantId = NotificationFailureTenant.Of(message.Failure);
+
+        await _RequireQueue()
+            .EnqueueAsync(
+                NotificationTopics.DeliveryFailure,
+                message,
+                new QueueOptions
+                {
+                    TenantId = tenantId,
+                    // A host-scope failure has no tenant on purpose, which RequireTenantOnPublish refuses otherwise.
+                    IsSystemMessage = tenantId is null,
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
 
     private ICommittedQueue _RequireQueue() =>
         autonomousQueue
