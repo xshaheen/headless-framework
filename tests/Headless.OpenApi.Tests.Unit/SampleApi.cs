@@ -295,7 +295,7 @@ public sealed class CreateOrderRequestValidator : AbstractValidator<CreateOrderR
 {
     public CreateOrderRequestValidator()
     {
-        RuleFor(x => x.Name).NotNull().Length(2, 10).Matches("^[a-z]+$");
+        RuleFor(x => x.Name).NotNull().Length(2, 10).Matches(@"\A[a-z]+\z");
         RuleFor(x => x.Code).NotEmpty();
         RuleFor(x => x.Age).GreaterThanOrEqualTo(18).LessThan(100);
         RuleFor(x => x.Score).ExclusiveBetween(1m, 10m);

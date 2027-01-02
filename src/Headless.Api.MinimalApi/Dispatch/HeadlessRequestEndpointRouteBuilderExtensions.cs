@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics.CodeAnalysis;
+using System.Linq.Expressions;
+using System.Reflection;
 using Headless.Checks;
 using Headless.Mediator;
 using Headless.Primitives;
@@ -121,6 +123,54 @@ public static partial class HeadlessRequestEndpointRouteBuilderExtensions
         RequestAnswer.Of(builder).UseAccepted(location);
 
         return builder;
+    }
+
+    /// <summary>
+    /// Requires exactly one strong <c>If-Match</c> entity tag, and gives the request the version it names:
+    /// <c>MapPut&lt;RenameOrder&gt;("/{id}").RequireIfMatch((RenameOrder x) => x.Version)</c>.
+    /// </summary>
+    /// <remarks>
+    /// The header is the member's only source: a value the client also sends in the body or the query string is ignored,
+    /// and the document publishes the header in place of the member. A <see cref="uint"/> member takes the version that
+    /// <see cref="EntityTag.FromUInt32"/> wrote, and a <see cref="string"/> member takes the text of the tag. The check
+    /// runs before the request binds, so a missing tag answers 428 even when the body is malformed too.
+    /// </remarks>
+    /// <param name="builder">An endpoint mapped for a mediator request, such as <c>MapPut&lt;TRequest&gt;</c>.</param>
+    /// <param name="version">The member that takes the version.</param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="version"/> is not a member of the request, or its type is neither <see cref="uint"/> nor
+    /// <see cref="string"/>.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The endpoint is not mapped for a <typeparamref name="TRequest"/>.
+    /// </exception>
+    public static RouteHandlerBuilder RequireIfMatch<TRequest, TVersion>(
+        this RouteHandlerBuilder builder,
+        Expression<Func<TRequest, TVersion>> version
+    )
+        where TRequest : IBaseRequest
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNull(version);
+
+        RequestAnswer.Of(builder).EnsureRequest(typeof(TRequest));
+
+        if (version.Body is not MemberExpression { Member: PropertyInfo member, Expression: ParameterExpression })
+        {
+            throw new ArgumentException(
+                $"'{version}' does not name a member of '{typeof(TRequest)}', such as x => x.Version.",
+                nameof(version)
+            );
+        }
+
+        _ = IfMatchValue.Of(member.PropertyType);
+
+        // The marker tells IfMatchMatcherPolicy this endpoint already has its check, so the precondition runs once.
+        return builder.WithMetadata(
+            new RequireIfMatchAttribute(),
+            new IfMatchMember(member.Name, member.PropertyType),
+            IfMatchEnforcedMetadata.Instance
+        );
     }
 
     /// <summary>

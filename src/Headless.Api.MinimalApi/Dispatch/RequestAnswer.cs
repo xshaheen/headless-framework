@@ -22,10 +22,22 @@ internal abstract class RequestAnswer(Type request)
         return _Mapped.TryGetValue(builder, out var answer)
             ? answer
             : throw new InvalidOperationException(
-                "Created, Accepted, and WithDataEnvelope apply only to an endpoint mapped for a mediator request, such as "
-                    + "MapPost<TRequest>. In a handler, return result.ToCreatedHttpResult(...) or "
-                    + "result.ToAcceptedHttpResult(), and wrap the value in a DataEnvelope<T> yourself."
+                "Created, Accepted, WithDataEnvelope, and RequireIfMatch with a member apply only to an endpoint mapped "
+                    + "for a mediator request, such as MapPost<TRequest>. In a handler, return "
+                    + "result.ToCreatedHttpResult(...) or result.ToAcceptedHttpResult(), wrap the value in a "
+                    + "DataEnvelope<T> yourself, and read the version from IIfMatchContext."
             );
+    }
+
+    /// <summary>Throws when the endpoint is mapped for another request than <paramref name="expected"/>.</summary>
+    public void EnsureRequest(Type expected)
+    {
+        if (request != expected)
+        {
+            throw new InvalidOperationException(
+                $"The endpoint is mapped for '{request}', so it cannot take a member of '{expected}' from If-Match."
+            );
+        }
     }
 
     public void Attach(RouteHandlerBuilder builder, MethodInfo handler)

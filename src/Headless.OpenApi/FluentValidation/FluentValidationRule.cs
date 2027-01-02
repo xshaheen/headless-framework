@@ -134,7 +134,9 @@ public sealed class FluentValidationRule
         {
             if (context.PropertySchema is { } propertySchema)
             {
-                propertySchema.Pattern = ((IRegularExpressionValidator)context.PropertyValidator).Expression;
+                propertySchema.Pattern = EcmaPattern.Of(
+                    ((IRegularExpressionValidator)context.PropertyValidator).Expression
+                );
             }
         },
     };

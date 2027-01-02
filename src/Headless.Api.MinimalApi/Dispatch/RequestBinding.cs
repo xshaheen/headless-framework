@@ -55,11 +55,6 @@ internal sealed class RequestBinding
         // Every mapped request shares a few delegates, so without this the API document would name operations after them.
         builder.WithMetadata(new RequestNameMetadata(typeof(TRequest).Name));
 
-        if (HttpMethods.IsGet(_method) || HttpMethods.IsDelete(_method))
-        {
-            return builder;
-        }
-
         if (ReadsJson)
         {
             _RejectEmptyValueTypeBody<TRequest>(builder);
@@ -68,29 +63,45 @@ internal sealed class RequestBinding
         // The prefix of a route group is known only when the endpoint is built.
         builder.Finally(endpoint =>
         {
+            var ifMatch = endpoint.Metadata.OfType<IfMatchMember>().LastOrDefault();
+            var version = ifMatch?.Name;
+
             if (ReadsJson)
             {
-                _TakeMembersFromRoute(typeof(TRequest), (RouteEndpointBuilder)endpoint);
+                _TakeMembersFromRoute(typeof(TRequest), version, (RouteEndpointBuilder)endpoint);
             }
             else
             {
-                _RefuseUnmarkedText(typeof(TRequest), (RouteEndpointBuilder)endpoint);
+                if (!HttpMethods.IsGet(_method) && !HttpMethods.IsDelete(_method))
+                {
+                    _RefuseUnmarkedText(typeof(TRequest), version, (RouteEndpointBuilder)endpoint);
+                }
+
+                if (ifMatch is not null)
+                {
+                    IfMatchValue.FillQuery(endpoint, ifMatch);
+                }
+            }
+
+            if (ifMatch is not null)
+            {
+                IfMatchValue.Require(endpoint, ifMatch);
             }
         });
 
         return builder;
     }
 
-    private void _TakeMembersFromRoute(Type request, RouteEndpointBuilder endpoint)
+    private void _TakeMembersFromRoute(Type request, string? version, RouteEndpointBuilder endpoint)
     {
         var members = _MembersOf(request);
         var route = endpoint.RoutePattern.Parameters.Select(static x => x.Name).ToArray();
         var named = members
             .Select(x => (Member: x, RouteName: Array.Find(route, name => _IsSame(name, x.Name))))
-            .Where(static x => x.RouteName is not null)
+            .Where(x => x.RouteName is not null && !string.Equals(x.Member.Name, version, StringComparison.Ordinal))
             .ToList();
 
-        if (named.Count == 0)
+        if (named.Count == 0 && version is null)
         {
             // Nothing to move, and the document still learns that the endpoint refuses a missing or null body.
             endpoint.Metadata.Add(new RouteBoundMembers(request, ReadsBody: true, []));
@@ -104,7 +115,8 @@ internal sealed class RequestBinding
         if (contract.Kind is not JsonTypeInfoKind.Object)
         {
             throw new InvalidOperationException(
-                $"{_method} '{endpoint.RoutePattern.RawText}' takes {named[0].Member.Name} of '{request}' from the route, "
+                $"{_method} '{endpoint.RoutePattern.RawText}' takes {version ?? named[0].Member.Name} of '{request}' from "
+                    + (version is null ? "the route, " : "If-Match, ")
                     + "but a custom JSON converter reads the request, so the value has no member to go to. Remove the "
                     + "converter, or mark each member with its source, such as [FromRoute] and [FromBody]."
             );
@@ -112,7 +124,7 @@ internal sealed class RequestBinding
 
         var bound = new RouteBoundMembers(
             request,
-            ReadsBody: named.Count < members.Count,
+            ReadsBody: named.Count + (version is null ? 0 : 1) < members.Count,
             named.ConvertAll(x => new RouteBoundMember(
                 x.RouteName!,
                 x.Member.Name,
@@ -122,7 +134,15 @@ internal sealed class RequestBinding
                             + "but the JSON contract of the request leaves the member out, so the value would never reach "
                             + "it. Remove [JsonIgnore] from the member, or the parameter from the route."
                     )
-            ))
+            )),
+            version is null
+                ? null
+                : _PropertyOf(contract, version)
+                    ?? throw new InvalidOperationException(
+                        $"{_method} '{endpoint.RoutePattern.RawText}' takes {version} of '{request}' from If-Match, but the "
+                            + "JSON contract of the request leaves the member out, so the value would never reach it. "
+                            + "Remove [JsonIgnore] from the member."
+                    )
         );
 
         endpoint.Metadata.Add(bound);
@@ -151,12 +171,13 @@ internal sealed class RequestBinding
             )
         );
 
-    private void _RefuseUnmarkedText(Type request, RouteEndpointBuilder endpoint)
+    private void _RefuseUnmarkedText(Type request, string? version, RouteEndpointBuilder endpoint)
     {
         foreach (var member in _MembersOf(request))
         {
             if (
-                !endpoint.RoutePattern.Parameters.Any(x => _IsSame(x.Name, member.Name))
+                !string.Equals(member.Name, version, StringComparison.Ordinal)
+                && !endpoint.RoutePattern.Parameters.Any(x => _IsSame(x.Name, member.Name))
                 && !_HasBindingAttribute(member.Sources)
                 && _IsText(member, endpoint)
             )

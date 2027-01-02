@@ -25,6 +25,8 @@ internal sealed class RouteBoundMembersDescriptionProvider : IApiDescriptionProv
     {
         foreach (var description in context.Results)
         {
+            _RemoveIfMatchMember(description);
+
             if (
                 description.ActionDescriptor.EndpointMetadata?.OfType<RouteBoundMembers>().FirstOrDefault()
                 is not { } bound
@@ -59,6 +61,24 @@ internal sealed class RouteBoundMembersDescriptionProvider : IApiDescriptionProv
     }
 
     public void OnProvidersExecuted(ApiDescriptionProviderContext context) { }
+
+    // ASP.NET Core describes the member as a query parameter, but only the header fills it.
+    private static void _RemoveIfMatchMember(ApiDescription description)
+    {
+        if (description.ActionDescriptor.EndpointMetadata?.OfType<IfMatchMember>().LastOrDefault() is not { } version)
+        {
+            return;
+        }
+
+        var parameter = description.ParameterDescriptions.FirstOrDefault(x =>
+            x.Source == BindingSource.Query && string.Equals(x.Name, version.Name, StringComparison.OrdinalIgnoreCase)
+        );
+
+        if (parameter is not null)
+        {
+            description.ParameterDescriptions.Remove(parameter);
+        }
+    }
 
     private static void _RemoveBody(ApiDescription description)
     {

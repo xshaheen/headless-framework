@@ -14,8 +14,8 @@ using Microsoft.Net.Http.Headers;
 namespace Headless.Api;
 
 /// <summary>
-/// Writes the route values of a request into its JSON body before ASP.NET Core reads it, so one flat record takes its id
-/// from the route and the rest from the body.
+/// Writes the route values of a request, and the version its <c>If-Match</c> header names, into its JSON body before
+/// ASP.NET Core reads it, so one flat record takes its id from the route and the rest from the body.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -43,15 +43,16 @@ internal sealed class RouteValueJson
     {
         _members =
         [
-            .. bound.Members.Select(static x => new Member(
-                x.RouteName,
-                x.Property.Name,
-                Encoding.UTF8.GetBytes(x.Property.Name),
-                Encoding.UTF8.GetBytes($"\"{JsonEncodedText.Encode(x.Property.Name)}\":"),
-                _IsNumberOrBoolean(x.Property.PropertyType),
-                _IsNullWhenAbsent(x.Property)
-            )),
+            .. bound.Members.Select(static x =>
+                _MemberOf(x.Property, context => context.Request.RouteValues.GetValueOrDefault(x.RouteName))
+            ),
         ];
+
+        if (bound.Version is { } version)
+        {
+            _members = [.. _members, _MemberOf(version, IfMatchValue.Of(version.PropertyType))];
+        }
+
         _readsBody = bound.ReadsBody;
         _ignoresCase = options.PropertyNameCaseInsensitive;
         _readerOptions = new()
@@ -83,7 +84,7 @@ internal sealed class RouteValueJson
     {
         using var json = new PooledByteBufferWriter();
         json.Write("{"u8);
-        _AppendRouteValues(json, context.Request.RouteValues, isFirst: true);
+        _AppendValues(json, context, isFirst: true);
 
         var detection = context.Features.Get<IHttpRequestBodyDetectionFeature>();
         context.Features.Set<IHttpRequestBodyDetectionFeature>(HasBody.Instance);
@@ -165,7 +166,7 @@ internal sealed class RouteValueJson
 
         try
         {
-            _Merge(read.Buffer, context.Request.RouteValues, output);
+            _Merge(read.Buffer, context, output);
         }
         finally
         {
@@ -173,11 +174,11 @@ internal sealed class RouteValueJson
         }
     }
 
-    private void _Merge(in ReadOnlySequence<byte> body, RouteValueDictionary route, PooledByteBufferWriter output)
+    private void _Merge(in ReadOnlySequence<byte> body, HttpContext context, PooledByteBufferWriter output)
     {
         if (body.IsSingleSegment)
         {
-            _Merge(body.FirstSpan, route, output);
+            _Merge(body.FirstSpan, context, output);
 
             return;
         }
@@ -189,11 +190,11 @@ internal sealed class RouteValueJson
             joined.Write(segment.Span);
         }
 
-        _Merge(joined.WrittenSpan, route, output);
+        _Merge(joined.WrittenSpan, context, output);
     }
 
     // A body that is not one whole JSON object never gets its closing brace, so ASP.NET Core refuses what was written.
-    private void _Merge(ReadOnlySpan<byte> json, RouteValueDictionary route, PooledByteBufferWriter output)
+    private void _Merge(ReadOnlySpan<byte> json, HttpContext context, PooledByteBufferWriter output)
     {
         if (json.StartsWith(Encoding.UTF8.Preamble))
         {
@@ -225,7 +226,7 @@ internal sealed class RouteValueJson
 
             if (!_ReadPastComments(ref reader))
             {
-                _AppendRouteValues(output, route, isFirst);
+                _AppendValues(output, context, isFirst);
             }
         }
 #pragma warning disable ERP022 // Deliberate: what was written so far is not valid JSON either, and ASP.NET Core reports it.
@@ -240,10 +241,10 @@ internal sealed class RouteValueJson
         while (_ReadPastComments(ref reader) && reader.TokenType is not JsonTokenType.EndObject)
         {
             var start = (int)reader.TokenStartIndex;
-            var isFromRoute = _IsFromRoute(ref reader);
+            var isTakenElsewhere = _IsTakenElsewhere(ref reader);
             reader.Skip();
 
-            if (!isFromRoute)
+            if (!isTakenElsewhere)
             {
                 _Separate(output, ref isFirst);
                 output.Write(json[start..(int)reader.BytesConsumed]);
@@ -267,7 +268,7 @@ internal sealed class RouteValueJson
     }
 
     // Almost every name is plain ASCII, which is compared in place without allocating.
-    private bool _IsFromRoute(ref Utf8JsonReader reader)
+    private bool _IsTakenElsewhere(ref Utf8JsonReader reader)
     {
         var isPlain = !reader.ValueIsEscaped && Ascii.IsValid(reader.ValueSpan);
         var text = isPlain ? null : reader.GetString();
@@ -293,12 +294,12 @@ internal sealed class RouteValueJson
         return false;
     }
 
-    private void _AppendRouteValues(PooledByteBufferWriter output, RouteValueDictionary route, bool isFirst)
+    private void _AppendValues(PooledByteBufferWriter output, HttpContext context, bool isFirst)
     {
         foreach (var member in _members)
         {
             // An optional parameter the URL left out has no value, so the member is null, keeps its default, or is refused.
-            if (!route.TryGetValue(member.RouteName, out var value) || value is null)
+            if (member.Read(context) is not { } value)
             {
                 if (member.IsNullWhenAbsent)
                 {
@@ -393,8 +394,18 @@ internal sealed class RouteValueJson
         }
     }
 
+    private static Member _MemberOf(JsonPropertyInfo property, Func<HttpContext, object?> read) =>
+        new(
+            read,
+            property.Name,
+            Encoding.UTF8.GetBytes(property.Name),
+            Encoding.UTF8.GetBytes($"\"{JsonEncodedText.Encode(property.Name)}\":"),
+            _IsNumberOrBoolean(property.PropertyType),
+            _IsNullWhenAbsent(property)
+        );
+
     private sealed record Member(
-        string RouteName,
+        Func<HttpContext, object?> Read,
         string Name,
         byte[] Utf8Name,
         byte[] Key,
